@@ -70,7 +70,7 @@ func (r gitdFixtureRunner) Object(_ context.Context, rev string) (gitbroker.Obje
 // which is the "no env hand-wiring" half of the acceptance gate.
 func gitdRunClientProcess(t *testing.T, repo, oid string) (provenance, payload string) {
 	t.Helper()
-	cmd := exec.Command(os.Args[0], "-test.run=TestGitdHelperClientProcess", "-test.v")
+	cmd := exec.Command(os.Args[0], "-test.run=^$", "-test.v")
 	cmd.Env = append(os.Environ(),
 		"FAK_GITD_HELPER=1",
 		"FAK_GITD_HELPER_REPO="+repo,
@@ -104,9 +104,9 @@ func gitdRunClientProcess(t *testing.T, repo, oid string) (provenance, payload s
 // TestGitdHelperClientProcess is the child half of the cross-process tests. It is
 // inert unless the parent sets FAK_GITD_HELPER, so a normal `go test` run just
 // skips it.
-func TestGitdHelperClientProcess(t *testing.T) {
+func runGitdHelperClientProcess() {
 	if os.Getenv("FAK_GITD_HELPER") != "1" {
-		t.Skip("child of the cross-process gitd tests; not run directly")
+		return
 	}
 	c := &gitbroker.Client{RepoRoot: os.Getenv("FAK_GITD_HELPER_REPO")}
 	res, err := c.Object(context.Background(), os.Getenv("FAK_GITD_HELPER_OID"))

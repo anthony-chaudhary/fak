@@ -276,47 +276,10 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 
 	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
 		if *metal || (*ggufPath != "" && *gpuBackend == "") {
-			// Apple-Silicon Metal is the CPU-session forward (`fak guard --metal`), NOT a
-			// compute --backend: leave gpuBackend empty so guard resolves the session seam.
 			*metal = true
 		}
 	}
-	if *baseURL == "" && *remoteServe == "" && *ggufPath == "" && *apiKeyEnv == "" && !*localAuto {
-		if os.Getenv("OPENAI_API_KEY") == "" {
-			if base, modelID, label, found := guardDetectLocalBackend(); found {
-				*localAuto = true
-				if !*guard {
-					*baseURL = base
-				}
-				if *model == "" {
-					*model = modelID
-				}
-				if !*quiet {
-					fmt.Fprintf(stderr, "fak opencode: auto-connected to local %s at %s (model: %s) (one-touch)\n", label, base, modelID)
-				}
-			} else {
-				// On Apple Silicon macOS, if no local server is running and no API key is set, assume gguf default with Metal!
-				if runtime.GOOS == "darwin" {
-					*ggufPath = "default"
-					if *model == "" {
-						*model = "qwen38:27b"
-					}
-					if runtime.GOARCH == "arm64" {
-						// Session seam, not a compute --backend (one-touch must not pass
-						// `--backend metal`, which is unregistered on this host).
-						*metal = true
-					}
-					if !*quiet {
-						fmt.Fprintln(stderr, "fak opencode: no local model server running — assuming in-kernel model (qwen38:27b) with Metal GPU acceleration (one-touch)")
-					}
-				} else {
-					if *model == "" {
-						*model = projectassets.ResolveDynamicHaloModel(resolvedWorkDir)
-					}
-				}
-			}
-		}
-	}
+	resolveOpencodeAutoBackend(stderr, resolvedWorkDir, *guard, *quiet, baseURL, remoteServe, ggufPath, apiKeyEnv, model, localAuto, metal)
 
 	fakBin := tuiExecutable()
 	launch := opencodeLaunchOptions{
@@ -380,22 +343,65 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	if launch.dryRun {
-		fmt.Fprintln(stderr, "fak opencode: dry-run - not launching")
-		if launch.guard {
-			fmt.Fprintln(stderr, "  view        = agent 80% / fak info 20% (--split "+launch.splitMode+")")
-		} else {
-			fmt.Fprintln(stderr, "  guard       = off (pass --guard for kernel adjudication)")
-		}
-		fmt.Fprintln(stderr, "  provider    = openai (Chat Completions /v1/chat/completions)")
-		fmt.Fprintln(stderr, "  command     = "+strings.Join(argvOut, " "))
-		fmt.Fprintln(stdout, strings.Join(argvOut, " "))
+		printOpencodeDryRun(stdout, stderr, launch, argvOut)
 		return 0
 	}
 
+	return executeOpencodeLaunch(stdout, stderr, launch, argvOut, launchEnv)
+}
+
+func resolveOpencodeAutoBackend(stderr io.Writer, resolvedWorkDir string, guard, quiet bool, baseURL, remoteServe, ggufPath, apiKeyEnv, model *string, localAuto, metal *bool) {
+	if *baseURL != "" || *remoteServe != "" || *ggufPath != "" || *apiKeyEnv != "" || *localAuto {
+		return
+	}
+	if os.Getenv("OPENAI_API_KEY") != "" {
+		return
+	}
+	if base, modelID, label, found := guardDetectLocalBackend(); found {
+		*localAuto = true
+		if !guard {
+			*baseURL = base
+		}
+		if *model == "" {
+			*model = modelID
+		}
+		if !quiet {
+			fmt.Fprintf(stderr, "fak opencode: auto-connected to local %s at %s (model: %s) (one-touch)\n", label, base, modelID)
+		}
+		return
+	}
+	if runtime.GOOS == "darwin" {
+		*ggufPath = "default"
+		if *model == "" {
+			*model = "qwen38:27b"
+		}
+		if runtime.GOARCH == "arm64" {
+			*metal = true
+		}
+		if !quiet {
+			fmt.Fprintln(stderr, "fak opencode: no local model server running — assuming in-kernel model (qwen38:27b) with Metal GPU acceleration (one-touch)")
+		}
+		return
+	}
+	if *model == "" {
+		*model = projectassets.ResolveDynamicHaloModel(resolvedWorkDir)
+	}
+}
+
+func printOpencodeDryRun(stdout, stderr io.Writer, launch opencodeLaunchOptions, argvOut []string) {
+	fmt.Fprintln(stderr, "fak opencode: dry-run - not launching")
 	if launch.guard {
-		// Read project assets for launch policy only; a guarded launch must not
-		// materialize or update repository adapter assets. Explicit writers remain
-		// `fak project-assets sync` and the OpenCode config verbs.
+		fmt.Fprintln(stderr, "  view        = agent 80% / fak info 20% (--split "+launch.splitMode+")")
+	} else {
+		fmt.Fprintln(stderr, "  guard       = off (pass --guard for kernel adjudication)")
+	}
+	fmt.Fprintln(stderr, "  provider    = openai (Chat Completions /v1/chat/completions)")
+	fmt.Fprintln(stderr, "  command     = "+strings.Join(argvOut, " "))
+	fmt.Fprintln(stdout, strings.Join(argvOut, " "))
+}
+
+func executeOpencodeLaunch(stdout, stderr io.Writer, launch opencodeLaunchOptions, argvOut, launchEnv []string) int {
+	if launch.guard {
 		if _, err := projectassets.Build(launch.workspaceDir, false); err != nil && !launch.quiet {
 			fmt.Fprintf(stderr, "fak opencode: warning: %v\n", err)
 		}
@@ -403,13 +409,6 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 	if err := projectassets.VerifyOpenCodeSnapshot(launch.workspaceDir); err != nil && !launch.quiet {
 		fmt.Fprintf(stderr, "fak opencode: warning: %v\n", err)
 	}
-
-	// Crash-journal registration (#14330): the open row lands BEFORE the child execs so a
-	// machine-wide crash leaves a foldable record for `fak session recover`'s journal crash
-	// merge. The id is the operator-named session when known; otherwise the launch-scoped
-	// fak id — the real OpenCode session id only becomes observable AFTER exit (the child
-	// announces it on stdout), so it cannot key the pre-exec open row and is surfaced below
-	// instead. Best-effort by contract: a journal write failure never fails the launch.
 	journalID := launch.sessionID
 	if journalID == "" {
 		journalID = newLaunchSessionID("opencode")
@@ -417,7 +416,6 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 	if journalID != "" {
 		opencodeLauncherRecordJournal(stderr, opencodeLaunchJournalEvent(sessionjournal.KindOpen, journalID, launch.workspaceDir, argvOut, ""))
 	}
-
 	started := time.Now()
 	if launch.guard {
 		fmt.Fprintln(stderr, "fak opencode: launching OpenCode through fak guard ...")
@@ -429,9 +427,6 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 		opencodeLauncherRecordJournal(stderr, opencodeLaunchJournalEvent(sessionjournal.KindClose, journalID, "", nil, fmt.Sprintf("exit %d", code)))
 	}
 	if launch.sessionID == "" {
-		// Post-exit identity join: extract the session id the child announced (when the
-		// launcher did not already know it) so operators and future recovery tooling can
-		// join the fak launch id to the real OpenCode session.
 		if id := extractOpenCodeSessionID(takeOpencodeLaunchCapture()); id != "" && opencoderesume.IsSessionID(id) && !launch.quiet {
 			fmt.Fprintf(stderr, "fak opencode: observed OpenCode session %s\n", id)
 		}

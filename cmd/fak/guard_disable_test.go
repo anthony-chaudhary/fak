@@ -34,7 +34,7 @@ func TestGuardDisableRunsChildWithNestedGuardStateRemoved(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runGuardDisableWithUsage("guard", strings.NewReader(""), &stdout, &stderr, []string{
 		"--reason", "  repair   routing\nnow  ", "--",
-		os.Args[0], "-test.run=^TestGuardDisableChildProcess$",
+		os.Args[0], "-test.run=^$",
 	}, "", nil)
 	if code != 23 {
 		t.Fatalf("runGuardDisable code=%d, want child exit 23\nstdout=%s\nstderr=%s", code, stdout.String(), stderr.String())
@@ -115,7 +115,7 @@ func TestGuardDisableRoutesBeforeWrappedAgentLookup(t *testing.T) {
 	}
 }
 
-func TestGuardDisableChildProcess(t *testing.T) {
+func runGuardDisableChildProcess() {
 	if os.Getenv("GO_WANT_GUARD_DISABLE_CHILD") != "1" {
 		return
 	}

@@ -163,164 +163,14 @@ func runCronEmit(stdout, stderr io.Writer, argv []string) int {
 		}
 	}
 
-	// Mode 1: --runner (Ticket #11830)
 	if *runner {
-		if strings.TrimSpace(*command) != "" {
-			fmt.Fprintln(stderr, "fak cron emit: --command is not allowed with --runner")
-			return 2
-		}
-		if strings.TrimSpace(*loopID) != "" {
-			fmt.Fprintln(stderr, "fak cron emit: --loop is not allowed with --runner")
-			return 2
-		}
-		if strings.TrimSpace(*job) == "" {
-			fmt.Fprintln(stderr, "fak cron emit: --job is required with --runner")
-			return 2
-		}
-		if strings.TrimSpace(*ledger) == "" {
-			fmt.Fprintln(stderr, "fak cron emit: --ledger is required with --runner")
-			return 2
-		}
-		if *timeout <= 0 {
-			fmt.Fprintln(stderr, "fak cron emit: --timeout must be positive with --runner")
-			return 2
-		}
-		cmdArgs := rest
-		if len(cmdArgs) == 0 {
-			fmt.Fprintln(stderr, "fak cron emit: trailing command args are required with --runner")
-			return 2
-		}
-		if strings.TrimSpace(*label) == "" {
-			*label = "fak-cron-" + cronSanitizeLabel(*job)
-		}
-
-		resolvedUntil := strings.TrimSpace(*until)
-		if resolvedUntil != "" {
-			if d, err := time.ParseDuration(resolvedUntil); err == nil && d > 0 {
-				resolvedUntil = time.Now().Add(d).UTC().Format(time.RFC3339)
-			}
-		}
-
-		runArgs := []string{
-			bin, "cron", "run",
-			"--job", *job,
-			"--ledger", *ledger,
-			"--interval", interval.String(),
-			"--timeout", timeout.String(),
-		}
-		if resolvedUntil != "" {
-			runArgs = append(runArgs, "--until", resolvedUntil)
-		}
-		if strings.TrimSpace(*workdir) != "" {
-			runArgs = append(runArgs, "--workdir", strings.TrimSpace(*workdir))
-		}
-		runArgs = append(runArgs, "--")
-		runArgs = append(runArgs, cmdArgs...)
-
-		joinedCmd := strings.Join(cmdArgs, " ")
-		descs := cronDescs{
-			service: fmt.Sprintf("fak cron run %s (%s)", *job, joinedCmd),
-			timer:   "Timer for " + *label,
-			task:    fmt.Sprintf("fak cron run %s (%s)", *job, joinedCmd),
-		}
-		cronRender(stdout, schedTarget, *label, descs, *interval, runArgs, *workdir, envMap)
-		return 0
+		return runCronEmitRunner(stdout, stderr, schedTarget, bin, *job, *ledger, *label, *until, *workdir, *command, *loopID, *interval, *timeout, rest, envMap)
 	}
-
-	// Mode 2: --opencode (#11953)
 	if *opencode {
-		if strings.TrimSpace(*command) != "" {
-			fmt.Fprintln(stderr, "fak cron emit: --command is not allowed with --opencode")
-			return 2
-		}
-		if strings.TrimSpace(*loopID) != "" {
-			fmt.Fprintln(stderr, "fak cron emit: --loop is not allowed with --opencode")
-			return 2
-		}
-		if strings.TrimSpace(*job) == "" {
-			fmt.Fprintln(stderr, "fak cron emit: --job is required with --opencode")
-			return 2
-		}
-		if strings.TrimSpace(*ledger) == "" {
-			fmt.Fprintln(stderr, "fak cron emit: --ledger is required with --opencode")
-			return 2
-		}
-		cmdArgs := rest
-		if len(cmdArgs) == 0 {
-			fmt.Fprintln(stderr, "fak cron emit: trailing command args are required with --opencode")
-			return 2
-		}
-		if strings.TrimSpace(*label) == "" {
-			*label = "fak-cron-" + cronSanitizeLabel(*job)
-		}
-
-		resolvedUntil := strings.TrimSpace(*until)
-		if resolvedUntil != "" {
-			if d, err := time.ParseDuration(resolvedUntil); err == nil && d > 0 {
-				resolvedUntil = time.Now().Add(d).UTC().Format(time.RFC3339)
-			}
-		}
-
-		runArgs := []string{
-			bin, "cron", "opencode",
-			"--job", *job,
-			"--ledger", *ledger,
-			"--interval", interval.String(),
-		}
-		if *timeout > 0 {
-			runArgs = append(runArgs, "--timeout", timeout.String())
-		}
-		if *hardTimeout > 0 {
-			runArgs = append(runArgs, "--hard-timeout", hardTimeout.String())
-		}
-		if resolvedUntil != "" {
-			runArgs = append(runArgs, "--until", resolvedUntil)
-		}
-		if strings.TrimSpace(*workdir) != "" {
-			runArgs = append(runArgs, "--workdir", strings.TrimSpace(*workdir))
-		}
-		if strings.TrimSpace(*unloadPlist) != "" {
-			runArgs = append(runArgs, "--unload-plist", strings.TrimSpace(*unloadPlist))
-		}
-		runArgs = append(runArgs, "--")
-		runArgs = append(runArgs, cmdArgs...)
-
-		joinedCmd := strings.Join(cmdArgs, " ")
-		descs := cronDescs{
-			service: fmt.Sprintf("fak cron opencode %s (%s)", *job, joinedCmd),
-			timer:   "Timer for " + *label,
-			task:    fmt.Sprintf("fak cron opencode %s (%s)", *job, joinedCmd),
-		}
-		cronRender(stdout, schedTarget, *label, descs, *interval, runArgs, *workdir, envMap)
-		return 0
+		return runCronEmitOpenCode(stdout, stderr, schedTarget, bin, *job, *ledger, *label, *until, *workdir, *unloadPlist, *command, *loopID, *interval, *timeout, *hardTimeout, rest, envMap)
 	}
-
-	// --command (or a bare trailing `-- CMD ARG...` with no loop id) emits a unit
-	// whose action is exactly the arbitrary command — no `fak loop run` wrapper, no
-	// loop id required. This is the general escape the stale-work garden watchdog
-	// (#1386) needs (`--command 'fak garden --check'`). When neither --command nor a
-	// `--`-tail is given we keep the default `fak loop run` form byte-for-byte (#1385).
 	if strings.TrimSpace(*command) != "" {
-		cmdVec, ok := cronShlexSplit(*command)
-		if !ok {
-			fmt.Fprintln(stderr, "fak cron emit: --command could not be parsed (unbalanced quote or dangling escape)")
-			return 2
-		}
-		if len(cmdVec) == 0 {
-			fmt.Fprintln(stderr, "fak cron emit: --command is empty")
-			return 2
-		}
-		if strings.TrimSpace(*label) == "" {
-			*label = "fak-cron-" + cronSanitizeLabel(cmdVec[0])
-		}
-		joined := strings.Join(cmdVec, " ")
-		descs := cronDescs{
-			service: "fak cron command " + joined + " (cron-emitted; OS fires, fak owns overlap-lock + missed-run policy)",
-			timer:   "Timer for " + *label,
-			task:    "fak cron command " + joined + " (cron-emitted)",
-		}
-		cronRender(stdout, schedTarget, *label, descs, *interval, cmdVec, *workdir, envMap)
-		return 0
+		return runCronEmitCommand(stdout, stderr, schedTarget, *label, *workdir, *command, *interval, envMap)
 	}
 
 	// Default `fak loop run` form: a positional or --loop id is required.
@@ -357,6 +207,149 @@ func runCronEmit(stdout, stderr io.Writer, argv []string) int {
 		task:    "fak loop " + *loopID + " (cron-emitted)",
 	}
 	cronRender(stdout, schedTarget, *label, descs, *interval, runArgs, *workdir, envMap)
+	return 0
+}
+
+func resolveCronEmitUntil(until string) string {
+	resolved := strings.TrimSpace(until)
+	if resolved != "" {
+		if d, err := time.ParseDuration(resolved); err == nil && d > 0 {
+			return time.Now().Add(d).UTC().Format(time.RFC3339)
+		}
+	}
+	return resolved
+}
+
+func runCronEmitRunner(stdout, stderr io.Writer, schedTarget, bin, job, ledger, label, until, workdir, command, loopID string, interval, timeout time.Duration, rest []string, envMap map[string]string) int {
+	if strings.TrimSpace(command) != "" {
+		fmt.Fprintln(stderr, "fak cron emit: --command is not allowed with --runner")
+		return 2
+	}
+	if strings.TrimSpace(loopID) != "" {
+		fmt.Fprintln(stderr, "fak cron emit: --loop is not allowed with --runner")
+		return 2
+	}
+	if strings.TrimSpace(job) == "" {
+		fmt.Fprintln(stderr, "fak cron emit: --job is required with --runner")
+		return 2
+	}
+	if strings.TrimSpace(ledger) == "" {
+		fmt.Fprintln(stderr, "fak cron emit: --ledger is required with --runner")
+		return 2
+	}
+	if timeout <= 0 {
+		fmt.Fprintln(stderr, "fak cron emit: --timeout must be positive with --runner")
+		return 2
+	}
+	if len(rest) == 0 {
+		fmt.Fprintln(stderr, "fak cron emit: trailing command args are required with --runner")
+		return 2
+	}
+	if strings.TrimSpace(label) == "" {
+		label = "fak-cron-" + cronSanitizeLabel(job)
+	}
+	runArgs := []string{
+		bin, "cron", "run",
+		"--job", job,
+		"--ledger", ledger,
+		"--interval", interval.String(),
+		"--timeout", timeout.String(),
+	}
+	if resolvedUntil := resolveCronEmitUntil(until); resolvedUntil != "" {
+		runArgs = append(runArgs, "--until", resolvedUntil)
+	}
+	if strings.TrimSpace(workdir) != "" {
+		runArgs = append(runArgs, "--workdir", strings.TrimSpace(workdir))
+	}
+	runArgs = append(runArgs, "--")
+	runArgs = append(runArgs, rest...)
+	joinedCmd := strings.Join(rest, " ")
+	descs := cronDescs{
+		service: fmt.Sprintf("fak cron run %s (%s)", job, joinedCmd),
+		timer:   "Timer for " + label,
+		task:    fmt.Sprintf("fak cron run %s (%s)", job, joinedCmd),
+	}
+	cronRender(stdout, schedTarget, label, descs, interval, runArgs, workdir, envMap)
+	return 0
+}
+
+func runCronEmitOpenCode(stdout, stderr io.Writer, schedTarget, bin, job, ledger, label, until, workdir, unloadPlist, command, loopID string, interval, timeout, hardTimeout time.Duration, rest []string, envMap map[string]string) int {
+	if strings.TrimSpace(command) != "" {
+		fmt.Fprintln(stderr, "fak cron emit: --command is not allowed with --opencode")
+		return 2
+	}
+	if strings.TrimSpace(loopID) != "" {
+		fmt.Fprintln(stderr, "fak cron emit: --loop is not allowed with --opencode")
+		return 2
+	}
+	if strings.TrimSpace(job) == "" {
+		fmt.Fprintln(stderr, "fak cron emit: --job is required with --opencode")
+		return 2
+	}
+	if strings.TrimSpace(ledger) == "" {
+		fmt.Fprintln(stderr, "fak cron emit: --ledger is required with --opencode")
+		return 2
+	}
+	if len(rest) == 0 {
+		fmt.Fprintln(stderr, "fak cron emit: trailing command args are required with --opencode")
+		return 2
+	}
+	if strings.TrimSpace(label) == "" {
+		label = "fak-cron-" + cronSanitizeLabel(job)
+	}
+	runArgs := []string{
+		bin, "cron", "opencode",
+		"--job", job,
+		"--ledger", ledger,
+		"--interval", interval.String(),
+	}
+	if timeout > 0 {
+		runArgs = append(runArgs, "--timeout", timeout.String())
+	}
+	if hardTimeout > 0 {
+		runArgs = append(runArgs, "--hard-timeout", hardTimeout.String())
+	}
+	if resolvedUntil := resolveCronEmitUntil(until); resolvedUntil != "" {
+		runArgs = append(runArgs, "--until", resolvedUntil)
+	}
+	if strings.TrimSpace(workdir) != "" {
+		runArgs = append(runArgs, "--workdir", strings.TrimSpace(workdir))
+	}
+	if strings.TrimSpace(unloadPlist) != "" {
+		runArgs = append(runArgs, "--unload-plist", strings.TrimSpace(unloadPlist))
+	}
+	runArgs = append(runArgs, "--")
+	runArgs = append(runArgs, rest...)
+	joinedCmd := strings.Join(rest, " ")
+	descs := cronDescs{
+		service: fmt.Sprintf("fak cron opencode %s (%s)", job, joinedCmd),
+		timer:   "Timer for " + label,
+		task:    fmt.Sprintf("fak cron opencode %s (%s)", job, joinedCmd),
+	}
+	cronRender(stdout, schedTarget, label, descs, interval, runArgs, workdir, envMap)
+	return 0
+}
+
+func runCronEmitCommand(stdout, stderr io.Writer, schedTarget, label, workdir, command string, interval time.Duration, envMap map[string]string) int {
+	cmdVec, ok := cronShlexSplit(command)
+	if !ok {
+		fmt.Fprintln(stderr, "fak cron emit: --command could not be parsed (unbalanced quote or dangling escape)")
+		return 2
+	}
+	if len(cmdVec) == 0 {
+		fmt.Fprintln(stderr, "fak cron emit: --command is empty")
+		return 2
+	}
+	if strings.TrimSpace(label) == "" {
+		label = "fak-cron-" + cronSanitizeLabel(cmdVec[0])
+	}
+	joined := strings.Join(cmdVec, " ")
+	descs := cronDescs{
+		service: "fak cron command " + joined + " (cron-emitted; OS fires, fak owns overlap-lock + missed-run policy)",
+		timer:   "Timer for " + label,
+		task:    "fak cron command " + joined + " (cron-emitted)",
+	}
+	cronRender(stdout, schedTarget, label, descs, interval, cmdVec, workdir, envMap)
 	return 0
 }
 

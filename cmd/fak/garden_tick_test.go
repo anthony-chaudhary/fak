@@ -349,10 +349,8 @@ const (
 // TestGardenWatchdogHangingChildHelper turns the cmd/fak test binary into the
 // hanging child/grandchild process tree used by the regression below. It is a
 // normal no-op test in the parent process; the re-exec selects only this test.
-func TestGardenWatchdogHangingChildHelper(t *testing.T) {
-	t.Helper()
+func runGardenWatchdogHangingChildHelper() {
 	if os.Getenv(gardenWatchdogHelperEnv) == "" {
-		t.Skip("helper process")
 		return
 	}
 	switch os.Getenv(gardenWatchdogHelperEnv) {
@@ -364,7 +362,7 @@ func TestGardenWatchdogHangingChildHelper(t *testing.T) {
 		}
 		os.Exit(0)
 	case gardenWatchdogChildMode:
-		gc := exec.Command(os.Args[0], "-test.run=^TestGardenWatchdogHangingChildHelper$")
+		gc := exec.Command(os.Args[0], "-test.run=^$")
 		gc.Env = append(os.Environ(), gardenWatchdogHelperEnv+"="+gardenWatchdogGrandchildMode)
 		if err := gc.Start(); err != nil {
 			fmt.Fprintf(os.Stderr, "spawn grandchild: %v\n", err)
@@ -384,7 +382,7 @@ func TestGardenWatchdogTimeoutKeepsJSONAndReapsDescendantTree(t *testing.T) {
 	t.Cleanup(func() { gardenWatchdogCommand = oldFactory })
 	heartbeat := filepath.Join(t.TempDir(), "grandchild.heartbeat")
 	gardenWatchdogCommand = func(_, _ string, _ time.Duration) *exec.Cmd {
-		cmd := exec.Command(os.Args[0], "-test.run=^TestGardenWatchdogHangingChildHelper$")
+		cmd := exec.Command(os.Args[0], "-test.run=^$")
 		cmd.Env = append(os.Environ(),
 			gardenWatchdogHelperEnv+"="+gardenWatchdogChildMode,
 			gardenWatchdogHeartbeatEnv+"="+heartbeat,

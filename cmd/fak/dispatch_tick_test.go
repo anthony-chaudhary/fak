@@ -2833,7 +2833,7 @@ func TestSpawnDispatchIssueWorkerWritesAuditSidecars(t *testing.T) {
 	account := dispatchtick.Account{Tag: "acct-a", Tier: float64(1), Model: "claude", Dir: filepath.Join(t.TempDir(), "acct-a")}
 
 	spawned, err := spawnDispatchIssueWorker(
-		[]string{exe, "-test.run=TestDispatchSpawnHelper"},
+		[]string{exe, "-test.run=^$"},
 		env,
 		t.TempDir(),
 		runsDir,
@@ -2874,7 +2874,7 @@ func TestSpawnDispatchIssueWorkerPipesCodexPromptOnStdin(t *testing.T) {
 	env["FAK_DISPATCH_EXPECT_STDIN"] = "1"
 
 	spawned, err := spawnDispatchIssueWorker(
-		[]string{exe, "-test.run=TestDispatchSpawnHelper"},
+		[]string{exe, "-test.run=^$"},
 		env,
 		t.TempDir(),
 		runsDir,
@@ -2919,7 +2919,7 @@ func TestWriteDispatchStartupBundleSidecar(t *testing.T) {
 	assertFileContains(t, path, "dirty_tree")
 }
 
-func TestDispatchSpawnHelper(t *testing.T) {
+func runDispatchSpawnHelper() {
 	if os.Getenv("FAK_DISPATCH_SPAWN_HELPER") != "1" {
 		return
 	}

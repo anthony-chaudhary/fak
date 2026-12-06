@@ -400,61 +400,53 @@ func runGuardStopHook(stderr io.Writer, stdin io.Reader, argv []string) (exit in
 	feedbackConsecutive := signals.ToolFeedbackConsecutive
 	warnAt, finalAt, maxN := normalizeDenyAllThresholds(*warnFlag, *finalFlag, *maxFlag)
 	if consecutive <= 0 && feedbackConsecutive > 0 {
-		rec.Signal = "tool-feedback"
-		rec.Depth = feedbackConsecutive
-		feedbackMax := guardStopHookToolFeedbackMaxFromEnv()
-		rec.Bound = feedbackMax
-		// Bounded give-up (#A6). The tool-feedback continue is DELIBERATELY decoupled from the
-		// deny-all --max (a malformed/misrouted call is model-fixable, so a few repair turns must
-		// not be capped by the deny-all ceiling), but it is no longer UNBOUNDED. Past its own
-		// generous ceiling the hook stands down and ALLOWS the stop — visibly — so a model stuck
-		// emitting malformed calls cannot hold the turn open every turn until the harness's own
-		// stop_hook_active cutoff.
-		if feedbackConsecutive > feedbackMax {
-			if mode == guardPreCompactModeShadow {
-				rec.Disposition = string(stopDispShadow)
-				fmt.Fprintf(stderr, "fak guard Stop: shadow would stand down on tool-feedback past bound (tool_feedback_consecutive=%d bound=%d stop_hook_active=%v)\n", feedbackConsecutive, feedbackMax, active)
-				return 0
-			}
-			rec.Disposition = string(stopDispToolFeedbackGiveUp)
-			fmt.Fprintln(stderr, guardStopHookToolFeedbackGiveUpMessage(feedbackConsecutive, feedbackMax))
-			return 0
-		}
+		return evaluateGuardStopHookToolFeedback(stderr, &rec, mode, feedbackConsecutive, active)
+	}
+	return evaluateGuardStopHookDenyAll(stderr, decisionStderr, &nextPayload, &rec, signals, mode, consecutive, warnAt, finalAt, maxN, *sameStopFlag, transcriptPath, active, *hardwareGateFlag, *operatorDirectedFlag, *operatorQuestionFlag, *witnessedDoneFlag, guardTaskHandoffConfig{
+		Mode: *handoffModeFlag, File: *handoffFileFlag, Repo: *handoffRepoFlag, Live: *handoffLiveFlag,
+	})
+}
+
+func evaluateGuardStopHookToolFeedback(stderr io.Writer, rec *guardStopRecord, mode string, feedbackConsecutive int, active bool) int {
+	rec.Signal = "tool-feedback"
+	rec.Depth = feedbackConsecutive
+	feedbackMax := guardStopHookToolFeedbackMaxFromEnv()
+	rec.Bound = feedbackMax
+	if feedbackConsecutive > feedbackMax {
 		if mode == guardPreCompactModeShadow {
 			rec.Disposition = string(stopDispShadow)
-			fmt.Fprintf(stderr, "fak guard Stop: shadow would auto-continue tool-feedback turn(s) (tool_feedback_consecutive=%d stop_hook_active=%v)\n", feedbackConsecutive, active)
+			fmt.Fprintf(stderr, "fak guard Stop: shadow would stand down on tool-feedback past bound (tool_feedback_consecutive=%d bound=%d stop_hook_active=%v)\n", feedbackConsecutive, feedbackMax, active)
 			return 0
 		}
-		rec.Disposition = string(stopDispToolFeedbackContinue)
-		fmt.Fprintln(stderr, guardStopHookToolFeedbackMessage(feedbackConsecutive))
-		return 2
+		rec.Disposition = string(stopDispToolFeedbackGiveUp)
+		fmt.Fprintln(stderr, guardStopHookToolFeedbackGiveUpMessage(feedbackConsecutive, feedbackMax))
+		return 0
 	}
-	// Key the give-up on the SAME-ISSUE gauge when the gateway emits it (a current gateway): only a
-	// true repeated same refusal (identical tool+reason turn after turn) ever ends the session, and
-	// a varied deny-all session is never stopped. An older gateway that omits the gauge falls back
-	// to the legacy blind ladder below, so its behavior is byte-for-byte unchanged.
+	if mode == guardPreCompactModeShadow {
+		rec.Disposition = string(stopDispShadow)
+		fmt.Fprintf(stderr, "fak guard Stop: shadow would auto-continue tool-feedback turn(s) (tool_feedback_consecutive=%d stop_hook_active=%v)\n", feedbackConsecutive, active)
+		return 0
+	}
+	rec.Disposition = string(stopDispToolFeedbackContinue)
+	fmt.Fprintln(stderr, guardStopHookToolFeedbackMessage(feedbackConsecutive))
+	return 2
+}
+
+func evaluateGuardStopHookDenyAll(stderr, decisionStderr io.Writer, nextPayload *strings.Builder, rec *guardStopRecord, signals guardStopHookSignals, mode string, consecutive, warnAt, finalAt, maxN, sameStopRaw int, transcriptPath string, active bool, hardwareGate, operatorDirected, operatorQuestion, witnessedDone string, handoffCfg guardTaskHandoffConfig) int {
 	useSame := signals.DenyAllSameConsecutiveSeen
-	_, _, sameStop := normalizeSameStop(*sameStopFlag)
-	// exit is the function's named return (stamped into the stop row by the defer); block and
-	// stage are local to this decision. depth/bound select the numbers the shadow log, exit-2
-	// guidance, and operator give-up line all speak, so a single decision path drives every
-	// message.
+	_, _, sameStop := normalizeSameStop(sameStopRaw)
 	var (
+		exit  int
 		block bool
 		stage guardStopHookStage
 	)
 	depth, bound := consecutive, maxN
 	if useSame {
 		depth, bound = signals.DenyAllSameConsecutive, sameStop
-		exit, block, stage = guardStopHookSameDecision(signals.DenyAllSameConsecutive, *sameStopFlag, mode)
+		exit, block, stage = guardStopHookSameDecision(signals.DenyAllSameConsecutive, sameStopRaw, mode)
 	} else {
 		exit, block, stage = guardStopHookDecision(consecutive, warnAt, finalAt, maxN, mode)
 	}
-	// Signal names WHICH path actually drove THIS decision, so a folded ledger reads true (#A7).
-	// It is NOT merely whether the gateway emitted the same-issue gauge (useSame): a clean
-	// completion (depth 0) is "clean" even on a gauge-emitting gateway; only a real repeat
-	// (depth > 0) keyed on the same-issue gauge is "same-issue"; a real repeat riding the legacy
-	// blind ladder is "blind". depth already disambiguates, so this only corrects the label.
 	signalName := "blind"
 	switch {
 	case depth <= 0:
@@ -479,8 +471,6 @@ func runGuardStopHook(stderr io.Writer, stdin io.Reader, argv []string) (exit in
 		return 0
 	}
 	if exit == 2 {
-		// Exit 2 blocks the stop; stderr is shown to Claude as the reason to continue. The text
-		// escalates with the ladder rung (nudge -> warn -> final); the same-issue path names the repeat.
 		if useSame {
 			rec.Disposition = string(stopDispSameIssueContinue)
 			fmt.Fprintln(stderr, guardStopHookSameStageMessage(stage, depth, bound))
@@ -490,16 +480,12 @@ func runGuardStopHook(stderr io.Writer, stdin io.Reader, argv []string) (exit in
 		}
 		return 2
 	}
-	// Allowed (exit 0). A clean completion (stage allow) is silent; a bounded stand-down is the
-	// residual false-stop — make it operator-visible (it is NOT fed to the model).
 	if stage == guardStopHookGiveUp {
-		recordGuardStopHookGiveUp(stderr, &rec, useSame, depth, bound)
+		recordGuardStopHookGiveUp(stderr, rec, useSame, depth, bound)
 		return 0
 	}
 	if stage == guardStopHookAllow {
-		return evaluateGuardStopHookAllowGates(stderr, decisionStderr, &nextPayload, &rec, signals, transcriptPath, active, *hardwareGateFlag, *operatorDirectedFlag, *operatorQuestionFlag, *witnessedDoneFlag, guardTaskHandoffConfig{
-			Mode: *handoffModeFlag, File: *handoffFileFlag, Repo: *handoffRepoFlag, Live: *handoffLiveFlag,
-		})
+		return evaluateGuardStopHookAllowGates(stderr, decisionStderr, nextPayload, rec, signals, transcriptPath, active, hardwareGate, operatorDirected, operatorQuestion, witnessedDone, handoffCfg)
 	}
 	rec.Disposition = string(stopDispCleanCompletion)
 	return 0

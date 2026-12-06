@@ -217,10 +217,50 @@ func cmdChat(argv []string) {
 		effectivePosture = adjudicator.Default.PolicySnapshot().Posture
 	}
 
+	effectiveBaseURL, autoRouter, autoRouterKey := resolveChatBaseURLAndModel(cf, baseURLExplicit, providerExplicit, modelExplicit)
+
+	if *cf.effort != "" {
+		runOpts = append(runOpts, agent.WithRunReasoningEffort(*cf.effort))
+	}
+	if !validChatCompletionTokenField(*cf.completionTokenField) || (*cf.completionTokenField != "" && *cf.provider != "openai" && *cf.provider != "xai") {
+		must(fmt.Errorf("fak chat: unsupported completion token field or provider"))
+	}
+	root, receiptTools, toolOpts, cleanup := armChatToolCatalog(cf, *cf.policyPath != "")
+	defer cleanup()
+	runOpts = append(runOpts, toolOpts...)
+	if memOpt, _ := resolveAgentMemoryOption(*cf.memory, *cf.memoryStore, root); memOpt != nil {
+		runOpts = append(runOpts, memOpt)
+		receiptTools.Memory = true
+	}
+	if cf.reasoningProfile != nil && *cf.reasoningProfile != "" {
+		runOpts = append(runOpts, agent.WithReasoningProfile(*cf.reasoningProfile))
+	}
+
+	planner := buildChatPlanner(cf, effectiveBaseURL, autoRouter, autoRouterKey, apiKeyExplicit, maxOutputTokensExplicit)
+	if *cf.task != "" {
+		receiptContext := nativeAgentReceiptContext{}
+		if guardPosture, supported := nativeAgentPostureName(effectivePosture); supported {
+			receiptContext.Enforcement = nativeAgentEnforcement{
+				Schema:          nativeAgentEnforcementSchema,
+				GuardPosture:    guardPosture,
+				PolicyDigest:    policyDigest,
+				WorkspaceDigest: opsRunDigest(root),
+				Tools:           receiptTools,
+			}
+		}
+		if err := runChatHeadlessWithContext(os.Stdout, planner, *cf.task, *cf.maxTurns, *cf.asJSON, *cf.receiptOut, root, receiptContext, runOpts...); err != nil {
+			chatExit(1)
+		}
+		return
+	}
+	runChatWithDisplay(os.Stdin, os.Stdout, planner, *cf.maxTurns, *cf.verbose, runOpts...)
+}
+
+func resolveChatBaseURLAndModel(cf *chatFlags, baseURLExplicit, providerExplicit, modelExplicit bool) (string, bool, string) {
 	if reason := explicitEmptyBaseURLRefusal(baseURLExplicit, *cf.baseURL); reason != "" {
 		writeExplicitEmptyBaseURLRefusal(os.Stderr, "fak chat", reason)
 		chatExit(2)
-		return
+		return "", false, ""
 	}
 	effectiveBaseURL := *cf.baseURL
 	autoRouter := false
@@ -264,15 +304,16 @@ func cmdChat(argv []string) {
 	if effectiveBaseURL == "" {
 		must(chatNoEndpointError())
 	}
+	return effectiveBaseURL, autoRouter, autoRouterKey
+}
 
-	if *cf.effort != "" {
-		runOpts = append(runOpts, agent.WithRunReasoningEffort(*cf.effort))
+func armChatToolCatalog(cf *chatFlags, hasPolicyPath bool) (string, nativeAgentToolCapabilities, []agent.RunOption, func()) {
+	var cleanups []func()
+	cleanup := func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
 	}
-	if !validChatCompletionTokenField(*cf.completionTokenField) || (*cf.completionTokenField != "" && *cf.provider != "openai" && *cf.provider != "xai") {
-		must(fmt.Errorf("fak chat: unsupported completion token field or provider"))
-	}
-	var catalog []agent.ToolDef
-	hasCustomCatalog := false
 	root := strings.TrimSpace(*cf.codeWorkspace)
 	if root == "" {
 		var err error
@@ -281,6 +322,8 @@ func cmdChat(argv []string) {
 	}
 	root, err := canonicalNativeReceiptWorkspace(root)
 	must(err)
+	var catalog []agent.ToolDef
+	hasCustomCatalog := false
 	receiptTools := nativeAgentToolCapabilities{}
 	useCodeTools := *cf.codeTools && *cf.tools != "demo" && *cf.tools != "none"
 	if *cf.tools == "code" || useCodeTools {
@@ -289,7 +332,7 @@ func cmdChat(argv []string) {
 			extraDirs = append(extraDirs, *cf.skillsDir)
 		}
 		var exactCommands []string
-		if *cf.policyPath != "" {
+		if hasPolicyPath {
 			exactCommands = extractPolicyExactCommands(adjudicator.Default.PolicySnapshot())
 		}
 		codeCat, armErr := agent.ArmCodeToolsWithOptions(agent.CodeToolsOptions{
@@ -300,7 +343,7 @@ func cmdChat(argv []string) {
 			ExactAllowedCommands: exactCommands,
 		})
 		must(armErr)
-		defer agent.DisarmCodeTools()
+		cleanups = append(cleanups, agent.DisarmCodeTools)
 		catalog = append(catalog, codeCat...)
 		hasCustomCatalog = true
 		receiptTools.Skills = *cf.skills
@@ -308,7 +351,7 @@ func cmdChat(argv []string) {
 	if *cf.sysTools && *cf.tools != "demo" && *cf.tools != "none" {
 		sysCatalog, sysErr := agent.ArmSysTools(systools.Config{})
 		must(sysErr)
-		defer agent.DisarmSysTools()
+		cleanups = append(cleanups, agent.DisarmSysTools)
 		catalog = append(catalog, sysCatalog...)
 		hasCustomCatalog = true
 		receiptTools.System = true
@@ -316,24 +359,21 @@ func cmdChat(argv []string) {
 	if *cf.mcpTools && *cf.tools != "demo" && *cf.tools != "none" {
 		mcpCatalog, mcpErr := agent.ArmMCPTools()
 		must(mcpErr)
-		defer agent.DisarmMCPTools()
+		cleanups = append(cleanups, agent.DisarmMCPTools)
 		catalog = append(catalog, mcpCatalog...)
 		hasCustomCatalog = true
 		receiptTools.MCP = true
 	}
+	var opts []agent.RunOption
 	if hasCustomCatalog {
-		runOpts = append(runOpts, agent.WithToolCatalog(catalog))
+		opts = append(opts, agent.WithToolCatalog(catalog))
 	} else if *cf.tools == "none" {
-		runOpts = append(runOpts, agent.WithToolCatalog(nil))
+		opts = append(opts, agent.WithToolCatalog(nil))
 	}
-	if memOpt, _ := resolveAgentMemoryOption(*cf.memory, *cf.memoryStore, root); memOpt != nil {
-		runOpts = append(runOpts, memOpt)
-		receiptTools.Memory = true
-	}
-	if cf.reasoningProfile != nil && *cf.reasoningProfile != "" {
-		runOpts = append(runOpts, agent.WithReasoningProfile(*cf.reasoningProfile))
-	}
+	return root, receiptTools, opts, cleanup
+}
 
+func buildChatPlanner(cf *chatFlags, effectiveBaseURL string, autoRouter bool, autoRouterKey string, apiKeyExplicit, maxOutputTokensExplicit bool) agent.Planner {
 	plannerKey := resolveRouterAPIKey(*cf.apiKeyEnv, apiKeyExplicit, false, effectiveBaseURL)
 	if autoRouter && !apiKeyExplicit {
 		plannerKey = autoRouterKey
@@ -376,23 +416,7 @@ func cmdChat(argv []string) {
 		}
 		httpPlanner.CompletionTokenField = *cf.completionTokenField
 	}
-	if *cf.task != "" {
-		receiptContext := nativeAgentReceiptContext{}
-		if guardPosture, supported := nativeAgentPostureName(effectivePosture); supported {
-			receiptContext.Enforcement = nativeAgentEnforcement{
-				Schema:          nativeAgentEnforcementSchema,
-				GuardPosture:    guardPosture,
-				PolicyDigest:    policyDigest,
-				WorkspaceDigest: opsRunDigest(root),
-				Tools:           receiptTools,
-			}
-		}
-		if err := runChatHeadlessWithContext(os.Stdout, planner, *cf.task, *cf.maxTurns, *cf.asJSON, *cf.receiptOut, root, receiptContext, runOpts...); err != nil {
-			chatExit(1)
-		}
-		return
-	}
-	runChatWithDisplay(os.Stdin, os.Stdout, planner, *cf.maxTurns, *cf.verbose, runOpts...)
+	return planner
 }
 
 func chatNoEndpointError() error {

@@ -311,229 +311,16 @@ func witnessExitedWorkers(root, runsDir string, live bool) (map[string]any, []di
 		if !ok {
 			continue
 		}
-		stem := strings.TrimSuffix(log, filepath.Ext(log))
-		reconcileLateCommit := false
-		var priorLand *workerworktree.Result
-		if raw, err := os.ReadFile(stem + dispatchAgentQueueLandSuffix); err == nil {
-			var landed workerworktree.Result
-			if json.Unmarshal(raw, &landed) == nil && landed.OK {
-				priorLand = &landed
-			}
+		rec, row, qErr, auditedOK := auditSingleExitedWorker(root, runsDir, log, issue, live, beater)
+		if qErr != nil {
+			queueResolutionErrors = append(queueResolutionErrors, qErr)
 		}
-		if raw, err := os.ReadFile(stem + dispatchtick.WitnessSidecarSuffix); err == nil {
-			var prior struct {
-				Issue        int                    `json:"issue"`
-				Log          string                 `json:"log"`
-				SHA          string                 `json:"sha"`
-				Claim        string                 `json:"claim"`
-				Verdict      string                 `json:"verdict"`
-				Witness      string                 `json:"witness"`
-				TestClaim    string                 `json:"test_claim"`
-				Reason       string                 `json:"reason"`
-				WorktreeLand *workerworktree.Result `json:"worktree_land"`
-			}
-			if json.Unmarshal(raw, &prior) != nil || prior.Claim != dispatchtick.ClaimNoCommit || prior.Reason != dispatchWitnessDiedBeforeEpilogue {
-				if live && prior.TestClaim == dispatchtick.ClaimTestGreen {
-					rec := dispatchtick.WitnessRecord{Issue: prior.Issue, Log: prior.Log, SHA: prior.SHA,
-						Claim: prior.Claim, Verdict: prior.Verdict, Witness: prior.Witness, TestClaim: prior.TestClaim}
-					if err := resolveDispatchAgentQueueWitness(stem, rec, nil); err != nil {
-						queueResolutionErrors = append(queueResolutionErrors, map[string]any{"log": filepath.Base(log), "error": err.Error()})
-					}
-				}
-				continue // terminal evidence is immutable unless the timeout raced a late commit
-			}
-			reconcileLateCommit = true
-			if priorLand == nil {
-				priorLand = prior.WorktreeLand
-			}
-		}
-		if !reconcileLateCommit {
-			pid, ok := readPID(stem + ".pid")
-			if !ok {
-				pid, ok = readDispatchAgentQueuePID(stem)
-			}
-			if !ok {
-				continue // no pid -> cannot prove the worker finished -> not yet auditable
-			}
-			if dispatchPIDAlive(pid) {
-				// Still running -> it may not have committed yet, AND its lane lease is
-				// being worked right now. #5864: refresh the lease HERE, off the same
-				// process-table read that just proved the worker is alive, so the beat
-				// can never outlive the holder — the next sweep that finds this pid dead
-				// takes the release branch below instead. Live sweeps only: a dry-run
-				// audit must never write to the shared WAL. Fail-open — every refusal and
-				// fault is counted on the payload and nothing is propagated.
-				if live {
-					beater.beatLiveWorker(log, stem, pid, time.Now())
-				}
-				continue
-			}
-		}
-		base := ""
-		if b, err := os.ReadFile(stem + dispatchtick.BaseSHASidecarSuffix); err == nil {
-			base = strings.TrimSpace(string(b))
-		}
-		// #3515: remember whether this worker ran ISOLATED in a per-worker worktree
-		// (the sidecar is consumed by the land below). Such a worker never edited the
-		// shared trunk, so any dirty trunk file inside its lane belongs to a live peer
-		// — the stranded-poison revert rung below must never fire for it.
-		_, wtErr := os.Stat(stem + dispatchWorktreeSidecarSuffix)
-		ranInWorktree := wtErr == nil
-		worktreeLand := priorLand
-		// #3168: the pid is provably dead. If this worker ran in a per-worker git
-		// worktree, land its diff onto the trunk and reap the worktree BEFORE the
-		// resolving-SHA scan, so the just-landed commit is what gets witnessed. All
-		// steps fail-open: a land/reap fault is swallowed and the sweep proceeds to
-		// audit the resolve log exactly as today (a leaked worktree is reaped later
-		// by worktree_doctor.py --sweep-disposable, which knows the marker). Only in a
-		// live sweep — a dry-run must never mutate the trunk.
-		if live && ranInWorktree && worktreeLand == nil {
-			res := landAndReapWorkerWorktree(root, stem, base)
-			worktreeLand = &res
-		}
-		_, bindingErr := os.Stat(stem + dispatchAgentQueueBindingSuffix)
-		queueBound := bindingErr == nil
-		sha := ""
-		queueExactIssue := false
-		if queueBound {
-			if worktreeLand != nil {
-				// A newer peer may also cite this issue. Only the commit accepted
-				// by this worker's isolated land can become its queue witness.
-				sha = worktreeLand.CommitSHA
-				if sha != "" {
-					var citeErr error
-					queueExactIssue, citeErr = dispatchWitnessExactIssueCites(root, sha, issue)
-					if citeErr != nil {
-						queueResolutionErrors = append(queueResolutionErrors, map[string]any{"log": filepath.Base(log), "error": "exact issue citation: " + citeErr.Error()})
-						continue // uncertain probe: retry; never freeze an unwitnessed row
-					}
-				}
-			}
-		} else {
-			sha = dispatchWitnessResolvingSHA(root, issue, base)
-		}
-		if reconcileLateCommit && sha == "" {
-			continue // the original no-commit claim is still true; preserve it byte-for-byte
-		}
-		tree := readResolveLeaseTree(stem + dispatchLeaseTreeSidecarSuffix)
-		var reverted []string
-		var rec dispatchtick.WitnessRecord
-		if sha == "" {
-			tail, size := dispatchWitnessLogTail(log)
-			rec = dispatchtick.WitnessRecord{
-				Issue:  issue,
-				Log:    filepath.Base(log),
-				Claim:  dispatchtick.ClaimNoCommit,
-				Reason: dispatchtick.ClassifyNoCommitReason(tail, size),
-			}
-			// #3515 revert rung: a dead shared-trunk worker that landed NO resolving
-			// commit may have stranded uncommitted, non-compiling edits that red
-			// `go build` for every peer until a human intervenes. Archive-then-stash
-			// exactly its lane-scoped dirty files — live sweeps only (a dry-run never
-			// mutates), and never for a worktree-isolated worker (its lane's dirty
-			// trunk files can only be a peer's).
-			if live && !ranInWorktree {
-				reverted = dispatchWitnessRevertStranded(root, runsDir, stem, tree)
-			}
-		} else {
-			verdict, witness := dispatchWitnessCommitAudit(root, sha)
-			if queueBound && verdict == "" && witness == "" {
-				queueResolutionErrors = append(queueResolutionErrors, map[string]any{"log": filepath.Base(log), "error": "exact commit audit unavailable; witness will retry"})
-				continue
-			}
-			claim := dispatchtick.ClaimUnwitnessed
-			if dispatchtick.CommitWitnessed(verdict, witness) && (!queueBound || queueExactIssue) {
-				claim = dispatchtick.ClaimWitnessed
-			}
-			rec = dispatchtick.WitnessRecord{
-				Issue:   issue,
-				Log:     filepath.Base(log),
-				SHA:     sha,
-				Claim:   claim,
-				Verdict: verdict,
-				Witness: witness,
-			}
-			// #3838 test-run rung: bind the done-claim to a green test of the resolving
-			// commit's changed package, ALONGSIDE (never replacing) the diff-shape verdict.
-			// The default runner is opt-in, so on a normal tick this grades UNRUN — a valid,
-			// surfaced state — while the `verify` skill is the always-on live consumer.
-			ran, passed := dispatchWitnessTestRun(root, sha)
-			rec.TestClaim = dispatchtick.GradeTestRun(ran, passed)
-		}
-		if len(tree) > 0 {
-			if changed, ok := dispatchWitnessCommitPaths(root, sha); ok {
-				rec.OutOfLanePathCount = dispatchCountPathsOutsideTrees(changed, tree)
-				if rec.OutOfLanePathCount > 0 {
-					rec.FootprintClaim = "CLAIM_OUT_OF_LANE"
-				} else {
-					rec.FootprintClaim = "CLAIM_SCOPE_CLEAN"
-				}
-			}
-		}
-		// Layer 5b: scrape the model the slot was pinned to from its .model sidecar (absent
-		// for a floor/seat-default worker -> Model stays ""). It feeds both the .witness
-		// record's model key and the Layer-2 downgrade decision (which next chain model to
-		// re-dispatch on after a model-switchable wall).
-		if b, err := os.ReadFile(stem + dispatchtick.ModelSidecarSuffix); err == nil {
-			rec.Model = strings.TrimSpace(string(b))
-		}
-		if b, err := os.ReadFile(stem + dispatchtick.SpeedSidecarSuffix); err == nil {
-			rec.Speed = strings.TrimSpace(string(b))
-		}
-		// #5416 track E: scrape the rung that actually served the slot from its .zone
-		// sidecar, THROUGH the allowlist — a truncated or hand-edited file leaves Zone
-		// empty, which the fold counts as unattributed rather than as running on this box.
-		// Absent for every slot spawned before the opt-in seam, and that absence is the
-		// honest answer: nothing recorded where those ran.
-		if b, err := os.ReadFile(stem + dispatchtick.ZoneSidecarSuffix); err == nil {
-			if z, ok := dispatchtick.ZoneFromSidecar(string(b)); ok {
-				rec.Zone = string(z)
-			}
+		if !auditedOK {
+			continue
 		}
 		records = append(records, rec)
-		row := rec.Map()
-		if worktreeLand != nil {
-			// Keep the exact typed land/refusal evidence in both the tick JSON and
-			// durable .witness sidecar. Operators can distinguish a durable success
-			// from reconciliation-required without scraping stderr (#12449).
-			row["worktree_land"] = *worktreeLand
-		}
-		if len(reverted) > 0 {
-			// #3515: surface the revert as first-class evidence on the graded row (and
-			// so in the .witness sidecar below) — an operator can see exactly which
-			// stranded paths were stashed, and recover them via `git stash pop` or the
-			// runs-dir archive copy.
-			row["reverted"] = reverted
-		}
-		// #4324 release-on-exit: this worker is provably finished and the sweep has
-		// stopped writing under its lease (the land+reap and the stranded-revert rung
-		// both ran above), so a NORMAL exit hands the lane back NOW through the fenced
-		// CAS delete instead of stranding it for the ~40-min TTL and refusing peers
-		// against a holder that no longer exists. Live sweeps only — a dry-run never
-		// mutates a ref. An abnormal exit (an unclassifiable crash, or stranded edits)
-		// deliberately keeps its lease: TTL expiry plus the dead-holder reclaim is the
-		// correct path when a lane may be mid-write. Fail-open: the outcome is recorded
-		// on the graded row and never propagated.
-		if live && dispatchWorkerExitReleasesLease(rec, len(reverted)) {
-			if id, outcome := dispatchLeaseReleaser(root, stem); id != "" {
-				row["lease_released"] = id
-			} else {
-				row["lease_release_refused"] = outcome
-			}
-		}
 		audited = append(audited, row)
 		buckets[rec.Claim] = append(buckets[rec.Claim], row)
-		if live {
-			if b, err := json.Marshal(row); err == nil {
-				if err := writeFileAtomic(stem+dispatchtick.WitnessSidecarSuffix, b, 0o644); err != nil {
-					queueResolutionErrors = append(queueResolutionErrors, map[string]any{"log": filepath.Base(log), "error": "persist work witness: " + err.Error()})
-				} else if rec.TestClaim == dispatchtick.ClaimTestGreen {
-					if err := resolveDispatchAgentQueueWitness(stem, rec, row); err != nil {
-						queueResolutionErrors = append(queueResolutionErrors, map[string]any{"log": filepath.Base(log), "error": err.Error()})
-					}
-				}
-			}
-		}
 	}
 	payload := map[string]any{
 		"live":        live,
@@ -553,6 +340,175 @@ func witnessExitedWorkers(root, runsDir string, live bool) (map[string]any, []di
 		payload["lane_beat"] = beat
 	}
 	return payload, records
+}
+
+func auditSingleExitedWorker(root, runsDir, log string, issue int, live bool, beater *dispatchLaneBeater) (dispatchtick.WitnessRecord, map[string]any, map[string]any, bool) {
+	stem := strings.TrimSuffix(log, filepath.Ext(log))
+	reconcileLateCommit := false
+	var priorLand *workerworktree.Result
+	if raw, err := os.ReadFile(stem + dispatchAgentQueueLandSuffix); err == nil {
+		var landed workerworktree.Result
+		if json.Unmarshal(raw, &landed) == nil && landed.OK {
+			priorLand = &landed
+		}
+	}
+	if raw, err := os.ReadFile(stem + dispatchtick.WitnessSidecarSuffix); err == nil {
+		var prior struct {
+			Issue        int                    `json:"issue"`
+			Log          string                 `json:"log"`
+			SHA          string                 `json:"sha"`
+			Claim        string                 `json:"claim"`
+			Verdict      string                 `json:"verdict"`
+			Witness      string                 `json:"witness"`
+			TestClaim    string                 `json:"test_claim"`
+			Reason       string                 `json:"reason"`
+			WorktreeLand *workerworktree.Result `json:"worktree_land"`
+		}
+		if json.Unmarshal(raw, &prior) != nil || prior.Claim != dispatchtick.ClaimNoCommit || prior.Reason != dispatchWitnessDiedBeforeEpilogue {
+			var qErr map[string]any
+			if live && prior.TestClaim == dispatchtick.ClaimTestGreen {
+				rec := dispatchtick.WitnessRecord{Issue: prior.Issue, Log: prior.Log, SHA: prior.SHA,
+					Claim: prior.Claim, Verdict: prior.Verdict, Witness: prior.Witness, TestClaim: prior.TestClaim}
+				if err := resolveDispatchAgentQueueWitness(stem, rec, nil); err != nil {
+					qErr = map[string]any{"log": filepath.Base(log), "error": err.Error()}
+				}
+			}
+			return dispatchtick.WitnessRecord{}, nil, qErr, false
+		}
+		reconcileLateCommit = true
+		if priorLand == nil {
+			priorLand = prior.WorktreeLand
+		}
+	}
+	if !reconcileLateCommit {
+		pid, ok := readPID(stem + ".pid")
+		if !ok {
+			pid, ok = readDispatchAgentQueuePID(stem)
+		}
+		if !ok {
+			return dispatchtick.WitnessRecord{}, nil, nil, false
+		}
+		if dispatchPIDAlive(pid) {
+			if live {
+				beater.beatLiveWorker(log, stem, pid, time.Now())
+			}
+			return dispatchtick.WitnessRecord{}, nil, nil, false
+		}
+	}
+	base := ""
+	if b, err := os.ReadFile(stem + dispatchtick.BaseSHASidecarSuffix); err == nil {
+		base = strings.TrimSpace(string(b))
+	}
+	_, wtErr := os.Stat(stem + dispatchWorktreeSidecarSuffix)
+	ranInWorktree := wtErr == nil
+	worktreeLand := priorLand
+	if live && ranInWorktree && worktreeLand == nil {
+		res := landAndReapWorkerWorktree(root, stem, base)
+		worktreeLand = &res
+	}
+	_, bindingErr := os.Stat(stem + dispatchAgentQueueBindingSuffix)
+	queueBound := bindingErr == nil
+	sha := ""
+	queueExactIssue := false
+	if queueBound {
+		if worktreeLand != nil {
+			sha = worktreeLand.CommitSHA
+			if sha != "" {
+				var citeErr error
+				queueExactIssue, citeErr = dispatchWitnessExactIssueCites(root, sha, issue)
+				if citeErr != nil {
+					return dispatchtick.WitnessRecord{}, nil, map[string]any{"log": filepath.Base(log), "error": "exact issue citation: " + citeErr.Error()}, false
+				}
+			}
+		}
+	} else {
+		sha = dispatchWitnessResolvingSHA(root, issue, base)
+	}
+	if reconcileLateCommit && sha == "" {
+		return dispatchtick.WitnessRecord{}, nil, nil, false
+	}
+	tree := readResolveLeaseTree(stem + dispatchLeaseTreeSidecarSuffix)
+	var reverted []string
+	var rec dispatchtick.WitnessRecord
+	if sha == "" {
+		tail, size := dispatchWitnessLogTail(log)
+		rec = dispatchtick.WitnessRecord{
+			Issue:  issue,
+			Log:    filepath.Base(log),
+			Claim:  dispatchtick.ClaimNoCommit,
+			Reason: dispatchtick.ClassifyNoCommitReason(tail, size),
+		}
+		if live && !ranInWorktree {
+			reverted = dispatchWitnessRevertStranded(root, runsDir, stem, tree)
+		}
+	} else {
+		verdict, witness := dispatchWitnessCommitAudit(root, sha)
+		if queueBound && verdict == "" && witness == "" {
+			return dispatchtick.WitnessRecord{}, nil, map[string]any{"log": filepath.Base(log), "error": "exact commit audit unavailable; witness will retry"}, false
+		}
+		claim := dispatchtick.ClaimUnwitnessed
+		if dispatchtick.CommitWitnessed(verdict, witness) && (!queueBound || queueExactIssue) {
+			claim = dispatchtick.ClaimWitnessed
+		}
+		rec = dispatchtick.WitnessRecord{
+			Issue:   issue,
+			Log:     filepath.Base(log),
+			SHA:     sha,
+			Claim:   claim,
+			Verdict: verdict,
+			Witness: witness,
+		}
+		ran, passed := dispatchWitnessTestRun(root, sha)
+		rec.TestClaim = dispatchtick.GradeTestRun(ran, passed)
+	}
+	if len(tree) > 0 {
+		if changed, ok := dispatchWitnessCommitPaths(root, sha); ok {
+			rec.OutOfLanePathCount = dispatchCountPathsOutsideTrees(changed, tree)
+			if rec.OutOfLanePathCount > 0 {
+				rec.FootprintClaim = "CLAIM_OUT_OF_LANE"
+			} else {
+				rec.FootprintClaim = "CLAIM_SCOPE_CLEAN"
+			}
+		}
+	}
+	if b, err := os.ReadFile(stem + dispatchtick.ModelSidecarSuffix); err == nil {
+		rec.Model = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile(stem + dispatchtick.SpeedSidecarSuffix); err == nil {
+		rec.Speed = strings.TrimSpace(string(b))
+	}
+	if b, err := os.ReadFile(stem + dispatchtick.ZoneSidecarSuffix); err == nil {
+		if z, ok := dispatchtick.ZoneFromSidecar(string(b)); ok {
+			rec.Zone = string(z)
+		}
+	}
+	row := rec.Map()
+	if worktreeLand != nil {
+		row["worktree_land"] = *worktreeLand
+	}
+	if len(reverted) > 0 {
+		row["reverted"] = reverted
+	}
+	if live && dispatchWorkerExitReleasesLease(rec, len(reverted)) {
+		if id, outcome := dispatchLeaseReleaser(root, stem); id != "" {
+			row["lease_released"] = id
+		} else {
+			row["lease_release_refused"] = outcome
+		}
+	}
+	var qErr map[string]any
+	if live {
+		if b, err := json.Marshal(row); err == nil {
+			if err := writeFileAtomic(stem+dispatchtick.WitnessSidecarSuffix, b, 0o644); err != nil {
+				qErr = map[string]any{"log": filepath.Base(log), "error": "persist work witness: " + err.Error()}
+			} else if rec.TestClaim == dispatchtick.ClaimTestGreen {
+				if err := resolveDispatchAgentQueueWitness(stem, rec, row); err != nil {
+					qErr = map[string]any{"log": filepath.Base(log), "error": err.Error()}
+				}
+			}
+		}
+	}
+	return rec, row, qErr, true
 }
 
 // dispatchWitnessLogTail reads the last WitnessTailBytes of a worker log (the guard

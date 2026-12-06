@@ -33,7 +33,7 @@ func TestGuardChildRegistrationPersistsBeforeLauncherAndTerminalizes(t *testing.
 		if env["FAK_ATTEMPT_ID"] == env["FAK_PARENT_ATTEMPT_ID"] && env["FAK_PARENT_ATTEMPT_ID"] != "" {
 			t.Fatalf("child reused parent attempt: %+v", env)
 		}
-		cmd := exec.Command(os.Args[0], "-test.run=^TestGuardRegistrationHelper$")
+		cmd := exec.Command(os.Args[0], "-test.run=^$")
 		cmd.Env = append(os.Environ(), "GO_WANT_GUARD_REG_HELPER=1")
 		return cmd, nil
 	}
@@ -110,7 +110,7 @@ func TestTerminalGuardChildRestartIsCancelled(t *testing.T) {
 	}
 }
 
-func TestGuardRegistrationHelper(t *testing.T) {
+func runGuardRegistrationHelper() {
 	if os.Getenv("GO_WANT_GUARD_REG_HELPER") != "1" {
 		return
 	}

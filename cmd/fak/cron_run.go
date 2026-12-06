@@ -213,44 +213,8 @@ func runCronRun(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 
-	// Expiration check: ticks occurring after --until are marked expired
-	if strings.TrimSpace(*until) != "" {
-		untilTime, err := time.Parse(time.RFC3339, strings.TrimSpace(*until))
-		if err != nil {
-			if d, durErr := time.ParseDuration(strings.TrimSpace(*until)); durErr == nil && d > 0 {
-				untilTime = fireAt.Add(d)
-			} else {
-				fmt.Fprintf(stderr, "fak cron run: invalid --until %q (must be RFC3339 or duration)\n", *until)
-				return 2
-			}
-		}
-		if fireAt.After(untilTime) {
-			receipt := cronRunReceipt{
-				Schema:     cronRunReceiptSchema,
-				Job:        *job,
-				Slot:       slotKey,
-				Status:     cronRunStatusExpired,
-				Outcome:    cronRunOutcomeExpired,
-				ExitCode:   0,
-				DurationMS: 0,
-				Command:    strings.Join(cmdArgs, " "),
-			}
-			rec := cronRunRecord{
-				Schema:     cronRunSchema,
-				Job:        *job,
-				Slot:       slotKey,
-				Outcome:    cronRunOutcomeExpired,
-				Status:     cronRunStatusExpired,
-				ExitCode:   0,
-				DurationMS: 0,
-				Command:    strings.Join(cmdArgs, " "),
-				StartedAt:  fireAt.Format(time.RFC3339),
-				FinishedAt: fireAt.Format(time.RFC3339),
-			}
-			_ = cronAppendJSONL(*ledger, rec)
-			emitCronRunReceipt(stdout, *asJSON, receipt)
-			return 0
-		}
+	if done, code := checkCronRunUntilExpired(stdout, stderr, *until, *job, *ledger, slotKey, fireAt, cmdArgs, *asJSON); done {
+		return code
 	}
 
 	// Acquire dup-tick lock for CAS
@@ -355,16 +319,61 @@ func runCronRun(stdout, stderr io.Writer, argv []string) int {
 		release = nil
 	}
 
+	return executeCronRunCommand(stdout, stderr, *job, *ledger, slotKey, *workdir, cmdArgs, *timeout, *interruptCeiling, effectiveTimeout, *asJSON)
+}
+
+func checkCronRunUntilExpired(stdout, stderr io.Writer, until, job, ledger, slotKey string, fireAt time.Time, cmdArgs []string, asJSON bool) (bool, int) {
+	if strings.TrimSpace(until) == "" {
+		return false, 0
+	}
+	untilTime, err := time.Parse(time.RFC3339, strings.TrimSpace(until))
+	if err != nil {
+		if d, durErr := time.ParseDuration(strings.TrimSpace(until)); durErr == nil && d > 0 {
+			untilTime = fireAt.Add(d)
+		} else {
+			fmt.Fprintf(stderr, "fak cron run: invalid --until %q (must be RFC3339 or duration)\n", until)
+			return true, 2
+		}
+	}
+	if !fireAt.After(untilTime) {
+		return false, 0
+	}
+	receipt := cronRunReceipt{
+		Schema:     cronRunReceiptSchema,
+		Job:        job,
+		Slot:       slotKey,
+		Status:     cronRunStatusExpired,
+		Outcome:    cronRunOutcomeExpired,
+		ExitCode:   0,
+		DurationMS: 0,
+		Command:    strings.Join(cmdArgs, " "),
+	}
+	rec := cronRunRecord{
+		Schema:     cronRunSchema,
+		Job:        job,
+		Slot:       slotKey,
+		Outcome:    cronRunOutcomeExpired,
+		Status:     cronRunStatusExpired,
+		ExitCode:   0,
+		DurationMS: 0,
+		Command:    strings.Join(cmdArgs, " "),
+		StartedAt:  fireAt.Format(time.RFC3339),
+		FinishedAt: fireAt.Format(time.RFC3339),
+	}
+	_ = cronAppendJSONL(ledger, rec)
+	emitCronRunReceipt(stdout, asJSON, receipt)
+	return true, 0
+}
+
+func executeCronRunCommand(stdout, stderr io.Writer, job, ledger, slotKey, workdir string, cmdArgs []string, timeout, interruptCeiling, effectiveTimeout time.Duration, asJSON bool) int {
 	ctx, cancel := context.WithTimeout(context.Background(), effectiveTimeout)
 	defer cancel()
 
-	cmdName := cmdArgs[0]
-	cmdRest := cmdArgs[1:]
-	c := exec.CommandContext(ctx, cmdName, cmdRest...)
+	c := exec.CommandContext(ctx, cmdArgs[0], cmdArgs[1:]...)
 	configureDispatchHelperCommand(c)
-	if *workdir != "" {
-		c.Dir = *workdir
-		c.Env = cronChildEnvForWorkdir(*workdir, nil)
+	if workdir != "" {
+		c.Dir = workdir
+		c.Env = cronChildEnvForWorkdir(workdir, nil)
 	}
 	c.Stdout = stdout
 	c.Stderr = stderr
@@ -379,21 +388,19 @@ func runCronRun(stdout, stderr io.Writer, argv []string) int {
 	startTime := time.Now()
 	runErr := c.Run()
 	finishedTime := time.Now()
-	dur := finishedTime.Sub(startTime)
-	durationMS := dur.Milliseconds()
+	durationMS := finishedTime.Sub(startTime).Milliseconds()
 
 	outcome := cronRunOutcomeSucceeded
 	status := cronRunStatusRan
 	exitCode := 0
 	errMsg := ""
-
 	if runErr != nil {
 		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
 			outcome = cronRunOutcomeTimeout
 			status = cronRunStatusTimeout
 			exitCode = cronRunExitTimeout
-			if *timeout > *interruptCeiling && effectiveTimeout == *interruptCeiling {
-				errMsg = fmt.Sprintf("execution stopped: exceeded %s hard interrupt ceiling", *interruptCeiling)
+			if timeout > interruptCeiling && effectiveTimeout == interruptCeiling {
+				errMsg = fmt.Sprintf("execution stopped: exceeded %s hard interrupt ceiling", interruptCeiling)
 			} else {
 				errMsg = "execution timed out"
 			}
@@ -412,7 +419,7 @@ func runCronRun(stdout, stderr io.Writer, argv []string) int {
 
 	runRec := cronRunRecord{
 		Schema:     cronRunSchema,
-		Job:        *job,
+		Job:        job,
 		Slot:       slotKey,
 		Outcome:    outcome,
 		Status:     status,
@@ -423,15 +430,13 @@ func runCronRun(stdout, stderr io.Writer, argv []string) int {
 		StartedAt:  startTime.UTC().Format(time.RFC3339),
 		FinishedAt: finishedTime.UTC().Format(time.RFC3339),
 	}
-
-	if err := cronAppendJSONL(*ledger, runRec); err != nil {
+	if err := cronAppendJSONL(ledger, runRec); err != nil {
 		fmt.Fprintf(stderr, "fak cron run: append run record: %v\n", err)
 		return 2
 	}
-
-	emitCronRunReceipt(stdout, *asJSON, cronRunReceipt{
+	emitCronRunReceipt(stdout, asJSON, cronRunReceipt{
 		Schema:     cronRunReceiptSchema,
-		Job:        *job,
+		Job:        job,
 		Slot:       slotKey,
 		Status:     status,
 		Outcome:    outcome,
@@ -440,7 +445,6 @@ func runCronRun(stdout, stderr io.Writer, argv []string) int {
 		Command:    strings.Join(cmdArgs, " "),
 		Error:      errMsg,
 	})
-
 	return exitCode
 }
 

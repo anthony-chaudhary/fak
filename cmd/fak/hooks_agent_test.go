@@ -52,7 +52,7 @@ func useFakeDosHook(t *testing.T, rc int, stdout string) {
 	t.Setenv(fakeDosHookEnv, "1")
 	t.Setenv(fakeDosHookRCEnv, strconv.Itoa(rc))
 	t.Setenv(fakeDosHookStdoutEnv, stdout)
-	stubDosHookCommand(t, []string{exe, "-test.run=^TestAgentHookFakeDosHelperProcess$", "--"}, true)
+	stubDosHookCommand(t, []string{exe, "-test.run=^$", "--"}, true)
 }
 
 // TestAgentHookFakeDosHelperProcess is not a real test: it is the stand-in `dos` CLI that
@@ -60,9 +60,9 @@ func useFakeDosHook(t *testing.T, rc int, stdout string) {
 // tail is the `dos hook <event> --workspace <dir>` shape settings.json wires, then answers with
 // the configured stdout and exit code. A malformed tail exits 3, which runHooksAgent classifies
 // as "failed" — so every caller asserting 0 or 2 also pins the argv shape end to end.
-func TestAgentHookFakeDosHelperProcess(t *testing.T) {
+func runAgentHookFakeDosHelperProcess() {
 	if os.Getenv(fakeDosHookEnv) != "1" {
-		t.Skip("helper process for the dos-hook delegate tests; runs only as a re-exec'd child")
+		return
 	}
 	args := os.Args
 	for i, a := range args {

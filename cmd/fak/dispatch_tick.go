@@ -1029,7 +1029,15 @@ func dispatchTickLiveSpawn(root, runsDir string, opts dispatchTickOptions, pick 
 		recordDispatchPayload(runsDir, opts.Backend, payload)
 		return finish(payload), nil
 	}
+	payload["spawn_cwd"] = spawnCWD
 
+	return spawnAndVerifyDispatchWorker(root, runsDir, opts, pick, leaseID, account, launch, lease, uncertainStartup, target, prompt, command, launchCommand, guarded, env, baseSHA, payload, finish)
+}
+
+func spawnAndVerifyDispatchWorker(root, runsDir string, opts dispatchTickOptions, pick dispatchLanePick, leaseID string, account dispatchtick.Account, launch dispatchtick.WorkerLaunch, lease map[string]any, uncertainStartup bool, target int, prompt string, command, launchCommand []string, guarded bool, env map[string]string, baseSHA string, payload map[string]any, finish func(map[string]any) map[string]any) (map[string]any, error) {
+	rawSpawnCWD, _ := payload["spawn_cwd"].(string)
+	spawnCWD := firstString(rawSpawnCWD, root)
+	delete(payload, "spawn_cwd")
 	stdinPayload := dispatchtick.WorkerStdinPayload(opts.Backend, prompt)
 	if opts.agentQueueSpawnAttempted != nil {
 		*opts.agentQueueSpawnAttempted = true
@@ -1046,12 +1054,9 @@ func dispatchTickLiveSpawn(root, runsDir string, opts dispatchTickOptions, pick 
 			if handoffErr := handoffDispatchWorktreeOwner(payload, spawned.PID); handoffErr != nil {
 				payload["worktree_owner_handoff_error"] = handoffErr.Error()
 			}
-			// A process may exist. Keep both the queue attempt and lane lease
-			// fenced until the wrapper or witness sweep proves termination.
 		} else {
 			payload["action"] = "spawn_failed"
 			payload["verdict"] = "SPAWN_FAILED"
-			// No process could have started; return the unused lane now.
 			releaseAbandonedLaneLease(root, lease, payload)
 		}
 		recordDispatchPayload(runsDir, opts.Backend, payload)
@@ -1072,27 +1077,12 @@ func dispatchTickLiveSpawn(root, runsDir string, opts dispatchTickOptions, pick 
 		payload["verdict"] = "WORKTREE_OWNER_HANDOFF_FAILED"
 		payload["reason"] = err.Error()
 		payload["pid"] = spawned.PID
-		// The worker already has a PID. A failed owner handoff does not prove its
-		// process tree stopped, so keep the lane fenced until witness or TTL
-		// reconciliation proves it safe to release.
 		recordDispatchPayload(runsDir, opts.Backend, payload)
 		return finish(payload), nil
 	}
-	// Layer 5b: record the pinned model as a .model sidecar so the witness sweep can scrape
-	// it back into WitnessRecord.Model (and Layer-2 downgrade can read what the slot ran on).
-	// Written only when the model was un-blanked — a seat-default worker leaves no sidecar.
 	writeDispatchModelSidecar(spawned.Log, launch.Model)
 	writeDispatchSpeedSidecar(spawned.Log, launch.Speed)
-	// #4324: persist the fencing token this lane lease was acquired under, so the async
-	// witness sweep — a LATER tick process that never saw the acquire — can prove the
-	// lease is still this worker's and hand the lane back the moment the worker exits
-	// normally, instead of stranding it for the whole TTL. Nothing is written for a
-	// refused/fail-open acquire or a zero generation; such a lease keeps its TTL.
 	writeDispatchLeaseFenceSidecar(spawned.Log, lease)
-	// #5416 tracks E+F: persist the work class and placement rung resolved at prepare time
-	// beside the log, so the witness sweep reads what was true AT LAUNCH rather than
-	// re-deriving a present-tense answer about a finished slot. No-op when either could not
-	// be named, and when the seam is off nothing was resolved and nothing is written.
 	writeDispatchPlacementSidecars(spawned.Log, payload)
 	if path := writeDispatchWorktypeSidecar(spawned.Log, prompt); path != "" {
 		payload["worktype_sidecar"] = path
@@ -1102,31 +1092,12 @@ func dispatchTickLiveSpawn(root, runsDir string, opts dispatchTickOptions, pick 
 		payload["action"] = "spawn_failed"
 		payload["verdict"] = "SPAWN_FAILED"
 		payload["reason"] = reason
-		// #5565: this rung fires only once the probe has proven the pid is NOT alive, so
-		// the lane fences a process that is already gone. Unlike the two returns above
-		// this slot DOES carry a fence sidecar, but the sweep would free it only for a
-		// log tail ClassifyNoCommitReason can name — and the commonest early exit is the
-		// silent, empty-log one, which grades NoCommitUnknown and is deliberately kept as
-		// the crash bucket. Releasing here does not weaken that sweep: it reaches the
-		// already-absent ref as ReleaseFenced's idempotent OK, and a lane re-acquired in
-		// the meantime has advanced its generation, so the sweep's stale token refuses.
 		if !uncertainStartup {
 			releaseAbandonedLaneLease(root, lease, payload)
 		}
 		recordDispatchPayload(runsDir, opts.Backend, payload)
 		return finish(payload), nil
 	}
-	// A guarded Codex worker can still refuse AFTER the probe window closed: the
-	// guard persists/verifies prompt fuel only once it reaches prompt admission, and
-	// the 5s spawn probe returns alive:true while the guard is still in gateway/
-	// session setup. When that fuel read fails the guard writes a `could not run`
-	// PROMPT_FUEL_MISSING line to the durable worker log seconds later, so a receipt
-	// that already claimed SPAWNED outlives the worker's actual death (#11491). The
-	// log is durable and independent of the probe, so re-read it here — before the
-	// SPAWNED rung — and refuse durable launch success when the guard never reached
-	// prompt admission. Scoped to codex: it is the only dispatch backend whose prompt
-	// travels on stdin (claude uses argv, opencode a --file sidecar), so the check
-	// cannot misgrade another backend's unrelated log.
 	if opts.Backend == "codex" {
 		if class := dispatchSpawnLogClass(spawned.Log); class == dispatchtick.NoCommitPromptFuel {
 			payload["ok"] = false
@@ -1145,8 +1116,6 @@ func dispatchTickLiveSpawn(root, runsDir string, opts dispatchTickOptions, pick 
 		progressed := dispatchObserveStartup(spawned.Log, min(30*time.Second, time.Duration(opts.WorkerTimeoutS)*time.Second))
 		payload["startup_progress_observed"] = progressed
 		if !progressed {
-			// Keep the lease through its bounded TTL: a second tick must not retry
-			// the same inconclusive startup. Reap only the process identity we saw.
 			if current, ok := dispatchProcessStart(spawned.PID); identified && ok && current.Equal(started) {
 				reaped, _ := dispatchReapPID(spawned.PID)
 				payload["startup_reaped"] = reaped

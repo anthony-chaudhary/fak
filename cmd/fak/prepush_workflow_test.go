@@ -193,7 +193,7 @@ func TestPrepushHookWorkflowPathGateBehavior(t *testing.T) {
 // TestPrepushWorkflowHookHelper turns the current test binary into the fak executable used by
 // the real shell hook above. All non-workflow commands are clean no-ops, keeping the witness
 // focused on the workflow rung while the hook itself, stdin parsing, and operator output are real.
-func TestPrepushWorkflowHookHelper(t *testing.T) {
+func runPrepushWorkflowHookHelper() {
 	if os.Getenv("FAK_WORKFLOW_HOOK_HELPER") != "1" {
 		return
 	}
@@ -277,7 +277,7 @@ func runWorkflowHook(t *testing.T, shell, repo, tip, old string) (string, int) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	launcher := "#!/bin/sh\nexec '" + filepath.ToSlash(testBinary) + "' -test.run '^TestPrepushWorkflowHookHelper$' -- \"$@\"\n"
+	launcher := "#!/bin/sh\nexec '" + filepath.ToSlash(testBinary) + "' -test.run '^$' -- \"$@\"\n"
 	if err := os.WriteFile(filepath.Join(bin, "fak"), []byte(launcher), 0o755); err != nil {
 		t.Fatal(err)
 	}

@@ -26,7 +26,7 @@ func TestNightrunLedgerPathInsideWorktreeUsesPrimaryCheckout(t *testing.T) {
 	t.Cleanup(func() { _ = exec.Command("git", "-C", root, "worktree", "remove", "--force", wt).Run() })
 
 	rel := filepath.FromSlash(".fak/nightrun/worktree-ledger-witness.jsonl")
-	cmd := exec.Command(os.Args[0], "-test.run=^TestNightrunLedgerPathHelper$")
+	cmd := exec.Command(os.Args[0], "-test.run=^$")
 	cmd.Dir = wt
 	cmd.Env = append(os.Environ(), ledgerRootEnv+"=", ledgerPathHelperEnv+"="+rel)
 	out, err := cmd.CombinedOutput()
@@ -47,11 +47,9 @@ func TestNightrunLedgerPathInsideWorktreeUsesPrimaryCheckout(t *testing.T) {
 	}
 }
 
-func TestNightrunLedgerPathHelper(t *testing.T) {
-	t.Helper()
+func runNightrunLedgerPathHelper() {
 	rel := os.Getenv(ledgerPathHelperEnv)
 	if rel == "" {
-		t.Skip("helper process")
 		return
 	}
 	_, _ = os.Stdout.WriteString(nightrunLedgerPath(rel))

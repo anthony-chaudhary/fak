@@ -191,7 +191,7 @@ func TestDispatchWorkerLaunchAllocatesNoConsolePane(t *testing.T) {
 	// probeS=0 keeps the spawn non-blocking and leaves the child running (a positive probe
 	// would Wait on it), which is what lets the census below observe a LIVE worker subtree.
 	spawned, err := spawnDispatchIssueWorker(
-		[]string{exe, "-test.run=TestDispatchWindowlessSpawnHelper"},
+		[]string{exe, "-test.run=^$"},
 		env,
 		t.TempDir(),
 		runsDir,
@@ -496,9 +496,9 @@ func waitForDispatchCodexConsoleRelease() {
 // launches through the real seam. It writes one marker to each stream, then blocks until the
 // parent drops the release file so the parent can census a LIVE worker subtree. It exits on its
 // own after the ceiling below even if the parent dies, so a crashed test never strands it.
-func TestDispatchWindowlessSpawnHelper(t *testing.T) {
+func runDispatchWindowlessSpawnHelper() {
 	if os.Getenv(dispatchWindowlessHelperEnv) != "1" {
-		t.Skip("child-process helper; runs only when the parent test spawns it")
+		return
 	}
 	fmt.Fprintln(os.Stdout, dispatchWindowlessStdoutMarker)
 	fmt.Fprintln(os.Stderr, dispatchWindowlessStderrMarker)
@@ -535,7 +535,7 @@ func TestDispatchWorkerOutlivesLauncherScope(t *testing.T) {
 	env[dispatchWindowlessReleaseEnv] = release
 
 	spawned, err := spawnDispatchIssueWorker(
-		[]string{exe, "-test.run=TestDispatchWindowlessSpawnHelper"}, env,
+		[]string{exe, "-test.run=^$"}, env,
 		t.TempDir(), runsDir, 9064, "dispatch", "codex", "resolve-dispatch-9064",
 		[]string{"cmd/fak/dispatch_tick_worker.go"}, dispatchtick.Account{}, nil, "", "", 0,
 	)

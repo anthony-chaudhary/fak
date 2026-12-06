@@ -370,218 +370,244 @@ func launchCodexOrchestrationWorkersWithProfiles(home, sessionID, requestedProfi
 		if role.ID == "lead" {
 			continue
 		}
-		access, compileErr := compileOrchestrationChildAccess(role, snapshot.Parent, laneadmit.Request{})
-		if compileErr != nil {
-			receipt.Workers = append(receipt.Workers, refusedOrchestrationWorker(role, access, assignmentDigest, compileErr))
-			receipt.Status = "partial"
-			_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
-			return receipt, compileErr
-		}
-		admission := laneadmit.Decide(access.Admission, live, snapshot.Taxonomy)
-		if !admission.Admit {
-			admitErr := fmt.Errorf("%s: child %q: %s", admission.Reason, role.ID, admission.Detail)
-			receipt.Workers = append(receipt.Workers, refusedOrchestrationWorker(role, access, assignmentDigest, admitErr))
-			receipt.Status = "partial"
-			_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
-			return receipt, admitErr
-		}
-		access.PolicyPath, err = persistOrchestrationChildEnvelope(runDir, role.ID, access.ManifestJSON)
+		var err error
+		receipt, live, err = launchCodexOrchestrationRole(home, root, runDir, taskText, assignmentDigest, outputProfile, workProfile, workerModel, workerEffort, route, resolution, role, snapshot, live, childBudgets, emptyUsageWindow, receipt)
 		if err != nil {
-			return receipt, fmt.Errorf("persist %s child policy: %w", role.ID, err)
-		}
-		activation, activationErr := codexOrchestrationActivation(receipt, role.ID)
-		if activationErr != nil {
-			return receipt, fmt.Errorf("activation receipt %s: %w", role.ID, activationErr)
-		}
-		receipt.Activations = append(receipt.Activations, activation)
-		remainingWall := receipt.Budget.DeadlineAt.Sub(orchestrationLaunchNow())
-		if remainingWall <= 0 {
-			deadlineErr := fmt.Errorf("%s: parent wall deadline elapsed before child %q launch", orchestration.UltracodeBudgetReasonWallOverrun, role.ID)
-			receipt.Workers = append(receipt.Workers, refusedOrchestrationWorker(role, access, assignmentDigest, deadlineErr))
-			receipt.Status = "invalid"
-			receipt.DeclineReason = orchestration.UltracodeBudgetReasonWallOverrun
-			_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
-			return receipt, deadlineErr
-		}
-		request := orchestrationWorkerLaunchRequest{
-			Role: role, Access: access, WorkClass: resolution.Resolved.WorkClass, TaskText: taskText, AssignmentDigest: assignmentDigest,
-			Root: root, RunDir: runDir, Model: workerModel, Mode: route.Mode, Effort: workerEffort,
-			TokenBudget: childBudgets[role.ID].ReservedTokens, DeadlineAt: receipt.Budget.DeadlineAt,
-			RemainingWall: remainingWall, RunID: receipt.RunID, OutputProfile: outputProfile, WorkProfile: workProfile,
-		}
-		joinWorker := func(launched codexOrchestrationWorkerLaunch) codexOrchestrationWorkerLaunch {
-			launched.OutputProfile = outputProfile
-			launched.WorkProfile = workProfile
-			launched.Model = workerModel
-			launched.Mode = string(route.Mode)
-			launched.Effort = workerEffort
-			launched.AssignmentDigest = request.AssignmentDigest
-			launched.AccessMode = string(access.Mode)
-			launched.ReadOnly = access.Admission.ReadOnly
-			launched.PolicyPath = access.PolicyPath
-			launched.ReservedTokens = request.TokenBudget
-			launched.DeadlineAt = request.DeadlineAt
-			if launched.RoleID == "" {
-				launched.RoleID = role.ID
-			}
-			if len(access.Admission.Tree) > 0 {
-				launched.WriteTree = access.Admission.Tree[0]
-			}
-			receipt.Workers = joinCodexOrchestrationWorker(receipt.Workers, launched)
-			return launched
-		}
-		failWorker := func(launched codexOrchestrationWorkerLaunch, attempt int, stage string, cause error) (codexOrchestrationLaunchReceipt, error) {
-			launched.Status = "failed"
-			joinWorker(launched)
-			receipt.Status = "partial"
-			_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
-			return receipt, fmt.Errorf("%s %s attempt %d: %w", stage, role.ID, attempt, cause)
-		}
-		maxRecoveryAttempts := 0
-		if receipt.EmptyUsagePolicy != nil {
-			maxRecoveryAttempts = receipt.EmptyUsagePolicy.MaxRecoveryAttempts
-		}
-		attemptLogs := []string{}
-		for attempt := 1; attempt <= maxRecoveryAttempts+1; attempt++ {
-			request.Attempt = attempt
-			request.RemainingWall = receipt.Budget.DeadlineAt.Sub(orchestrationLaunchNow())
-			if request.RemainingWall <= 0 {
-				deadlineErr := fmt.Errorf("%s: parent wall deadline elapsed before child %q attempt %d", orchestration.UltracodeBudgetReasonWallOverrun, role.ID, attempt)
-				receipt.Status = "invalid"
-				receipt.DeclineReason = orchestration.UltracodeBudgetReasonWallOverrun
-				_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
-				return receipt, deadlineErr
-			}
-			logPath := orchestrationWorkerLogPath(request)
-			attemptLogs = append(attemptLogs, logPath)
-			joinWorker(codexOrchestrationWorkerLaunch{
-				RoleID: role.ID, Status: "starting", LogPath: logPath,
-				Attempt: attempt, RecoveryAttempts: attempt - 1, AttemptLogs: append([]string(nil), attemptLogs...),
-				WorktreePath: request.WorktreePath, WorktreeBaseSHA: request.WorktreeBaseSHA,
-			})
-			receipt.Status = "launching"
-			if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
-				return receipt, fmt.Errorf("persist pre-spawn child %s attempt %d: %w", role.ID, attempt, err)
-			}
-			request.RecordStarted = func(started codexOrchestrationWorkerLaunch) error {
-				if started.RoleID != "" && started.RoleID != role.ID {
-					return fmt.Errorf("started child identity %q does not match launch role %q", started.RoleID, role.ID)
-				}
-				if started.PID <= 0 {
-					return fmt.Errorf("started child %q has no process id", role.ID)
-				}
-				if started.Status == "" {
-					started.Status = "started"
-				}
-				if started.StartedAt.IsZero() {
-					started.StartedAt = orchestrationLaunchNow().UTC()
-				}
-				started.Attempt = attempt
-				started.RecoveryAttempts = attempt - 1
-				started.AttemptLogs = append([]string(nil), attemptLogs...)
-				if started.LogPath == "" {
-					started.LogPath = logPath
-				}
-				joinWorker(started)
-				receipt.Status = "launching"
-				if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
-					return fmt.Errorf("persist started child %s attempt %d: %w", role.ID, attempt, err)
-				}
-				return nil
-			}
-			attemptStartedAt := orchestrationLaunchNow().UTC()
-			launched, launchErr := orchestrationWorkerLauncher(request)
-			if launched.RoleID == "" {
-				launched.RoleID = role.ID
-			}
-			if launched.Status == "" {
-				launched.Status = "started"
-			}
-			if launched.StartedAt.IsZero() {
-				launched.StartedAt = attemptStartedAt
-			}
-			if launched.LogPath == "" {
-				launched.LogPath = logPath
-			}
-			launched.Attempt = attempt
-			launched.RecoveryAttempts = attempt - 1
-			launched.AttemptLogs = append([]string(nil), attemptLogs...)
-			if launched.WorktreePath != "" {
-				request.WorktreePath = launched.WorktreePath
-				request.WorktreeBaseSHA = launched.WorktreeBaseSHA
-			}
-			launched = joinWorker(launched)
-			if launchErr != nil {
-				return failWorker(launched, attempt, "launch", launchErr)
-			}
-			if receipt.EmptyUsagePolicy == nil {
-				break
-			}
-			assessment, monitorErr := orchestrationWorkerUsageMonitor(request, launched, emptyUsageWindow, receipt.Workload)
-			launched.Usage = &assessment
-			launched = joinWorker(launched)
-			if monitorErr != nil {
-				_ = orchestrationWorkerStopper(launched.PID)
-				return failWorker(launched, attempt, "monitor", monitorErr)
-			}
-			if assessment.State == trajectory.QwenUsageStateUnobservable {
-				_ = orchestrationWorkerStopper(launched.PID)
-				launched.Status = "failed"
-				joinWorker(launched)
-				receipt.Status = "partial"
-				receipt.DeclineReason = trajectory.QwenUsageReasonEvidenceUnobservable
-				_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
-				return receipt, fmt.Errorf("%s: child %q attempt %d has unreadable or malformed usage evidence", trajectory.QwenUsageReasonEvidenceUnobservable, role.ID, attempt)
-			}
-			if assessment.State != trajectory.QwenUsageStateEmpty {
-				if attempt > 1 && assessment.State == trajectory.QwenUsageStateHealthy {
-					launched.Status = "recovered"
-					joinWorker(launched)
-				}
-				break
-			}
-			if stopErr := orchestrationWorkerStopper(launched.PID); stopErr != nil {
-				launched.Status = "failed"
-				joinWorker(launched)
-				receipt.Status = "partial"
-				_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
-				return receipt, fmt.Errorf("stop empty-usage child %s attempt %d: %w", role.ID, attempt, stopErr)
-			}
-			if attempt <= maxRecoveryAttempts {
-				launched.Status = "recovering"
-				joinWorker(launched)
-				receipt.Status = "recovering"
-				if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
-					return receipt, fmt.Errorf("persist recovery child %s attempt %d: %w", role.ID, attempt, err)
-				}
-				continue
-			}
-			launched.Status = "terminal"
-			launched.Terminal = &qwenEmptyUsageTerminalReceipt{
-				Schema: qwenEmptyUsageTerminalSchema, Reason: qwenEmptyUsageTerminalReason,
-				RunID: receipt.RunID, RoleID: role.ID, WorkerModel: workerModel,
-				TargetModelFamily: receipt.Workload.TargetModelFamily,
-				Attempts:          attempt, RecoveryAttempts: attempt - 1, MaxRecoveryAttempts: maxRecoveryAttempts,
-				EmittedAt: orchestrationLaunchNow().UTC(), Assessment: assessment,
-			}
-			joinWorker(launched)
-			receipt.Status = "terminal"
-			receipt.DeclineReason = qwenEmptyUsageTerminalReason
-			if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
-				return receipt, fmt.Errorf("persist terminal child %s: %w", role.ID, err)
-			}
-			return receipt, fmt.Errorf("%s: child %q produced no provider usage after %d attempt(s)", qwenEmptyUsageTerminalReason, role.ID, attempt)
-		}
-		if !access.Admission.ReadOnly {
-			live = append(live, laneadmit.Lease{
-				ID: "orchestration-child-" + role.ID, Lane: access.Admission.Lane,
-				Tree: append([]string(nil), access.Admission.Tree...), Holder: role.ID,
-			})
+			return receipt, err
 		}
 	}
 	receipt.Status = "launched"
 	if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
 		return receipt, err
+	}
+	return receipt, nil
+}
+
+func launchCodexOrchestrationRole(home, root, runDir, taskText, assignmentDigest, outputProfile, workProfile, workerModel, workerEffort string, route orchestration.SOLRoute, resolution orchestration.Resolution, role orchestration.Role, snapshot orchestrationChildAccessSnapshot, live []laneadmit.Lease, childBudgets map[string]orchestration.UltracodeChildBudget, emptyUsageWindow time.Duration, receipt codexOrchestrationLaunchReceipt) (codexOrchestrationLaunchReceipt, []laneadmit.Lease, error) {
+	access, compileErr := compileOrchestrationChildAccess(role, snapshot.Parent, laneadmit.Request{})
+	if compileErr != nil {
+		receipt.Workers = append(receipt.Workers, refusedOrchestrationWorker(role, access, assignmentDigest, compileErr))
+		receipt.Status = "partial"
+		_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
+		return receipt, live, compileErr
+	}
+	admission := laneadmit.Decide(access.Admission, live, snapshot.Taxonomy)
+	if !admission.Admit {
+		admitErr := fmt.Errorf("%s: child %q: %s", admission.Reason, role.ID, admission.Detail)
+		receipt.Workers = append(receipt.Workers, refusedOrchestrationWorker(role, access, assignmentDigest, admitErr))
+		receipt.Status = "partial"
+		_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
+		return receipt, live, admitErr
+	}
+	var err error
+	access.PolicyPath, err = persistOrchestrationChildEnvelope(runDir, role.ID, access.ManifestJSON)
+	if err != nil {
+		return receipt, live, fmt.Errorf("persist %s child policy: %w", role.ID, err)
+	}
+	activation, activationErr := codexOrchestrationActivation(receipt, role.ID)
+	if activationErr != nil {
+		return receipt, live, fmt.Errorf("activation receipt %s: %w", role.ID, activationErr)
+	}
+	receipt.Activations = append(receipt.Activations, activation)
+	remainingWall := receipt.Budget.DeadlineAt.Sub(orchestrationLaunchNow())
+	if remainingWall <= 0 {
+		deadlineErr := fmt.Errorf("%s: parent wall deadline elapsed before child %q launch", orchestration.UltracodeBudgetReasonWallOverrun, role.ID)
+		receipt.Workers = append(receipt.Workers, refusedOrchestrationWorker(role, access, assignmentDigest, deadlineErr))
+		receipt.Status = "invalid"
+		receipt.DeclineReason = orchestration.UltracodeBudgetReasonWallOverrun
+		_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
+		return receipt, live, deadlineErr
+	}
+	request := orchestrationWorkerLaunchRequest{
+		Role: role, Access: access, WorkClass: resolution.Resolved.WorkClass, TaskText: taskText, AssignmentDigest: assignmentDigest,
+		Root: root, RunDir: runDir, Model: workerModel, Mode: route.Mode, Effort: workerEffort,
+		TokenBudget: childBudgets[role.ID].ReservedTokens, DeadlineAt: receipt.Budget.DeadlineAt,
+		RemainingWall: remainingWall, RunID: receipt.RunID, OutputProfile: outputProfile, WorkProfile: workProfile,
+	}
+	joinWorker := func(launched codexOrchestrationWorkerLaunch) codexOrchestrationWorkerLaunch {
+		launched.OutputProfile = outputProfile
+		launched.WorkProfile = workProfile
+		launched.Model = workerModel
+		launched.Mode = string(route.Mode)
+		launched.Effort = workerEffort
+		launched.AssignmentDigest = request.AssignmentDigest
+		launched.AccessMode = string(access.Mode)
+		launched.ReadOnly = access.Admission.ReadOnly
+		launched.PolicyPath = access.PolicyPath
+		launched.ReservedTokens = request.TokenBudget
+		launched.DeadlineAt = request.DeadlineAt
+		if launched.RoleID == "" {
+			launched.RoleID = role.ID
+		}
+		if len(access.Admission.Tree) > 0 {
+			launched.WriteTree = access.Admission.Tree[0]
+		}
+		receipt.Workers = joinCodexOrchestrationWorker(receipt.Workers, launched)
+		return launched
+	}
+	receipt, err = runCodexOrchestrationRoleAttempts(home, workerModel, emptyUsageWindow, role, access, request, receipt, joinWorker)
+	if err != nil {
+		return receipt, live, err
+	}
+	if !access.Admission.ReadOnly {
+		live = append(live, laneadmit.Lease{
+			ID: "orchestration-child-" + role.ID, Lane: access.Admission.Lane,
+			Tree: append([]string(nil), access.Admission.Tree...), Holder: role.ID,
+		})
+	}
+	return receipt, live, nil
+}
+
+func runCodexOrchestrationRoleAttempts(
+	home, workerModel string,
+	emptyUsageWindow time.Duration,
+	role orchestration.Role,
+	access orchestrationCompiledChildAccess,
+	request orchestrationWorkerLaunchRequest,
+	receipt codexOrchestrationLaunchReceipt,
+	joinWorker func(codexOrchestrationWorkerLaunch) codexOrchestrationWorkerLaunch,
+) (codexOrchestrationLaunchReceipt, error) {
+	failWorker := func(launched codexOrchestrationWorkerLaunch, attempt int, stage string, cause error) (codexOrchestrationLaunchReceipt, error) {
+		launched.Status = "failed"
+		joinWorker(launched)
+		receipt.Status = "partial"
+		_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
+		return receipt, fmt.Errorf("%s %s attempt %d: %w", stage, role.ID, attempt, cause)
+	}
+	maxRecoveryAttempts := 0
+	if receipt.EmptyUsagePolicy != nil {
+		maxRecoveryAttempts = receipt.EmptyUsagePolicy.MaxRecoveryAttempts
+	}
+	attemptLogs := []string{}
+	for attempt := 1; attempt <= maxRecoveryAttempts+1; attempt++ {
+		request.Attempt = attempt
+		request.RemainingWall = receipt.Budget.DeadlineAt.Sub(orchestrationLaunchNow())
+		if request.RemainingWall <= 0 {
+			deadlineErr := fmt.Errorf("%s: parent wall deadline elapsed before child %q attempt %d", orchestration.UltracodeBudgetReasonWallOverrun, role.ID, attempt)
+			receipt.Status = "invalid"
+			receipt.DeclineReason = orchestration.UltracodeBudgetReasonWallOverrun
+			_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
+			return receipt, deadlineErr
+		}
+		logPath := orchestrationWorkerLogPath(request)
+		attemptLogs = append(attemptLogs, logPath)
+		joinWorker(codexOrchestrationWorkerLaunch{
+			RoleID: role.ID, Status: "starting", LogPath: logPath,
+			Attempt: attempt, RecoveryAttempts: attempt - 1, AttemptLogs: append([]string(nil), attemptLogs...),
+			WorktreePath: request.WorktreePath, WorktreeBaseSHA: request.WorktreeBaseSHA,
+		})
+		receipt.Status = "launching"
+		if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
+			return receipt, fmt.Errorf("persist pre-spawn child %s attempt %d: %w", role.ID, attempt, err)
+		}
+		request.RecordStarted = func(started codexOrchestrationWorkerLaunch) error {
+			if started.RoleID != "" && started.RoleID != role.ID {
+				return fmt.Errorf("started child identity %q does not match launch role %q", started.RoleID, role.ID)
+			}
+			if started.PID <= 0 {
+				return fmt.Errorf("started child %q has no process id", role.ID)
+			}
+			if started.Status == "" {
+				started.Status = "started"
+			}
+			if started.StartedAt.IsZero() {
+				started.StartedAt = orchestrationLaunchNow().UTC()
+			}
+			started.Attempt = attempt
+			started.RecoveryAttempts = attempt - 1
+			started.AttemptLogs = append([]string(nil), attemptLogs...)
+			if started.LogPath == "" {
+				started.LogPath = logPath
+			}
+			joinWorker(started)
+			receipt.Status = "launching"
+			if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
+				return fmt.Errorf("persist started child %s attempt %d: %w", role.ID, attempt, err)
+			}
+			return nil
+		}
+		attemptStartedAt := orchestrationLaunchNow().UTC()
+		launched, launchErr := orchestrationWorkerLauncher(request)
+		if launched.RoleID == "" {
+			launched.RoleID = role.ID
+		}
+		if launched.Status == "" {
+			launched.Status = "started"
+		}
+		if launched.StartedAt.IsZero() {
+			launched.StartedAt = attemptStartedAt
+		}
+		if launched.LogPath == "" {
+			launched.LogPath = logPath
+		}
+		launched.Attempt = attempt
+		launched.RecoveryAttempts = attempt - 1
+		launched.AttemptLogs = append([]string(nil), attemptLogs...)
+		if launched.WorktreePath != "" {
+			request.WorktreePath = launched.WorktreePath
+			request.WorktreeBaseSHA = launched.WorktreeBaseSHA
+		}
+		launched = joinWorker(launched)
+		if launchErr != nil {
+			return failWorker(launched, attempt, "launch", launchErr)
+		}
+		if receipt.EmptyUsagePolicy == nil {
+			break
+		}
+		assessment, monitorErr := orchestrationWorkerUsageMonitor(request, launched, emptyUsageWindow, receipt.Workload)
+		launched.Usage = &assessment
+		launched = joinWorker(launched)
+		if monitorErr != nil {
+			_ = orchestrationWorkerStopper(launched.PID)
+			return failWorker(launched, attempt, "monitor", monitorErr)
+		}
+		if assessment.State == trajectory.QwenUsageStateUnobservable {
+			_ = orchestrationWorkerStopper(launched.PID)
+			launched.Status = "failed"
+			joinWorker(launched)
+			receipt.Status = "partial"
+			receipt.DeclineReason = trajectory.QwenUsageReasonEvidenceUnobservable
+			_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
+			return receipt, fmt.Errorf("%s: child %q attempt %d has unreadable or malformed usage evidence", trajectory.QwenUsageReasonEvidenceUnobservable, role.ID, attempt)
+		}
+		if assessment.State != trajectory.QwenUsageStateEmpty {
+			if attempt > 1 && assessment.State == trajectory.QwenUsageStateHealthy {
+				launched.Status = "recovered"
+				joinWorker(launched)
+			}
+			break
+		}
+		if stopErr := orchestrationWorkerStopper(launched.PID); stopErr != nil {
+			launched.Status = "failed"
+			joinWorker(launched)
+			receipt.Status = "partial"
+			_ = persistCodexOrchestrationLaunchReceipt(home, receipt)
+			return receipt, fmt.Errorf("stop empty-usage child %s attempt %d: %w", role.ID, attempt, stopErr)
+		}
+		if attempt <= maxRecoveryAttempts {
+			launched.Status = "recovering"
+			joinWorker(launched)
+			receipt.Status = "recovering"
+			if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
+				return receipt, fmt.Errorf("persist recovery child %s attempt %d: %w", role.ID, attempt, err)
+			}
+			continue
+		}
+		launched.Status = "terminal"
+		launched.Terminal = &qwenEmptyUsageTerminalReceipt{
+			Schema: qwenEmptyUsageTerminalSchema, Reason: qwenEmptyUsageTerminalReason,
+			RunID: receipt.RunID, RoleID: role.ID, WorkerModel: workerModel,
+			TargetModelFamily: receipt.Workload.TargetModelFamily,
+			Attempts:          attempt, RecoveryAttempts: attempt - 1, MaxRecoveryAttempts: maxRecoveryAttempts,
+			EmittedAt: orchestrationLaunchNow().UTC(), Assessment: assessment,
+		}
+		joinWorker(launched)
+		receipt.Status = "terminal"
+		receipt.DeclineReason = qwenEmptyUsageTerminalReason
+		if err := persistCodexOrchestrationLaunchReceipt(home, receipt); err != nil {
+			return receipt, fmt.Errorf("persist terminal child %s: %w", role.ID, err)
+		}
+		return receipt, fmt.Errorf("%s: child %q produced no provider usage after %d attempt(s)", qwenEmptyUsageTerminalReason, role.ID, attempt)
 	}
 	return receipt, nil
 }

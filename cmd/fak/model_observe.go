@@ -265,72 +265,8 @@ func runModelObserveBandwidthCollect(args []string) error {
 			o.PhysicalSoftwareWrite = physicalWriteBytes
 		}
 	})
-	if *nvidiaNCUCSV != "" {
-		for _, incompatible := range []string{"count", "interval", "measured-gb-s", "latency-ms", "prompt-tokens", "completion-tokens", "logical-bytes", "physical-read-bytes", "physical-write-bytes", "nvidia-device", "measure-host-roofline", "roofline-bytes", "roofline-trials", "roofline-duration", "roofline-threads", "roofline-sweep", "roofline-knee-threshold", "host-counter-import", "host-counter-format", "host-counter-provider", "host-counter-scope", "host-counter-scope-id", "host-counter-bytes-per-event", "apple-memory-import", "apple-memory-format", "apple-memory-provider", "apple-memory-provider-version", "apple-memory-scope", "apple-memory-interval"} {
-			if visited[incompatible] {
-				return fmt.Errorf("--%s cannot be combined with --nvidia-ncu-csv", incompatible)
-			}
-		}
-	}
-	if *hostCounterImport != "" {
-		for _, incompatible := range []string{"count", "interval", "latency-ms", "prompt-tokens", "completion-tokens", "logical-bytes", "physical-read-bytes", "physical-write-bytes", "nvidia-device", "amd-device", "nvidia-ncu-csv", "device", "device-roofline-gb-s", "measure-host-roofline", "roofline-bytes", "roofline-trials", "roofline-duration", "roofline-threads", "roofline-sweep", "roofline-knee-threshold", "apple-memory-import", "apple-memory-format", "apple-memory-provider", "apple-memory-provider-version", "apple-memory-scope", "apple-memory-interval"} {
-			if visited[incompatible] {
-				return fmt.Errorf("--%s cannot be combined with --host-counter-import", incompatible)
-			}
-		}
-		if strings.TrimSpace(*hostCounterProvider) == "" {
-			return fmt.Errorf("--host-counter-provider is required with --host-counter-import")
-		}
-		if strings.TrimSpace(*hostCounterScope) == "" {
-			return fmt.Errorf("--host-counter-scope is required with --host-counter-import")
-		}
-	}
-	if *hostCounterImport == "" {
-		for _, importOnly := range []string{"host-counter-format", "host-counter-provider", "host-counter-scope", "host-counter-scope-id", "host-counter-bytes-per-event"} {
-			if visited[importOnly] {
-				return fmt.Errorf("--%s requires --host-counter-import", importOnly)
-			}
-		}
-	}
-	if *appleMemoryImport != "" {
-		for _, incompatible := range []string{"count", "interval", "latency-ms", "prompt-tokens", "completion-tokens", "logical-bytes", "physical-read-bytes", "physical-write-bytes", "nvidia-device", "amd-device", "nvidia-ncu-csv", "device", "device-roofline-gb-s", "host-counter-import", "host-counter-format", "host-counter-provider", "host-counter-scope", "host-counter-scope-id", "host-counter-bytes-per-event", "measure-host-roofline", "roofline-bytes", "roofline-trials", "roofline-duration", "roofline-threads", "roofline-sweep", "roofline-knee-threshold"} {
-			if visited[incompatible] {
-				return fmt.Errorf("--%s cannot be combined with --apple-memory-import", incompatible)
-			}
-		}
-		if strings.TrimSpace(*appleMemoryProvider) == "" {
-			return fmt.Errorf("--apple-memory-provider is required with --apple-memory-import")
-		}
-		if strings.TrimSpace(*appleMemoryProviderVersion) == "" {
-			return fmt.Errorf("--apple-memory-provider-version is required with --apple-memory-import")
-		}
-		if strings.TrimSpace(*appleMemoryScope) == "" {
-			return fmt.Errorf("--apple-memory-scope is required with --apple-memory-import")
-		}
-		if visited["apple-memory-interval"] && *appleMemoryInterval <= 0 {
-			return fmt.Errorf("--apple-memory-interval must be positive")
-		}
-	}
-	if *appleMemoryImport == "" {
-		for _, importOnly := range []string{"apple-memory-format", "apple-memory-provider", "apple-memory-provider-version", "apple-memory-scope", "apple-memory-interval"} {
-			if visited[importOnly] {
-				return fmt.Errorf("--%s requires --apple-memory-import", importOnly)
-			}
-		}
-	}
-	rooflineFlags := []string{"roofline-bytes", "roofline-trials", "roofline-duration", "roofline-threads", "roofline-sweep", "roofline-knee-threshold"}
-	if !*measureRoofline {
-		for _, name := range rooflineFlags {
-			if visited[name] {
-				return fmt.Errorf("--%s requires --measure-host-roofline", name)
-			}
-		}
-	}
-	if visited["roofline-knee-threshold"] && !*rooflineSweep {
-		return fmt.Errorf("--roofline-knee-threshold requires --roofline-sweep")
-	}
-	if *measureRoofline && visited["measured-gb-s"] {
-		return fmt.Errorf("--measured-gb-s cannot be combined with --measure-host-roofline")
+	if err := validateModelObserveCollectFlags(visited, *nvidiaNCUCSV, *hostCounterImport, *hostCounterProvider, *hostCounterScope, *appleMemoryImport, *appleMemoryProvider, *appleMemoryProviderVersion, *appleMemoryScope, *appleMemoryInterval, *measureRoofline, *rooflineSweep); err != nil {
+		return err
 	}
 	var rooflineOptions *modelperfobs.RooflineBenchmarkOptions
 	if *measureRoofline {
@@ -347,141 +283,9 @@ func runModelObserveBandwidthCollect(args []string) error {
 			KneeThreshold:   *rooflineKneeThreshold,
 		}
 	}
-	var collection modelperfobs.BandwidthCollection
-	var hostRoofline *modelperfobs.RooflineMeasurement
-	var err error
-	if *appleMemoryImport != "" {
-		var started, ended time.Time
-		if *captureStart != "" {
-			started, err = time.Parse(time.RFC3339, *captureStart)
-			if err != nil {
-				return fmt.Errorf("--capture-start must be RFC3339: %w", err)
-			}
-		}
-		if *captureEnd != "" {
-			ended, err = time.Parse(time.RFC3339, *captureEnd)
-			if err != nil {
-				return fmt.Errorf("--capture-end must be RFC3339: %w", err)
-			}
-		}
-		if (*captureStart == "") != (*captureEnd == "") {
-			return fmt.Errorf("--capture-start and --capture-end must be supplied together")
-		}
-		in, openErr := os.Open(*appleMemoryImport)
-		if openErr != nil {
-			return openErr
-		}
-		defer in.Close()
-		collection, err = modelperfobs.ImportAppleMemoryCounters(in, modelperfobs.AppleMemoryImportOptions{
-			Format: modelperfobs.AppleMemoryImportFormat(*appleMemoryFormat), Provider: strings.TrimSpace(*appleMemoryProvider),
-			ProviderVersion:  strings.TrimSpace(*appleMemoryProviderVersion),
-			Scope:            modelperfobs.AppleMemoryScope{Kind: strings.TrimSpace(*appleMemoryScope)},
-			CaptureStartedAt: started, CaptureEndedAt: ended, Interval: *appleMemoryInterval,
-			Phase: o.Phase, Shape: o.Shape, TheoreticalGBS: o.TheoreticalGBS, MeasuredHostGBS: o.MeasuredSustainableGBS,
-		})
-		if err != nil {
-			return err
-		}
-	} else if *hostCounterImport != "" {
-		var started, ended time.Time
-		if *captureStart != "" {
-			started, err = time.Parse(time.RFC3339, *captureStart)
-			if err != nil {
-				return fmt.Errorf("--capture-start must be RFC3339: %w", err)
-			}
-		}
-		if *captureEnd != "" {
-			ended, err = time.Parse(time.RFC3339, *captureEnd)
-			if err != nil {
-				return fmt.Errorf("--capture-end must be RFC3339: %w", err)
-			}
-		}
-		if (*captureStart == "") != (*captureEnd == "") {
-			return fmt.Errorf("--capture-start and --capture-end must be supplied together")
-		}
-		in, openErr := os.Open(*hostCounterImport)
-		if openErr != nil {
-			return openErr
-		}
-		defer in.Close()
-		importOptions := modelperfobs.HostControllerImportOptions{
-			Format: modelperfobs.HostCounterImportFormat(*hostCounterFormat), Provider: strings.TrimSpace(*hostCounterProvider),
-			Scope:            modelperfobs.HostControllerScope{Kind: strings.TrimSpace(*hostCounterScope), ID: strings.TrimSpace(*hostCounterScopeID)},
-			CaptureStartedAt: started, CaptureEndedAt: ended, Phase: o.Phase, Shape: o.Shape,
-			TheoreticalGBS: o.TheoreticalGBS, MeasuredHostGBS: o.MeasuredSustainableGBS,
-		}
-		if visited["host-counter-bytes-per-event"] {
-			importOptions.PerfBytesPerEvent = hostCounterBytesPerEvent
-		}
-		collection, err = modelperfobs.ImportHostControllerCounters(in, importOptions)
-		if err != nil {
-			return err
-		}
-	} else if *nvidiaNCUCSV != "" {
-		started, err := time.Parse(time.RFC3339, *captureStart)
-		if err != nil {
-			return fmt.Errorf("--capture-start must be RFC3339: %w", err)
-		}
-		ended, err := time.Parse(time.RFC3339, *captureEnd)
-		if err != nil {
-			return fmt.Errorf("--capture-end must be RFC3339: %w", err)
-		}
-		in, err := os.Open(*nvidiaNCUCSV)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		profileOptions := modelperfobs.NVIDIAProfileOptions{
-			Phase:            o.Phase,
-			Shape:            o.Shape,
-			Device:           *profileDevice,
-			CaptureStartedAt: started,
-			CaptureEndedAt:   ended,
-			TheoreticalGBS:   o.TheoreticalGBS,
-		}
-		if visited["device-roofline-gb-s"] {
-			profileOptions.MeasuredDeviceGBS = deviceRoofline
-		}
-		collection, err = modelperfobs.ImportNVIDIAProfile(in, profileOptions)
-		if err != nil {
-			return err
-		}
-	} else {
-		for _, profileOnly := range []string{"device", "device-roofline-gb-s", "capture-start", "capture-end"} {
-			if visited[profileOnly] {
-				return fmt.Errorf("--%s requires --nvidia-ncu-csv", profileOnly)
-			}
-		}
-		runControl := context.Background()
-		cancel := context.CancelFunc(func() {})
-		if rooflineOptions != nil {
-			rooflineBudget, budgetErr := modelperfobs.RooflineRuntimeBudget(*rooflineOptions)
-			if budgetErr != nil {
-				return budgetErr
-			}
-			totalBudget, budgetErr := modelObserveRooflineCollectBudget(o, rooflineBudget)
-			if budgetErr != nil {
-				return budgetErr
-			}
-			runControl, cancel = context.WithTimeout(runControl, totalBudget)
-			measuredRoofline, measureErr := measureHostMemoryRooflineForObserve(runControl, *rooflineOptions)
-			if measureErr != nil {
-				cancel()
-				return measureErr
-			}
-			measuredRoofline.CommandBudgetMS = totalBudget.Milliseconds()
-			hostRoofline = &measuredRoofline
-		}
-		defer cancel()
-		collection, err = modelperfobs.CollectBandwidth(runControl, o)
-		if err != nil {
-			return err
-		}
-		if hostRoofline != nil {
-			if err := modelperfobs.ApplyHostRooflineMeasurement(&collection, *hostRoofline); err != nil {
-				return err
-			}
-		}
+	collection, hostRoofline, err := collectOrImportBandwidth(o, visited, rooflineOptions, *appleMemoryImport, *appleMemoryFormat, *appleMemoryProvider, *appleMemoryProviderVersion, *appleMemoryScope, *appleMemoryInterval, *hostCounterImport, *hostCounterFormat, *hostCounterProvider, *hostCounterScope, *hostCounterScopeID, hostCounterBytesPerEvent, *nvidiaNCUCSV, *profileDevice, deviceRoofline, *captureStart, *captureEnd)
+	if err != nil {
+		return err
 	}
 	raw, err := encodeModelObserveJSON(*pretty, collection)
 	if err != nil {
@@ -496,6 +300,200 @@ func runModelObserveBandwidthCollect(args []string) error {
 		return err
 	}
 	return ingestHostRooflineCalibration(raw, *output, *hostRoofline)
+}
+
+func validateModelObserveCollectFlags(visited map[string]bool, nvidiaNCUCSV, hostCounterImport, hostCounterProvider, hostCounterScope, appleMemoryImport, appleMemoryProvider, appleMemoryProviderVersion, appleMemoryScope string, appleMemoryInterval time.Duration, measureRoofline, rooflineSweep bool) error {
+	if nvidiaNCUCSV != "" {
+		for _, incompatible := range []string{"count", "interval", "measured-gb-s", "latency-ms", "prompt-tokens", "completion-tokens", "logical-bytes", "physical-read-bytes", "physical-write-bytes", "nvidia-device", "measure-host-roofline", "roofline-bytes", "roofline-trials", "roofline-duration", "roofline-threads", "roofline-sweep", "roofline-knee-threshold", "host-counter-import", "host-counter-format", "host-counter-provider", "host-counter-scope", "host-counter-scope-id", "host-counter-bytes-per-event", "apple-memory-import", "apple-memory-format", "apple-memory-provider", "apple-memory-provider-version", "apple-memory-scope", "apple-memory-interval"} {
+			if visited[incompatible] {
+				return fmt.Errorf("--%s cannot be combined with --nvidia-ncu-csv", incompatible)
+			}
+		}
+	}
+	if hostCounterImport != "" {
+		for _, incompatible := range []string{"count", "interval", "latency-ms", "prompt-tokens", "completion-tokens", "logical-bytes", "physical-read-bytes", "physical-write-bytes", "nvidia-device", "amd-device", "nvidia-ncu-csv", "device", "device-roofline-gb-s", "measure-host-roofline", "roofline-bytes", "roofline-trials", "roofline-duration", "roofline-threads", "roofline-sweep", "roofline-knee-threshold", "apple-memory-import", "apple-memory-format", "apple-memory-provider", "apple-memory-provider-version", "apple-memory-scope", "apple-memory-interval"} {
+			if visited[incompatible] {
+				return fmt.Errorf("--%s cannot be combined with --host-counter-import", incompatible)
+			}
+		}
+		if strings.TrimSpace(hostCounterProvider) == "" {
+			return fmt.Errorf("--host-counter-provider is required with --host-counter-import")
+		}
+		if strings.TrimSpace(hostCounterScope) == "" {
+			return fmt.Errorf("--host-counter-scope is required with --host-counter-import")
+		}
+	} else {
+		for _, importOnly := range []string{"host-counter-format", "host-counter-provider", "host-counter-scope", "host-counter-scope-id", "host-counter-bytes-per-event"} {
+			if visited[importOnly] {
+				return fmt.Errorf("--%s requires --host-counter-import", importOnly)
+			}
+		}
+	}
+	if appleMemoryImport != "" {
+		for _, incompatible := range []string{"count", "interval", "latency-ms", "prompt-tokens", "completion-tokens", "logical-bytes", "physical-read-bytes", "physical-write-bytes", "nvidia-device", "amd-device", "nvidia-ncu-csv", "device", "device-roofline-gb-s", "host-counter-import", "host-counter-format", "host-counter-provider", "host-counter-scope", "host-counter-scope-id", "host-counter-bytes-per-event", "measure-host-roofline", "roofline-bytes", "roofline-trials", "roofline-duration", "roofline-threads", "roofline-sweep", "roofline-knee-threshold"} {
+			if visited[incompatible] {
+				return fmt.Errorf("--%s cannot be combined with --apple-memory-import", incompatible)
+			}
+		}
+		if strings.TrimSpace(appleMemoryProvider) == "" {
+			return fmt.Errorf("--apple-memory-provider is required with --apple-memory-import")
+		}
+		if strings.TrimSpace(appleMemoryProviderVersion) == "" {
+			return fmt.Errorf("--apple-memory-provider-version is required with --apple-memory-import")
+		}
+		if strings.TrimSpace(appleMemoryScope) == "" {
+			return fmt.Errorf("--apple-memory-scope is required with --apple-memory-import")
+		}
+		if visited["apple-memory-interval"] && appleMemoryInterval <= 0 {
+			return fmt.Errorf("--apple-memory-interval must be positive")
+		}
+	} else {
+		for _, importOnly := range []string{"apple-memory-format", "apple-memory-provider", "apple-memory-provider-version", "apple-memory-scope", "apple-memory-interval"} {
+			if visited[importOnly] {
+				return fmt.Errorf("--%s requires --apple-memory-import", importOnly)
+			}
+		}
+	}
+	if !measureRoofline {
+		for _, name := range []string{"roofline-bytes", "roofline-trials", "roofline-duration", "roofline-threads", "roofline-sweep", "roofline-knee-threshold"} {
+			if visited[name] {
+				return fmt.Errorf("--%s requires --measure-host-roofline", name)
+			}
+		}
+	}
+	if visited["roofline-knee-threshold"] && !rooflineSweep {
+		return fmt.Errorf("--roofline-knee-threshold requires --roofline-sweep")
+	}
+	if measureRoofline && visited["measured-gb-s"] {
+		return fmt.Errorf("--measured-gb-s cannot be combined with --measure-host-roofline")
+	}
+	return nil
+}
+
+func collectOrImportBandwidth(o modelperfobs.CollectionOptions, visited map[string]bool, rooflineOptions *modelperfobs.RooflineBenchmarkOptions, appleMemoryImport, appleMemoryFormat, appleMemoryProvider, appleMemoryProviderVersion, appleMemoryScope string, appleMemoryInterval time.Duration, hostCounterImport, hostCounterFormat, hostCounterProvider, hostCounterScope, hostCounterScopeID string, hostCounterBytesPerEvent *uint64, nvidiaNCUCSV, profileDevice string, deviceRoofline *float64, captureStart, captureEnd string) (modelperfobs.BandwidthCollection, *modelperfobs.RooflineMeasurement, error) {
+	if appleMemoryImport != "" {
+		started, ended, err := parseOptionalCaptureWindow(captureStart, captureEnd)
+		if err != nil {
+			return modelperfobs.BandwidthCollection{}, nil, err
+		}
+		in, err := os.Open(appleMemoryImport)
+		if err != nil {
+			return modelperfobs.BandwidthCollection{}, nil, err
+		}
+		defer in.Close()
+		col, err := modelperfobs.ImportAppleMemoryCounters(in, modelperfobs.AppleMemoryImportOptions{
+			Format: modelperfobs.AppleMemoryImportFormat(appleMemoryFormat), Provider: strings.TrimSpace(appleMemoryProvider),
+			ProviderVersion:  strings.TrimSpace(appleMemoryProviderVersion),
+			Scope:            modelperfobs.AppleMemoryScope{Kind: strings.TrimSpace(appleMemoryScope)},
+			CaptureStartedAt: started, CaptureEndedAt: ended, Interval: appleMemoryInterval,
+			Phase: o.Phase, Shape: o.Shape, TheoreticalGBS: o.TheoreticalGBS, MeasuredHostGBS: o.MeasuredSustainableGBS,
+		})
+		return col, nil, err
+	}
+	if hostCounterImport != "" {
+		started, ended, err := parseOptionalCaptureWindow(captureStart, captureEnd)
+		if err != nil {
+			return modelperfobs.BandwidthCollection{}, nil, err
+		}
+		in, err := os.Open(hostCounterImport)
+		if err != nil {
+			return modelperfobs.BandwidthCollection{}, nil, err
+		}
+		defer in.Close()
+		importOptions := modelperfobs.HostControllerImportOptions{
+			Format: modelperfobs.HostCounterImportFormat(hostCounterFormat), Provider: strings.TrimSpace(hostCounterProvider),
+			Scope:            modelperfobs.HostControllerScope{Kind: strings.TrimSpace(hostCounterScope), ID: strings.TrimSpace(hostCounterScopeID)},
+			CaptureStartedAt: started, CaptureEndedAt: ended, Phase: o.Phase, Shape: o.Shape,
+			TheoreticalGBS: o.TheoreticalGBS, MeasuredHostGBS: o.MeasuredSustainableGBS,
+		}
+		if visited["host-counter-bytes-per-event"] {
+			importOptions.PerfBytesPerEvent = hostCounterBytesPerEvent
+		}
+		col, err := modelperfobs.ImportHostControllerCounters(in, importOptions)
+		return col, nil, err
+	}
+	if nvidiaNCUCSV != "" {
+		started, err := time.Parse(time.RFC3339, captureStart)
+		if err != nil {
+			return modelperfobs.BandwidthCollection{}, nil, fmt.Errorf("--capture-start must be RFC3339: %w", err)
+		}
+		ended, err := time.Parse(time.RFC3339, captureEnd)
+		if err != nil {
+			return modelperfobs.BandwidthCollection{}, nil, fmt.Errorf("--capture-end must be RFC3339: %w", err)
+		}
+		in, err := os.Open(nvidiaNCUCSV)
+		if err != nil {
+			return modelperfobs.BandwidthCollection{}, nil, err
+		}
+		defer in.Close()
+		profileOptions := modelperfobs.NVIDIAProfileOptions{
+			Phase: o.Phase, Shape: o.Shape, Device: profileDevice,
+			CaptureStartedAt: started, CaptureEndedAt: ended, TheoreticalGBS: o.TheoreticalGBS,
+		}
+		if visited["device-roofline-gb-s"] {
+			profileOptions.MeasuredDeviceGBS = deviceRoofline
+		}
+		col, err := modelperfobs.ImportNVIDIAProfile(in, profileOptions)
+		return col, nil, err
+	}
+	for _, profileOnly := range []string{"device", "device-roofline-gb-s", "capture-start", "capture-end"} {
+		if visited[profileOnly] {
+			return modelperfobs.BandwidthCollection{}, nil, fmt.Errorf("--%s requires --nvidia-ncu-csv", profileOnly)
+		}
+	}
+	runControl := context.Background()
+	cancel := context.CancelFunc(func() {})
+	var hostRoofline *modelperfobs.RooflineMeasurement
+	if rooflineOptions != nil {
+		rooflineBudget, budgetErr := modelperfobs.RooflineRuntimeBudget(*rooflineOptions)
+		if budgetErr != nil {
+			return modelperfobs.BandwidthCollection{}, nil, budgetErr
+		}
+		totalBudget, budgetErr := modelObserveRooflineCollectBudget(o, rooflineBudget)
+		if budgetErr != nil {
+			return modelperfobs.BandwidthCollection{}, nil, budgetErr
+		}
+		runControl, cancel = context.WithTimeout(runControl, totalBudget)
+		measuredRoofline, measureErr := measureHostMemoryRooflineForObserve(runControl, *rooflineOptions)
+		if measureErr != nil {
+			cancel()
+			return modelperfobs.BandwidthCollection{}, nil, measureErr
+		}
+		measuredRoofline.CommandBudgetMS = totalBudget.Milliseconds()
+		hostRoofline = &measuredRoofline
+	}
+	defer cancel()
+	collection, err := modelperfobs.CollectBandwidth(runControl, o)
+	if err != nil {
+		return modelperfobs.BandwidthCollection{}, nil, err
+	}
+	if hostRoofline != nil {
+		if err := modelperfobs.ApplyHostRooflineMeasurement(&collection, *hostRoofline); err != nil {
+			return modelperfobs.BandwidthCollection{}, nil, err
+		}
+	}
+	return collection, hostRoofline, nil
+}
+
+func parseOptionalCaptureWindow(captureStart, captureEnd string) (time.Time, time.Time, error) {
+	var started, ended time.Time
+	var err error
+	if captureStart != "" {
+		started, err = time.Parse(time.RFC3339, captureStart)
+		if err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("--capture-start must be RFC3339: %w", err)
+		}
+	}
+	if captureEnd != "" {
+		ended, err = time.Parse(time.RFC3339, captureEnd)
+		if err != nil {
+			return time.Time{}, time.Time{}, fmt.Errorf("--capture-end must be RFC3339: %w", err)
+		}
+	}
+	if (captureStart == "") != (captureEnd == "") {
+		return time.Time{}, time.Time{}, fmt.Errorf("--capture-start and --capture-end must be supplied together")
+	}
+	return started, ended, nil
 }
 
 const (

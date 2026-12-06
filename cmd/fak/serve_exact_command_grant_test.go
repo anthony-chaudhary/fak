@@ -74,7 +74,7 @@ func runServeNativeGrantCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	childArgs := []string{"-test.run=^TestServeNativeBashCommandGrantCLIHelper$", "--"}
+	childArgs := []string{"-test.run=^$", "--"}
 	args = append([]string{"--mock"}, args...)
 	childArgs = append(childArgs, args...)
 	cmd := exec.CommandContext(ctx, os.Args[0], childArgs...)
@@ -87,7 +87,7 @@ func runServeNativeGrantCLI(t *testing.T, args ...string) (string, error) {
 }
 
 // fak-test:runtime fast est=1s
-func TestServeNativeBashCommandGrantCLIHelper(t *testing.T) {
+func runServeNativeBashCommandGrantCLIHelper() {
 	if os.Getenv("FAK_SERVE_NATIVE_GRANT_CLI_HELPER") != "1" {
 		return
 	}

@@ -751,43 +751,41 @@ func runOpsRun(stdout, stderr io.Writer, args []string) int {
 		}
 		return 1
 	}
-	// A fresh provider name prevents deep-merging model/provider overrides from
-	// global or project config into the route owned by this invocation.
-	providerID := "fak_ops_" + hex.EncodeToString(nonce[:])
-	modelID := providerID + "/" + *model
+	modelID, encoded := buildOpsRunOpenCodeConfig(nonce, *model, *provider, *baseURL, *apiKeyEnv, guardMode, config)
 	if guardMode == opsRunGuardModeEnforce {
 		argv = append(argv, "--", *opencodeBin, "run", "--format", "json", "--model", modelID)
 	} else {
-		// Off: one bounded direct child; no Guard wrapper and no retry through it.
 		argv = []string{*opencodeBin, "run", "--format", "json", "--model", modelID}
 	}
 	if *auto {
 		argv = append(argv, "--auto")
 	}
-	// OpenCode v2 `run` rejects --pure; pure mode is enforced by stripping
-	// plugins from the child config in qualifyOpsRunConfig instead.
-	// Interpolation happens in the child after guard injects its local endpoint.
-	// Start from a fresh config: ambient OpenCode configuration belongs to a
-	// different trust boundary and must not alter this run's provider route.
+	identity := newOpsRunLaunchIdentity(runID, *harness, resolvedWorkspace, *provider, *baseURL, *model, *opencodeBin, string(encoded), *policy, guardMode, *auto, *pure)
+	if *dryRun {
+		_ = json.NewEncoder(stdout).Encode(map[string]any{"schema": "fak-ops-run-plan/1", "harness": *harness, "provider": *provider, "workspace": resolvedWorkspace, "guarded": false, "guard_requested": "fail_closed", "guard_effective": "unknown", "guard_mode_requested": guardMode, "guard_mode_effective": "unknown", "prompt_delivery": "stdin", "timeout": timeout.String(), "auto": *auto, "pure": *pure, "config_policy": configPolicy})
+		return 0
+	}
+	return executeOpsRunOpenCode(stdout, stderr, *harness, *provider, *baseURL, *model, *apiKeyEnv, resolvedWorkspace, *receiptPath, string(encoded), guardMode, *timeout, argv, prompt, identity, configPolicy)
+}
+
+func buildOpsRunOpenCodeConfig(nonce [12]byte, model, provider, baseURL, apiKeyEnv, guardMode string, config map[string]any) (string, []byte) {
+	providerID := "fak_ops_" + hex.EncodeToString(nonce[:])
+	modelID := providerID + "/" + model
 	providers, _ := config["provider"].(map[string]any)
 	if providers == nil {
 		providers = map[string]any{}
 	}
 	npm, childBase, childKey := "@ai-sdk/openai-compatible", "{env:OPENAI_BASE_URL}", "{env:OPENAI_API_KEY}"
-	if *provider == "gemini" {
-		// Native Google carries thoughtSignature across tool turns. The compatible
-		// adapter used above lost that metadata in the witnessed Gemini tool loop.
+	if provider == "gemini" {
 		npm, childBase, childKey = "@ai-sdk/google", "{env:GOOGLE_GEMINI_BASE_URL}/v1beta", "fak-ops-guard"
 	}
 	if guardMode == opsRunGuardModeOff {
-		// Direct child: the route is the explicit upstream, and the credential is
-		// resolved from the session-only child environment, never written inline.
-		childBase = strings.TrimRight(strings.TrimSpace(*baseURL), "/")
+		childBase = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 		childKey = ""
-		if name := strings.TrimSpace(*apiKeyEnv); name != "" {
+		if name := strings.TrimSpace(apiKeyEnv); name != "" {
 			childKey = "{env:" + name + "}"
 		}
-		if *provider == "gemini" {
+		if provider == "gemini" {
 			childBase += "/v1beta"
 		}
 	}
@@ -795,54 +793,51 @@ func runOpsRun(stdout, stderr io.Writer, args []string) int {
 	if childKey != "" {
 		options["apiKey"] = childKey
 	}
-	providers[providerID] = map[string]any{"npm": npm, "options": options, "models": map[string]any{*model: map[string]any{}}}
+	providers[providerID] = map[string]any{"npm": npm, "options": options, "models": map[string]any{model: map[string]any{}}}
 	config["provider"], config["model"] = providers, modelID
 	config["small_model"] = modelID
 	config["enabled_providers"] = []string{providerID}
 	encoded, _ := json.Marshal(config)
-	identity := newOpsRunLaunchIdentity(runID, *harness, resolvedWorkspace, *provider, *baseURL, *model, *opencodeBin, string(encoded), *policy, guardMode, *auto, *pure)
-	if *dryRun {
-		_ = json.NewEncoder(stdout).Encode(map[string]any{"schema": "fak-ops-run-plan/1", "harness": *harness, "provider": *provider, "workspace": resolvedWorkspace, "guarded": false, "guard_requested": "fail_closed", "guard_effective": "unknown", "guard_mode_requested": guardMode, "guard_mode_effective": "unknown", "prompt_delivery": "stdin", "timeout": timeout.String(), "auto": *auto, "pure": *pure, "config_policy": configPolicy})
-		return 0
-	}
-	env, cleanupEnv, err := opsRunChildEnvironment(string(encoded), *apiKeyEnv, true)
+	return modelID, encoded
+}
+
+func executeOpsRunOpenCode(stdout, stderr io.Writer, harness, provider, baseURL, model, apiKeyEnv, resolvedWorkspace, receiptPath, encodedConfig, guardMode string, timeout time.Duration, argv []string, prompt []byte, identity opsRunLaunchIdentityReceipt, configPolicy opsRunConfigPolicyReceipt) int {
+	env, cleanupEnv, err := opsRunChildEnvironment(encodedConfig, apiKeyEnv, true)
 	if err != nil {
 		fmt.Fprintf(stderr, "ops run: create isolated child environment: %v\n", err)
 		return 1
 	}
 	defer cleanupEnv()
 	opsRunBindSessionJournal(&identity, env, resolvedWorkspace)
-	receipt := opsRunReceipt{Schema: "fak-ops-run/1", Harness: *harness, Workspace: resolvedWorkspace, LaunchIdentity: &identity, Status: "running", Started: time.Now().UTC(), ConfigPolicy: &configPolicy}
-	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {
+	receipt := opsRunReceipt{Schema: "fak-ops-run/1", Harness: harness, Workspace: resolvedWorkspace, LaunchIdentity: &identity, Status: "running", Started: time.Now().UTC(), ConfigPolicy: &configPolicy}
+	if err := writeOpsRunReceipt(receiptPath, receipt); err != nil {
 		fmt.Fprintf(stderr, "ops run: write receipt: %v\n", err)
 		return 1
 	}
 	sigCtx, stop := signal.NotifyContext(context.Background(), terminatingSignals()...)
 	defer stop()
-	ctx, cancel := context.WithTimeout(sigCtx, *timeout)
+	ctx, cancel := context.WithTimeout(sigCtx, timeout)
 	defer cancel()
 	ctx = withSignalChecker(ctx, func() bool {
 		return sigCtx.Err() != nil
 	})
 	ctx = withOpsRunWorkspace(ctx, resolvedWorkspace)
-	if *provider != "openai" {
-		preflight := opsRunInferenceRefusal(*provider, *baseURL, *model, "unsupported_provider_protocol")
-		return failOpsRunInferencePreflight(stderr, *receiptPath, receipt, preflight)
+	if provider != "openai" {
+		preflight := opsRunInferenceRefusal(provider, baseURL, model, "unsupported_provider_protocol")
+		return failOpsRunInferencePreflight(stderr, receiptPath, receipt, preflight)
 	}
-	if strings.TrimSpace(*baseURL) == "" {
-		preflight := opsRunInferenceRefusalWithStatus(*provider, *baseURL, *model, "missing_explicit_base_url", "refused")
-		return failOpsRunInferencePreflight(stderr, *receiptPath, receipt, preflight)
+	if strings.TrimSpace(baseURL) == "" {
+		preflight := opsRunInferenceRefusalWithStatus(provider, baseURL, model, "missing_explicit_base_url", "refused")
+		return failOpsRunInferencePreflight(stderr, receiptPath, receipt, preflight)
 	}
-	preflight, err := opsRunInferencePreflight(ctx, *baseURL, *model, *apiKeyEnv)
+	preflight, err := opsRunInferencePreflight(ctx, baseURL, model, apiKeyEnv)
 	receipt.InferencePreflight = &preflight
 	if err != nil {
-		return failOpsRunInferencePreflight(stderr, *receiptPath, receipt, preflight)
+		return failOpsRunInferencePreflight(stderr, receiptPath, receipt, preflight)
 	}
 	opsRunAddCapabilityEvidence(receipt.LaunchIdentity, configPolicy.Digest, preflight.ReceiptRef)
 	opsRunBindGuardMode(receipt.LaunchIdentity, guardMode)
-	// Persist the qualifying reference before launch. A receipt write failure
-	// cannot produce an unqualified child process.
-	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {
+	if err := writeOpsRunReceipt(receiptPath, receipt); err != nil {
 		fmt.Fprintf(stderr, "ops run: write receipt: %v\n", err)
 		return 1
 	}
@@ -881,7 +876,7 @@ func runOpsRun(stdout, stderr io.Writer, args []string) int {
 		}
 	}
 	receipt.ExitCode, receipt.Finished = code, time.Now().UTC()
-	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {
+	if err := writeOpsRunReceipt(receiptPath, receipt); err != nil {
 		fmt.Fprintf(stderr, "ops run: write receipt: %v\n", err)
 		return 1
 	}

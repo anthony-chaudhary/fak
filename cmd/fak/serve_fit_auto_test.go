@@ -243,7 +243,7 @@ func runServeFitAutoCLI(t *testing.T, calibrationStore string, args ...string) (
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
-	childArgs := []string{"-test.run=^TestServeFitAutoCLIHelper$", "--"}
+	childArgs := []string{"-test.run=^$", "--"}
 	args = append([]string{"--mock"}, args...)
 	childArgs = append(childArgs, args...)
 	cmd := exec.CommandContext(ctx, os.Args[0], childArgs...)
@@ -362,7 +362,7 @@ func TestServeFitAutoCLIPlanJSONCarriesSearch(t *testing.T) {
 
 // TestServeFitAutoCLIHelper is the child side of the CLI tests above: it runs cmdServe
 // directly on the args after the "--" separator, exactly as the operator's shell would.
-func TestServeFitAutoCLIHelper(t *testing.T) {
+func runServeFitAutoCLIHelper() {
 	if os.Getenv("FAK_SERVE_FIT_AUTO_CLI_HELPER") != "1" {
 		return
 	}

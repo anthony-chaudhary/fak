@@ -215,46 +215,7 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 		return finish(2, "refused", "SINCE_INVALID")
 	}
 
-	sources := trajectory.DefaultAuditSources()
-	opencodeFound := false
-	for i := range sources {
-		switch sources[i].Name {
-		case trajectory.AuditSourceClaude:
-			if strings.TrimSpace(*claudeRoot) != "" {
-				sources[i].Root = *claudeRoot
-			}
-		case trajectory.AuditSourceCodex:
-			if strings.TrimSpace(*codexRoot) != "" {
-				sources[i].Root = *codexRoot
-			}
-		case trajectory.AuditSourceOpencode:
-			opencodeFound = true
-			if strings.TrimSpace(*opencodeRoot) != "" {
-				sources[i].Root = *opencodeRoot
-			}
-		}
-	}
-	if strings.TrimSpace(*opencodeRoot) != "" && !opencodeFound {
-		sources = append(sources, trajectory.AuditSource{
-			Name:      trajectory.AuditSourceOpencode,
-			Root:      *opencodeRoot,
-			RootLabel: "opencode/storage",
-		})
-	}
-	if strings.TrimSpace(*piRoot) != "" {
-		sources = append(sources, trajectory.AuditSource{
-			Name:      trajectory.AuditSourcePi,
-			Root:      *piRoot,
-			RootLabel: "pi/sessions",
-		})
-	}
-	if strings.TrimSpace(*antigravityRoot) != "" {
-		sources = append(sources, trajectory.AuditSource{
-			Name:      trajectory.AuditSourceAntigravity,
-			Root:      *antigravityRoot,
-			RootLabel: "antigravity/brain",
-		})
-	}
+	sources := applyTrajectoryAuditSourceOverrides(*claudeRoot, *codexRoot, *opencodeRoot, *piRoot, *antigravityRoot)
 	var baseline *trajectory.AuditSummaryRow
 	if strings.TrimSpace(*baselinePath) != "" {
 		baseline, err = trajectory.ReadAuditBaseline(*baselinePath)
@@ -272,21 +233,68 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 	if rc >= 0 {
 		return rc
 	}
+	return emitTrajectoryAuditResults(stdout, stderr, *jsonlPath, *markdownPath, result, snapshotManifest, finish)
+}
 
-	if *jsonlPath == "" && *markdownPath == "" {
+func applyTrajectoryAuditSourceOverrides(claudeRoot, codexRoot, opencodeRoot, piRoot, antigravityRoot string) []trajectory.AuditSource {
+	sources := trajectory.DefaultAuditSources()
+	opencodeFound := false
+	for i := range sources {
+		switch sources[i].Name {
+		case trajectory.AuditSourceClaude:
+			if strings.TrimSpace(claudeRoot) != "" {
+				sources[i].Root = claudeRoot
+			}
+		case trajectory.AuditSourceCodex:
+			if strings.TrimSpace(codexRoot) != "" {
+				sources[i].Root = codexRoot
+			}
+		case trajectory.AuditSourceOpencode:
+			opencodeFound = true
+			if strings.TrimSpace(opencodeRoot) != "" {
+				sources[i].Root = opencodeRoot
+			}
+		}
+	}
+	if strings.TrimSpace(opencodeRoot) != "" && !opencodeFound {
+		sources = append(sources, trajectory.AuditSource{
+			Name:      trajectory.AuditSourceOpencode,
+			Root:      opencodeRoot,
+			RootLabel: "opencode/storage",
+		})
+	}
+	if strings.TrimSpace(piRoot) != "" {
+		sources = append(sources, trajectory.AuditSource{
+			Name:      trajectory.AuditSourcePi,
+			Root:      piRoot,
+			RootLabel: "pi/sessions",
+		})
+	}
+	if strings.TrimSpace(antigravityRoot) != "" {
+		sources = append(sources, trajectory.AuditSource{
+			Name:      trajectory.AuditSourceAntigravity,
+			Root:      antigravityRoot,
+			RootLabel: "antigravity/brain",
+		})
+	}
+	return sources
+}
+
+func emitTrajectoryAuditResults(stdout, stderr io.Writer, jsonlPath, markdownPath string, result trajectory.AuditResult, snapshotManifest *trajectory.AuditSnapshotManifest, finish func(int, string, string) int) int {
+	if jsonlPath == "" && markdownPath == "" {
 		if err := trajectory.WriteAuditMarkdown(stdout, result); err != nil {
 			fmt.Fprintln(stderr, err)
 			return finish(1, "error", "OUTPUT_WRITE_FAILED")
 		}
 	} else {
-		if *jsonlPath != "" {
-			if err := writeTrajectoryAuditFile(*jsonlPath, func(w io.Writer) error { return trajectory.WriteAuditJSONL(w, result) }); err != nil {
+		if jsonlPath != "" {
+			if err := writeTrajectoryAuditFile(jsonlPath, func(w io.Writer) error { return trajectory.WriteAuditJSONL(w, result) }); err != nil {
 				fmt.Fprintln(stderr, err)
 				return finish(1, "error", "OUTPUT_WRITE_FAILED")
 			}
 		}
-		if *markdownPath != "" {
-			if err := writeTrajectoryAuditFile(*markdownPath, func(w io.Writer) error { return trajectory.WriteAuditMarkdown(w, result) }); err != nil {
+		if markdownPath != "" {
+			if err := writeTrajectoryAuditFile(markdownPath, func(w io.Writer) error { return trajectory.WriteAuditMarkdown(w, result) }); err != nil {
 				fmt.Fprintln(stderr, err)
 				return finish(1, "error", "OUTPUT_WRITE_FAILED")
 			}

@@ -321,7 +321,7 @@ func TestMacBenchFetchesGatewayKeyOverSSH(t *testing.T) {
 		if name != "ssh" || len(args) == 0 || args[len(args)-1] != "cat ~/.fak-gateway-key" {
 			t.Fatalf("unexpected command: %s %v", name, args)
 		}
-		cmd := exec.Command(os.Args[0], "-test.run=TestMacBenchSSHHelperProcess", "--")
+		cmd := exec.Command(os.Args[0], "-test.run=^$", "--")
 		cmd.Env = append(os.Environ(), "GO_WANT_MACBENCH_SSH_HELPER=1")
 		return cmd
 	}
@@ -347,7 +347,7 @@ func TestMacBenchFetchesGatewayKeyOverSSH(t *testing.T) {
 	}
 }
 
-func TestMacBenchSSHHelperProcess(t *testing.T) {
+func runMacBenchSSHHelperProcess() {
 	if os.Getenv("GO_WANT_MACBENCH_SSH_HELPER") != "1" {
 		return
 	}

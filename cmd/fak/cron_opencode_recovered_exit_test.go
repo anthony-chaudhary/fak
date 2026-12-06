@@ -11,7 +11,7 @@ import (
 // TestCronOpenCodeRecoveredExitHelper mirrors an OpenCode v2 run that hit one
 // retried provider.transport error, finished its final step with reason
 // "stop", and still exited 1. FAK_CRON_RECOVERED_FINAL picks the final event.
-func TestCronOpenCodeRecoveredExitHelper(t *testing.T) {
+func runCronOpenCodeRecoveredExitHelper() {
 	if os.Getenv("FAK_CRON_RECOVERED_HELPER") != "1" {
 		return
 	}
@@ -37,7 +37,7 @@ func runRecoveredExitHelper(t *testing.T, final, exit string) OpenCodeRunReceipt
 		Job:         "job-recovered-exit",
 		Ledger:      filepath.Join(t.TempDir(), "recovered.jsonl"),
 		Timeout:     30 * time.Second,
-		Command:     []string{os.Args[0], "-test.run=^TestCronOpenCodeRecoveredExitHelper$"},
+		Command:     []string{os.Args[0], "-test.run=^$"},
 		Env:         []string{"FAK_CRON_RECOVERED_HELPER=1", "FAK_CRON_RECOVERED_FINAL=" + final, "FAK_CRON_RECOVERED_EXIT=" + exit},
 		Stdout:      &stdout,
 		Stderr:      &stderr,

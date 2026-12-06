@@ -107,14 +107,14 @@ func TestCodexWatchdogFreshProcessRecordsCompletionWithoutKillingUnrelatedChild(
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
-	unrelated := exec.CommandContext(ctx, os.Args[0], "-test.run=TestWatchdogCodexHelper", "--", "unrelated", rollout)
+	unrelated := exec.CommandContext(ctx, os.Args[0], "-test.run=^$", "--", "unrelated", rollout)
 	unrelated.Env = append(os.Environ(), "GO_WANT_WATCHDOG_CODEX_HELPER=1")
 	if err := unrelated.Start(); err != nil {
 		t.Fatal(err)
 	}
 	defer func() { cancel(); _ = unrelated.Wait() }()
 	p := resume.WatchdogPlanRow{Session: "thread-id", Harness: "codex", CWD: dir, Rollout: rollout, GoalFile: goal, ResultFile: result}
-	grant := launchBrokerGrant{Argv: []string{os.Args[0], "-test.run=TestWatchdogCodexHelper", "--", "watchdog-runner", rollout, result}, Env: envMap(append(os.Environ(), "GO_WANT_WATCHDOG_CODEX_HELPER=1")), CWD: dir}
+	grant := launchBrokerGrant{Argv: []string{os.Args[0], "-test.run=^$", "--", "watchdog-runner", rollout, result}, Env: envMap(append(os.Environ(), "GO_WANT_WATCHDOG_CODEX_HELPER=1")), CWD: dir}
 	if _, err := rwSpawnResume("", p, "", dir, grant); err != nil {
 		t.Fatal(err)
 	}
@@ -141,7 +141,7 @@ func TestCodexWatchdogFreshProcessRecordsCompletionWithoutKillingUnrelatedChild(
 	}
 }
 
-func TestWatchdogCodexHelper(t *testing.T) {
+func runWatchdogCodexHelper() {
 	if os.Getenv("GO_WANT_WATCHDOG_CODEX_HELPER") != "1" {
 		return
 	}
@@ -163,7 +163,7 @@ func TestWatchdogCodexHelper(t *testing.T) {
 		return
 	}
 	resultPath := args[sep+3]
-	command := []string{os.Args[0], "-test.run=TestWatchdogCodexHelper", "--", "completed-hung", rollout}
+	command := []string{os.Args[0], "-test.run=^$", "--", "completed-hung", rollout}
 	r, err := codexresume.Run(context.Background(), codexresume.Config{Command: command, RolloutPath: rollout, Deadline: 2 * time.Second, PollInterval: 10 * time.Millisecond, Drain: 20 * time.Millisecond, Env: append(os.Environ(), "GO_WANT_WATCHDOG_CODEX_HELPER=1")})
 	if err != nil {
 		os.Exit(4)

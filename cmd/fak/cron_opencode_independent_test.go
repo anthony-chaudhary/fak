@@ -19,7 +19,7 @@ import (
 //	empty-exit9          - no output at all, exit 9
 //	segfault-only        - "segmentation fault" alone (no bun marker), exit 3
 //	buncrash-only        - "bun has crashed" alone (no segfault marker), exit 3
-func TestCronOpenCodeIndCrashHelper(t *testing.T) {
+func runCronOpenCodeIndCrashHelper() {
 	if os.Getenv("FAK_CRON_IND_HELPER") != "1" {
 		return
 	}
@@ -65,7 +65,7 @@ func TestCronOpenCodeIndCrashHelper(t *testing.T) {
 func cronOpenCodeIndHelperCommand(t *testing.T, mode string) ([]string, []string) {
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "attempts")
-	cmdArgs := []string{os.Args[0], "-test.run=^TestCronOpenCodeIndCrashHelper$"}
+	cmdArgs := []string{os.Args[0], "-test.run=^$"}
 	env := []string{
 		"FAK_CRON_IND_HELPER=1",
 		"FAK_CRON_IND_MODE=" + mode,

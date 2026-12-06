@@ -137,7 +137,7 @@ func quoteAgentBashTimeoutCommand(path string) string {
 
 func runAgentBashTimeoutCLI(t *testing.T, args ...string) (string, error) {
 	t.Helper()
-	childArgs := []string{"-test.run=TestAgentBashTimeoutCLIHelper", "--"}
+	childArgs := []string{"-test.run=^$", "--"}
 	childArgs = append(childArgs, args...)
 	cmd := exec.Command(os.Args[0], childArgs...)
 	cmd.Env = append(os.Environ(), "FAK_AGENT_BASH_TIMEOUT_CLI_HELPER=1")
@@ -146,7 +146,7 @@ func runAgentBashTimeoutCLI(t *testing.T, args ...string) (string, error) {
 }
 
 // fak-test:runtime fast est=1s
-func TestAgentBashTimeoutCLIHelper(t *testing.T) {
+func runAgentBashTimeoutCLIHelper() {
 	if os.Getenv("FAK_AGENT_BASH_TIMEOUT_CLI_HELPER") != "1" {
 		return
 	}

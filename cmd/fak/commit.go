@@ -249,102 +249,13 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	if ready, receipt := commitLaneWaitFn(root, *lockTimeout); !ready {
-		if *queueOnBusy || os.Getenv("FAK_COMMIT_QUEUE") == "1" {
-			var patch string
-			cmdDiff := exec.Command("git", append([]string{"-C", root, "diff", "HEAD", "--"}, paths...)...)
-			windowgate.ConfigureBackgroundCommand(cmdDiff)
-			if out, err := cmdDiff.CombinedOutput(); err == nil && len(out) > 0 {
-				patch = string(out)
-			} else {
-				cmdCached := exec.Command("git", append([]string{"-C", root, "diff", "--cached", "--"}, paths...)...)
-				windowgate.ConfigureBackgroundCommand(cmdCached)
-				if out, err := cmdCached.CombinedOutput(); err == nil && len(out) > 0 {
-					patch = string(out)
-				}
-			}
-			issue := 0
-			if m := regexp.MustCompile(`#(\d+)`).FindStringSubmatch(message); len(m) > 1 {
-				issue, _ = strconv.Atoi(m[1])
-			}
-			lane := ""
-			if m := regexp.MustCompile(`\(fak\s+([a-zA-Z0-9_-]+)\)`).FindStringSubmatch(message); len(m) > 1 {
-				lane = m[1]
-			}
-			rec, err := dispatchtick.SubmitEpilogue(filepath.Join(root, ".dispatch-runs"), dispatchtick.EpilogueRecord{
-				Issue:       issue,
-				Lane:        lane,
-				WorkerPID:   os.Getpid(),
-				Paths:       append([]string(nil), paths...),
-				Message:     message,
-				WorktreeDir: root,
-				Patch:       patch,
-			})
-			if err != nil {
-				fmt.Fprintf(stderr, "fak commit: queue epilogue: %v\n", err)
-				return 1
-			}
-			if *asJSON {
-				if err := writeIndentedJSON(stdout, map[string]interface{}{
-					"status":   "queued",
-					"epilogue": rec,
-				}); err != nil {
-					fmt.Fprintf(stderr, "fak commit: %v\n", err)
-					return 1
-				}
-				return 0
-			}
-			fmt.Fprintf(stdout, "QUEUED: commit lane busy; submitted epilogue %s to landing queue (skipping idle wait loop)\n", rec.ID)
-			return 0
-		}
-
-		res := safecommit.ScoreResult(safecommit.Result{
-			Paths:    append([]string(nil), paths...),
-			Reason:   safecommit.ReasonLockBusy,
-			Detail:   receipt.Detail(),
-			LockWait: &receipt,
-		})
-		if *asJSON {
-			if err := writeIndentedJSON(stdout, res); err != nil {
-				fmt.Fprintf(stderr, "fak commit: %v\n", err)
-				return 1
-			}
-			return safecommit.ExitLockBusy
-		}
-		fmt.Fprintln(stderr, "LOCK_BUSY: commit lane remained held through its finite deadline; skipped build-check to avoid slowing the active writer")
-		fmt.Fprintf(stderr, "  %s\n", receipt.Detail())
-		fmt.Fprintln(stderr, "  next: inspect `fak commit status`; retry after it reports ready")
-		return safecommit.ExitLockBusy
+		return handleCommitLaneBusy(stdout, stderr, root, paths, message, receipt, *queueOnBusy, *asJSON)
 	}
 
-	// COMMITTED_RED gate (#4152/#9266): validate the PROSPECTIVE committed tree — HEAD's
-	// committed bytes + exactly this commit's paths, all other working-tree noise masked — before
-	// safecommit can mutate the real index or HEAD. The differential build still admits a red that
-	// predates this commit; a green build continues through owned gofmt, importer build/vet, and
-	// uncached changed-package tests. The typed outcome rides on Result.BuildCheck into --json,
-	// and a gate that could not FINISH refuses unless the caller opted into fail-open (#6006).
-	buildCheckOutcome, buildCheckDetail := safecommit.BuildCheckDisabled, ""
-	buildCheckOff := os.Getenv("FAK_COMMIT_BUILD_CHECK") == "off"
-	if !*noBuildCheck && !buildCheckOff {
-		buildCheckOutcome, buildCheckDetail = executeCommitBuildCheck(stderr, root, paths, *buildCheckTimeout)
-	} else {
-		oldFleet := os.Getenv("FLEET_BUILDCHECK_GUARD")
-		oldFak := os.Getenv("FAK_COMMIT_BUILD_CHECK")
-		_ = os.Setenv("FLEET_BUILDCHECK_GUARD", "off")
-		_ = os.Setenv("FAK_COMMIT_BUILD_CHECK", "off")
-		defer func() {
-			_ = os.Setenv("FLEET_BUILDCHECK_GUARD", oldFleet)
-			_ = os.Setenv("FAK_COMMIT_BUILD_CHECK", oldFak)
-		}()
+	buildCheckOutcome, buildCheck, waiver, message, refuseCode := runCommitBuildGate(stdout, stderr, root, paths, message, *buildCheckTimeout, *noBuildCheck, *allowBuildCheckTimeout, *asJSON)
+	if refuseCode != 0 {
+		return refuseCode
 	}
-	buildCheck, admitBuild, buildReason := safecommit.DecideBuildCheck(buildCheckOutcome, buildCheckDetail, *allowBuildCheckTimeout)
-	if !admitBuild {
-		// COMMITTED_RED is a verdict on this pathset (exit 4: an unchanged retry recompiles the
-		// same red tree); BUILD_CHECK_TIMEOUT is contention (exit 3: the archive lost a race).
-		return refuseCommitBuildCheck(stdout, stderr, paths, buildCheck, buildReason, *asJSON)
-	}
-	warnBuildCheckUnrun(stderr, buildCheck)
-	waiver := commitVerificationWaiver(*noBuildCheck, buildCheckOff, buildCheck)
-	message = withVerificationWaiverTrailer(message, waiver)
 
 	// Assess immediately before the writer enters safecommit. This deliberately uses only the
 	// current remote-tracking ref: committing must never hide an implicit fetch or become blocked
@@ -392,6 +303,99 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 
 // finalizeCommitEvidence attaches the prospective-tree gate and the delivery/review
 // receipts before the result is scored and rendered.
+func handleCommitLaneBusy(stdout, stderr io.Writer, root string, paths []string, message string, receipt safecommit.LockWaitReceipt, queueOnBusy, asJSON bool) int {
+	if queueOnBusy || os.Getenv("FAK_COMMIT_QUEUE") == "1" {
+		var patch string
+		cmdDiff := exec.Command("git", append([]string{"-C", root, "diff", "HEAD", "--"}, paths...)...)
+		windowgate.ConfigureBackgroundCommand(cmdDiff)
+		if out, err := cmdDiff.CombinedOutput(); err == nil && len(out) > 0 {
+			patch = string(out)
+		} else {
+			cmdCached := exec.Command("git", append([]string{"-C", root, "diff", "--cached", "--"}, paths...)...)
+			windowgate.ConfigureBackgroundCommand(cmdCached)
+			if out, err := cmdCached.CombinedOutput(); err == nil && len(out) > 0 {
+				patch = string(out)
+			}
+		}
+		issue := 0
+		if m := regexp.MustCompile(`#(\d+)`).FindStringSubmatch(message); len(m) > 1 {
+			issue, _ = strconv.Atoi(m[1])
+		}
+		lane := ""
+		if m := regexp.MustCompile(`\(fak\s+([a-zA-Z0-9_-]+)\)`).FindStringSubmatch(message); len(m) > 1 {
+			lane = m[1]
+		}
+		rec, err := dispatchtick.SubmitEpilogue(filepath.Join(root, ".dispatch-runs"), dispatchtick.EpilogueRecord{
+			Issue:       issue,
+			Lane:        lane,
+			WorkerPID:   os.Getpid(),
+			Paths:       append([]string(nil), paths...),
+			Message:     message,
+			WorktreeDir: root,
+			Patch:       patch,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak commit: queue epilogue: %v\n", err)
+			return 1
+		}
+		if asJSON {
+			if err := writeIndentedJSON(stdout, map[string]interface{}{
+				"status":   "queued",
+				"epilogue": rec,
+			}); err != nil {
+				fmt.Fprintf(stderr, "fak commit: %v\n", err)
+				return 1
+			}
+			return 0
+		}
+		fmt.Fprintf(stdout, "QUEUED: commit lane busy; submitted epilogue %s to landing queue (skipping idle wait loop)\n", rec.ID)
+		return 0
+	}
+
+	res := safecommit.ScoreResult(safecommit.Result{
+		Paths:    append([]string(nil), paths...),
+		Reason:   safecommit.ReasonLockBusy,
+		Detail:   receipt.Detail(),
+		LockWait: &receipt,
+	})
+	if asJSON {
+		if err := writeIndentedJSON(stdout, res); err != nil {
+			fmt.Fprintf(stderr, "fak commit: %v\n", err)
+			return 1
+		}
+		return safecommit.ExitLockBusy
+	}
+	fmt.Fprintln(stderr, "LOCK_BUSY: commit lane remained held through its finite deadline; skipped build-check to avoid slowing the active writer")
+	fmt.Fprintf(stderr, "  %s\n", receipt.Detail())
+	fmt.Fprintln(stderr, "  next: inspect `fak commit status`; retry after it reports ready")
+	return safecommit.ExitLockBusy
+}
+
+func runCommitBuildGate(stdout, stderr io.Writer, root string, paths []string, message string, buildCheckTimeout time.Duration, noBuildCheck, allowBuildCheckTimeout, asJSON bool) (safecommit.BuildCheckOutcome, safecommit.BuildCheckResult, string, string, int) {
+	buildCheckOutcome, buildCheckDetail := safecommit.BuildCheckDisabled, ""
+	buildCheckOff := os.Getenv("FAK_COMMIT_BUILD_CHECK") == "off"
+	if !noBuildCheck && !buildCheckOff {
+		buildCheckOutcome, buildCheckDetail = executeCommitBuildCheck(stderr, root, paths, buildCheckTimeout)
+	} else {
+		oldFleet := os.Getenv("FLEET_BUILDCHECK_GUARD")
+		oldFak := os.Getenv("FAK_COMMIT_BUILD_CHECK")
+		_ = os.Setenv("FLEET_BUILDCHECK_GUARD", "off")
+		_ = os.Setenv("FAK_COMMIT_BUILD_CHECK", "off")
+		defer func() {
+			_ = os.Setenv("FLEET_BUILDCHECK_GUARD", oldFleet)
+			_ = os.Setenv("FAK_COMMIT_BUILD_CHECK", oldFak)
+		}()
+	}
+	buildCheck, admitBuild, buildReason := safecommit.DecideBuildCheck(buildCheckOutcome, buildCheckDetail, allowBuildCheckTimeout)
+	if !admitBuild {
+		return buildCheckOutcome, buildCheck, "", message, refuseCommitBuildCheck(stdout, stderr, paths, buildCheck, buildReason, asJSON)
+	}
+	warnBuildCheckUnrun(stderr, buildCheck)
+	waiver := commitVerificationWaiver(noBuildCheck, buildCheckOff, buildCheck)
+	message = withVerificationWaiverTrailer(message, waiver)
+	return buildCheckOutcome, buildCheck, waiver, message, 0
+}
+
 func finalizeCommitEvidence(stderr io.Writer, root string, res safecommit.Result, buildCheck safecommit.BuildCheckResult, buildCheckOutcome safecommit.BuildCheckOutcome, push, requireIssue bool) safecommit.Result {
 	// Attach the gate's outcome BEFORE scoring: a commit admitted without its prospective tree
 	// ever being compiled must not be graded like one that passed the gate (#6006).

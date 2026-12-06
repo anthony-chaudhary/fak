@@ -1124,23 +1124,26 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 		}
 		return runWorktreeWorkerPreparedLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *verify, subj, requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *receiptID, hook, opts, returnEarly)
 	}
-	timeoutSet := flagWasSet(fs, "disambiguation-timeout-ms")
+	return executeLegacyWorktreeWorkerLand(stderr, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), hook, opts)
+}
+
+func executeLegacyWorktreeWorkerLand(stderr io.Writer, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption) (workerworktree.Result, int) {
 	var symptomRes workerworktree.Result
-	res, err := withWorkerLandDisambiguationTimeout(*disambiguationTimeoutMS, timeoutSet, func() workerworktree.Result {
+	res, err := withWorkerLandDisambiguationTimeout(disambiguationTimeoutMS, timeoutSet, func() workerworktree.Result {
 		if requireSymptomWitness {
 			prospectiveVerify := func(dir string, materializationErr error) workerworktree.Result {
 				if materializationErr != nil {
 					return workerLandSymptomUnwitnessed(materializationErr.Error())
 				}
-				symptomRes = verifyWorkerLandSymptomSelected(dir, "HEAD", splitTagList(*symptomTags), selectedSymptomTests, *symptomTimeout)
+				symptomRes = verifyWorkerLandSymptomSelected(dir, "HEAD", splitTagList(symptomTags), selectedSymptomTests, symptomTimeout)
 				return symptomRes
 			}
 			return workerworktree.LandProspectiveVerified(
-				repoRoot, worktreeDir, strings.TrimSpace(*baseSHA), strings.TrimSpace(*msgFile),
-				[]string(paths), hook, prospectiveVerify, nil, opts...,
+				repoRoot, worktreeDir, strings.TrimSpace(baseSHA), strings.TrimSpace(msgFile),
+				paths, hook, prospectiveVerify, nil, opts...,
 			)
 		}
-		return workerworktree.Land(repoRoot, worktreeDir, strings.TrimSpace(*baseSHA), strings.TrimSpace(*msgFile), []string(paths), hook, nil, opts...)
+		return workerworktree.Land(repoRoot, worktreeDir, strings.TrimSpace(baseSHA), strings.TrimSpace(msgFile), paths, hook, nil, opts...)
 	})
 	if err != nil {
 		res = workerworktree.Result{

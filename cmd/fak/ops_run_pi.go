@@ -445,42 +445,12 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 	}
 	*apiKeyEnv = strings.TrimSpace(*apiKeyEnv)
 	*apiKeyFile = strings.TrimSpace(*apiKeyFile)
-	fileMode := *apiKeyFile != ""
-	if fileMode && strings.TrimSpace(*apiKeyEnv) == "" {
-		fmt.Fprintln(stderr, "ops run pi: --api-key-file requires --api-key-env")
-		return 2
+	keyFile, selectedBearer, fileMode, keyCode := resolveOpsPiAPIKey(stderr, *apiKeyEnv, *apiKeyFile)
+	if keyCode != 0 {
+		return keyCode
 	}
-	if fileMode {
-		name := strings.TrimSpace(*apiKeyEnv)
-		canonical := strings.ToUpper(name)
-		if !opsRunValidEnvName(name) || opsRunControlledEnv(canonical) || opsRunAllowedPlatformEnv(canonical) {
-			fmt.Fprintln(stderr, "ops run pi: --api-key-env name is unsafe")
-			return 2
-		}
-	}
-	if fileMode {
-		if ambient, ok := os.LookupEnv(strings.TrimSpace(*apiKeyEnv)); ok && ambient != "" {
-			fmt.Fprintln(stderr, "ops run pi: --api-key-file refuses a nonempty ambient value for --api-key-env")
-			return 2
-		}
-	}
-	var keyFile *opsPiAPIKeyFile
-	selectedBearer := ""
-	if fileMode {
-		var err error
-		keyFile, err = openOpsPiAPIKeyFile(strings.TrimSpace(*apiKeyFile))
-		if err != nil {
-			fmt.Fprintf(stderr, "ops run pi: credential file refused: %v\n", err)
-			return 2
-		}
+	if keyFile != nil {
 		defer keyFile.Close()
-		selectedBearer, err = keyFile.Read()
-		if err != nil {
-			fmt.Fprintf(stderr, "ops run pi: credential file refused: %v\n", err)
-			return 2
-		}
-	} else if strings.TrimSpace(*apiKeyEnv) != "" {
-		selectedBearer = os.Getenv(strings.TrimSpace(*apiKeyEnv))
 	}
 	wire, ok := opsPiProviderWire(strings.ToLower(strings.TrimSpace(*provider)))
 	if !ok {
@@ -591,6 +561,46 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 		return 1
 	}
 
+	return executeOpsPiRun(stdout, stderr, keyFile, fileMode, selectedBearer, wire, *baseURL, *model, *apiKeyEnv, resolvedWorkspace, *receiptPath, guardMode, gatewayProbeURL, *timeout, argv, prompt, identity, configPolicy)
+}
+
+func resolveOpsPiAPIKey(stderr io.Writer, apiKeyEnv, apiKeyFile string) (*opsPiAPIKeyFile, string, bool, int) {
+	fileMode := apiKeyFile != ""
+	if fileMode && apiKeyEnv == "" {
+		fmt.Fprintln(stderr, "ops run pi: --api-key-file requires --api-key-env")
+		return nil, "", false, 2
+	}
+	if fileMode {
+		canonical := strings.ToUpper(apiKeyEnv)
+		if !opsRunValidEnvName(apiKeyEnv) || opsRunControlledEnv(canonical) || opsRunAllowedPlatformEnv(canonical) {
+			fmt.Fprintln(stderr, "ops run pi: --api-key-env name is unsafe")
+			return nil, "", false, 2
+		}
+		if ambient, ok := os.LookupEnv(apiKeyEnv); ok && ambient != "" {
+			fmt.Fprintln(stderr, "ops run pi: --api-key-file refuses a nonempty ambient value for --api-key-env")
+			return nil, "", false, 2
+		}
+		keyFile, err := openOpsPiAPIKeyFile(apiKeyFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "ops run pi: credential file refused: %v\n", err)
+			return nil, "", false, 2
+		}
+		selectedBearer, err := keyFile.Read()
+		if err != nil {
+			keyFile.Close()
+			fmt.Fprintf(stderr, "ops run pi: credential file refused: %v\n", err)
+			return nil, "", false, 2
+		}
+		return keyFile, selectedBearer, true, 0
+	}
+	if apiKeyEnv != "" {
+		return nil, os.Getenv(apiKeyEnv), false, 0
+	}
+	return nil, "", false, 0
+}
+
+func executeOpsPiRun(stdout, stderr io.Writer, keyFile *opsPiAPIKeyFile, fileMode bool, selectedBearer, wire, baseURL, model, apiKeyEnv, resolvedWorkspace, receiptPath, guardMode, gatewayProbeURL string, timeout time.Duration, argv []string, prompt []byte, identity opsRunLaunchIdentityReceipt, configPolicy opsRunConfigPolicyReceipt) int {
+	var err error
 	if keyFile != nil {
 		selectedBearer, err = keyFile.Read()
 		if err != nil {
@@ -598,7 +608,7 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 			return 1
 		}
 	}
-	env, cleanupEnv, err := opsRunChildEnvironmentValue("{}", *apiKeyEnv, selectedBearer)
+	env, cleanupEnv, err := opsRunChildEnvironmentValue("{}", apiKeyEnv, selectedBearer)
 	if err != nil {
 		fmt.Fprintf(stderr, "ops run pi: create isolated child environment: %v\n", err)
 		return 1
@@ -606,46 +616,42 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 	defer cleanupEnv()
 
 	receipt := opsRunReceipt{Schema: "fak-ops-run/1", Harness: opsPiHarness, Workspace: resolvedWorkspace, LaunchIdentity: &identity, Status: "running", Started: time.Now().UTC(), ConfigPolicy: &configPolicy}
-	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {
+	if err := writeOpsRunReceipt(receiptPath, receipt); err != nil {
 		fmt.Fprintf(stderr, "ops run pi: write receipt: %v\n", err)
 		return 1
 	}
 
 	sigCtx, stop := signal.NotifyContext(context.Background(), terminatingSignals()...)
 	defer stop()
-	ctx, cancel := context.WithTimeout(sigCtx, *timeout)
+	ctx, cancel := context.WithTimeout(sigCtx, timeout)
 	defer cancel()
 	ctx = withSignalChecker(ctx, func() bool { return sigCtx.Err() != nil })
 	ctx = withOpsRunWorkspace(ctx, resolvedWorkspace)
 
-	// Pi's `fak` route is OpenAI-completions; `anthropic` is not a probe surface this
-	// arm qualifies. Refuse the unscoped wire rather than launching unverified.
 	if wire != "openai" {
-		preflight := opsRunInferenceRefusal(wire, gatewayProbeURL, *model, "unsupported_provider_protocol")
-		return failOpsRunInferencePreflight(stderr, *receiptPath, receipt, preflight)
+		preflight := opsRunInferenceRefusal(wire, gatewayProbeURL, model, "unsupported_provider_protocol")
+		return failOpsRunInferencePreflight(stderr, receiptPath, receipt, preflight)
 	}
-	if strings.TrimSpace(*baseURL) == "" {
-		preflight := opsRunInferenceRefusalWithStatus(wire, *baseURL, *model, "missing_explicit_base_url", "refused")
-		return failOpsRunInferencePreflight(stderr, *receiptPath, receipt, preflight)
+	if strings.TrimSpace(baseURL) == "" {
+		preflight := opsRunInferenceRefusalWithStatus(wire, baseURL, model, "missing_explicit_base_url", "refused")
+		return failOpsRunInferencePreflight(stderr, receiptPath, receipt, preflight)
 	}
 	var preflight opsRunInferencePreflightReceipt
 	if fileMode {
-		preflight, err = opsRunInferencePreflightBearer(ctx, guardProbeBaseURLForPi(gatewayProbeURL), *model, selectedBearer)
+		preflight, err = opsRunInferencePreflightBearer(ctx, guardProbeBaseURLForPi(gatewayProbeURL), model, selectedBearer)
 	} else {
-		preflight, err = opsRunInferencePreflight(ctx, guardProbeBaseURLForPi(gatewayProbeURL), *model, *apiKeyEnv)
+		preflight, err = opsRunInferencePreflight(ctx, guardProbeBaseURLForPi(gatewayProbeURL), model, apiKeyEnv)
 	}
 	if selectedBearer != "" {
 		preflight.ObservedModel = strings.ReplaceAll(preflight.ObservedModel, selectedBearer, "[REDACTED]")
 	}
 	receipt.InferencePreflight = &preflight
 	if err != nil {
-		return failOpsRunInferencePreflight(stderr, *receiptPath, receipt, preflight)
+		return failOpsRunInferencePreflight(stderr, receiptPath, receipt, preflight)
 	}
 	opsRunAddCapabilityEvidence(receipt.LaunchIdentity, configPolicy.Digest, preflight.ReceiptRef)
 	opsRunBindGuardMode(receipt.LaunchIdentity, guardMode)
-	// Persist the qualifying reference before launch: a receipt write failure
-	// cannot produce an unqualified Pi child process.
-	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {
+	if err := writeOpsRunReceipt(receiptPath, receipt); err != nil {
 		fmt.Fprintf(stderr, "ops run pi: write receipt: %v\n", err)
 		return 1
 	}
@@ -655,7 +661,7 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 		if readErr != nil || verifiedBearer != selectedBearer {
 			fmt.Fprintln(stderr, "ops run pi: credential changed before child launch")
 			receipt.Status, receipt.ExitCode, receipt.Finished = "failed", 1, time.Now().UTC()
-			if writeErr := writeOpsRunReceipt(*receiptPath, receipt); writeErr != nil {
+			if writeErr := writeOpsRunReceipt(receiptPath, receipt); writeErr != nil {
 				fmt.Fprintf(stderr, "ops run pi: write receipt: %v\n", writeErr)
 			}
 			return 1
@@ -668,7 +674,7 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 			return 1
 		}
 		defer os.RemoveAll(extDir)
-		extPath, extErr := writeOpsPiDirectExtension(extDir, *baseURL, *model, *apiKeyEnv)
+		extPath, extErr := writeOpsPiDirectExtension(extDir, baseURL, model, apiKeyEnv)
 		if extErr != nil {
 			fmt.Fprintf(stderr, "ops run pi: create direct route: %v\n", extErr)
 			return 1
@@ -717,7 +723,7 @@ func runOpsPi(stdout, stderr io.Writer, args []string) int {
 		}
 	}
 	receipt.ExitCode, receipt.Finished = code, time.Now().UTC()
-	if err := writeOpsRunReceipt(*receiptPath, receipt); err != nil {
+	if err := writeOpsRunReceipt(receiptPath, receipt); err != nil {
 		fmt.Fprintf(stderr, "ops run pi: write receipt: %v\n", err)
 		return 1
 	}

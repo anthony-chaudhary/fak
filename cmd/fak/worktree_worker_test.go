@@ -272,7 +272,7 @@ func TestReapJSONShape(t *testing.T) {
 	mustKeys(t, res, "ok", "path", "removed")
 }
 
-func TestWorktreeWorkerReapCommandHelper(t *testing.T) {
+func runWorktreeWorkerReapCommandHelper() {
 	if os.Getenv("FAK_REAP_COMMAND_HELPER") != "1" {
 		return
 	}
@@ -296,7 +296,7 @@ func runReapCommand(t *testing.T, deadline time.Duration, env []string, args ...
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), deadline)
 	defer cancel()
-	cmdArgs := append([]string{"-test.run=^TestWorktreeWorkerReapCommandHelper$", "--"}, args...)
+	cmdArgs := append([]string{"-test.run=^$", "--"}, args...)
 	cmd := exec.CommandContext(ctx, os.Args[0], cmdArgs...)
 	cmd.Env = append(os.Environ(), append([]string{
 		"FAK_REAP_COMMAND_HELPER=1",

@@ -474,11 +474,17 @@ func dispatchCoreVerbB(name string, args []string) bool {
 			os.Exit(runServeWeightKeeper(os.Stdout, os.Stderr, args[1:]))
 		}
 		cmdServe(args)
+	default:
+		return dispatchCoreVerbBServeAndGuard(name, args)
+	}
+	return true
+}
+
+func dispatchCoreVerbBServeAndGuard(name string, args []string) bool {
+	switch name {
 	case "serve-wiring":
 		cmdServeWiring(args)
 	case "serve-receipt":
-		// Issue #14362: on-demand model→GPU serving-config receipts
-		// (plan / validate / profiles) over internal/servereceipt.
 		cmdServeReceipt(args)
 	case "l3-serve", "l3serve":
 		cmdL3Serve(args)
@@ -493,45 +499,26 @@ func dispatchCoreVerbB(name string, args []string) bool {
 	case "progress":
 		cmdProgress(args)
 	case "info":
-		// The live fak-info overlay: poll a fak guard/serve gateway's /debug/vars and print
-		// one compact line per tick (cache economy + floor safety + liveness). This is the 20%
-		// pane `fak guard --split` opens; also runnable by hand in a second pane.
 		cmdInfo(args)
 	case "demo":
-		// The zero-flag 60-second proof: fak's offline scenario through the REAL kernel,
-		// one live verdict per call class (see cmdDemo). No agent, no key.
 		cmdDemo(args)
 	case "guard-precompact":
-		// Hidden: Claude Code PreCompact hook actuator installed by `fak guard`.
 		cmdGuardPreCompact(args)
 	case "guard-stophook":
-		// Hidden: Claude Code Stop hook actuator installed by `fak guard` (see
-		// cmdGuardStopHook: blocks an unchosen end_turn past a fully-refused turn).
 		cmdGuardStopHook(args)
 	case "guard-goal-question":
-		// Hidden: active-goal AskUserQuestion PreToolUse boundary.
 		cmdGuardGoalQuestionHook(args)
 	case "guard-commit-gate":
-		// Hidden: Claude Code PreToolUse boundary for git commit stamp/path binding.
 		cmdGuardCommitGate(args)
 	case "guard-sessionstart":
-		// Hidden: Claude Code SessionStart hook actuator installed by `fak guard` (#3092).
 		cmdGuardSessionStart(args)
 	case "guard-stops":
-		// Operator-facing: fold the typed Stop-hook decision ledger into a tally (clean
-		// stops, bounded stand-downs, and the fail-open stops that are otherwise invisible).
 		cmdGuardStops(args)
 	case "guard-stops-slack":
-		// Durable update-in-place scoreboard feeder for the Stop decision ledger.
 		cmdGuardStopsSlack(args)
 	case "trunk-red":
-		// Operator-facing: fold the pre-existing trunk-red witness ledger into the distinct
-		// shared breaks the build gates admitted over (a peer's red, not yours) — worst (most
-		// clones stuck) first, so a break the whole fleet inherits gets fixed at its source.
 		cmdTrunkRed(args)
 	case guard.TrampolineVerb:
-		// Hidden internal seam: the Landlock hook-floor re-exec trampoline, Linux (see
-		// guard.LandlockTrampoline).
 		if err := guard.LandlockTrampoline(args); err != nil {
 			fmt.Fprintf(os.Stderr, "fak: %v\n", err)
 			os.Exit(127)
@@ -825,6 +812,14 @@ func dispatchExtendedVerbB(name string, args []string) bool {
 		os.Exit(runProductScorecard(os.Stdout, os.Stderr, args))
 	case "grafana":
 		cmdGrafana(args)
+	default:
+		return dispatchExtendedVerbBCacheAndOps(name, args)
+	}
+	return true
+}
+
+func dispatchExtendedVerbBCacheAndOps(name string, args []string) bool {
+	switch name {
 	case "cachevalue":
 		cmdCachevalue(args)
 	case "cachesweep":
@@ -856,7 +851,6 @@ func dispatchExtendedVerbB(name string, args []string) bool {
 	case "dogfood-issues":
 		cmdDogfoodIssues(args)
 	case "study":
-		// Local content-addressed source-to-decision receipts.
 		os.Exit(runStudy(os.Stdout, os.Stderr, args))
 	case "complain":
 		cmdComplain(args)
@@ -867,10 +861,6 @@ func dispatchExtendedVerbB(name string, args []string) bool {
 	case "cloud-handoff", "cloudhandoff":
 		cmdCloudHandoff(args)
 	case "harness-debt-dispatch":
-		// The harness-strength fan-out (#4414, epic #4396, under self-ablation #607 /
-		// open ablation registry #2828): consume the sibling model-strength
-		// classifier's --json verdict and file one deduped deletion issue per HARD
-		// scaffold graded REDUNDANT or HOBBLING (LOAD_BEARING files nothing).
 		cmdHarnessDebtDispatch(args)
 	case "stopfailure":
 		cmdStopFailure(args)
@@ -909,15 +899,8 @@ func dispatchExtendedVerbB(name string, args []string) bool {
 	case "version", "-v", "--version":
 		cmdVersion(os.Stdout)
 	case "backends":
-		// The shipped-binary backend registry probe (`fak backends`): one
-		// registered-backend name per line, or a JSON array via --json. It lives
-		// in cmd/fak because release archives ship ONLY this binary — the
-		// release gate runs the extracted binary's own registry, not the tree's.
 		os.Exit(runBackends(os.Stdout, os.Stderr, args))
 	case "keys":
-		// The billing key + unit-ledger operator surface (PLAN-C Phase 3 item 11,
-		// ticket bm-p3-11-keyscli): `fak keys mint|topup|balance|revoke|list` over
-		// pkg/billing/keystore + pkg/billing/ledger, located via --manifest's state_dir.
 		cmdKeys(args)
 	case "ctx":
 		cmdCtx(args)

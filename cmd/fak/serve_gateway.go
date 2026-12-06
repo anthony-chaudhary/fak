@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -73,139 +74,7 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 		return nil, err
 	}
 
-	srv, err := gateway.New(gateway.Config{
-		WorkspaceAdmission:           wsAdmissionMode,
-		WorkspaceAdmissionPermissive: *sf.workspaceAdmissionPermissive,
-		ToolGuard:                    toolGuardMode,
-		LiveIntegrityMode:            liveIntegrityMode,
-		CtxPaging:                    ctxPagingMode,
-		ChatToolResultElide:          chatElideMode,
-		EngineID:                     *sf.engineID,
-		OTLPEndpoint:                 *sf.otlpEndpoint,
-		OrgAudit:                     orgAudit,
-		Model:                        *sf.model,
-		BaseURL:                      *sf.baseURL,
-		ReplicaBaseURLs:              sf.replicaBaseURLs.Values(),
-		Provider:                     *sf.provider,
-		VCacheCalibration:            loadVCacheRuntimeCalibration(*sf.provider, *sf.model),
-		APIKey:                       rt.apiKey,
-		EngineCacheEngine:            *sf.engineCacheEngine,
-		EngineCacheBaseURL:           *sf.engineCacheBaseURL,
-		EngineCacheAdminKey:          rt.engineCacheAdminKey,
-		EngineCacheIdleTimeout:       *sf.engineCacheIdleTimeout,
-		EngineCacheRequireExactSpan:  *sf.engineCacheRequireExactSpan,
-		EmbeddingPooling:             *sf.embeddingPooling,
-		EmbeddingsBackend:            *sf.embeddingsBackend,
-		InKernelModel:                rt.inKernelModel,
-		NativeChatPlanner:            rt.inkling2Planner,
-		ServeStatusProvider:          rt.inkling2ServeStatus,
-		Tokenizer:                    rt.inKernelTok,
-		InKernelQ4K:                  rt.inKernelQ4K,
-		InKernelPlanner:              nativePlannerConfig,
-		Backend:                      rt.chatBackend,
-		CPUOffloadExperts:            *sf.cpuOffloadExperts,
-		Metal:                        rt.useMetal,
-		// Backend-aware buffered first-token window (#13592): resolveServeFirstTokenWatchdog
-		// resolves it against the chat backend/metal decision set above and records the
-		// window and its source as a startup message; without this line the resolver is
-		// dead code and the gateway keeps the backend-blind 60s default.
-		FirstTokenWatchdog:           rt.resolveServeFirstTokenWatchdog(sf),
-		SpeculativeMode:              *sf.speculative,
-		ExpertParallelRanks:          *sf.expertParallel,
-		RequireKey:                   rt.requireKey,
-		ReadBearer:                   rt.metricsKey,
-		AllowLAN:                     *sf.allowLAN,
-		KeyPrincipals:                keyPrincipals,
-		ControlIngress:               controlHandler,
-		VDSO:                         *sf.vdso,
-		ToolPlugins:                  rt.toolPlugins,
-		ToolPreferences:              rt.toolPreferences,
-		Invalidation:                 *sf.invalidation,
-		Version:                      appversion.Current(),
-		ReloadPolicy:                 policyReloader(*sf.policyPath),
-		PolicyCanaryTurns:            *sf.policyCanaryTurns,
-		ResetTrace:                   resetTrace,
-		ObserveTrace:                 observeTrace,
-		ObserveSession:               observeSession,
-		ControlSession:               controlSession,
-		SteerSession:                 steerSession,
-		ListSessions:                 listSessions,
-		TrajctlMetrics:               trajctlMetrics,
-		DecideSession:                decideSession,
-		DebitSession:                 debitSession,
-		Table:                        serveSessions,
-		ResetOnBudget:                resetOnBudgetHook(*sf.resetOnBudget, *sf.contextBudgetTokens),
-		DefaultTraceID:               rt.defaultTraceID,
-		StartTime:                    rt.t0,
-		StartupPhases:                rt.startupPhases,
-		CtxViewBudget:                *sf.ctxViewBudget,
-		CompactHistoryBudget:         *sf.compactHistoryBudget,
-		PositiveResidualSubstitution: *sf.positiveResidualSubstitution,
-		CompactAnchorHead:            *sf.compactAnchorHead,
-		AssumeSessionTurns:           *sf.assumeSessionTurns,
-		ElideResultBytes:             *sf.elideResultBytes,
-		ElideStaleReads:              *sf.elideStaleReads,
-		ModelPassthrough:             *sf.modelPassthrough,
-		// M2 star-anchor pre-flight gate (#1493): DEFAULT-ON (--vcache-anchor), DECOUPLED
-		// from CompactHistoryBudget so --compact-history-budget=0 no longer takes anchoring
-		// down with it. Applies cachemeta.RecommendLayout on the Anthropic passthrough;
-		// fail-safe identity on any ambiguity. No effect on non-passthrough wires.
-		VCacheAnchor: *sf.vcacheAnchor,
-		// The 10x floor lever (--defer-cold-tools, #3232): defer the COLD tool tail and
-		// inject a tool_search_tool on the outbound Anthropic body. DEFAULT OFF; gateway.New
-		// also ORs in FAK_DEFER_COLD_TOOLS. Deterministic, cache-safe, fail-safe identity.
-		DeferColdTools:  *sf.deferColdTools,
-		DisableMCPDefer: !*sf.deferTools,
-		MCPToolCeiling:  *sf.toolCeiling,
-		DebugStatsf:     debugStatsSink(*sf.debugStats),
-		// MCP tool-exposure allowlist (--expose). Empty (default) leaves ExposeTools nil
-		// so gateway.New exposes the full tool surface byte-for-byte; a non-empty set
-		// narrows both tools/list and tools/call, and New fails loud on a bad pattern.
-		ExposeTools: sf.expose.Values(),
-		// Inbound twin of #555: prune tool DEFINITIONS the installed floor can never admit
-		// from the Anthropic passthrough's tools[], cache-prefix-preserving. The predicate
-		// reads adjudicator.Default (the floor serve installs via applyPolicy) under its lock,
-		// and is fail-safe against an unconfigured floor (NeverAdmits returns false when there
-		// is nothing to admit), so it is a no-op until a real floor is in place — never an
-		// over-drop. Behavior-preserving: a pruned tool stays DEFAULT_DENY at the kernel.
-		ToolFloorDenies: adjudicator.Default.NeverAdmits,
-		// Model-routing policy (#601). nil (the default, no --route-manifest) leaves
-		// ToolCall.Engine unset → the kernel default engine, byte-for-byte the pre-routing
-		// path. When set, each fak_syscall call is classified and a PICK plan binds the
-		// chosen model before Submit so the residency PDP adjudicates the real route.
-		RouteManifest: routeMan,
-		// Model-account roster (#2528). nil (the default, no --route-accounts) leaves the
-		// plan-member string as the route. When set, the routed model id is BOUND through
-		// the roster to its account-resolved EngineRoute before Submit, so the residency
-		// PDP adjudicates the ACCOUNT-resolved route and a native provider with no wired
-		// adapter fails loud instead of running through the default engine.
-		RouteAccounts: routeRoster,
-		// Native-harness keystone (#1316): drive agent.RunArm for a non-streaming
-		// /v1/messages turn. Off by default — the proxy path is byte-for-byte unchanged.
-		Native:                     *sf.native,
-		NativeMaxTurns:             *sf.nativeMaxTurns,
-		NativeCodeWorkspace:        *sf.nativeCodeWorkspace,
-		NativeExactAllowedCommands: append([]string(nil), sf.nativeAllowBashCommands...),
-		NativeMaxCommandTime:       *sf.nativeBashCommandTimeout,
-		NativeSpeculate:            *sf.nativeSpeculate,
-		VDSOProxyFill:              *sf.vdsoProxyFill,
-		// Streaming CONTENT-progress deadline (#5486, --stream-progress-timeout): the
-		// window a warm-but-unadvancing proxied stream is given before the turn is ended.
-		// gateway.newConfiguredHTTPPlanner carries it onto every proxy planner, where
-		// agent.(*HTTPPlanner).streamProgressWindow band-checks it. The flag's 0 means OFF
-		// and is translated here into that resolver's negative encoding; every other value
-		// (including the 300s default) passes through untouched.
-		StreamProgressTimeout: serveStreamProgressTimeout(*sf.streamProgressTimeout),
-		// #10638 soft diagnostic: passed through verbatim (0 = derive-from-hard). It already
-		// uses the negative-off encoding, so no front-door translation is needed.
-		StreamSoftProgressTimeout: *sf.streamSoftProgressTimeout,
-		LlamaSlotAffinity:         *sf.llamaSlotAffinity,
-		LlamaSoftSlot:             *sf.llamaSoftSlot,
-		LlamaSoftSlotPolicy:       *sf.llamaSoftSlotPolicy,
-		RichDashboards: gateway.RichDashboardConfig{
-			ApplianceProfile: *sf.applianceObservability || rt.strixPreflight.Detected,
-		},
-	})
+	srv, err := gateway.New(rt.buildGatewayConfig(sf, nativePlannerConfig, routeMan, routeRoster, keyPrincipals, orgAudit, trajctlMetrics, controlHandler, wsAdmissionMode, toolGuardMode, ctxPagingMode, chatElideMode, liveIntegrityMode))
 	if err != nil {
 		if controlIngress != nil {
 			_ = controlIngress.Close()
@@ -257,6 +126,113 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 	}
 	armSetupComplete = true
 	return controlIngress, nil
+}
+
+func (rt *serveRuntime) buildGatewayConfig(
+	sf *serveFlags,
+	nativePlannerConfig agent.InKernelPlannerConfig,
+	routeMan *modelroute.Manifest,
+	routeRoster *modelroute.Roster,
+	keyPrincipals map[string]string,
+	orgAudit auditreceipt.Config,
+	trajctlMetrics func() gateway.TrajctlMetrics,
+	controlHandler http.Handler,
+	wsAdmissionMode, toolGuardMode, ctxPagingMode, chatElideMode, liveIntegrityMode string,
+) gateway.Config {
+	return gateway.Config{
+		WorkspaceAdmission:           wsAdmissionMode,
+		WorkspaceAdmissionPermissive: *sf.workspaceAdmissionPermissive,
+		ToolGuard:                    toolGuardMode,
+		LiveIntegrityMode:            liveIntegrityMode,
+		CtxPaging:                    ctxPagingMode,
+		ChatToolResultElide:          chatElideMode,
+		EngineID:                     *sf.engineID,
+		OTLPEndpoint:                 *sf.otlpEndpoint,
+		OrgAudit:                     orgAudit,
+		Model:                        *sf.model,
+		BaseURL:                      *sf.baseURL,
+		ReplicaBaseURLs:              sf.replicaBaseURLs.Values(),
+		Provider:                     *sf.provider,
+		VCacheCalibration:            loadVCacheRuntimeCalibration(*sf.provider, *sf.model),
+		APIKey:                       rt.apiKey,
+		EngineCacheEngine:            *sf.engineCacheEngine,
+		EngineCacheBaseURL:           *sf.engineCacheBaseURL,
+		EngineCacheAdminKey:          rt.engineCacheAdminKey,
+		EngineCacheIdleTimeout:       *sf.engineCacheIdleTimeout,
+		EngineCacheRequireExactSpan:  *sf.engineCacheRequireExactSpan,
+		EmbeddingPooling:             *sf.embeddingPooling,
+		EmbeddingsBackend:            *sf.embeddingsBackend,
+		InKernelModel:                rt.inKernelModel,
+		NativeChatPlanner:            rt.inkling2Planner,
+		ServeStatusProvider:          rt.inkling2ServeStatus,
+		Tokenizer:                    rt.inKernelTok,
+		InKernelQ4K:                  rt.inKernelQ4K,
+		InKernelPlanner:              nativePlannerConfig,
+		Backend:                      rt.chatBackend,
+		CPUOffloadExperts:            *sf.cpuOffloadExperts,
+		Metal:                        rt.useMetal,
+		FirstTokenWatchdog:           rt.resolveServeFirstTokenWatchdog(sf),
+		SpeculativeMode:              *sf.speculative,
+		ExpertParallelRanks:          *sf.expertParallel,
+		RequireKey:                   rt.requireKey,
+		ReadBearer:                   rt.metricsKey,
+		AllowLAN:                     *sf.allowLAN,
+		KeyPrincipals:                keyPrincipals,
+		ControlIngress:               controlHandler,
+		VDSO:                         *sf.vdso,
+		ToolPlugins:                  rt.toolPlugins,
+		ToolPreferences:              rt.toolPreferences,
+		Invalidation:                 *sf.invalidation,
+		Version:                      appversion.Current(),
+		ReloadPolicy:                 policyReloader(*sf.policyPath),
+		PolicyCanaryTurns:            *sf.policyCanaryTurns,
+		ResetTrace:                   resetTrace,
+		ObserveTrace:                 observeTrace,
+		ObserveSession:               observeSession,
+		ControlSession:               controlSession,
+		SteerSession:                 steerSession,
+		ListSessions:                 listSessions,
+		TrajctlMetrics:               trajctlMetrics,
+		DecideSession:                decideSession,
+		DebitSession:                 debitSession,
+		Table:                        serveSessions,
+		ResetOnBudget:                resetOnBudgetHook(*sf.resetOnBudget, *sf.contextBudgetTokens),
+		DefaultTraceID:               rt.defaultTraceID,
+		StartTime:                    rt.t0,
+		StartupPhases:                rt.startupPhases,
+		CtxViewBudget:                *sf.ctxViewBudget,
+		CompactHistoryBudget:         *sf.compactHistoryBudget,
+		PositiveResidualSubstitution: *sf.positiveResidualSubstitution,
+		CompactAnchorHead:            *sf.compactAnchorHead,
+		AssumeSessionTurns:           *sf.assumeSessionTurns,
+		ElideResultBytes:             *sf.elideResultBytes,
+		ElideStaleReads:              *sf.elideStaleReads,
+		ModelPassthrough:             *sf.modelPassthrough,
+		VCacheAnchor:                 *sf.vcacheAnchor,
+		DeferColdTools:               *sf.deferColdTools,
+		DisableMCPDefer:              !*sf.deferTools,
+		MCPToolCeiling:               *sf.toolCeiling,
+		DebugStatsf:                  debugStatsSink(*sf.debugStats),
+		ExposeTools:                  sf.expose.Values(),
+		ToolFloorDenies:              adjudicator.Default.NeverAdmits,
+		RouteManifest:                routeMan,
+		RouteAccounts:                routeRoster,
+		Native:                       *sf.native,
+		NativeMaxTurns:               *sf.nativeMaxTurns,
+		NativeCodeWorkspace:          *sf.nativeCodeWorkspace,
+		NativeExactAllowedCommands:   append([]string(nil), sf.nativeAllowBashCommands...),
+		NativeMaxCommandTime:         *sf.nativeBashCommandTimeout,
+		NativeSpeculate:              *sf.nativeSpeculate,
+		VDSOProxyFill:                *sf.vdsoProxyFill,
+		StreamProgressTimeout:        serveStreamProgressTimeout(*sf.streamProgressTimeout),
+		StreamSoftProgressTimeout:    *sf.streamSoftProgressTimeout,
+		LlamaSlotAffinity:            *sf.llamaSlotAffinity,
+		LlamaSoftSlot:                *sf.llamaSoftSlot,
+		LlamaSoftSlotPolicy:          *sf.llamaSoftSlotPolicy,
+		RichDashboards: gateway.RichDashboardConfig{
+			ApplianceProfile: *sf.applianceObservability || rt.strixPreflight.Detected,
+		},
+	}
 }
 
 func (rt *serveRuntime) resolveServeGatewayRoutingAndKeys(sf *serveFlags, startupMessages *[]gateway.StartupMessage) (*modelroute.Manifest, *modelroute.Roster, map[string]string, auditreceipt.Config, func() gateway.TrajctlMetrics) {

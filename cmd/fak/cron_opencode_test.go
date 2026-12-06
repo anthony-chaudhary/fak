@@ -645,7 +645,7 @@ func TestCronOpenCodeUntilExpiration(t *testing.T) {
 	}
 }
 
-func TestCronOpenCodeSessionHelper(t *testing.T) {
+func runCronOpenCodeSessionHelper() {
 	if os.Getenv("FAK_CRON_SESSION_HELPER") != "1" {
 		return
 	}
@@ -659,7 +659,7 @@ func TestCronOpenCodeUntilActive(t *testing.T) {
 	ledger := filepath.Join(t.TempDir(), "opencode_until_active.jsonl")
 	var stdout, stderr bytes.Buffer
 
-	cmdArgs := []string{os.Args[0], "-test.run=^TestCronOpenCodeSessionHelper$"}
+	cmdArgs := []string{os.Args[0], "-test.run=^$"}
 
 	// Set deadline in the future relative to --at
 	atTime := time.Date(2026, 9, 9, 12, 0, 0, 0, time.UTC)
@@ -908,7 +908,7 @@ const helperCrashBunVersion = "1.3.14"
 // retry tests (#1316). It is gated by FAK_CRON_CRASH_HELPER so it is inert in a
 // normal `go test` run, and it records its invocation count in a counter file so
 // the parent's re-exec can advance the attempt sequence.
-func TestCronOpenCodeCrashHelper(t *testing.T) {
+func runCronOpenCodeCrashHelper() {
 	if os.Getenv("FAK_CRON_CRASH_HELPER") != "1" {
 		return
 	}
@@ -948,7 +948,7 @@ func TestCronOpenCodeCrashHelper(t *testing.T) {
 func cronOpenCodeCrashHelperCommand(t *testing.T, mode string) ([]string, []string) {
 	dir := t.TempDir()
 	counter := filepath.Join(dir, "attempts")
-	cmdArgs := []string{os.Args[0], "-test.run=^TestCronOpenCodeCrashHelper$"}
+	cmdArgs := []string{os.Args[0], "-test.run=^$"}
 	env := []string{
 		"FAK_CRON_CRASH_HELPER=1",
 		"FAK_CRON_CRASH_MODE=" + mode,

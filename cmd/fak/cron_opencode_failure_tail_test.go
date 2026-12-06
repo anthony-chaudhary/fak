@@ -12,7 +12,7 @@ import (
 // TestCronOpenCodeFailureTailHelper is a child that creates a session and then
 // exits nonzero with a stderr cause, mirroring an OpenCode v2 run that
 // completed a session yet exited 1.
-func TestCronOpenCodeFailureTailHelper(t *testing.T) {
+func runCronOpenCodeFailureTailHelper() {
 	if os.Getenv("FAK_CRON_FAILURE_TAIL_HELPER") != "1" {
 		return
 	}
@@ -28,7 +28,7 @@ func TestCronOpenCodeFailureTailKeepsCauseWhenSessionStarted(t *testing.T) {
 		Job:         "job-failure-tail",
 		Ledger:      ledger,
 		Timeout:     30 * time.Second,
-		Command:     []string{os.Args[0], "-test.run=^TestCronOpenCodeFailureTailHelper$"},
+		Command:     []string{os.Args[0], "-test.run=^$"},
 		Env:         []string{"FAK_CRON_FAILURE_TAIL_HELPER=1"},
 		Stdout:      &stdout,
 		Stderr:      &stderr,
@@ -61,7 +61,7 @@ func TestCronOpenCodeFailureTailAbsentOnSuccess(t *testing.T) {
 		Job:         "job-failure-tail-ok",
 		Ledger:      filepath.Join(t.TempDir(), "ok.jsonl"),
 		Timeout:     30 * time.Second,
-		Command:     []string{os.Args[0], "-test.run=^TestCronOpenCodeSessionHelper$"},
+		Command:     []string{os.Args[0], "-test.run=^$"},
 		Env:         []string{"FAK_CRON_SESSION_HELPER=1"},
 		Stdout:      &stdout,
 		Stderr:      &stderr,

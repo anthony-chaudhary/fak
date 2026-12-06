@@ -116,61 +116,10 @@ func runOrchestration(stdout, stderr io.Writer, args []string) int {
 	}
 	resolved, err := orchestration.Resolve(req, task, caps)
 	if err == nil {
-		bindFastClaudeSpeed(&resolved)
-	}
-	if err == nil && normalizedTaskText != "" {
-		orchestration.RouteResolution(&resolved, normalizedTaskText, guardCodexDefaultModelID)
-	}
-	if err == nil {
-		envModel := strings.TrimSpace(os.Getenv("FAK_ORCHESTRATION_WORKER_MODEL"))
-		envEffortRaw := strings.TrimSpace(os.Getenv("FAK_ORCHESTRATION_WORKER_EFFORT"))
-		if envModel != "" && task.Pins.Model == "" && *workerModel == "" {
-			resolved.Resolved.SOLRoute.WorkerModel = envModel
-			replaceOrchestrationOverride(&resolved, "sol_route.worker_model", orchestrationRouteSourceEnvironment, envModel)
-			if route := resolved.Resolved.AstraRoute; route != nil {
-				route.Model = envModel
-				route.Source = orchestrationRouteSourceEnvironment
-			}
-		}
-		if envEffortRaw != "" && task.Pins.Effort == "" && *workerEffort == "" {
-			envEffort, valid := orchestrationWorkerEffort(envEffortRaw)
-			if !valid {
-				fmt.Fprintf(stderr, "fak orchestration plan: invalid FAK_ORCHESTRATION_WORKER_EFFORT %q\n", envEffortRaw)
-				return 2
-			}
-			if envEffort != "" {
-				resolved.Resolved.SOLRoute.WorkerReasoningEffort = envEffort
-				replaceOrchestrationOverride(&resolved, "sol_route.worker_reasoning_effort", orchestrationRouteSourceEnvironment, envEffort)
-				if route := resolved.Resolved.AstraRoute; route != nil {
-					route.ReasoningEffort = envEffort
-					route.ReasoningEffortSource = orchestrationRouteSourceEnvironment
-				}
-			}
-		}
-		if *workerModel != "" {
-			resolved.Resolved.SOLRoute.WorkerModel = *workerModel
-			replaceOrchestrationOverride(&resolved, "sol_route.worker_model", orchestration.AstraRouteSourceOperatorPin, *workerModel)
-			if route := resolved.Resolved.AstraRoute; route != nil {
-				route.Model = *workerModel
-				route.Source = orchestration.AstraRouteSourceOperatorPin
-			}
-		}
-		if *workerEffort != "" {
-			effort, valid := orchestrationWorkerEffort(*workerEffort)
-			if !valid || effort == "" {
-				fmt.Fprintf(stderr, "fak orchestration plan: invalid --worker-effort %q\n", *workerEffort)
-				return 2
-			}
-			resolved.Resolved.SOLRoute.WorkerReasoningEffort = effort
-			replaceOrchestrationOverride(&resolved, "sol_route.worker_reasoning_effort", orchestration.AstraRouteSourceOperatorPin, effort)
-			if route := resolved.Resolved.AstraRoute; route != nil {
-				route.ReasoningEffort = effort
-				route.ReasoningEffortSource = orchestration.AstraRouteSourceOperatorPin
-			}
-		}
-		if route := resolved.Resolved.AstraRoute; route != nil {
-			route.Selected = resolved.Resolved.Profile == orchestration.ProfileUltracode &&
-				resolved.Resolved.Budget.MaxWorkers > 1 && orchestration.IsAstraModel(resolved.Resolved.SOLRoute.WorkerModel)
+		var code int
+		code, err = applyOrchestrationWorkerOverrides(stderr, &resolved, task, normalizedTaskText, *workerModel, *workerEffort)
+		if code != 0 {
+			return code
 		}
 	}
 	if err != nil {
@@ -199,65 +148,9 @@ func runOrchestration(stdout, stderr io.Writer, args []string) int {
 		}
 		fmt.Fprintf(stderr, "SELFCHECK PASS schema=%s offline=true launched=0\n", resolved.Schema)
 	}
-	sessionID := strings.TrimSpace(os.Getenv("CODEX_THREAD_ID"))
-	effectiveCodexHome := ""
-	if sessionID != "" || *launch {
-		effectiveCodexHome, err = resolvedCodexLoopHome(*codexHome)
-		if err != nil {
-			fmt.Fprintf(stderr, "fak orchestration plan: resolve Codex artifact home: %v\n", err)
-			return 1
-		}
-		effectiveCodexHome, err = filepath.Abs(effectiveCodexHome)
-		if err != nil {
-			fmt.Fprintf(stderr, "fak orchestration plan: resolve Codex artifact home: %v\n", err)
-			return 1
-		}
-		effectiveCodexHome = filepath.Clean(effectiveCodexHome)
-	}
-	if *launch {
-		if orchestrationChildProcess() {
-			fmt.Fprintln(stderr, "fak orchestration plan: nested --launch is refused; orchestration children must finish their assigned role within the parent wave budget")
-			return 2
-		}
-		if err := validateCodexOrchestrationArtifactHome(effectiveCodexHome); err != nil {
-			fmt.Fprintf(stderr, "fak orchestration plan: %v\n", err)
-			return 1
-		}
-	}
-	if sessionID != "" && !*selfcheck {
-		if err := writeCodexOrchestrationInvocationReceipt(effectiveCodexHome, codexOrchestrationInvocationReceipt{
-			Schema: "fak.codex_orchestration_invocation.v1", SessionID: sessionID,
-			InvokedAt: time.Now().UTC().Format(time.RFC3339Nano), TaskID: task.ID,
-			Requested: resolved.Requested.Name, Resolved: resolved.Resolved.Profile,
-			WorkClass: resolved.Resolved.WorkClass, MaxWorkers: resolved.Resolved.Budget.MaxWorkers,
-		}); err != nil {
-			fmt.Fprintf(stderr, "fak orchestration plan: persist Codex invocation receipt: %v\n", err)
-			return 1
-		}
-	}
-	var launchReceipt *codexOrchestrationLaunchReceipt
-	if *launch {
-		if sessionID == "" {
-			fmt.Fprintln(stderr, "fak orchestration plan: --launch requires CODEX_THREAD_ID so the launch can join to the guarded first-turn witness")
-			return 2
-		}
-		capabilityProfile := "native"
-		if *capset == "unsupported" {
-			capabilityProfile = "unsupported"
-		}
-		launchTaskText := orchestrationLaunchTaskText(task.FormalPacket, normalizedTaskText)
-		launched, launchErr := launchCodexOrchestrationWorkersWithProfiles(effectiveCodexHome, sessionID, *profile, capabilityProfile, launchTaskText, output.Style, work.Profile, profileSource, resolved, *maxWall)
-		if launchErr != nil {
-			fmt.Fprintf(stderr, "fak orchestration plan: %v\n", launchErr)
-			return 1
-		}
-		launchReceipt = &launched
-		if resolved.Resolved.Width != nil {
-			resolved.Resolved.Width.Realized = len(launched.Workers)
-		}
-		if !*jsonOut {
-			fmt.Fprintf(stdout, "launch=%s run_id=%s workers=%d decline=%s\n", launched.Status, launched.RunID, len(launched.Workers), launched.DeclineReason)
-		}
+	launchReceipt, code := persistAndLaunchOrchestration(stdout, stderr, &resolved, task, normalizedTaskText, *profile, output.Style, work.Profile, profileSource, *codexHome, *capset, *maxWall, *launch, *selfcheck, *jsonOut)
+	if code != 0 {
+		return code
 	}
 	if *jsonOut {
 		if launchReceipt != nil {
@@ -275,6 +168,128 @@ func runOrchestration(stdout, stderr io.Writer, args []string) int {
 		fmt.Fprintf(stdout, "DEGRADED %s: required=%s available=%s reason=%s\n", d.Capability, d.Required, d.Available, d.Reason)
 	}
 	return 0
+}
+
+func applyOrchestrationWorkerOverrides(stderr io.Writer, resolved *orchestration.Resolution, task orchestration.TaskSpec, normalizedTaskText, workerModel, workerEffort string) (int, error) {
+	bindFastClaudeSpeed(resolved)
+	if normalizedTaskText != "" {
+		orchestration.RouteResolution(resolved, normalizedTaskText, guardCodexDefaultModelID)
+	}
+	envModel := strings.TrimSpace(os.Getenv("FAK_ORCHESTRATION_WORKER_MODEL"))
+	envEffortRaw := strings.TrimSpace(os.Getenv("FAK_ORCHESTRATION_WORKER_EFFORT"))
+	if envModel != "" && task.Pins.Model == "" && workerModel == "" {
+		resolved.Resolved.SOLRoute.WorkerModel = envModel
+		replaceOrchestrationOverride(resolved, "sol_route.worker_model", orchestrationRouteSourceEnvironment, envModel)
+		if route := resolved.Resolved.AstraRoute; route != nil {
+			route.Model = envModel
+			route.Source = orchestrationRouteSourceEnvironment
+		}
+	}
+	if envEffortRaw != "" && task.Pins.Effort == "" && workerEffort == "" {
+		envEffort, valid := orchestrationWorkerEffort(envEffortRaw)
+		if !valid {
+			fmt.Fprintf(stderr, "fak orchestration plan: invalid FAK_ORCHESTRATION_WORKER_EFFORT %q\n", envEffortRaw)
+			return 2, nil
+		}
+		if envEffort != "" {
+			resolved.Resolved.SOLRoute.WorkerReasoningEffort = envEffort
+			replaceOrchestrationOverride(resolved, "sol_route.worker_reasoning_effort", orchestrationRouteSourceEnvironment, envEffort)
+			if route := resolved.Resolved.AstraRoute; route != nil {
+				route.ReasoningEffort = envEffort
+				route.ReasoningEffortSource = orchestrationRouteSourceEnvironment
+			}
+		}
+	}
+	if workerModel != "" {
+		resolved.Resolved.SOLRoute.WorkerModel = workerModel
+		replaceOrchestrationOverride(resolved, "sol_route.worker_model", orchestration.AstraRouteSourceOperatorPin, workerModel)
+		if route := resolved.Resolved.AstraRoute; route != nil {
+			route.Model = workerModel
+			route.Source = orchestration.AstraRouteSourceOperatorPin
+		}
+	}
+	if workerEffort != "" {
+		effort, valid := orchestrationWorkerEffort(workerEffort)
+		if !valid || effort == "" {
+			fmt.Fprintf(stderr, "fak orchestration plan: invalid --worker-effort %q\n", workerEffort)
+			return 2, nil
+		}
+		resolved.Resolved.SOLRoute.WorkerReasoningEffort = effort
+		replaceOrchestrationOverride(resolved, "sol_route.worker_reasoning_effort", orchestration.AstraRouteSourceOperatorPin, effort)
+		if route := resolved.Resolved.AstraRoute; route != nil {
+			route.ReasoningEffort = effort
+			route.ReasoningEffortSource = orchestration.AstraRouteSourceOperatorPin
+		}
+	}
+	if route := resolved.Resolved.AstraRoute; route != nil {
+		route.Selected = resolved.Resolved.Profile == orchestration.ProfileUltracode &&
+			resolved.Resolved.Budget.MaxWorkers > 1 && orchestration.IsAstraModel(resolved.Resolved.SOLRoute.WorkerModel)
+	}
+	return 0, nil
+}
+
+func persistAndLaunchOrchestration(stdout, stderr io.Writer, resolved *orchestration.Resolution, task orchestration.TaskSpec, normalizedTaskText, profile, outputStyle, workProfile, profileSource, codexHome, capset string, maxWall time.Duration, launch, selfcheck, jsonOut bool) (*codexOrchestrationLaunchReceipt, int) {
+	sessionID := strings.TrimSpace(os.Getenv("CODEX_THREAD_ID"))
+	effectiveCodexHome := ""
+	if sessionID != "" || launch {
+		var err error
+		effectiveCodexHome, err = resolvedCodexLoopHome(codexHome)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak orchestration plan: resolve Codex artifact home: %v\n", err)
+			return nil, 1
+		}
+		effectiveCodexHome, err = filepath.Abs(effectiveCodexHome)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak orchestration plan: resolve Codex artifact home: %v\n", err)
+			return nil, 1
+		}
+		effectiveCodexHome = filepath.Clean(effectiveCodexHome)
+	}
+	if launch {
+		if orchestrationChildProcess() {
+			fmt.Fprintln(stderr, "fak orchestration plan: nested --launch is refused; orchestration children must finish their assigned role within the parent wave budget")
+			return nil, 2
+		}
+		if err := validateCodexOrchestrationArtifactHome(effectiveCodexHome); err != nil {
+			fmt.Fprintf(stderr, "fak orchestration plan: %v\n", err)
+			return nil, 1
+		}
+	}
+	if sessionID != "" && !selfcheck {
+		if err := writeCodexOrchestrationInvocationReceipt(effectiveCodexHome, codexOrchestrationInvocationReceipt{
+			Schema: "fak.codex_orchestration_invocation.v1", SessionID: sessionID,
+			InvokedAt: time.Now().UTC().Format(time.RFC3339Nano), TaskID: task.ID,
+			Requested: resolved.Requested.Name, Resolved: resolved.Resolved.Profile,
+			WorkClass: resolved.Resolved.WorkClass, MaxWorkers: resolved.Resolved.Budget.MaxWorkers,
+		}); err != nil {
+			fmt.Fprintf(stderr, "fak orchestration plan: persist Codex invocation receipt: %v\n", err)
+			return nil, 1
+		}
+	}
+	if !launch {
+		return nil, 0
+	}
+	if sessionID == "" {
+		fmt.Fprintln(stderr, "fak orchestration plan: --launch requires CODEX_THREAD_ID so the launch can join to the guarded first-turn witness")
+		return nil, 2
+	}
+	capabilityProfile := "native"
+	if capset == "unsupported" {
+		capabilityProfile = "unsupported"
+	}
+	launchTaskText := orchestrationLaunchTaskText(task.FormalPacket, normalizedTaskText)
+	launched, launchErr := launchCodexOrchestrationWorkersWithProfiles(effectiveCodexHome, sessionID, profile, capabilityProfile, launchTaskText, outputStyle, workProfile, profileSource, *resolved, maxWall)
+	if launchErr != nil {
+		fmt.Fprintf(stderr, "fak orchestration plan: %v\n", launchErr)
+		return nil, 1
+	}
+	if resolved.Resolved.Width != nil {
+		resolved.Resolved.Width.Realized = len(launched.Workers)
+	}
+	if !jsonOut {
+		fmt.Fprintf(stdout, "launch=%s run_id=%s workers=%d decline=%s\n", launched.Status, launched.RunID, len(launched.Workers), launched.DeclineReason)
+	}
+	return &launched, 0
 }
 
 const orchestrationRouteSourceEnvironment = "environment"

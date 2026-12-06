@@ -230,7 +230,7 @@ func TestEnsureClaudeMacGatewayKeySurfacesSSHStderr(t *testing.T) {
 	orig := execCommand
 	t.Cleanup(func() { execCommand = orig })
 	execCommand = func(name string, args ...string) *exec.Cmd {
-		cs := append([]string{"-test.run=TestClaudeMacFakSSHHelperProcess", "--", name}, args...)
+		cs := append([]string{"-test.run=^$", "--", name}, args...)
 		cmd := exec.Command(os.Args[0], cs...)
 		cmd.Env = append(os.Environ(), "GO_WANT_SSH_HELPER_PROCESS=1")
 		return cmd
@@ -266,7 +266,7 @@ func TestEnsureClaudeMacGatewayKeyUsesBoundedNonInteractiveSSH(t *testing.T) {
 			t.Fatalf("execCommand name = %q, want ssh", name)
 		}
 		sawArgs = append([]string(nil), args...)
-		cs := append([]string{"-test.run=TestClaudeMacFakSSHHelperProcess", "--", name}, args...)
+		cs := append([]string{"-test.run=^$", "--", name}, args...)
 		cmd := exec.Command(os.Args[0], cs...)
 		cmd.Env = append(os.Environ(), "GO_WANT_SSH_HELPER_PROCESS=1")
 		return cmd
@@ -314,7 +314,7 @@ func TestEnsureClaudeMacGatewayKeyLocalSkipsSSH(t *testing.T) {
 // TestClaudeMacFakSSHHelperProcess is not a real test: it is the fake `ssh`
 // the test above execs. It writes a resolve error to stderr and exits 255,
 // reproducing the connection-level failure shape of the original bug report.
-func TestClaudeMacFakSSHHelperProcess(t *testing.T) {
+func runClaudeMacFakSSHHelperProcess() {
 	if os.Getenv("GO_WANT_SSH_HELPER_PROCESS") != "1" {
 		return
 	}
@@ -395,7 +395,7 @@ func TestEnsureClaudeMacGatewayKeyNamesThePlaceholderSSHHost(t *testing.T) {
 	orig := execCommand
 	t.Cleanup(func() { execCommand = orig })
 	execCommand = func(name string, args ...string) *exec.Cmd {
-		cs := append([]string{"-test.run=TestClaudeMacFakSSHHelperProcess", "--", name}, args...)
+		cs := append([]string{"-test.run=^$", "--", name}, args...)
 		cmd := exec.Command(os.Args[0], cs...)
 		cmd.Env = append(os.Environ(), "GO_WANT_SSH_HELPER_PROCESS=1")
 		return cmd

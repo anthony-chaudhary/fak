@@ -12,7 +12,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/idempotency"
 )
 
-func TestIdempotencyCommandHelper(t *testing.T) {
+func runIdempotencyCommandHelper() {
 	if os.Getenv("FAK_IDEMPOTENCY_HELPER") != "1" {
 		return
 	}
@@ -35,7 +35,7 @@ func TestIdempotencyCLIBlocksAmbiguousRetryUntilResolve(t *testing.T) {
 	op, token := "issue-create", "cli-response-loss"
 	runArgs := []string{
 		"run", "--op", op, "--token", token, "--ledger", ledger, "--",
-		os.Args[0], "-test.run=^TestIdempotencyCommandHelper$", "--", marker,
+		os.Args[0], "-test.run=^$", "--", marker,
 	}
 
 	var stdout, stderr bytes.Buffer

@@ -48,6 +48,7 @@ func TestMain(m *testing.M) {
 	// #3103 keystone reap witness stand-ins: turns this binary into the wrapped
 	// child / grandchild when the reap guards are set, else a no-op (see reap3103_test.go).
 	dispatchReleaseShipReap3103()
+	dispatchTestSubprocessHelpers()
 	if argv := os.Getenv(guardE2EHelperEnv); argv != "" {
 		// Helper mode: behave as `fak guard <argv...>`. The split is on spaces because the
 		// args this test passes are simple flags + a trivial child command.

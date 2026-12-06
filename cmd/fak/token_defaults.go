@@ -225,11 +225,28 @@ var headroomVariantEvidence = map[string]string{
 }
 
 func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSources, registered []string, selected string) map[string]any {
-	serve, guard, gateway, tui := sources.serve, sources.guard, sources.gateway, sources.tui
-	messages, agentSeam := sources.messages, sources.agentSeam
-	read, exists, bothWire := sources.read, sources.exists, sources.bothWire
+	defects, envelopes, rawWindowTargetDebt, unboundVariants := collectTokenDefaultsRegressionLocks(sources, registered)
+	levers := buildTokenDefaultLevers(sources, registered, selected)
+	for _, l := range levers {
+		if l.on && !l.locked {
+			defects = append(defects, l.key+": default-on state has no executable regression sentinel")
+		}
+		if l.on && l.class == "bounded" && !l.noted {
+			defects = append(defects, l.key+": default-on bounded saver has no executable operator loss note")
+		}
+		if l.on && (!l.witnessed || l.blocker != "") {
+			defects = append(defects, l.key+": default-on saver is not witnessed-safe: "+l.blocker)
+		}
+		if !l.on && !l.gated {
+			defects = append(defects, l.key+": default-off saver has no explicit gate")
+		}
+	}
+	return scoreTokenDefaultLevers(levers, defects, envelopes, rawWindowTargetDebt, unboundVariants)
+}
 
-	// ---- the regression locks: each failing check is one unit of token_defaults_debt ----
+func collectTokenDefaultsRegressionLocks(sources tokenDefaultSources, registered []string) ([]string, []map[string]any, int, []string) {
+	serve, guard, gateway, tui := sources.serve, sources.guard, sources.gateway, sources.tui
+	agentSeam, bothWire := sources.agentSeam, sources.bothWire
 	defects := []string{}
 	require := func(ok bool, msg string) {
 		if !ok {
@@ -238,10 +255,6 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 	}
 	require(strings.Contains(gateway, "const DefaultCompactHistoryBudget = 48000"), "gateway.DefaultCompactHistoryBudget must stay default-on (the guard door's legacy posture)")
 	require(reDefaultElideResultBytes.MatchString(gateway), "gateway.DefaultElideResultBytes must arm oversized-result elision on by default at the documented threshold")
-	// The 2026-11-10 hosting-simplification split posture: the GUARD door keeps the
-	// armed savers (library consts); the SERVE door resolves its own raw context-plane
-	// defaults (gateway.DefaultServe*). Each door must wire its OWN posture const —
-	// a door silently inheriting the other's posture is the drift these locks exist for.
 	require(strings.Contains(guard, `fs.Int("compact-history-budget", gateway.DefaultCompactHistoryBudget`), "guard.go must wire compact-history-budget to gateway.DefaultCompactHistoryBudget (the armed harness posture)")
 	require(strings.Contains(serve, `fs.Int("compact-history-budget", gateway.DefaultServeCompactHistoryBudget`), "serve.go must wire compact-history-budget to gateway.DefaultServeCompactHistoryBudget (the raw serving-router posture, 2026-11-10 hosting-simplification flip)")
 	require(strings.Contains(guard, `fs.Int("elide-result-bytes", gateway.DefaultElideResultBytes`), "guard.go must wire elide-result-bytes to gateway.DefaultElideResultBytes (the armed harness posture)")
@@ -257,24 +270,11 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 	require(strings.Contains(serve, `fs.Bool("vdso", true`), "serve.go must default vDSO on")
 	require(reVDSOTrue.MatchString(guard), "guard.go must set VDSO true")
 	require(bothWire("ToolFloorDenies:"), "both front doors must wire ToolFloorDenies")
-	// The per-turn debug-stats line is the observable cache/token-value debug layer. It is ON
-	// by default on the flagship `fak guard` Claude-OAuth path (the cache + token-value economy
-	// of every turn is visible with no flag; --debug-stats=false or --quiet silences it) and in
-	// the console-agent launcher (fak console agent / fak c) overlay. `fak serve` keeps it off:
-	// that daemon's observability is /metrics + /debug/vars + the access log, not a per-turn
-	// stderr line. Lock both on-by-default front doors so the visible layer cannot silently regress.
 	require(strings.Contains(guard, `fs.Bool("debug-stats", true`), "guard.go must default --debug-stats ON so the observable cache/token-value debug layer is visible by default on the Claude-OAuth path")
 	require(strings.Contains(tui, `fs.Bool("debug-stats", true`), "console agent source must default --debug-stats to true (native per-turn token-usage overlay)")
 	require(strings.Contains(tui, `"--debug-stats"`), "console agent source must wire --debug-stats into the guard command for the launcher overlay")
 	require(strings.Contains(tui, "gateway.DefaultCompactHistoryBudget") && strings.Contains(tui, "gateway.DefaultElideResultBytes"), "console agent source must pass the active token-saving guard defaults explicitly so they appear in dry-run output")
 
-	// ---- effective-context envelope provenance (#2947) ----
-	// Budget SIZE is governed by the long-context defaults doctrine (docs/long-context-defaults.md):
-	// the advertised hard cap is never the target resident budget. Report the ctxplan default
-	// envelopes' hard cap / min-evidence floor / target / effective ceiling / provenance, and raise
-	// one unit of token-defaults-debt for any default that treats the raw provider window as the
-	// resident target without a same-task WITNESS. The envelope rows are consumed from
-	// internal/ctxplan (the real default-budget seam), never a roster claim a doc could drift from.
 	envelopes := ctxplanEnvelopeRows()
 	rawWindowTargetDebt := 0
 	for _, e := range ctxplan.DefaultEnvelopes() {
@@ -292,8 +292,13 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 			require(false, fmt.Sprintf("registered headroom compressor %q has no source-bound token-defaults evidence binding", name))
 		}
 	}
+	return defects, envelopes, rawWindowTargetDebt, unboundVariants
+}
 
-	// ---- derive each lever's REAL default + state from the entrypoint source ----
+func buildTokenDefaultLevers(sources tokenDefaultSources, registered []string, selected string) []lever {
+	serve, guard, gateway := sources.serve, sources.guard, sources.gateway
+	messages, agentSeam := sources.messages, sources.agentSeam
+	read, exists, bothWire := sources.read, sources.exists, sources.bothWire
 	elideWitnessed := exists("experiments/agent-live/elide-oversized-prevalence-2026-06-26.json")
 	elideStaleWitnessed := exists("experiments/agent-live/elide-stale-read-prevalence-2026-07-09.json")
 	mcpDefer := read("internal/gateway/mcp_defer.go")
@@ -350,7 +355,6 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 			selected: selected, variants: append([]string(nil), registered...),
 		},
 	}
-
 	for i := range levers {
 		l := &levers[i]
 		binding, mapped := tokenProofCatalog[l.key]
@@ -381,23 +385,10 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 			l.blocker = blockerIf(!l.witnessed, "executable effect/control sentinel missing or vacuous")
 		}
 	}
+	return levers
+}
 
-	for _, l := range levers {
-		if l.on && !l.locked {
-			require(false, l.key+": default-on state has no executable regression sentinel")
-		}
-		if l.on && l.class == "bounded" && !l.noted {
-			require(false, l.key+": default-on bounded saver has no executable operator loss note")
-		}
-		if l.on && (!l.witnessed || l.blocker != "") {
-			require(false, l.key+": default-on saver is not witnessed-safe: "+l.blocker)
-		}
-		if !l.on && !l.gated {
-			require(false, l.key+": default-off saver has no explicit gate")
-		}
-	}
-
-	// ---- roll the derived levers into the headline counters + KPIs ----
+func scoreTokenDefaultLevers(levers []lever, defects []string, envelopes []map[string]any, rawWindowTargetDebt int, unboundVariants []string) map[string]any {
 	stackedOn, losslessOn, losslessN, boundedOn, boundedN := 0, 0, 0, 0, 0
 	offGated, off, onNotedBounded, onBounded, lockedOn, offBoundedWitnessed, offBounded := 0, 0, 0, 0, 0, 0, 0
 	for _, l := range levers {
@@ -438,7 +429,6 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 		}
 	}
 	leversTotal := len(levers)
-
 	kpis := []map[string]any{
 		kpi("stack", "stacking_depth", scorePct(stackedOn, leversTotal), 0, fmt.Sprintf("%d/%d token-saving methods stacked on by default out of the box", stackedOn, leversTotal)),
 		kpi("stack", "lossless_stack", scorePct(losslessOn, losslessN), losslessN-losslessOn, fmt.Sprintf("%d/%d lossless savers on by default", losslessOn, losslessN)),
@@ -449,7 +439,6 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 		kpi("regression", "default_on_locked", scorePct(lockedOn, stackedOn), stackedOn-lockedOn, fmt.Sprintf("%d/%d on-by-default savers pinned by a regression sentinel", lockedOn, stackedOn)),
 		kpi("parity", "entrypoint_parity", parityScore(defects), 0, "front doors agree + servewiring verdicts track the real defaults"),
 	}
-
 	composite := meanScore(kpis)
 	grade := gradeFor(composite)
 	debt := len(defects)
@@ -462,7 +451,6 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 		reason = fmt.Sprintf("%d token-defaults defect(s)", debt)
 		next = "restore the default wiring named in corpus.defects"
 	}
-
 	leverStatus := make([]map[string]any, 0, len(levers))
 	for _, l := range levers {
 		leverStatus = append(leverStatus, map[string]any{
@@ -471,7 +459,6 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 			"selected": l.selected, "registered_variants": l.variants, "provenance": l.provenance,
 		})
 	}
-
 	return map[string]any{
 		"schema":      "fak-token-defaults-scorecard/3",
 		"ok":          ok,

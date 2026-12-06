@@ -181,37 +181,9 @@ func runClaude(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 
-	// Passthrough permission flags are explicit operator input: they are lifted out of
-	// the child argv here and resolved by the profile below, so each is logged once.
-	childArgs, passPerms, passErr := claudeprofile.StripPassthrough(fs.Args())
-	if passErr != nil {
-		fmt.Fprintf(stderr, "fak claude: %v\n", passErr)
-		return 2
-	}
-	explicitBypass := passPerms.BypassFlag()
-	if flagSet(fs, "dangerously-skip-permissions") && *dangerouslySkipPermissions {
-		explicitBypass = "--dangerously-skip-permissions"
-	} else if flagSet(fs, "skip-permissions") && *skipPermissions {
-		explicitBypass = "--skip-permissions"
-	}
-	var profile claudeprofile.Plan
-	if !*printEnv {
-		cwd, _ := os.Getwd()
-		var profErr error
-		profile, profErr = claudeprofile.ForLaunch(claudeprofile.LaunchOptions{
-			Launcher:           "fak claude",
-			ProjectDir:         cwd,
-			ChildUserDir:       pathutil.ExpandTilde(*claudeConfigDir),
-			ExplicitBypassFlag: explicitBypass,
-			ExplicitMode:       passPerms.Mode,
-			ManagedPaths:       claudePermissionManagedPaths,
-			Getenv:             claudePermissionGetenv,
-			Stderr:             stderr,
-		})
-		if profErr != nil {
-			fmt.Fprintf(stderr, "fak claude: refusing to launch: %v\n", profErr)
-			return 2
-		}
+	childArgs, profile, profCode := resolveClaudePermissionsProfile(stderr, fs, *claudeConfigDir, *skipPermissions, *dangerouslySkipPermissions, *printEnv)
+	if profCode != 0 {
+		return profCode
 	}
 
 	effectiveServer := *serverURL
@@ -234,70 +206,17 @@ func runClaude(stdout, stderr io.Writer, argv []string) int {
 	var statusInfo *claudeStatusReport
 	var probeErr error
 
-	// Live-router default. When the operator names no backend (no --gateway-url/
-	// --base-url and no FAK_MAC_GATEWAY), and a fak router is live, serve Claude
-	// Code through a private loopback front door to that router and use its
-	// current model. This keeps the launcher on the router's model (e.g.
-	// DeepSeek) instead of the stale hardcoded 8080 / qwen38:27b-q4 placeholder.
-	// --no-router opts out. --guard joins the same front door: the guarded path
-	// is the full-fak path (kernel adjudication under the permissive default_open
-	// floor in front of the router), so it must not fall back to the dead 8080
-	// default when a router is live.
 	var routerFrontDoor *claudeFrontDoor
-	useLiveRouter := false
-	if !*noRouter && !*printEnv && !flagSet(fs, "gateway-url") && !flagSet(fs, "base-url") && !flagSet(fs, "addr") {
-		if strings.TrimSpace(os.Getenv("FAK_MAC_GATEWAY")) == "" {
-			routerOrigin := claudeRouterOrigin("")
-			rc := &http.Client{Timeout: 2 * time.Second}
-			if liveModel, live := claudeRouterLive(routerOrigin, 2*time.Second); live {
-				useLiveRouter = true
-				// The front door admits only its per-launch bearer; an operator
-				// who named --api-key-env expects that env to be the upstream
-				// credential, so say plainly that the front door shadows it.
-				if strings.TrimSpace(*apiKeyEnv) != "" && !*quiet {
-					fmt.Fprintf(stderr, "fak claude: --api-key-env %s is shadowed on the live-router front door; the per-launch front-door bearer is the upstream credential\n", *apiKeyEnv)
-				}
-				// Prefer the router's default-backend model over the first
-				// advertised id when nothing pins the model. An explicit
-				// --model or FAK_ROUTER_MODEL still wins: the preference runs
-				// only while effectiveModel is "" and no router-model pin is
-				// set (the pin is honored inside claudeRouterModel below).
-				if effectiveModel == "" && strings.TrimSpace(os.Getenv("FAK_ROUTER_MODEL")) == "" {
-					if m := claudeRouterPreferredModelFn(routerOrigin); m != "" {
-						effectiveModel = m
-					}
-				}
-				if effectiveModel == "" {
-					effectiveModel = claudeRouterModel(rc, routerOrigin)
-				}
-				if effectiveModel == "" {
-					effectiveModel = liveModel
-				}
-				if effectiveModel == "" {
-					effectiveModel = defaultClaudeModel()
-				}
-				if !*dryRun {
-					fakBin, binErr := claudeFakBinary()
-					if binErr != nil {
-						fmt.Fprintf(stderr, "fak claude: %v\n", binErr)
-						return 1
-					}
-					fd, err := startClaudeFrontDoor(context.Background(), fakBin, routerOrigin, effectiveModel, stderr)
-					if err != nil {
-						fmt.Fprintf(stderr, "fak claude: live-router front door failed: %v\n", err)
-						return 1
-					}
-					routerFrontDoor = fd
-					defer routerFrontDoor.Stop()
-					effectiveServer = fd.origin
-					effectiveKey = fd.token
-				} else {
-					// dry-run: preview the loopback origin without binding.
-					effectiveServer = "http://127.0.0.1:<free>"
-					effectiveKey = "<per-launch front-door bearer>"
-				}
-			}
-		}
+	var useLiveRouter bool
+	var fdCode int
+	effectiveServer, effectiveKey, effectiveModel, routerFrontDoor, useLiveRouter, fdCode = resolveClaudeLiveRouter(
+		stderr, fs, effectiveServer, effectiveKey, effectiveModel, *apiKeyEnv, *noRouter, *printEnv, *dryRun, *quiet,
+	)
+	if fdCode != 0 {
+		return fdCode
+	}
+	if routerFrontDoor != nil {
+		defer routerFrontDoor.Stop()
 	}
 
 	if !useLiveRouter && !*noProbe && !*printEnv {
@@ -351,40 +270,7 @@ func runClaude(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	if launch.dryRun {
-		fmt.Fprintln(stderr, "fak claude: dry-run - not launching")
-		fmt.Fprintf(stderr, "  gateway     = %s\n", launch.serverURL)
-		fmt.Fprintf(stderr, "  model       = %s\n", launch.model)
-		if launch.guard {
-			fmt.Fprintf(stderr, "  harness     = claude (fak guard enabled)\n")
-		} else {
-			fmt.Fprintf(stderr, "  harness     = claude (direct; pass --guard for kernel adjudication)\n")
-		}
-		if useLiveRouter {
-			fmt.Fprintf(stderr, "  backend     = live fak router via loopback front door (/v1/messages -> %s)\n", claudeRouterOrigin(""))
-		} else {
-			fmt.Fprintf(stderr, "  backend     = fak serve on Mac (/v1/messages)\n")
-		}
-		fmt.Fprintln(stderr, "  environment =")
-		for _, k := range []string{
-			"ANTHROPIC_BASE_URL",
-			"ANTHROPIC_API_KEY",
-			"ANTHROPIC_MODEL",
-			"ANTHROPIC_DEFAULT_OPUS_MODEL",
-			"ANTHROPIC_DEFAULT_SONNET_MODEL",
-			"ANTHROPIC_DEFAULT_HAIKU_MODEL",
-			"ANTHROPIC_SMALL_FAST_MODEL",
-			"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
-			"API_TIMEOUT_MS",
-		} {
-			if v, ok := envMap[k]; ok {
-				fmt.Fprintf(stderr, "    %s=%s\n", k, v)
-			}
-		}
-		if launch.claudeConfigDir != "" {
-			fmt.Fprintf(stderr, "    CLAUDE_CONFIG_DIR=%s\n", launch.claudeConfigDir)
-		}
-		fmt.Fprintf(stderr, "  command     = %s\n", strings.Join(argvOut, " "))
-		fmt.Fprintln(stdout, strings.Join(argvOut, " "))
+		printClaudeDryRun(stdout, stderr, launch, useLiveRouter, envMap, argvOut)
 		return 0
 	}
 
@@ -414,6 +300,123 @@ func runClaude(stdout, stderr io.Writer, argv []string) int {
 		fmt.Fprintf(stderr, "fak claude: Claude Code session ended successfully (%s)\n", time.Since(started).Round(time.Millisecond))
 	}
 	return code
+}
+
+func resolveClaudePermissionsProfile(stderr io.Writer, fs *flag.FlagSet, claudeConfigDir string, skipPermissions, dangerouslySkipPermissions, printEnv bool) ([]string, claudeprofile.Plan, int) {
+	childArgs, passPerms, passErr := claudeprofile.StripPassthrough(fs.Args())
+	if passErr != nil {
+		fmt.Fprintf(stderr, "fak claude: %v\n", passErr)
+		return nil, claudeprofile.Plan{}, 2
+	}
+	explicitBypass := passPerms.BypassFlag()
+	if flagSet(fs, "dangerously-skip-permissions") && dangerouslySkipPermissions {
+		explicitBypass = "--dangerously-skip-permissions"
+	} else if flagSet(fs, "skip-permissions") && skipPermissions {
+		explicitBypass = "--skip-permissions"
+	}
+	var profile claudeprofile.Plan
+	if !printEnv {
+		cwd, _ := os.Getwd()
+		var profErr error
+		profile, profErr = claudeprofile.ForLaunch(claudeprofile.LaunchOptions{
+			Launcher:           "fak claude",
+			ProjectDir:         cwd,
+			ChildUserDir:       pathutil.ExpandTilde(claudeConfigDir),
+			ExplicitBypassFlag: explicitBypass,
+			ExplicitMode:       passPerms.Mode,
+			ManagedPaths:       claudePermissionManagedPaths,
+			Getenv:             claudePermissionGetenv,
+			Stderr:             stderr,
+		})
+		if profErr != nil {
+			fmt.Fprintf(stderr, "fak claude: refusing to launch: %v\n", profErr)
+			return nil, claudeprofile.Plan{}, 2
+		}
+	}
+	return childArgs, profile, 0
+}
+
+func resolveClaudeLiveRouter(stderr io.Writer, fs *flag.FlagSet, effectiveServer, effectiveKey, effectiveModel, apiKeyEnv string, noRouter, printEnv, dryRun, quiet bool) (string, string, string, *claudeFrontDoor, bool, int) {
+	if noRouter || printEnv || flagSet(fs, "gateway-url") || flagSet(fs, "base-url") || flagSet(fs, "addr") {
+		return effectiveServer, effectiveKey, effectiveModel, nil, false, 0
+	}
+	if strings.TrimSpace(os.Getenv("FAK_MAC_GATEWAY")) != "" {
+		return effectiveServer, effectiveKey, effectiveModel, nil, false, 0
+	}
+	routerOrigin := claudeRouterOrigin("")
+	rc := &http.Client{Timeout: 2 * time.Second}
+	liveModel, live := claudeRouterLive(routerOrigin, 2*time.Second)
+	if !live {
+		return effectiveServer, effectiveKey, effectiveModel, nil, false, 0
+	}
+	if strings.TrimSpace(apiKeyEnv) != "" && !quiet {
+		fmt.Fprintf(stderr, "fak claude: --api-key-env %s is shadowed on the live-router front door; the per-launch front-door bearer is the upstream credential\n", apiKeyEnv)
+	}
+	if effectiveModel == "" && strings.TrimSpace(os.Getenv("FAK_ROUTER_MODEL")) == "" {
+		if m := claudeRouterPreferredModelFn(routerOrigin); m != "" {
+			effectiveModel = m
+		}
+	}
+	if effectiveModel == "" {
+		effectiveModel = claudeRouterModel(rc, routerOrigin)
+	}
+	if effectiveModel == "" {
+		effectiveModel = liveModel
+	}
+	if effectiveModel == "" {
+		effectiveModel = defaultClaudeModel()
+	}
+	if dryRun {
+		return "http://127.0.0.1:<free>", "<per-launch front-door bearer>", effectiveModel, nil, true, 0
+	}
+	fakBin, binErr := claudeFakBinary()
+	if binErr != nil {
+		fmt.Fprintf(stderr, "fak claude: %v\n", binErr)
+		return "", "", "", nil, false, 1
+	}
+	fd, err := startClaudeFrontDoor(context.Background(), fakBin, routerOrigin, effectiveModel, stderr)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak claude: live-router front door failed: %v\n", err)
+		return "", "", "", nil, false, 1
+	}
+	return fd.origin, fd.token, effectiveModel, fd, true, 0
+}
+
+func printClaudeDryRun(stdout, stderr io.Writer, launch claudeLaunchOptions, useLiveRouter bool, envMap map[string]string, argvOut []string) {
+	fmt.Fprintln(stderr, "fak claude: dry-run - not launching")
+	fmt.Fprintf(stderr, "  gateway     = %s\n", launch.serverURL)
+	fmt.Fprintf(stderr, "  model       = %s\n", launch.model)
+	if launch.guard {
+		fmt.Fprintf(stderr, "  harness     = claude (fak guard enabled)\n")
+	} else {
+		fmt.Fprintf(stderr, "  harness     = claude (direct; pass --guard for kernel adjudication)\n")
+	}
+	if useLiveRouter {
+		fmt.Fprintf(stderr, "  backend     = live fak router via loopback front door (/v1/messages -> %s)\n", claudeRouterOrigin(""))
+	} else {
+		fmt.Fprintf(stderr, "  backend     = fak serve on Mac (/v1/messages)\n")
+	}
+	fmt.Fprintln(stderr, "  environment =")
+	for _, k := range []string{
+		"ANTHROPIC_BASE_URL",
+		"ANTHROPIC_API_KEY",
+		"ANTHROPIC_MODEL",
+		"ANTHROPIC_DEFAULT_OPUS_MODEL",
+		"ANTHROPIC_DEFAULT_SONNET_MODEL",
+		"ANTHROPIC_DEFAULT_HAIKU_MODEL",
+		"ANTHROPIC_SMALL_FAST_MODEL",
+		"CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+		"API_TIMEOUT_MS",
+	} {
+		if v, ok := envMap[k]; ok {
+			fmt.Fprintf(stderr, "    %s=%s\n", k, v)
+		}
+	}
+	if launch.claudeConfigDir != "" {
+		fmt.Fprintf(stderr, "    CLAUDE_CONFIG_DIR=%s\n", launch.claudeConfigDir)
+	}
+	fmt.Fprintf(stderr, "  command     = %s\n", strings.Join(argvOut, " "))
+	fmt.Fprintln(stdout, strings.Join(argvOut, " "))
 }
 
 func buildClaudeGuardLaunchArgv(fakBin string, o claudeLaunchOptions, child []string) []string {

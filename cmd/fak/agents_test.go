@@ -388,7 +388,7 @@ func TestAgentsBenchmarkJSON(t *testing.T) {
 	}
 }
 
-func TestAgentsSubprocessHelper(t *testing.T) {
+func runAgentsSubprocessHelper() {
 	if os.Getenv("FAK_AGENTS_SUBPROCESS") != "1" {
 		return
 	}
@@ -418,7 +418,7 @@ func TestAgentsCleanProcessRestartAndFutureClockSkew(t *testing.T) {
 	live := `{"count":1,"sessions":[{"trace_id":"durable","run":"running","time":{"elapsed_seconds":3600}}]}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(live)) }))
 	run := func(args ...string) agentquery.Result {
-		cmd := exec.Command(os.Args[0], append([]string{"-test.run=TestAgentsSubprocessHelper", "--"}, args...)...)
+		cmd := exec.Command(os.Args[0], append([]string{"-test.run=^$", "--"}, args...)...)
 		cmd.Env = append(os.Environ(), "FAK_AGENTS_SUBPROCESS=1")
 		out, err := cmd.Output()
 		if err != nil {

@@ -847,219 +847,192 @@ func runInfoOverlayWithDestination(stdout, stderr io.Writer, c *claudeMacDebugCl
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	// width/height are loop-MUTABLE from here on: the overlay re-measures the pane on a resize
-	// (SIGWINCH) and on a terminal focus-in, so a tab resized while it was hidden repaints at the
-	// new geometry instead of drawing the rest of the session at the stale startup size. On a TTY
-	// remeasure refreshes both from term.GetSize (keeping the last good value on error); off a TTY
-	// it is a no-op, preserving the width=height=0 "size unknown" contract the append path relies on.
-	remeasure := func() {
-		if !tty {
-			return
-		}
-		// Read the REAL os.Stdout fd (the same source the startup measure at runInfo used), not
-		// the stdout writer param — under test that writer is a bytes.Buffer with tty=true, so an
-		// fd assertion on it would panic; the GetSize on a non-tty real fd simply errors and is
-		// ignored, leaving the test's passed-in width/height untouched. infoTermSize is the
-		// pinnable seam over that read (info_resize.go).
-		if w, h, err := infoTermSize(); err == nil {
-			if w > 0 {
-				width = w
-			}
-			if h > 0 {
-				height = h
-			}
-		}
-	}
-
 	visual, colorOn := guardInfoOverlayIntro(stdout, c, interval, tty, width, style, colorMode)
-
-	tr := newGuardInfoTrend(guardInfoTrendCap)
-	sawHealthy := false
-	misses := 0
-	dirty := false // a status line / visual block is currently parked on the cursor (TTY in-place mode)
-	prevRows := 0  // rows the last visual frame drew (for the multi-line cursor-up redraw)
-
-	fs := focusState{focused: true}
+	focusable := visual && term.IsTerminal(int(os.Stdin.Fd()))
 	var keyCh <-chan infoInput
 	var resizeCh <-chan struct{}
-	var lastSample guardInfoVars
-	haveSample := false
-	var viewState infoViewState
-	focusable := visual && term.IsTerminal(int(os.Stdin.Fd()))
 	if focusable {
 		var cleanupFocus func()
 		stdout, stderr, keyCh, resizeCh, cleanupFocus = setupInfoOverlayFocus(stdout, stderr, stop, width, height)
 		defer cleanupFocus()
 	}
 
-	// writeFrame renders one tick. Visual mode pushes the sample into the trend ring and redraws
-	// the multi-line sub-pane block in place (cursor-up + clear-down). Line mode keeps the exact
-	// single-row \r\033[K redraw on a TTY, and appends one whole line per tick off a TTY so a
-	// captured log stays intact. A pending needsRepaint (set by a focus-in or a resize) forces a
-	// re-measure first, but KEEPS prevRows real so writeGuardInfoFrame's cursor-up + clear-down
-	// still erases the old block — zeroing prevRows here would skip the clear and leave ghost rows.
-	identityPrinted := false
-	var runtimeIdentity *guardInfoRuntimeIdentity
-	writeFrame := func(v guardInfoVars) {
-		if runtimeIdentity == nil {
-			id := guardInfoCurrentRuntimeIdentity(v)
-			runtimeIdentity = &id
-		}
-		id := *runtimeIdentity
-		v.RuntimeIdentity = runtimeIdentity
-		if !identityPrinted {
-			fmt.Fprintln(stdout, guardInfoRuntimeIdentityRow(id))
-			identityPrinted = true
-		}
-		lastSample, haveSample = v, true
-		// Re-measure on EVERY frame, not only when a focus-in / SIGWINCH latched a repaint.
-		// The interactive frame is padded to exactly `height` rows and drawn in place, so a
-		// `height` LARGER than the real pane overflows it: the pane scrolls, and what is left
-		// on screen is the padded TAIL — blank rows. That is the "the 20% pane starts scrolled
-		// down and looks empty" report, and it used to be permanent on Windows, which has no
-		// SIGWINCH and whose --split pane is deliberately never focused (guard_split.go hands
-		// focus back to the agent), so neither latch could ever fire and the geometry measured
-		// once at flag-parse time stood for the whole session. One cheap syscall per tick bounds
-		// any staleness to a single frame; the resize watcher below just makes it faster.
-		remeasure()
-		fs.needsRepaint = false
-		if visual {
-			tr.push(v)
-			// The interactive path (a visual-mode TTY whose stdin is also a TTY) draws the TABBED
-			// block — a tab bar over the active view or the glossary overlay. Every other visual
-			// path keeps the plain stacked-panels block, byte-for-byte as before.
-			block := renderGuardInfoVisualBlock(v, tr, width, height)
-			if focusable {
-				block = renderGuardInfoInteractiveBlock(viewState, v, tr, width, height)
-				// Pad the interactive frame to the full pane height so it ALWAYS bottom-parks. The
-				// mouse path (blockRelativeRow) translates an absolute click row assuming the block
-				// fills the bottom prevRows rows; a frame shorter than the tallest one drawn anchors
-				// higher than that and silently offsets every tab/chip click — the "clicks stop
-				// working after opening a shorter view" bug. A constant full-height frame keeps
-				// prevRows == height, so the translation is exact for every view. Visually identical
-				// to the clear-to-end blanks the redraw already shows below the content.
-				block = padBlockToHeight(block, height)
-			}
-			// Layer color on the finished, width-capped block (a no-op off a TTY / under NO_COLOR).
-			block = colorizeGuardInfoBlock(block, colorOn)
-			prevRows = writeGuardInfoFrame(stdout, block, prevRows)
-			dirty = true
-			return
-		}
-		if tty {
-			// Redraw one row in place, capped to the pane width so the line can never wrap
-			// onto a second row (a wrapped status line is the scroll corruptor: the next
-			// tick's \r returns only to the start of the wrapped row, never clearing it).
-			fmt.Fprintf(stdout, "\r\033[K%s", colorizeGuardInfoCompactLine(fitGuardInfoStatus(renderGuardInfoLine(v), width), colorOn))
-			dirty = true
-			return
-		}
-		fmt.Fprintf(stdout, "  %s\n", renderGuardInfoLine(v))
-	}
-	// A note (transient error / closing line) must not be clobbered by, or clobber, the parked
-	// in-place frame: on a TTY, break to a fresh row first and reset the redraw watermark so the
-	// next frame paints clean below the note.
-	writeNote := func(w io.Writer, line string) {
-		if tty && dirty {
-			fmt.Fprintln(stdout)
-			dirty = false
-			prevRows = 0
-		}
-		fmt.Fprintln(w, line)
+	ov := &infoOverlaySession{
+		stdout:                 stdout,
+		stderr:                 stderr,
+		client:                 c,
+		tty:                    tty,
+		visual:                 visual,
+		colorOn:                colorOn,
+		focusable:              focusable,
+		width:                  width,
+		height:                 height,
+		idleLimit:              idleLimit,
+		maxIdle:                maxIdle,
+		tokenDestinationSource: tokenDestinationSource,
+		tr:                     newGuardInfoTrend(guardInfoTrendCap),
+		fs:                     focusState{focused: true},
 	}
 
-	// Copy/freeze mode hands text selection back to the terminal (mouse reporting off) and FREEZES
-	// the in-place redraw, so a watcher can drag-select and copy the pane without the next tick
-	// erasing it. Ticks keep fetching (gateway-closed detection stays live); they just stop painting
-	// while frozen (see emit + the keyCh arms). Only reachable on the interactive path, where keyCh
-	// exists — so the mouse-toggle side effects only fire when mouse reporting was actually on.
-	enterCopyMode := func() {
-		if viewState.copyMode {
-			return
-		}
-		writeMouseDisable(stdout) // stop capturing drags → native terminal selection works again
-		viewState.copyMode = true
-		if haveSample {
-			writeFrame(lastSample) // paint the frozen frame once, now with the copy banner
-		}
-	}
-	exitCopyMode := func() {
-		if !viewState.copyMode {
-			return
-		}
-		viewState.copyMode = false
-		writeMouseEnable(stdout) // resume click-to-select-tab / wheel-scroll
-		fs.needsRepaint = true
-		if haveSample {
-			writeFrame(lastSample) // repaint the live tab bar + body from the freshest sample
-		}
-	}
-
-	// emit fetches + renders once. ok is true when a frame was rendered; stop is true when the
-	// watch loop should END — the gateway was healthy and has now been unreachable for a few
-	// ticks, i.e. the guarded session exited and tore its in-process gateway down.
-	emit := func() (ok, stop bool) {
-		v, err := readGuardInfoVars(c)
-		if err != nil {
-			misses++
-			if sawHealthy && misses >= 3 {
-				writeNote(stdout, "fak info: gateway closed — guarded session ended")
-				return false, true
-			}
-			// #2340 idle backstop: exit even if the gateway NEVER answered — a pane auto-spawned
-			// beside a guard that failed to start, or pointed at a URL that never comes up, would
-			// otherwise poll forever and leak a terminal pane. Checked AFTER the sawHealthy path so a
-			// normal session that ends still gets the friendlier "session ended" line whenever the
-			// idle budget is the usual several ticks. idleLimit==0 (default) skips this entirely.
-			if idleLimit > 0 && misses >= idleLimit {
-				writeNote(stdout, guardInfoIdleExitLine(c.base, maxIdle))
-				return false, true
-			}
-			writeNote(stderr, guardInfoFetchErrorLine(c.base, err))
-			return false, false
-		}
-		sawHealthy = true
-		misses = 0
-		v.FleetWorkspace = collectInfoFleetWorkspace("", fleetPaneRunner, time.Now().UTC())
-		v.WorkDone = ptrGuardInfoWorkDone(guardInfoWorkDoneFromVars(v))
-		c.decorateWorkHistory(&v)
-		tokenDestinationSource.decorate(&v)
-		if viewState.copyMode {
-			lastSample, haveSample = v, true // keep the sample fresh but stay frozen for copy/select
-		} else {
-			writeFrame(v)
-		}
-		return true, false
-	}
-
-	if _, stop := emit(); stop {
+	if _, done := ov.emit(); done {
 		return 0
 	}
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
-	bg := backgroundInterval(interval) // the throttled cadence while the pane is focused-out
+	bg := backgroundInterval(interval)
 	for {
 		select {
 		case <-ctx.Done():
-			if tty && dirty {
-				fmt.Fprintln(stdout) // leave the cursor on a clean row on Ctrl-C
+			if ov.tty && ov.dirty {
+				fmt.Fprintln(ov.stdout)
 			}
 			return 0
 		case ev := <-keyCh:
-			handleInfoOverlayKeyEvent(ev, &fs, &viewState, haveSample, lastSample, tr, width, height, prevRows, interval, bg, ticker, stop, enterCopyMode, exitCopyMode, writeFrame)
+			handleInfoOverlayKeyEvent(ev, &ov.fs, &ov.viewState, ov.haveSample, ov.lastSample, ov.tr, ov.width, ov.height, ov.prevRows, interval, bg, ticker, stop, ov.enterCopyMode, ov.exitCopyMode, ov.writeFrame)
 			continue
 		case <-resizeCh:
-			fs.needsRepaint = true
-			if haveSample && !viewState.copyMode {
-				writeFrame(lastSample)
+			ov.fs.needsRepaint = true
+			if ov.haveSample && !ov.viewState.copyMode {
+				ov.writeFrame(ov.lastSample)
 			}
 			continue
 		case <-ticker.C:
-			if _, stop := emit(); stop {
+			if _, done := ov.emit(); done {
 				return 0
 			}
 		}
 	}
+}
+
+type infoOverlaySession struct {
+	stdout, stderr         io.Writer
+	client                 *claudeMacDebugClient
+	tty, visual, colorOn   bool
+	focusable              bool
+	width, height          int
+	idleLimit              int
+	maxIdle                time.Duration
+	tokenDestinationSource *infoTokenDestinationSource
+	tr                     *guardInfoTrend
+	sawHealthy             bool
+	misses                 int
+	dirty                  bool
+	prevRows               int
+	fs                     focusState
+	lastSample             guardInfoVars
+	haveSample             bool
+	viewState              infoViewState
+	identityPrinted        bool
+	runtimeIdentity        *guardInfoRuntimeIdentity
+}
+
+func (s *infoOverlaySession) remeasure() {
+	if !s.tty {
+		return
+	}
+	if w, h, err := infoTermSize(); err == nil {
+		if w > 0 {
+			s.width = w
+		}
+		if h > 0 {
+			s.height = h
+		}
+	}
+}
+
+func (s *infoOverlaySession) writeFrame(v guardInfoVars) {
+	if s.runtimeIdentity == nil {
+		id := guardInfoCurrentRuntimeIdentity(v)
+		s.runtimeIdentity = &id
+	}
+	id := *s.runtimeIdentity
+	v.RuntimeIdentity = s.runtimeIdentity
+	if !s.identityPrinted {
+		fmt.Fprintln(s.stdout, guardInfoRuntimeIdentityRow(id))
+		s.identityPrinted = true
+	}
+	s.lastSample, s.haveSample = v, true
+	s.remeasure()
+	s.fs.needsRepaint = false
+	if s.visual {
+		s.tr.push(v)
+		block := renderGuardInfoVisualBlock(v, s.tr, s.width, s.height)
+		if s.focusable {
+			block = renderGuardInfoInteractiveBlock(s.viewState, v, s.tr, s.width, s.height)
+			block = padBlockToHeight(block, s.height)
+		}
+		block = colorizeGuardInfoBlock(block, s.colorOn)
+		s.prevRows = writeGuardInfoFrame(s.stdout, block, s.prevRows)
+		s.dirty = true
+		return
+	}
+	if s.tty {
+		fmt.Fprintf(s.stdout, "\r\033[K%s", colorizeGuardInfoCompactLine(fitGuardInfoStatus(renderGuardInfoLine(v), s.width), s.colorOn))
+		s.dirty = true
+		return
+	}
+	fmt.Fprintf(s.stdout, "  %s\n", renderGuardInfoLine(v))
+}
+
+func (s *infoOverlaySession) writeNote(w io.Writer, line string) {
+	if s.tty && s.dirty {
+		fmt.Fprintln(s.stdout)
+		s.dirty = false
+		s.prevRows = 0
+	}
+	fmt.Fprintln(w, line)
+}
+
+func (s *infoOverlaySession) enterCopyMode() {
+	if s.viewState.copyMode {
+		return
+	}
+	writeMouseDisable(s.stdout)
+	s.viewState.copyMode = true
+	if s.haveSample {
+		s.writeFrame(s.lastSample)
+	}
+}
+
+func (s *infoOverlaySession) exitCopyMode() {
+	if !s.viewState.copyMode {
+		return
+	}
+	s.viewState.copyMode = false
+	writeMouseEnable(s.stdout)
+	s.fs.needsRepaint = true
+	if s.haveSample {
+		s.writeFrame(s.lastSample)
+	}
+}
+
+func (s *infoOverlaySession) emit() (ok, stop bool) {
+	v, err := readGuardInfoVars(s.client)
+	if err != nil {
+		s.misses++
+		if s.sawHealthy && s.misses >= 3 {
+			s.writeNote(s.stdout, "fak info: gateway closed — guarded session ended")
+			return false, true
+		}
+		if s.idleLimit > 0 && s.misses >= s.idleLimit {
+			s.writeNote(s.stdout, guardInfoIdleExitLine(s.client.base, s.maxIdle))
+			return false, true
+		}
+		s.writeNote(s.stderr, guardInfoFetchErrorLine(s.client.base, err))
+		return false, false
+	}
+	s.sawHealthy = true
+	s.misses = 0
+	v.FleetWorkspace = collectInfoFleetWorkspace("", fleetPaneRunner, time.Now().UTC())
+	v.WorkDone = ptrGuardInfoWorkDone(guardInfoWorkDoneFromVars(v))
+	s.client.decorateWorkHistory(&v)
+	s.tokenDestinationSource.decorate(&v)
+	if s.viewState.copyMode {
+		s.lastSample, s.haveSample = v, true
+	} else {
+		s.writeFrame(v)
+	}
+	return true, false
 }
 
 func setupInfoOverlayFocus(stdout, stderr io.Writer, stop context.CancelFunc, width, height int) (io.Writer, io.Writer, <-chan infoInput, <-chan struct{}, func()) {

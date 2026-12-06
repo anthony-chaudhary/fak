@@ -96,7 +96,7 @@ func TestExecLaunchChildReadsBackPIDAndStart(t *testing.T) {
 		t.Fatal(err)
 	}
 	env := append(os.Environ(), "FAK_SESSION_REGISTRY="+path, "FAK_REGISTRATION_ID=r", "GO_WANT_ACCOUNTS_REG_HELPER=1")
-	res := execLaunchChild(io.Discard, io.Discard, []string{os.Args[0], "-test.run=^TestAccountsRegistrationHelper$"}, env)
+	res := execLaunchChild(io.Discard, io.Discard, []string{os.Args[0], "-test.run=^$"}, env)
 	if res.Code != 0 {
 		t.Fatalf("res=%+v", res)
 	}
@@ -108,7 +108,7 @@ func TestExecLaunchChildReadsBackPIDAndStart(t *testing.T) {
 		t.Fatalf("row=%+v", rows[0])
 	}
 }
-func TestAccountsRegistrationHelper(t *testing.T) {
+func runAccountsRegistrationHelper() {
 	if os.Getenv("GO_WANT_ACCOUNTS_REG_HELPER") != "1" {
 		return
 	}
