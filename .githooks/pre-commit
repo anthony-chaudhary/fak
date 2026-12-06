@@ -6,7 +6,7 @@
 #   2) Go Format Check: For staged .go files, check gofmt -l and advise (or reject if FAK_STRICT_GOFMT=1)
 #   3) Companion Discovery: Check for companion fak-private via $FAK_PRIVATE_ROOT or sibling ../fak-private
 #   4) If Companion Present:
-#      - Run secret leak audit: python "$companion/tools/scrub_public_copy.py" --audit-staged --root .
+#      - Run secret leak audit: fak-run fak-publiccopy scrub --audit-staged --root .
 #      - Run 5-Gate boundary verification with the absolute public repository root after go -C changes directory
 #      - Output: "✅ Companion 5-Gate boundary & leak checks passed."
 #      - Trunk-publication guard: fak-run fak-flow trunk commit-guard --repo-root <this repo>
@@ -160,7 +160,11 @@ run_comment_check() {
 }
 
 run_secret_leak() {
-    "$PYTHON_BIN" "$companion/tools/scrub_public_copy.py" --audit-staged --root "$WORKTREE_ROOT"
+    if [ "$HAS_FAK_RUN" -eq 1 ]; then
+        (cd "$companion" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX fak-run fak-publiccopy scrub --audit-staged --root "$WORKTREE_ROOT")
+    else
+        (env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX go -C "$companion" run ./cmd/fak-publiccopy scrub --audit-staged --root "$WORKTREE_ROOT")
+    fi
 }
 
 run_boundary_5gate() {
