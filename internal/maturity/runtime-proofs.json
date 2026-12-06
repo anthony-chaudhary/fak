@@ -3016,7 +3016,9 @@
         {
             "command": "fak help session",
             "output_contains": "fak session",
-            "lane": "session"
+            "lane": "session",
+            "default_on": true,
+            "default_reason": "internal/session per-session DRIVE state is active by default on every fak guard and fak session run without opt-in flags"
         },
         {
             "command": "fak dev devindex leaf sessionaudit",
