@@ -566,6 +566,7 @@ type Server struct {
 	// route concurrently; a nil load means routing hot-reload is not configured and
 	// the route answers 404, mirroring a nil reloadPolicy. Set via SetRouteWatcher.
 	routeWatcher atomic.Pointer[modelroute.Watcher]
+	components   ComponentRegistry
 
 	// policyReloads counts the SUCCESSFUL POST /v1/fak/policy/reload swaps this
 	// process has served; it backs PolicyObservation.ReloadCount so a GET

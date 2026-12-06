@@ -179,3 +179,35 @@ func TestSourceKernelReloaderDefaultLoaderAndArtifact(t *testing.T) {
 		t.Fatalf("unexpected receipt: %+v", rec)
 	}
 }
+
+func TestSourceKernelReloaderCustomBuildCmdAndToolchain(t *testing.T) {
+	srcDir := t.TempDir()
+	v1Path := writeTestKernelSource(t, srcDir, "kernel_custom.go", "custom:", 4.0)
+
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, Hooks{})
+	r.RegisterLoader(PlaneHardware, NewSourceKernelReloader(SourceKernelOptions{CacheDir: filepath.Join(srcDir, "cache")}))
+
+	rec, err := r.HotReload(context.Background(), HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneHardware,
+		SourcePath:  v1Path,
+		Toolchain:   "custom",
+		BuildCmd:    []string{"go", "build", "-o", "{output}", "{source}"},
+	})
+	if err != nil {
+		t.Fatalf("HotReload custom BuildCmd: %v", err)
+	}
+	if rec.Status != HotReloadApplied || rec.ArtifactDigest == "" {
+		t.Fatalf("unexpected custom build receipt: %+v", rec)
+	}
+
+	if _, err := r.HotReload(context.Background(), HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneHardware,
+		SourcePath:  v1Path,
+		Toolchain:   "unknown-tc",
+	}); err == nil {
+		t.Fatal("expected error for unsupported toolchain")
+	}
+}

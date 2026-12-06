@@ -455,6 +455,8 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		writeJSON(w, http.StatusOK, tr)
 	})
 
+	mux.Handle("/v1/engine/mcp", NewMCPHandler(r))
+
 	return mux
 }
 

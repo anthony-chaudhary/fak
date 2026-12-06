@@ -24,8 +24,8 @@ func TestInitCreatesAndUpgradesWithoutClobberingUserFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Init: %v", err)
 	}
-	if len(res.Created) != 7 {
-		t.Fatalf("Created = %v, want 7 files", res.Created)
+	if len(res.Created) != 8 {
+		t.Fatalf("Created = %v, want 8 files", res.Created)
 	}
 	if res.SpecDigest == "" {
 		t.Fatalf("expected non-empty SpecDigest")
@@ -42,7 +42,7 @@ func TestInitCreatesAndUpgradesWithoutClobberingUserFiles(t *testing.T) {
 	if lock.Schema != enginekit.LockSchema || lock.SpecDigest != res.SpecDigest {
 		t.Fatalf("unexpected lockfile: %+v", lock)
 	}
-	if lock.Ownership["engine/hooks.go"] != "user" || lock.Ownership["generated/runtime.go"] != "generated" {
+	if lock.Ownership["engine/hooks.go"] != "user" || lock.Ownership["engine/kernel.go"] != "user" || lock.Ownership["generated/runtime.go"] != "generated" {
 		t.Fatalf("unexpected ownership map: %+v", lock.Ownership)
 	}
 
@@ -61,8 +61,8 @@ func TestInitCreatesAndUpgradesWithoutClobberingUserFiles(t *testing.T) {
 	if err != nil {
 		t.Fatalf("upgrade Init: %v", err)
 	}
-	if len(res2.Updated) != 4 || len(res2.Preserved) != 3 {
-		t.Fatalf("upgrade Init result = %+v, want 4 updated and 3 preserved", res2)
+	if len(res2.Updated) != 4 || len(res2.Preserved) != 4 {
+		t.Fatalf("upgrade Init result = %+v, want 4 updated and 4 preserved", res2)
 	}
 	gotHooks, err := os.ReadFile(hooksPath)
 	if err != nil {
@@ -213,5 +213,161 @@ func TestGeneratedHTTPHandler(t *testing.T) {
 	}
 	if !receipt.Cyber.Allowed || !receipt.Schedule.Admitted || receipt.Decode.Tokens <= 0 {
 		t.Fatalf("unexpected TurnReceipt: %+v", receipt)
+	}
+}
+
+func TestScaffoldedEngineLiveHotReloadParityAndRollback(t *testing.T) {
+	repoRoot, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatalf("abs repoRoot: %v", err)
+	}
+	work := filepath.Join(t.TempDir(), "hotreload-engine")
+	if _, err := Init(Options{
+		Dir:    work,
+		Module: "example.test/hotreload-engine",
+		Preset: "cybernetic-autotune-lab",
+	}); err != nil {
+		t.Fatalf("Init: %v", err)
+	}
+	modPath := filepath.Join(work, "go.mod")
+	modBytes, err := os.ReadFile(modPath)
+	if err != nil {
+		t.Fatalf("read go.mod: %v", err)
+	}
+	modWithReplace := string(modBytes) + "\nreplace github.com/anthony-chaudhary/fak => " + filepath.ToSlash(repoRoot) + "\n"
+	if err := os.WriteFile(modPath, []byte(modWithReplace), 0o644); err != nil {
+		t.Fatalf("write go.mod: %v", err)
+	}
+
+	reloadTest := `package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/anthony-chaudhary/fak/pkg/enginekit"
+	runtime "example.test/hotreload-engine/generated"
+)
+
+func TestLiveKernelHotReloadAndRollback(t *testing.T) {
+	h, err := runtime.NewHTTPHandler()
+	if err != nil {
+		t.Fatalf("NewHTTPHandler: %v", err)
+	}
+	srv := httptest.NewServer(h)
+	defer srv.Close()
+
+	kernelPath := filepath.Join("..", "..", "engine", "kernel.go")
+	origKernel, err := os.ReadFile(kernelPath)
+	if err != nil {
+		t.Fatalf("read engine/kernel.go: %v", err)
+	}
+
+	post := func(path string, body any) (*http.Response, []byte) {
+		raw, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("marshal %s: %v", path, err)
+		}
+		resp, err := http.Post(srv.URL+path, "application/json", bytes.NewReader(raw))
+		if err != nil {
+			t.Fatalf("POST %s: %v", path, err)
+		}
+		defer resp.Body.Close()
+		var buf bytes.Buffer
+		_, _ = buf.ReadFrom(resp.Body)
+		return resp, buf.Bytes()
+	}
+
+	resp1, body1 := post("/v1/engine/components/reload", enginekit.HotReloadRequest{
+		ComponentID: "user-kernel",
+		Plane:       enginekit.PlaneDecoding,
+		SourcePath:  kernelPath,
+	})
+	if resp1.StatusCode != http.StatusOK {
+		t.Fatalf("v1 reload status=%d body=%s", resp1.StatusCode, body1)
+	}
+	var rec1 enginekit.HotReloadReceipt
+	if err := json.Unmarshal(body1, &rec1); err != nil {
+		t.Fatalf("decode v1 receipt: %v", err)
+	}
+	if rec1.Status != enginekit.HotReloadApplied || rec1.Generation != 2 {
+		t.Fatalf("unexpected v1 receipt: %+v", rec1)
+	}
+
+	fasterKernel := strings.Replace(string(origKernel), "TauMsPerTok: 9.5,", "TauMsPerTok: 2.5,", 1)
+	if fasterKernel == string(origKernel) {
+		t.Fatalf("failed to patch TauMsPerTok in engine/kernel.go")
+	}
+	if err := os.WriteFile(kernelPath, []byte(fasterKernel), 0o644); err != nil {
+		t.Fatalf("write faster engine/kernel.go: %v", err)
+	}
+
+	resp2, body2 := post("/v1/engine/components/reload", enginekit.HotReloadRequest{
+		ComponentID:   "user-kernel",
+		Plane:         enginekit.PlaneDecoding,
+		SourcePath:    kernelPath,
+		RequireParity: true,
+	})
+	if resp2.StatusCode != http.StatusOK {
+		t.Fatalf("v2 reload status=%d body=%s", resp2.StatusCode, body2)
+	}
+	var rec2 enginekit.HotReloadReceipt
+	if err := json.Unmarshal(body2, &rec2); err != nil {
+		t.Fatalf("decode v2 receipt: %v", err)
+	}
+	if rec2.Status != enginekit.HotReloadApplied || !rec2.Parity.Checked || !rec2.Parity.Passed || rec2.Delta.Verdict != enginekit.VerdictImproved || rec2.Delta.SpeedupX <= 1.0 {
+		t.Fatalf("unexpected v2 receipt: %+v", rec2)
+	}
+
+	respRB, bodyRB := post("/v1/engine/components/rollback", map[string]any{"generation": 2})
+	if respRB.StatusCode != http.StatusOK {
+		t.Fatalf("rollback status=%d body=%s", respRB.StatusCode, bodyRB)
+	}
+	var recRB enginekit.HotReloadReceipt
+	if err := json.Unmarshal(bodyRB, &recRB); err != nil {
+		t.Fatalf("decode rollback receipt: %v", err)
+	}
+	if recRB.Status != enginekit.HotReloadRolledBack || recRB.Generation != 2 {
+		t.Fatalf("unexpected rollback receipt: %+v", recRB)
+	}
+
+	respChat, bodyChat := post("/v1/chat/completions", map[string]any{
+		"messages": []map[string]string{{"role": "user", "content": "ping"}},
+	})
+	if respChat.StatusCode != http.StatusOK {
+		t.Fatalf("chat status=%d body=%s", respChat.StatusCode, bodyChat)
+	}
+	var chatOut struct {
+		FakReceipt enginekit.TurnReceipt ` + "`json:\"fak_receipt\"`" + `
+	}
+	if err := json.Unmarshal(bodyChat, &chatOut); err != nil {
+		t.Fatalf("decode chat: %v", err)
+	}
+	if chatOut.FakReceipt.Generation != 2 || chatOut.FakReceipt.Decode.TauMsPerTok != 9.5 {
+		t.Fatalf("unexpected post-rollback receipt: %+v", chatOut.FakReceipt)
+	}
+}
+`
+	if err := os.WriteFile(filepath.Join(work, "cmd", "engine", "reload_test.go"), []byte(reloadTest), 0o644); err != nil {
+		t.Fatalf("write reload_test.go: %v", err)
+	}
+
+	ctx := context.Background()
+	goBin, err := resolveOfflineGo(ctx, work, repoRoot)
+	if err != nil {
+		t.Fatalf("resolveOfflineGo: %v", err)
+	}
+	testCmd := exec.CommandContext(ctx, goBin, "test", "-mod=mod", "-v", "./cmd/engine")
+	testCmd.Dir = work
+	testCmd.Env = offlineGoEnv(os.Environ())
+	windowgate.ConfigureBackgroundCommand(testCmd)
+	if out, err := testCmd.CombinedOutput(); err != nil {
+		t.Fatalf("offline go test ./cmd/engine: %v\n%s", err, out)
 	}
 }

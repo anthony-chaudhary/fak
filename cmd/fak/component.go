@@ -21,11 +21,33 @@ func (p *contractPaths) Set(value string) error {
 
 func cmdComponent(argv []string) { os.Exit(runComponent(os.Stdout, os.Stderr, argv)) }
 
+const componentUsage = `usage: fak component <check|list|reload|rollback> ...
+  fak component check --contract PATH [--contract PATH...] --root ID [--workload NAME] [--json]
+  fak component list --url ADDR [--json]
+  fak component reload --url ADDR --component ID [--plane hardware] [--source PATH] [--artifact PATH] [--config k=v] [--parity] [--rollback-on-regression] [--dry-run] [--json]
+  fak component rollback --url ADDR [--generation N] [--json]`
+
 func runComponent(stdout, stderr io.Writer, argv []string) int {
-	if len(argv) == 0 || argv[0] != "check" {
-		fmt.Fprintln(stderr, "usage: fak component check --contract PATH [--contract PATH...] --root ID [--workload NAME] [--json]")
+	if len(argv) == 0 {
+		fmt.Fprintln(stderr, componentUsage)
 		return 2
 	}
+	switch argv[0] {
+	case "check":
+		return runComponentCheck(stdout, stderr, argv[1:])
+	case "list":
+		return runEngineComponents(stdout, stderr, argv[1:])
+	case "reload":
+		return runEngineReload(stdout, stderr, argv[1:])
+	case "rollback":
+		return runEngineRollback(stdout, stderr, argv[1:])
+	default:
+		fmt.Fprintln(stderr, componentUsage)
+		return 2
+	}
+}
+
+func runComponentCheck(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("fak component check", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var paths contractPaths
@@ -33,7 +55,7 @@ func runComponent(stdout, stderr io.Writer, argv []string) int {
 	root := fs.String("root", "", "component ID or provided capability to resolve")
 	workload := fs.String("workload", "component-compatibility-check", "workload name recorded in the receipt")
 	asJSON := fs.Bool("json", false, "emit the machine-readable resolver receipt")
-	if !parseFlags(fs, argv[1:]) {
+	if !parseFlags(fs, argv) {
 		return 2
 	}
 	if fs.NArg() != 0 || len(paths) == 0 || *root == "" {

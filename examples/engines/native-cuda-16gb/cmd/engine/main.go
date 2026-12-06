@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
@@ -21,6 +22,8 @@ func main() {
 	selfcheck := flag.Bool("selfcheck", false, "run one deterministic offline turn and emit semantic events")
 	serve := flag.Bool("serve", false, "start an OpenAI-compatible HTTP server")
 	addr := flag.String("addr", "127.0.0.1:8080", "HTTP listen address for --serve")
+	watch := flag.Bool("watch", false, "watch engine/kernel.go and hot-reload on change in --serve mode")
+	watchInterval := flag.Duration("watch-interval", 500*time.Millisecond, "poll interval for --watch")
 	jsonOut := flag.Bool("json", false, "emit JSON output")
 	flag.Parse()
 
@@ -42,6 +45,9 @@ func main() {
 	}()
 
 	runner := enginekit.NewRunner(spec, hooks)
+	reloader := enginekit.NewSourceKernelReloader(enginekit.SourceKernelOptions{})
+	runner.RegisterLoader(enginekit.PlaneHardware, reloader)
+	runner.RegisterLoader(enginekit.PlaneDecoding, reloader)
 
 	switch {
 	case *selfcheck:
@@ -69,6 +75,28 @@ func main() {
 		}
 		serveCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		if *watch {
+			go func() {
+				err := runner.WatchComponent(serveCtx, enginekit.WatchConfig{
+					ComponentID:          "cuda-decode-kernel",
+					Plane:                enginekit.PlaneDecoding,
+					SourcePath:           filepath.Join("engine", "kernel.go"),
+					PollInterval:         *watchInterval,
+					RequireParity:        true,
+					RollbackOnRegression: true,
+					OnEvent: func(rec enginekit.HotReloadReceipt, reloadErr error) {
+						if reloadErr != nil {
+							fmt.Fprintf(os.Stderr, "watch reload error: %v\n", reloadErr)
+							return
+						}
+						fmt.Fprintf(os.Stderr, "watch reload %s gen=%d speedup=%.2fx\n", rec.Status, rec.Generation, rec.Delta.SpeedupX)
+					},
+				})
+				if err != nil {
+					fmt.Fprintf(os.Stderr, "watch stopped: %v\n", err)
+				}
+			}()
+		}
 		go func() {
 			<-serveCtx.Done()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

@@ -1706,6 +1706,52 @@ paths:
             application/json:
               schema: { type: object }
 
+  /v1/fak/components:
+    get:
+      tags: [fak-native]
+      summary: List registered hot-reloadable gateway components
+      description: Returns every registered hot-reloadable component, its plane, current generation, and last reload status.
+      responses:
+        '200':
+          description: Component reload inventory.
+          content:
+            application/json:
+              schema: { type: object }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+
+  /v1/fak/components/reload:
+    post:
+      tags: [fak-native]
+      summary: Hot-reload a registered gateway component
+      description: Dispatches a live reload payload to the named component reloader and returns its generation receipt.
+      responses:
+        '200':
+          description: Component reload receipt.
+          content:
+            application/json:
+              schema: { type: object }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+
+  /v1/fak/components/rollback:
+    post:
+      tags: [fak-native]
+      summary: Roll back a registered gateway component
+      description: Rolls back the named component to a prior generation (or the previous generation when omitted).
+      responses:
+        '200':
+          description: Component rollback receipt.
+          content:
+            application/json:
+              schema: { type: object }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404': { $ref: '#/components/responses/NotFound' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+
   /v1/fak/trace/reset:
     post:
       tags: [fak-native]

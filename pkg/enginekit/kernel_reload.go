@@ -76,7 +76,7 @@ func (s *SourceKernelReloader) Load(ctx context.Context, req HotReloadRequest, c
 	case strings.TrimSpace(req.ArtifactPath) != "":
 		binPath, artifactDigest, err = s.loadArtifact(req.ArtifactPath)
 	case strings.TrimSpace(req.SourcePath) != "":
-		binPath, artifactDigest, err = s.buildFromSource(ctx, req.SourcePath)
+		binPath, artifactDigest, err = s.buildFromSource(ctx, req)
 	default:
 		return LoadedComponent{}, &Error{
 			Code: CodeInvalid,
@@ -194,8 +194,8 @@ func (s *SourceKernelReloader) loadArtifact(artifactPath string) (string, string
 	return absPath, digest, nil
 }
 
-func (s *SourceKernelReloader) buildFromSource(ctx context.Context, sourcePath string) (string, string, error) {
-	absSource, err := filepath.Abs(sourcePath)
+func (s *SourceKernelReloader) buildFromSource(ctx context.Context, req HotReloadRequest) (string, string, error) {
+	absSource, err := filepath.Abs(req.SourcePath)
 	if err != nil {
 		return "", "", &Error{Code: CodeInvalid, Op: "kernel.build", Err: err}
 	}
@@ -222,10 +222,8 @@ func (s *SourceKernelReloader) buildFromSource(ctx context.Context, sourcePath s
 		return "", "", &Error{Code: CodeInvalid, Op: "kernel.cache", Err: err}
 	}
 
-	hexPart := strings.TrimPrefix(srcHash, "sha256:")
-	if len(hexPart) > 16 {
-		hexPart = hexPart[:16]
-	}
+	keyHash := sha256.Sum256([]byte(srcHash + "|" + req.Toolchain + "|" + strings.Join(req.BuildCmd, "\x00")))
+	hexPart := hex.EncodeToString(keyHash[:])[:16]
 	ext := ""
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
@@ -233,19 +231,13 @@ func (s *SourceKernelReloader) buildFromSource(ctx context.Context, sourcePath s
 	binPath := filepath.Join(absCache, hexPart+ext)
 
 	if _, statErr := os.Stat(binPath); statErr != nil {
-		var cmd *exec.Cmd
-		if len(s.opts.BuildCmd) > 0 {
-			args := make([]string, len(s.opts.BuildCmd))
-			for i, a := range s.opts.BuildCmd {
-				r := strings.NewReplacer("{source}", absSource, "{output}", binPath)
-				args[i] = r.Replace(a)
-			}
-			cmd = exec.CommandContext(ctx, args[0], args[1:]...)
-		} else if info.IsDir() {
-			cmd = exec.CommandContext(ctx, s.opts.GoBin, "build", "-o", binPath, ".")
-			cmd.Dir = absSource
-		} else {
-			cmd = exec.CommandContext(ctx, s.opts.GoBin, "build", "-o", binPath, absSource)
+		args, workDir, cmdErr := s.resolveBuildCommand(req, absSource, binPath, info.IsDir())
+		if cmdErr != nil {
+			return "", "", cmdErr
+		}
+		cmd := exec.CommandContext(ctx, args[0], args[1:]...)
+		if workDir != "" {
+			cmd.Dir = workDir
 		}
 
 		var stderr bytes.Buffer
@@ -268,6 +260,48 @@ func (s *SourceKernelReloader) buildFromSource(ctx context.Context, sourcePath s
 		return "", "", &Error{Code: CodeInvalid, Op: "kernel.hash", Err: err}
 	}
 	return binPath, binDigest, nil
+}
+
+func (s *SourceKernelReloader) resolveBuildCommand(req HotReloadRequest, absSource, binPath string, isDir bool) ([]string, string, error) {
+	replacer := strings.NewReplacer("{source}", absSource, "{src}", absSource, "{output}", binPath, "{out}", binPath)
+	if len(req.BuildCmd) > 0 {
+		args := make([]string, len(req.BuildCmd))
+		for i, a := range req.BuildCmd {
+			args[i] = replacer.Replace(a)
+		}
+		return args, "", nil
+	}
+	if len(s.opts.BuildCmd) > 0 {
+		args := make([]string, len(s.opts.BuildCmd))
+		for i, a := range s.opts.BuildCmd {
+			args[i] = replacer.Replace(a)
+		}
+		return args, "", nil
+	}
+	tc := strings.ToLower(strings.TrimSpace(req.Toolchain))
+	if tc == "" {
+		switch strings.ToLower(filepath.Ext(absSource)) {
+		case ".c":
+			tc = "c-cc"
+		case ".cu":
+			tc = "nvcc-ptx"
+		default:
+			tc = "go"
+		}
+	}
+	switch tc {
+	case "go":
+		if isDir {
+			return []string{s.opts.GoBin, "build", "-o", binPath, "."}, absSource, nil
+		}
+		return []string{s.opts.GoBin, "build", "-o", binPath, absSource}, "", nil
+	case "c-cc":
+		return []string{"cc", "-O2", absSource, "-o", binPath}, "", nil
+	case "nvcc-ptx":
+		return []string{"nvcc", "-O3", absSource, "-o", binPath}, "", nil
+	default:
+		return nil, "", &Error{Code: CodeInvalid, Op: "kernel.build", Err: fmt.Errorf("unsupported toolchain %q (use go, c-cc, nvcc-ptx, or build_cmd)", req.Toolchain)}
+	}
 }
 
 func hashFileSHA256(path string) (string, error) {

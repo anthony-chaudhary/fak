@@ -267,3 +267,42 @@ func TestHotReloadDryRun(t *testing.T) {
 		t.Fatalf("DryRun mutated state: rec=%+v gen=%d", rec, r.Generation())
 	}
 }
+
+func TestHotReloadKVAndSchedulerPlanes(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("v1", 8.0))
+
+	kvRec, err := r.HotReload(context.Background(), HotReloadRequest{
+		ComponentID: "kv-evictor",
+		Plane:       PlaneKVMMU,
+		Config:      map[string]string{"policy": "lru-pinned"},
+	})
+	if err != nil || kvRec.Status != HotReloadApplied || kvRec.Generation != 2 {
+		t.Fatalf("kvmmu reload failed: %+v err=%v", kvRec, err)
+	}
+
+	schedHook := &Hooks{
+		Schedule: func(_ context.Context, _ EngineSpec, _ TurnRequest, _ ControlState) (ScheduleDecision, error) {
+			return ScheduleDecision{Admitted: true, BatchSize: 4, Reason: "batch4-hotreload"}, nil
+		},
+	}
+	schedRec, err := r.HotReload(context.Background(), HotReloadRequest{
+		ComponentID: "batch-sched",
+		Plane:       PlaneScheduler,
+		Hook:        schedHook,
+		Config:      map[string]string{"max_batch": "4"},
+	})
+	if err != nil || schedRec.Status != HotReloadApplied || schedRec.Generation != 3 {
+		t.Fatalf("scheduler reload failed: %+v err=%v", schedRec, err)
+	}
+
+	turn, err := r.ExecuteTurn(context.Background(), TurnRequest{SessionID: "s", TenantID: "t", Prompt: "hi", MaxTokens: 2})
+	if err != nil || turn.Schedule.BatchSize != 4 || turn.Schedule.Reason != "batch4-hotreload" {
+		t.Fatalf("unexpected turn after scheduler reload: %+v err=%v", turn, err)
+	}
+
+	rb, err := r.Rollback(context.Background(), 2)
+	if err != nil || rb.Status != HotReloadRolledBack || r.Generation() != 2 {
+		t.Fatalf("rollback to kvmmu gen 2 failed: %+v err=%v", rb, err)
+	}
+}

@@ -65,6 +65,8 @@ type HotReloadRequest struct {
 	Plane                  EnginePlane       `json:"plane"`
 	SourcePath             string            `json:"source_path,omitempty"`
 	ArtifactPath           string            `json:"artifact_path,omitempty"`
+	Toolchain              string            `json:"toolchain,omitempty"`
+	BuildCmd               []string          `json:"build_cmd,omitempty"`
 	Config                 map[string]string `json:"config,omitempty"`
 	Provenance             Provenance        `json:"provenance,omitempty"`
 	Hook                   *Hooks            `json:"-"`

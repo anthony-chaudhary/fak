@@ -1,0 +1,171 @@
+package climb
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/anthony-chaudhary/fak/pkg/enginekit"
+)
+
+func writeInklingKernelSource(t *testing.T, dir, name, textPrefix string, tau float64) string {
+	t.Helper()
+	src := fmt.Sprintf(`package main
+
+import (
+	"encoding/json"
+	"os"
+)
+
+type req struct {
+	Prompt    string `+"`json:\"prompt\"`"+`
+	MaxTokens int    `+"`json:\"max_tokens\"`"+`
+}
+
+type resp struct {
+	Text        string  `+"`json:\"text\"`"+`
+	Tokens      int     `+"`json:\"tokens\"`"+`
+	TauMsPerTok float64 `+"`json:\"tau_ms_per_tok\"`"+`
+	TTFTMs      float64 `+"`json:\"ttft_ms\"`"+`
+	KVPressure  float64 `+"`json:\"kv_pressure\"`"+`
+}
+
+func main() {
+	var r req
+	if err := json.NewDecoder(os.Stdin).Decode(&r); err != nil {
+		os.Exit(2)
+	}
+	toks := r.MaxTokens
+	if toks <= 0 {
+		toks = 4
+	}
+	out := resp{
+		Text:        %q + r.Prompt,
+		Tokens:      toks,
+		TauMsPerTok: %v,
+		TTFTMs:      10.0,
+		KVPressure:  0.1,
+	}
+	_ = json.NewEncoder(os.Stdout).Encode(out)
+}
+`, textPrefix, tau)
+
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+		t.Fatalf("write %s: %v", p, err)
+	}
+	return p
+}
+
+func TestRunHotReloadClimbFourCandidateInkling(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "kernel-cache")
+
+	basePath := writeInklingKernelSource(t, srcDir, "inkling_v0.go", "inkling:", 10.0)
+	fasterPath := writeInklingKernelSource(t, srcDir, "inkling_v1.go", "inkling:", 6.0)
+	brokenParityPath := writeInklingKernelSource(t, srcDir, "inkling_v2_bad.go", "corrupt:", 2.0)
+	regressedPath := writeInklingKernelSource(t, srcDir, "inkling_v3_slow.go", "inkling:", 12.0)
+	evenFasterPath := writeInklingKernelSource(t, srcDir, "inkling_v4.go", "inkling:", 3.0)
+
+	eng, err := enginekit.New("inkling-climb-engine", "0.1.0").
+		WithHardware(enginekit.HardwareTarget{Backend: "cuda", Device: "workstation", VRAMGB: 16, Count: 1}).
+		WithModel(enginekit.ModelTarget{ID: "qwen3.8-8b", Family: "qwen3.8", Format: "gguf", ContextWindow: 32768}).
+		WithUseCase(enginekit.UseCaseProfile{Audience: "local-dev", UseCase: "hotreload-climb"}).
+		WithComponent(enginekit.Component{
+			ID:    "inkling-decode",
+			Plane: enginekit.PlaneDecoding,
+			Provenance: enginekit.Provenance{
+				Source:  "builtin",
+				Version: "1.0.0",
+			},
+		}).
+		WithCyber(enginekit.CyberPolicy{
+			Posture:        enginekit.CyberDefaultOpen,
+			SignedReceipts: true,
+		}).
+		Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	runner := enginekit.NewRunner(eng, enginekit.Hooks{})
+	runner.RegisterLoader(enginekit.PlaneDecoding, enginekit.NewSourceKernelReloader(enginekit.SourceKernelOptions{
+		CacheDir: cacheDir,
+	}))
+
+	report, err := RunHotReloadClimb(context.Background(), runner, HotReloadClimbConfig{
+		ComponentID:        "inkling-decode",
+		Plane:              enginekit.PlaneDecoding,
+		BaselineSourcePath: basePath,
+		ProbePrompts:       []string{"probe-alpha", "probe-beta"},
+		Candidates: []HotReloadCandidate{
+			{Name: "faster-valid", SourcePath: fasterPath},
+			{Name: "broken-parity", SourcePath: brokenParityPath},
+			{Name: "slower-regressed", SourcePath: regressedPath},
+			{Name: "even-faster-valid", SourcePath: evenFasterPath},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunHotReloadClimb: %v", err)
+	}
+
+	if report.Schema != HotReloadClimbSchema {
+		t.Fatalf("Schema = %q, want %q", report.Schema, HotReloadClimbSchema)
+	}
+	if report.EngineID != "inkling-climb-engine" {
+		t.Fatalf("EngineID = %q, want %q", report.EngineID, "inkling-climb-engine")
+	}
+	if report.KeptRungs != 2 {
+		t.Fatalf("KeptRungs = %d, want 2", report.KeptRungs)
+	}
+	if report.RejectedRungs != 1 {
+		t.Fatalf("RejectedRungs = %d, want 1", report.RejectedRungs)
+	}
+	if report.RolledBackRungs != 1 {
+		t.Fatalf("RolledBackRungs = %d, want 1", report.RolledBackRungs)
+	}
+	if report.OverallSpeedupX <= 2.0 {
+		t.Fatalf("OverallSpeedupX = %.3f, want > 2.0", report.OverallSpeedupX)
+	}
+	if len(report.Rungs) != 4 {
+		t.Fatalf("len(Rungs) = %d, want 4", len(report.Rungs))
+	}
+
+	wantStatuses := []enginekit.HotReloadStatus{
+		enginekit.HotReloadApplied,
+		enginekit.HotReloadRejected,
+		enginekit.HotReloadRolledBack,
+		enginekit.HotReloadApplied,
+	}
+	wantKept := []bool{true, false, false, true}
+	for i := range report.Rungs {
+		if report.Rungs[i].Rung != i+1 {
+			t.Fatalf("Rungs[%d].Rung = %d, want %d", i, report.Rungs[i].Rung, i+1)
+		}
+		if report.Rungs[i].Receipt.Status != wantStatuses[i] {
+			t.Fatalf("Rungs[%d].Receipt.Status = %s, want %s", i, report.Rungs[i].Receipt.Status, wantStatuses[i])
+		}
+		if report.Rungs[i].Kept != wantKept[i] {
+			t.Fatalf("Rungs[%d].Kept = %v, want %v", i, report.Rungs[i].Kept, wantKept[i])
+		}
+	}
+
+	if report.BestGeneration != runner.Generation() {
+		t.Fatalf("BestGeneration = %d, want runner.Generation() = %d", report.BestGeneration, runner.Generation())
+	}
+
+	raw, err := json.Marshal(report)
+	if err != nil {
+		t.Fatalf("json.Marshal(report): %v", err)
+	}
+	var decoded HotReloadClimbReport
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("json.Unmarshal(report): %v", err)
+	}
+	if decoded.KeptRungs != 2 || decoded.RejectedRungs != 1 || decoded.RolledBackRungs != 1 {
+		t.Fatalf("roundtrip mismatch: %+v", decoded)
+	}
+}

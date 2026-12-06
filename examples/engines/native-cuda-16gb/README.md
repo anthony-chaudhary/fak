@@ -39,6 +39,14 @@ Start the OpenAI-compatible HTTP endpoint (`/healthz`, `/v1/chat/completions`, `
 go run ./cmd/engine --serve --addr 127.0.0.1:8080
 ```
 
+## Live Hot-Reload
+
+```bash
+go run ./cmd/engine --serve --addr 127.0.0.1:8080 --watch --watch-interval 500ms
+fak engine reload --target http://127.0.0.1:8080 --component cuda-decode-kernel --plane decoding --source engine/kernel.go --require-parity
+fak engine components --target http://127.0.0.1:8080
+```
+
 ## Hill-Climb (`fak engine climb`)
 
 Run a bounded hill-climb loop against the running server to optimize latency/throughput under the `ParityGate`, `ConcurrencyContextGate`, and `MemoryEnvelopeGate` invariants declared in `engine/spec.go`:

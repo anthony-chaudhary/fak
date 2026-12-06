@@ -495,6 +495,7 @@ func New(cfg Config) (*Server, error) {
 	if cfg.ReloadRoute != nil {
 		s.routeWatcher.Store(cfg.ReloadRoute)
 	}
+	s.ensureBuiltinComponentReloaders()
 	s.cacheTTL1H.Store(cfg.CacheTTL1H || envEnabled("FAK_ABLATE_TTL_1H"))
 
 	// Wire retry observability onto reachable proxy planners (#793 follow-on, #10323):
@@ -922,7 +923,10 @@ func (s *Server) RouteLive() *modelroute.Live { return s.route }
 // the background poll loop. The store is atomic, so a concurrent request that hits
 // the route observes either the old or the new watcher, never a torn pointer. A nil
 // watcher leaves the route disabled (404), mirroring an unset reloadPolicy.
-func (s *Server) SetRouteWatcher(w *modelroute.Watcher) { s.routeWatcher.Store(w) }
+func (s *Server) SetRouteWatcher(w *modelroute.Watcher) {
+	s.routeWatcher.Store(w)
+	s.ensureBuiltinComponentReloaders()
+}
 
 // currentRouteWatcher loads the installed route-reload watcher, or nil when routing
 // hot-reload is not configured for this deployment (the 404 predicate for the route
