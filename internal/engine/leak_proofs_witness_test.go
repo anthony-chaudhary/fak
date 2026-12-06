@@ -149,7 +149,7 @@ func TestProofLeakL2_ContinuousBatcherCompletedBoundStateMachine(t *testing.T) {
 		orderLen := len(cb.completedOrder)
 		limit := cb.completedLimit()
 		sessionCount := len(cb.sessionMap)
-		waitingCount := len(cb.waitingQueue)
+		waitingCount := cb.waitingLenLocked()
 
 		if completedLen > limit || completedLen > defaultMaxCompletedSlots {
 			cb.mu.Unlock()
@@ -176,7 +176,7 @@ func TestProofLeakL2_ContinuousBatcherCompletedBoundStateMachine(t *testing.T) {
 				continue
 			}
 			foundWaiting := false
-			for _, q := range cb.waitingQueue {
+			for _, q := range cb.waitingSliceLocked() {
 				if q.SessionID == id && q.SubmissionSeq == seq {
 					foundWaiting = true
 					break

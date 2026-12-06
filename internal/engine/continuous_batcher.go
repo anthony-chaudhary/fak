@@ -25,6 +25,7 @@ type ContinuousBatcher struct {
 	completedHead     int
 	maxCompletedSlots int
 	waitingQueue      []*SubagentRequest
+	waitingHead       int
 	iteration         uint64
 	totalTokens       int64
 	seqCounter        uint64
@@ -310,8 +311,14 @@ func (cb *ContinuousBatcher) Cancel(sessionID string) error {
 	slot, ok := cb.sessionMap[sessionID]
 	if !ok {
 		// Check waiting queue
-		for i, q := range cb.waitingQueue {
-			if q.SessionID == sessionID {
+		for i := cb.waitingHead; i < len(cb.waitingQueue); i++ {
+			if cb.waitingQueue[i].SessionID == sessionID {
+				if i == cb.waitingHead {
+					cb.waitingQueue[cb.waitingHead] = nil
+					cb.waitingHead++
+					cb.compactWaitingLocked()
+					return nil
+				}
 				copy(cb.waitingQueue[i:], cb.waitingQueue[i+1:])
 				last := len(cb.waitingQueue) - 1
 				cb.waitingQueue[last] = nil
@@ -357,6 +364,7 @@ func (cb *ContinuousBatcher) Close() error {
 	}
 	cb.closed = true
 	cb.waitingQueue = nil
+	cb.waitingHead = 0
 
 	for i, slot := range cb.slots {
 		slot.mu.Lock()

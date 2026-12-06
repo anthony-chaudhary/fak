@@ -108,7 +108,7 @@ func (cb *ContinuousBatcher) submitWithOptions(req *SubagentRequest, reserved ma
 	}
 	curKV := cb.currentKVCacheBytesLocked()
 	kvFitsImmediate := cb.cfg.MaxKVCacheBytes <= 0 || (reqBytes <= cb.cfg.MaxKVCacheBytes && curKV <= cb.cfg.MaxKVCacheBytes-reqBytes)
-	canAdmit := emptyIdx != -1 && len(cb.waitingQueue) == 0 && kvFitsImmediate
+	canAdmit := emptyIdx != -1 && cb.waitingLenLocked() == 0 && kvFitsImmediate
 
 	if !canAdmit && maxWaiting >= 0 {
 		if maxWaiting == 0 {
@@ -117,7 +117,7 @@ func (cb *ContinuousBatcher) submitWithOptions(req *SubagentRequest, reserved ma
 			}
 			return "", ErrBatcherSlotsFull
 		}
-		if len(cb.waitingQueue) >= maxWaiting {
+		if cb.waitingLenLocked() >= maxWaiting {
 			return "", ErrBatcherSlotsFull
 		}
 		if cb.cfg.MaxKVCacheBytes > 0 {
@@ -175,7 +175,7 @@ func (cb *ContinuousBatcher) hasPendingSessionLocked(sessionID string) bool {
 	if slot := cb.sessionMap[sessionID]; slot != nil && slot.State != SlotStateFinished {
 		return true
 	}
-	for _, req := range cb.waitingQueue {
+	for _, req := range cb.waitingSliceLocked() {
 		if req.SessionID == sessionID {
 			return true
 		}
@@ -331,7 +331,37 @@ func (cb *ContinuousBatcher) initSlot(index int, req *SubagentRequest) *Slot {
 func (cb *ContinuousBatcher) WaitingQueueLength() int {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
-	return len(cb.waitingQueue)
+	return cb.waitingLenLocked()
+}
+
+func (cb *ContinuousBatcher) waitingLenLocked() int {
+	return len(cb.waitingQueue) - cb.waitingHead
+}
+
+func (cb *ContinuousBatcher) waitingSliceLocked() []*SubagentRequest {
+	return cb.waitingQueue[cb.waitingHead:]
+}
+
+func (cb *ContinuousBatcher) compactWaitingLocked() {
+	if cb.waitingHead == 0 {
+		return
+	}
+	rem := len(cb.waitingQueue) - cb.waitingHead
+	if rem == 0 {
+		if cap(cb.waitingQueue) > 256 {
+			cb.waitingQueue = nil
+		} else {
+			cb.waitingQueue = cb.waitingQueue[:0]
+		}
+		cb.waitingHead = 0
+		return
+	}
+	if cb.waitingHead >= 64 && cb.waitingHead*2 >= len(cb.waitingQueue) {
+		copy(cb.waitingQueue, cb.waitingQueue[cb.waitingHead:])
+		clear(cb.waitingQueue[rem:])
+		cb.waitingQueue = cb.waitingQueue[:rem]
+		cb.waitingHead = 0
+	}
 }
 
 // RequiredKVCacheBytes calculates the required KV cache footprint for a request:
@@ -426,7 +456,7 @@ func (cb *ContinuousBatcher) currentKVCacheBytesLocked() int64 {
 
 func (cb *ContinuousBatcher) queuedKVCacheBytesLocked() int64 {
 	var total int64
-	for _, q := range cb.waitingQueue {
+	for _, q := range cb.waitingSliceLocked() {
 		sum, ok := checkedAddInt64(total, cb.RequiredKVCacheBytes(q))
 		if !ok {
 			return math.MaxInt64
@@ -444,7 +474,7 @@ func (cb *ContinuousBatcher) LoadSnapshot() BatcherLoadSnapshot {
 
 	snap := BatcherLoadSnapshot{
 		MaxSlots:        len(cb.slots),
-		WaitingCount:    len(cb.waitingQueue),
+		WaitingCount:    cb.waitingLenLocked(),
 		MaxKVCacheBytes: cb.cfg.MaxKVCacheBytes,
 	}
 	for _, s := range cb.slots {
@@ -476,36 +506,49 @@ func (cb *ContinuousBatcher) LoadSnapshot() BatcherLoadSnapshot {
 func (cb *ContinuousBatcher) tryPromoteWaitingLocked() []string {
 	if cb.closed {
 		cb.waitingQueue = nil
+		cb.waitingHead = 0
+		return nil
+	}
+	if cb.waitingHead >= len(cb.waitingQueue) {
 		return nil
 	}
 
+	checkKV := cb.cfg.MaxKVCacheBytes > 0
+	var curKV int64
+	if checkKV {
+		curKV = cb.currentKVCacheBytesLocked()
+	}
+
 	var promoted []string
-	for len(cb.waitingQueue) > 0 {
-		emptyIdx := -1
-		for i, s := range cb.slots {
-			if s.State == SlotStateEmpty {
-				emptyIdx = i
-				break
-			}
+	slotIdx := 0
+	for cb.waitingHead < len(cb.waitingQueue) {
+		for slotIdx < len(cb.slots) && cb.slots[slotIdx].State != SlotStateEmpty {
+			slotIdx++
 		}
-		if emptyIdx == -1 {
+		if slotIdx >= len(cb.slots) {
 			break
 		}
 
-		req := cb.waitingQueue[0]
-		reqBytes := cb.RequiredKVCacheBytes(req)
-		if cb.cfg.MaxKVCacheBytes > 0 {
-			curKV := cb.currentKVCacheBytesLocked()
+		req := cb.waitingQueue[cb.waitingHead]
+		if checkKV {
+			reqBytes := cb.RequiredKVCacheBytes(req)
 			if reqBytes > cb.cfg.MaxKVCacheBytes || curKV > cb.cfg.MaxKVCacheBytes-reqBytes {
 				break
 			}
+			if sum, ok := checkedAddInt64(curKV, reqBytes); ok {
+				curKV = sum
+			} else {
+				curKV = math.MaxInt64
+			}
 		}
 
-		cb.waitingQueue[0] = nil
-		cb.waitingQueue = cb.waitingQueue[1:]
-		cb.initSlot(emptyIdx, req)
+		cb.waitingQueue[cb.waitingHead] = nil
+		cb.waitingHead++
+		cb.initSlot(slotIdx, req)
+		slotIdx++
 		promoted = append(promoted, req.SessionID)
 	}
+	cb.compactWaitingLocked()
 	return promoted
 }
 
@@ -513,7 +556,8 @@ func (cb *ContinuousBatcher) tryPromoteWaitingLocked() []string {
 func (cb *ContinuousBatcher) WaitingQueue() []*SubagentRequest {
 	cb.mu.Lock()
 	defer cb.mu.Unlock()
-	res := make([]*SubagentRequest, len(cb.waitingQueue))
-	copy(res, cb.waitingQueue)
+	waiting := cb.waitingSliceLocked()
+	res := make([]*SubagentRequest, len(waiting))
+	copy(res, waiting)
 	return res
 }

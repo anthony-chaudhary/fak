@@ -187,48 +187,188 @@ type MultiReplicaStats struct {
 	Replicas        []ReplicaLoadStats `json:"replicas"`
 }
 
+type prefixRadixNode struct {
+	edge     []int
+	parent   *prefixRadixNode
+	children map[int]*prefixRadixNode
+	prev     *prefixRadixNode
+	next     *prefixRadixNode
+	terminal bool
+}
+
 // tokenPrefixLRU maintains a bounded LRU of resident prompt token sequences per replica.
 type tokenPrefixLRU struct {
 	capacity int
-	entries  [][]int // oldest at 0, MRU at len-1
+	size     int
+	root     *prefixRadixNode
+	head     *prefixRadixNode
+	tail     *prefixRadixNode
 }
 
 func newTokenPrefixLRU(capacity int) *tokenPrefixLRU {
 	if capacity <= 0 {
 		capacity = defaultPrefixLRUCapacity
 	}
-	return &tokenPrefixLRU{capacity: capacity}
+	head := &prefixRadixNode{}
+	tail := &prefixRadixNode{}
+	head.next = tail
+	tail.prev = head
+	return &tokenPrefixLRU{
+		capacity: capacity,
+		root:     &prefixRadixNode{},
+		head:     head,
+		tail:     tail,
+	}
+}
+
+func (l *tokenPrefixLRU) len() int {
+	if l == nil {
+		return 0
+	}
+	return l.size
+}
+
+func (l *tokenPrefixLRU) pushFront(n *prefixRadixNode) {
+	n.prev = l.head
+	n.next = l.head.next
+	l.head.next.prev = n
+	l.head.next = n
+}
+
+func (l *tokenPrefixLRU) unlink(n *prefixRadixNode) {
+	n.prev.next = n.next
+	n.next.prev = n.prev
+	n.prev = nil
+	n.next = nil
+}
+
+func (l *tokenPrefixLRU) moveToFront(n *prefixRadixNode) {
+	if l.head.next == n {
+		return
+	}
+	l.unlink(n)
+	l.pushFront(n)
+}
+
+func (l *tokenPrefixLRU) evictLRU() {
+	victim := l.tail.prev
+	if victim == l.head {
+		return
+	}
+	l.unlink(victim)
+	victim.terminal = false
+	l.size--
+
+	node := victim
+	for node != l.root && !node.terminal && len(node.children) == 0 {
+		p := node.parent
+		delete(p.children, node.edge[0])
+		node.parent = nil
+		node.edge = nil
+		node.children = nil
+		node = p
+	}
+	if node != l.root && !node.terminal && len(node.children) == 1 {
+		var onlyChild *prefixRadixNode
+		for _, c := range node.children {
+			onlyChild = c
+		}
+		merged := make([]int, len(node.edge)+len(onlyChild.edge))
+		copy(merged, node.edge)
+		copy(merged[len(node.edge):], onlyChild.edge)
+		onlyChild.edge = merged
+		onlyChild.parent = node.parent
+		node.parent.children[merged[0]] = onlyChild
+		node.parent = nil
+		node.edge = nil
+		node.children = nil
+	}
 }
 
 func (l *tokenPrefixLRU) longestOverlap(prompt []int) int {
-	if l == nil || len(prompt) == 0 {
+	if l == nil || len(prompt) == 0 || l.size == 0 {
 		return 0
 	}
-	best := 0
-	for _, held := range l.entries {
-		if n := strmatch.CommonSlicePrefixLen(held, prompt); n > best {
-			best = n
+	matched := 0
+	curr := l.root
+	for matched < len(prompt) {
+		child := curr.children[prompt[matched]]
+		if child == nil {
+			break
 		}
+		common := strmatch.CommonSlicePrefixLen(child.edge, prompt[matched:])
+		matched += common
+		if common < len(child.edge) {
+			break
+		}
+		curr = child
 	}
-	return best
+	return matched
 }
 
 func (l *tokenPrefixLRU) admit(prompt []int) {
 	if l == nil || len(prompt) == 0 {
 		return
 	}
-	for i, held := range l.entries {
-		if len(held) == len(prompt) && strmatch.CommonSlicePrefixLen(held, prompt) == len(prompt) {
-			l.entries = append(l.entries[:i], l.entries[i+1:]...)
-			l.entries = append(l.entries, held)
-			return
+	curr := l.root
+	pos := 0
+	for pos < len(prompt) {
+		child := curr.children[prompt[pos]]
+		if child == nil {
+			leaf := &prefixRadixNode{
+				edge:   append([]int(nil), prompt[pos:]...),
+				parent: curr,
+			}
+			if curr.children == nil {
+				curr.children = make(map[int]*prefixRadixNode, 1)
+			}
+			curr.children[leaf.edge[0]] = leaf
+			curr = leaf
+			pos = len(prompt)
+			break
 		}
+		common := strmatch.CommonSlicePrefixLen(child.edge, prompt[pos:])
+		if common < len(child.edge) {
+			midEdge := make([]int, common)
+			copy(midEdge, child.edge[:common])
+			remEdge := make([]int, len(child.edge)-common)
+			copy(remEdge, child.edge[common:])
+			mid := &prefixRadixNode{
+				edge:     midEdge,
+				parent:   curr,
+				children: make(map[int]*prefixRadixNode, 2),
+			}
+			child.edge = remEdge
+			child.parent = mid
+			mid.children[remEdge[0]] = child
+			curr.children[midEdge[0]] = mid
+			pos += common
+			if pos == len(prompt) {
+				curr = mid
+				break
+			}
+			leaf := &prefixRadixNode{
+				edge:   append([]int(nil), prompt[pos:]...),
+				parent: mid,
+			}
+			mid.children[leaf.edge[0]] = leaf
+			curr = leaf
+			pos = len(prompt)
+			break
+		}
+		pos += common
+		curr = child
 	}
-	if len(l.entries) >= l.capacity {
-		l.entries = l.entries[1:]
+	if curr.terminal {
+		l.moveToFront(curr)
+		return
 	}
-	cp := append([]int(nil), prompt...)
-	l.entries = append(l.entries, cp)
+	curr.terminal = true
+	if l.size >= l.capacity {
+		l.evictLRU()
+	}
+	l.pushFront(curr)
+	l.size++
 }
 
 type managedReplica struct {
@@ -1003,7 +1143,7 @@ func (r *MultiReplicaRouter) Stats() MultiReplicaStats {
 			GPUIDs:              append([]int(nil), rep.placement.GPUIDs...),
 			TPDegree:            rep.placement.TPDegree,
 			Load:                rep.batcher.LoadSnapshot(),
-			TrackedPrefixes:     len(rep.prefixes.entries),
+			TrackedPrefixes:     rep.prefixes.len(),
 			AdmittedRequests:    rep.admittedCount,
 			PrefixHitRoutes:     rep.prefixHits,
 			PrefixMatchedTokens: rep.prefixTokensSum,
