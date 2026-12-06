@@ -182,9 +182,21 @@ func appendEvent(path string, ev Event) error {
 	if strings.TrimSpace(path) == "" {
 		path = DefaultPath()
 	}
+	b, err := json.Marshal(ev)
+	if err != nil {
+		return err
+	}
+	line := append(b, '\n')
+	maxBytes := maxJournalBytes()
 	return withJournalLock(path, func() error {
 		if dir := filepath.Dir(path); dir != "" && dir != "." {
 			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return err
+			}
+		}
+		if maxBytes > 0 {
+			if info, statErr := os.Stat(path); statErr == nil && info.Size()+int64(len(line)) > maxBytes {
+				_, err := compactLocked(path, maxBytes, compactTargetBytes(maxBytes), &ev)
 				return err
 			}
 		}
@@ -192,15 +204,13 @@ func appendEvent(path string, ev Event) error {
 		if err != nil {
 			return err
 		}
-		defer f.Close()
-		b, err := json.Marshal(ev)
-		if err != nil {
-			return err
+		if _, err = f.Write(line); err == nil {
+			err = f.Sync()
 		}
-		if _, err = f.Write(append(b, '\n')); err != nil {
-			return err
+		if closeErr := f.Close(); err == nil {
+			err = closeErr
 		}
-		return f.Sync()
+		return err
 	})
 }
 
