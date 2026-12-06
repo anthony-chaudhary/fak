@@ -418,55 +418,100 @@ func (c *cudaBackend) Qwen35IndependentDecodeBatch(req Qwen35IndependentDecodeBa
 			diagAttn += time.Since(layerMark)
 		}
 		ffnMark := time.Now()
-		if !fused {
-			var perr error
-			postNorm, postNormBuf, perr = c.qwen35SequenceRMSNormLocked(x, layer.PostNorm, lanes, eps, "batch-post-attention-norm")
-			if perr != nil {
-				return result, fail(perr)
-			}
+		if ferr := c.runCUDADecodeBatchLayerFFNLocked(layer, lanes, hidden, first.Intermediate, eps, x, postNorm, postNormBuf, fused, project); ferr != nil {
+			return result, fail(ferr)
 		}
-		gate, gateBuf, gerr := project(layer.Gate, postNorm, "batch-ffn-gate")
-		if gerr != nil {
-			return result, fail(gerr)
-		}
-		up, upBuf, uerr := project(layer.Up, postNorm, "batch-ffn-up")
-		if uerr != nil {
-			return result, fail(uerr)
-		}
-		activated, activatedBuf, allocErr := c.qwen35SequenceAllocLocked([]int{lanes, first.Intermediate}, "batch-ffn-swiglu")
-		if allocErr != nil {
-			return result, fail(allocErr)
-		}
-		C.fcuda_swiglu_f32(c.cf(gate), c.cf(up), c.cf(activated), C.int(lanes*first.Intermediate))
-		delta, deltaBuf, derr := project(layer.Down, activated, "batch-ffn-down")
-		if derr != nil {
-			return result, fail(derr)
-		}
-		C.fcuda_add_f32(c.cf(x), c.cf(delta), C.int(lanes*hidden))
-		c.releaseTransientBuffers([]*cudaBuf{postNormBuf, gateBuf, upBuf, activatedBuf, deltaBuf})
 		diagFFN += time.Since(ffnMark)
 	}
-	stage = "output-head"
-	headMark := time.Now()
-	finalPanel, finalPanelBuf, ferr := c.qwen35SequenceRMSNormLocked(x, first.OutputNorm, lanes, eps, "batch-output-norm")
+	logits, transfers, diagHead, diagFence, ferr := c.finalizeCUDADecodeBatchLocked(
+		req, first, pagedBatch, paged, x, xBuf, eps, lanes,
+		transientStart, h2dStart, d2hStart, h2dAfterGather, d2hAfterGather, pagedControlH2D,
+		&stage, project,
+	)
 	if ferr != nil {
 		return result, fail(ferr)
 	}
+	result = Qwen35IndependentDecodeBatchResult{Logits: logits, Lanes: lanes, SharedProjectionPanels: panels, ProjectionMACs: macs, Transfers: transfers}
+	completed = true
+	if batchDiagEnabled {
+		fmt.Fprintf(os.Stderr, "fak_batch_step_diag lanes=%d pre_us=%d kv_us=%d emb_us=%d gdn_us=%d attn_us=%d ffn_us=%d head_us=%d fence_us=%d total_us=%d lockwait_us=%d h2d=%d d2h=%d\n",
+			lanes, diagPre.Microseconds(), diagKV.Microseconds(), diagEmb.Microseconds(), diagGDN.Microseconds(), diagAttn.Microseconds(), diagFFN.Microseconds(), diagHead.Microseconds(), diagFence.Microseconds(), time.Since(diagStart).Microseconds(), diagLockWait.Microseconds(), transfers.H2DBytes, transfers.D2HBytes)
+	}
+	return result, nil
+}
+
+func (c *cudaBackend) runCUDADecodeBatchLayerFFNLocked(
+	layer Qwen35SequenceLayer,
+	lanes, hidden, intermediate int,
+	eps float32,
+	x, postNorm Tensor,
+	postNormBuf *cudaBuf,
+	fused bool,
+	project func(Tensor, Tensor, string) (Tensor, *cudaBuf, error),
+) error {
+	if !fused {
+		var perr error
+		postNorm, postNormBuf, perr = c.qwen35SequenceRMSNormLocked(x, layer.PostNorm, lanes, eps, "batch-post-attention-norm")
+		if perr != nil {
+			return perr
+		}
+	}
+	gate, gateBuf, gerr := project(layer.Gate, postNorm, "batch-ffn-gate")
+	if gerr != nil {
+		return gerr
+	}
+	up, upBuf, uerr := project(layer.Up, postNorm, "batch-ffn-up")
+	if uerr != nil {
+		return uerr
+	}
+	activated, activatedBuf, allocErr := c.qwen35SequenceAllocLocked([]int{lanes, intermediate}, "batch-ffn-swiglu")
+	if allocErr != nil {
+		return allocErr
+	}
+	C.fcuda_swiglu_f32(c.cf(gate), c.cf(up), c.cf(activated), C.int(lanes*intermediate))
+	delta, deltaBuf, derr := project(layer.Down, activated, "batch-ffn-down")
+	if derr != nil {
+		return derr
+	}
+	C.fcuda_add_f32(c.cf(x), c.cf(delta), C.int(lanes*hidden))
+	c.releaseTransientBuffers([]*cudaBuf{postNormBuf, gateBuf, upBuf, activatedBuf, deltaBuf})
+	return nil
+}
+
+func (c *cudaBackend) finalizeCUDADecodeBatchLocked(
+	req Qwen35IndependentDecodeBatchRequest,
+	first Qwen35SequencePrefillRequest,
+	pagedBatch bool,
+	paged []*cudaQwen35PagedSequence,
+	x Tensor,
+	xBuf *cudaBuf,
+	eps float32,
+	lanes, transientStart int,
+	h2dStart, d2hStart, h2dAfterGather, d2hAfterGather, pagedControlH2D uint64,
+	stage *string,
+	project func(Tensor, Tensor, string) (Tensor, *cudaBuf, error),
+) (Tensor, Qwen35SequenceTransferCounters, time.Duration, time.Duration, error) {
+	*stage = "output-head"
+	headMark := time.Now()
+	finalPanel, finalPanelBuf, ferr := c.qwen35SequenceRMSNormLocked(x, first.OutputNorm, lanes, eps, "batch-output-norm")
+	if ferr != nil {
+		return Tensor{}, Qwen35SequenceTransferCounters{}, 0, 0, ferr
+	}
 	logits, logitsBuf, herr := project(first.Output, finalPanel, "batch-output-head")
 	if herr != nil {
-		return result, fail(herr)
+		return Tensor{}, Qwen35SequenceTransferCounters{}, 0, 0, herr
 	}
 	logits.Shape = []int{lanes, first.Output.Shape[0]}
 	c.releaseTransientBuffers([]*cudaBuf{xBuf, finalPanelBuf})
-	diagHead = time.Since(headMark)
-	stage = "final-fence"
+	diagHead := time.Since(headMark)
+	*stage = "final-fence"
 	fenceMark := time.Now()
 	if serr := c.qwen35SequenceSyncLocked(); serr != nil {
 		atomic.StoreUint32(&logitsBuf.invalid, 1)
 		c.faultLatch.ObserveError(serr, "qwen35-independent-decode-batch-final-fence")
-		return result, fail(serr)
+		return Tensor{}, Qwen35SequenceTransferCounters{}, diagHead, 0, serr
 	}
-	diagFence = time.Since(fenceMark)
+	diagFence := time.Since(fenceMark)
 	if pagedBatch {
 		for _, operation := range paged {
 			operation.drained, operation.executing = true, false
@@ -478,36 +523,27 @@ func (c *cudaBackend) Qwen35IndependentDecodeBatch(req Qwen35IndependentDecodeBa
 		ActivationH2DBytes: h2dEnd - h2dAfterGather, ActivationD2HBytes: d2hEnd - d2hAfterGather,
 	}
 	if pagedControlH2D > ^uint64(0)-transfers.H2DBytes {
-		return result, fail(fmt.Errorf("paged control H2D total overflows"))
+		return Tensor{}, transfers, diagHead, diagFence, fmt.Errorf("paged control H2D total overflows")
 	}
 	transfers.H2DBytes += pagedControlH2D
 	if transfers.ActivationH2DBytes != 0 || transfers.ActivationD2HBytes != 0 {
-		stage = "transfer-witness"
-		return result, fail(fmt.Errorf("activation traffic H2D=%d D2H=%d", transfers.ActivationH2DBytes, transfers.ActivationD2HBytes))
+		*stage = "transfer-witness"
+		return Tensor{}, transfers, diagHead, diagFence, fmt.Errorf("activation traffic H2D=%d D2H=%d", transfers.ActivationH2DBytes, transfers.ActivationD2HBytes)
 	}
 	if pagedBatch {
-		// Every fallible boundary precedes publication for every lane. A late
-		// failure retains the entire group with all logical frontiers unchanged.
 		c.qwen35SequenceReleaseSinceLocked(transientStart, logitsBuf)
 		for _, operation := range paged {
 			if completeErr := operation.retireLocked(); completeErr != nil {
-				return result, fail(completeErr)
+				return Tensor{}, transfers, diagHead, diagFence, completeErr
 			}
 		}
 		for _, operation := range paged {
 			operation.publishLocked()
 		}
-	}
-	result = Qwen35IndependentDecodeBatchResult{Logits: logits, Lanes: lanes, SharedProjectionPanels: panels, ProjectionMACs: macs, Transfers: transfers}
-	if !pagedBatch {
+	} else {
 		c.qwen35SequenceReleaseSinceLocked(transientStart, logitsBuf)
 	}
-	completed = true
-	if batchDiagEnabled {
-		fmt.Fprintf(os.Stderr, "fak_batch_step_diag lanes=%d pre_us=%d kv_us=%d emb_us=%d gdn_us=%d attn_us=%d ffn_us=%d head_us=%d fence_us=%d total_us=%d lockwait_us=%d h2d=%d d2h=%d\n",
-			lanes, diagPre.Microseconds(), diagKV.Microseconds(), diagEmb.Microseconds(), diagGDN.Microseconds(), diagAttn.Microseconds(), diagFFN.Microseconds(), diagHead.Microseconds(), diagFence.Microseconds(), time.Since(diagStart).Microseconds(), diagLockWait.Microseconds(), transfers.H2DBytes, transfers.D2HBytes)
-	}
-	return result, nil
+	return logits, transfers, diagHead, diagFence, nil
 }
 
 // qwen35BatchGDNLocked runs one GDN mixer for every lane: shared-weight in/out projections

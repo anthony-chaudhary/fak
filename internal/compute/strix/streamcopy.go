@@ -307,113 +307,11 @@ func StreamCopy(dst, src []byte, opts ...StreamCopyOption) (int64, error) {
 	srcOffset := int(srcAddr % StreamCopyChunkSize)
 
 	if dstOffset == srcOffset {
-		// Slices have identical 64-byte phase; align BOTH to 64 bytes via head bytes.
-		if dstOffset != 0 {
-			headBytes = StreamCopyChunkSize - dstOffset
-		}
-
-		if n < headBytes+StreamCopyChunkSize {
-			copy(dst[:n], src[:n])
-			headBytes = n
-			chunks = 0
-			tailBytes = 0
-		} else {
-			if headBytes > 0 {
-				copy(dst[:headBytes], src[:headBytes])
-			}
-			rem := n - headBytes
-			chunks = rem / StreamCopyChunkSize
-			tailBytes = rem % StreamCopyChunkSize
-			chunkBytes := chunks * StreamCopyChunkSize
-
-			dstChunkPtr := unsafe.Pointer(&dst[headBytes])
-			srcChunkPtr := unsafe.Pointer(&src[headBytes])
-
-			if useAVX512 && chunks > 0 {
-				streamCopyAVX512Kernel(dstChunkPtr, srcChunkPtr, int64(chunks))
-				nonTemporalLoops = int64(chunks)
-			} else if chunks > 0 {
-				optimizedChunkCopy(dst[headBytes:headBytes+chunkBytes], src[headBytes:headBytes+chunkBytes], chunks)
-			}
-
-			if tailBytes > 0 {
-				tailStart := headBytes + chunkBytes
-				copy(dst[tailStart:n], src[tailStart:n])
-			}
-		}
+		headBytes, chunks, tailBytes, nonTemporalLoops = streamCopyAligned(dst, src, n, dstOffset, useAVX512, streamCopyAVX512Kernel)
+	} else if cfg.destWC || (!cfg.sourceWC && !cfg.destWC) {
+		headBytes, chunks, tailBytes, nonTemporalLoops = streamCopyAligned(dst, src, n, dstOffset, useAVX512, streamCopyAVX512StoreOnly)
 	} else {
-		// Differing 64-byte alignments.
-		// If DestWC is enabled, align destination for vmovntdq streaming store.
-		if cfg.destWC || (!cfg.sourceWC && !cfg.destWC) {
-			if dstOffset != 0 {
-				headBytes = StreamCopyChunkSize - dstOffset
-			}
-
-			if n < headBytes+StreamCopyChunkSize {
-				copy(dst[:n], src[:n])
-				headBytes = n
-				chunks = 0
-				tailBytes = 0
-			} else {
-				if headBytes > 0 {
-					copy(dst[:headBytes], src[:headBytes])
-				}
-				rem := n - headBytes
-				chunks = rem / StreamCopyChunkSize
-				tailBytes = rem % StreamCopyChunkSize
-				chunkBytes := chunks * StreamCopyChunkSize
-
-				dstChunkPtr := unsafe.Pointer(&dst[headBytes])
-				srcChunkPtr := unsafe.Pointer(&src[headBytes])
-
-				if useAVX512 && chunks > 0 {
-					streamCopyAVX512StoreOnly(dstChunkPtr, srcChunkPtr, int64(chunks))
-					nonTemporalLoops = int64(chunks)
-				} else if chunks > 0 {
-					optimizedChunkCopy(dst[headBytes:headBytes+chunkBytes], src[headBytes:headBytes+chunkBytes], chunks)
-				}
-
-				if tailBytes > 0 {
-					tailStart := headBytes + chunkBytes
-					copy(dst[tailStart:n], src[tailStart:n])
-				}
-			}
-		} else {
-			// SourceWC enabled without DestWC: align source for vmovntdqa streaming load.
-			if srcOffset != 0 {
-				headBytes = StreamCopyChunkSize - srcOffset
-			}
-
-			if n < headBytes+StreamCopyChunkSize {
-				copy(dst[:n], src[:n])
-				headBytes = n
-				chunks = 0
-				tailBytes = 0
-			} else {
-				if headBytes > 0 {
-					copy(dst[:headBytes], src[:headBytes])
-				}
-				rem := n - headBytes
-				chunks = rem / StreamCopyChunkSize
-				tailBytes = rem % StreamCopyChunkSize
-				chunkBytes := chunks * StreamCopyChunkSize
-
-				dstChunkPtr := unsafe.Pointer(&dst[headBytes])
-				srcChunkPtr := unsafe.Pointer(&src[headBytes])
-
-				if useAVX512 && chunks > 0 {
-					streamCopyAVX512LoadOnly(dstChunkPtr, srcChunkPtr, int64(chunks))
-					nonTemporalLoops = int64(chunks)
-				} else if chunks > 0 {
-					optimizedChunkCopy(dst[headBytes:headBytes+chunkBytes], src[headBytes:headBytes+chunkBytes], chunks)
-				}
-
-				if tailBytes > 0 {
-					tailStart := headBytes + chunkBytes
-					copy(dst[tailStart:n], src[tailStart:n])
-				}
-			}
-		}
+		headBytes, chunks, tailBytes, nonTemporalLoops = streamCopyAligned(dst, src, n, srcOffset, useAVX512, streamCopyAVX512LoadOnly)
 	}
 
 	if cfg.storeFence {
@@ -437,6 +335,36 @@ func StreamCopy(dst, src []byte, opts ...StreamCopyOption) (int64, error) {
 	}
 
 	return int64(n), nil
+}
+
+func streamCopyAligned(dst, src []byte, n, alignOffset int, useAVX512 bool, avx512Fn func(unsafe.Pointer, unsafe.Pointer, int64)) (headBytes, chunks, tailBytes int, nonTemporalLoops int64) {
+	if alignOffset != 0 {
+		headBytes = StreamCopyChunkSize - alignOffset
+	}
+	if n < headBytes+StreamCopyChunkSize {
+		copy(dst[:n], src[:n])
+		return n, 0, 0, 0
+	}
+	if headBytes > 0 {
+		copy(dst[:headBytes], src[:headBytes])
+	}
+	rem := n - headBytes
+	chunks = rem / StreamCopyChunkSize
+	tailBytes = rem % StreamCopyChunkSize
+	chunkBytes := chunks * StreamCopyChunkSize
+
+	if useAVX512 && chunks > 0 {
+		avx512Fn(unsafe.Pointer(&dst[headBytes]), unsafe.Pointer(&src[headBytes]), int64(chunks))
+		nonTemporalLoops = int64(chunks)
+	} else if chunks > 0 {
+		optimizedChunkCopy(dst[headBytes:headBytes+chunkBytes], src[headBytes:headBytes+chunkBytes], chunks)
+	}
+
+	if tailBytes > 0 {
+		tailStart := headBytes + chunkBytes
+		copy(dst[tailStart:n], src[tailStart:n])
+	}
+	return headBytes, chunks, tailBytes, nonTemporalLoops
 }
 
 // optimizedChunkCopy executes 64-byte chunked copying in Go with 4x unrolling.

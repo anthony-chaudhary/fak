@@ -201,8 +201,6 @@ func (e *FlashAttentionEngine) Execute(q, k, v []float32, qTokens, kvTokens int)
 	nKV := e.cfg.NumKVHeads
 	hd := e.cfg.HeadDim
 	vd := e.cfg.ValueDim
-	grp := nH / nKV
-	scale := e.cfg.Scale
 
 	expectedQ := qTokens * nH * hd
 	expectedK := kvTokens * nKV * hd
@@ -220,15 +218,6 @@ func (e *FlashAttentionEngine) Execute(q, k, v []float32, qTokens, kvTokens int)
 	out := make([]float32, qTokens*nH*vd)
 	Br := e.tile.Br
 	Bc := e.tile.Bc
-
-	isPosMajor := (e.cfg.Layout == LayoutPosMajor)
-	strideQPos := nH * hd
-	strideKPos := nKV * hd
-	strideVPos := nKV * vd
-	strideOutPos := nH * vd
-
-	strideKHead := kvTokens * hd
-	strideVHead := kvTokens * vd
 
 	totalBlocks := int64(0)
 	skippedCausal := int64(0)
@@ -261,187 +250,15 @@ func (e *FlashAttentionEngine) Execute(q, k, v []float32, qTokens, kvTokens int)
 			// and their online-softmax reduction order are unchanged.
 			firstKB, expiredWindowBlocks := flashAttentionWindowTileStart(kvTokens, globalQPos, e.cfg.SlidingWindow, Bc)
 
-			// Process each query head independently
 			for h := 0; h < nH; h++ {
-				kvh := h / grp
-				if kvh >= nKV {
-					kvh = nKV - 1
-				}
-
-				// Locate query vector Q[qi, h]
-				var qRow []float32
-				if isPosMajor {
-					qOff := qi*strideQPos + h*hd
-					qRow = q[qOff : qOff+hd]
-				} else {
-					qOff := h*(qTokens*hd) + qi*hd
-					qRow = q[qOff : qOff+hd]
-				}
-
-				// Register-resident online softmax accumulators for this head/token:
-				// m: running maximum logit
-				// l: running sum of exponentials
-				// acc: running unnormalized weighted value accumulator [vd]
-				m := float32(-math.MaxFloat32)
-				l := float32(0.0)
-				acc := make([]float32, vd) // Local SIMD accumulator, strictly O(1) per thread
-
-				totalBlocks += expiredWindowBlocks
-				skippedWindow += expiredWindowBlocks
-				// Inner tile loop over key/value blocks Bc
-				for kb := firstKB; kb < kvTokens; kb += Bc {
-					kBlockEnd := kb + Bc
-					if kBlockEnd > kvTokens {
-						kBlockEnd = kvTokens
-					}
-					totalBlocks++
-
-					// 1. Block-level causal skipping:
-					// If causal masking is enabled and the earliest key in this block is
-					// beyond the query position, the entire block is masked out.
-					if e.cfg.Causal && kb > globalQPos {
-						skippedCausal++
-						break // All subsequent blocks are also causally masked
-					}
-
-					// 2. Block-level sliding-window skipping:
-					// If sliding window is enabled and the latest key in this block is
-					// strictly before (globalQPos - window), the entire block is masked out.
-					if e.cfg.SlidingWindow > 0 && kBlockEnd <= (globalQPos-e.cfg.SlidingWindow+1) {
-						skippedWindow++
-						continue
-					}
-
-					// 3. Compute block scores: S_tile = scale * (Q_row . K_block^T)
-					// Maintain block maximum for online softmax update
-					blockMax := float32(-math.MaxFloat32)
-					hasValidKeys := false
-					tileKeys := kBlockEnd - kb
-					scores := make([]float32, tileKeys)
-
-					for kj := 0; kj < tileKeys; kj++ {
-						globalKPos := kb + kj
-
-						// Element-level causal mask
-						if e.cfg.Causal && globalKPos > globalQPos {
-							scores[kj] = float32(-math.MaxFloat32)
-							continue
-						}
-
-						// Element-level sliding window mask
-						if e.cfg.SlidingWindow > 0 && globalKPos < (globalQPos-e.cfg.SlidingWindow+1) {
-							scores[kj] = float32(-math.MaxFloat32)
-							continue
-						}
-
-						// Key vector K[globalKPos, kvh]
-						var kOff int
-						if isPosMajor {
-							kOff = globalKPos*strideKPos + kvh*hd
-						} else {
-							kOff = kvh*strideKHead + globalKPos*hd
-						}
-						kRow := k[kOff : kOff+hd]
-
-						var dot float32
-						for d := 0; d < hd; d++ {
-							dot += qRow[d] * kRow[d]
-						}
-						s := dot * scale
-						scores[kj] = s
-						if s > blockMax {
-							blockMax = s
-						}
-						hasValidKeys = true
-					}
-
-					if !hasValidKeys {
-						continue
-					}
-
-					// 4. Online Softmax Rescaling:
-					// m_new = max(m, blockMax)
-					// alpha = exp(m - m_new)
-					// P_j = exp(S_j - m_new)
-					// l_new = l * alpha + sum(P_j)
-					// acc = acc * alpha + sum(P_j * V_j)
-					mNew := blockMax
-					if m > blockMax {
-						mNew = m
-					}
-
-					alpha := float32(0.0)
-					if l > 0 {
-						alpha = float32(math.Exp(float64(m - mNew)))
-					}
-
-					// Rescale running sum
-					l = l * alpha
-
-					// Rescale running accumulator
-					if alpha != 1.0 {
-						for d := 0; d < vd; d++ {
-							acc[d] *= alpha
-						}
-						rescaleCount++
-					}
-
-					// Accumulate current block contributions
-					for kj := 0; kj < tileKeys; kj++ {
-						globalKPos := kb + kj
-						// A valid finite score can equal the stored mask sentinel.
-						// Only the structural mask determines key membership.
-						if (e.cfg.Causal && globalKPos > globalQPos) ||
-							(e.cfg.SlidingWindow > 0 && globalKPos < globalQPos-e.cfg.SlidingWindow+1) {
-							continue
-						}
-						s := scores[kj]
-						p := float32(math.Exp(float64(s - mNew)))
-						l += p
-
-						var vOff int
-						if isPosMajor {
-							vOff = globalKPos*strideVPos + kvh*vd
-						} else {
-							vOff = kvh*strideVHead + globalKPos*vd
-						}
-						vRow := v[vOff : vOff+vd]
-
-						for d := 0; d < vd; d++ {
-							acc[d] += p * vRow[d]
-						}
-					}
-
-					m = mNew
-				}
-
-				// 5. Final Normalization: Out[qi, h] = acc / l
-				var outOff int
-				if isPosMajor {
-					outOff = qi*strideOutPos + h*vd
-				} else {
-					outOff = h*(qTokens*vd) + qi*vd
-				}
-
-				if l > 0.0 {
-					invL := float32(1.0) / l
-					for d := 0; d < vd; d++ {
-						out[outOff+d] = acc[d] * invL
-					}
-				} else {
-					for d := 0; d < vd; d++ {
-						out[outOff+d] = 0.0
-					}
-				}
-
-				lastMax = m
-				lastSum = l
+				lastMax, lastSum = e.executeHead(
+					q, k, v, out, qi, h, qTokens, kvTokens, globalQPos, firstKB,
+					expiredWindowBlocks, &totalBlocks, &skippedCausal, &skippedWindow, &rescaleCount,
+				)
 			}
 		}
 	}
 
-	// Calculate DRAM bandwidth saved by eliminating intermediate quadratic matrix
-	// Naive attention requires writing and reading nH * qTokens * kvTokens float32s
 	dramBytesSaved := int64(2 * nH * qTokens * kvTokens * 4)
 
 	e.mu.Lock()
@@ -452,13 +269,168 @@ func (e *FlashAttentionEngine) Execute(q, k, v []float32, qTokens, kvTokens int)
 		TotalBlocks:                totalBlocks,
 		SkippedCausalBlocks:        skippedCausal,
 		SkippedWindowBlocks:        skippedWindow,
-		AllocatedIntermediateBytes: 0, // Zero DRAM intermediate bytes
+		AllocatedIntermediateBytes: 0,
 		DRAMAccessSavedBytes:       dramBytesSaved,
 	}
 	e.ExecutionCount++
 	e.mu.Unlock()
 
 	return out, nil
+}
+
+func (e *FlashAttentionEngine) executeHead(
+	q, k, v, out []float32,
+	qi, h, qTokens, kvTokens, globalQPos, firstKB int,
+	expiredWindowBlocks int64,
+	totalBlocks, skippedCausal, skippedWindow, rescaleCount *int64,
+) (float32, float32) {
+	nH := e.cfg.NumQueryHeads
+	nKV := e.cfg.NumKVHeads
+	hd := e.cfg.HeadDim
+	vd := e.cfg.ValueDim
+	grp := nH / nKV
+	scale := e.cfg.Scale
+	Bc := e.tile.Bc
+	isPosMajor := e.cfg.Layout == LayoutPosMajor
+	strideQPos := nH * hd
+	strideKPos := nKV * hd
+	strideVPos := nKV * vd
+	strideOutPos := nH * vd
+	strideKHead := kvTokens * hd
+	strideVHead := kvTokens * vd
+
+	kvh := h / grp
+	if kvh >= nKV {
+		kvh = nKV - 1
+	}
+
+	var qRow []float32
+	if isPosMajor {
+		qOff := qi*strideQPos + h*hd
+		qRow = q[qOff : qOff+hd]
+	} else {
+		qOff := h*(qTokens*hd) + qi*hd
+		qRow = q[qOff : qOff+hd]
+	}
+
+	m := float32(-math.MaxFloat32)
+	l := float32(0.0)
+	acc := make([]float32, vd)
+
+	*totalBlocks += expiredWindowBlocks
+	*skippedWindow += expiredWindowBlocks
+	for kb := firstKB; kb < kvTokens; kb += Bc {
+		kBlockEnd := kb + Bc
+		if kBlockEnd > kvTokens {
+			kBlockEnd = kvTokens
+		}
+		*totalBlocks++
+
+		if e.cfg.Causal && kb > globalQPos {
+			*skippedCausal++
+			break
+		}
+		if e.cfg.SlidingWindow > 0 && kBlockEnd <= (globalQPos-e.cfg.SlidingWindow+1) {
+			*skippedWindow++
+			continue
+		}
+
+		blockMax := float32(-math.MaxFloat32)
+		hasValidKeys := false
+		tileKeys := kBlockEnd - kb
+		scores := make([]float32, tileKeys)
+
+		for kj := 0; kj < tileKeys; kj++ {
+			globalKPos := kb + kj
+			if e.cfg.Causal && globalKPos > globalQPos {
+				scores[kj] = float32(-math.MaxFloat32)
+				continue
+			}
+			if e.cfg.SlidingWindow > 0 && globalKPos < (globalQPos-e.cfg.SlidingWindow+1) {
+				scores[kj] = float32(-math.MaxFloat32)
+				continue
+			}
+			var kOff int
+			if isPosMajor {
+				kOff = globalKPos*strideKPos + kvh*hd
+			} else {
+				kOff = kvh*strideKHead + globalKPos*hd
+			}
+			kRow := k[kOff : kOff+hd]
+
+			var dot float32
+			for d := 0; d < hd; d++ {
+				dot += qRow[d] * kRow[d]
+			}
+			s := dot * scale
+			scores[kj] = s
+			if s > blockMax {
+				blockMax = s
+			}
+			hasValidKeys = true
+		}
+
+		if !hasValidKeys {
+			continue
+		}
+
+		mNew := blockMax
+		if m > blockMax {
+			mNew = m
+		}
+		alpha := float32(0.0)
+		if l > 0 {
+			alpha = float32(math.Exp(float64(m - mNew)))
+		}
+		l = l * alpha
+		if alpha != 1.0 {
+			for d := 0; d < vd; d++ {
+				acc[d] *= alpha
+			}
+			*rescaleCount++
+		}
+
+		for kj := 0; kj < tileKeys; kj++ {
+			globalKPos := kb + kj
+			if (e.cfg.Causal && globalKPos > globalQPos) ||
+				(e.cfg.SlidingWindow > 0 && globalKPos < globalQPos-e.cfg.SlidingWindow+1) {
+				continue
+			}
+			s := scores[kj]
+			p := float32(math.Exp(float64(s - mNew)))
+			l += p
+
+			var vOff int
+			if isPosMajor {
+				vOff = globalKPos*strideVPos + kvh*vd
+			} else {
+				vOff = kvh*strideVHead + globalKPos*vd
+			}
+			vRow := v[vOff : vOff+vd]
+			for d := 0; d < vd; d++ {
+				acc[d] += p * vRow[d]
+			}
+		}
+		m = mNew
+	}
+
+	var outOff int
+	if isPosMajor {
+		outOff = qi*strideOutPos + h*vd
+	} else {
+		outOff = h*(qTokens*vd) + qi*vd
+	}
+	if l > 0.0 {
+		invL := float32(1.0) / l
+		for d := 0; d < vd; d++ {
+			out[outOff+d] = acc[d] * invL
+		}
+	} else {
+		for d := 0; d < vd; d++ {
+			out[outOff+d] = 0.0
+		}
+	}
+	return m, l
 }
 
 // flashAttentionWindowTileStart skips only wholly expired tiles. Execute has

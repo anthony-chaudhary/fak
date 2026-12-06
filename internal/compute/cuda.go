@@ -45,16 +45,13 @@ import "C"
 
 import (
 	"fmt"
+	"github.com/anthony-chaudhary/fak/internal/computetrace"
 	"math"
 	"os"
-	"strconv"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 	"unsafe"
-
-	"github.com/anthony-chaudhary/fak/internal/computetrace"
 )
 
 // cudaMu serializes all device ops: the cuBLAS handle and the single default stream are
@@ -266,19 +263,6 @@ func (c *cudaBackend) Recycle() {
 	c.transient = c.transient[:0]
 }
 
-// compactTransientLocked drops transients already freed (ptr == nil), so a long prompt's
-// per-op handles do not accumulate until the request's Recycle. Caller holds cudaMu.
-func (c *cudaBackend) compactTransientLocked() {
-	kept := c.transient[:0]
-	for _, b := range c.transient {
-		if b != nil && b.ptr != nil {
-			kept = append(kept, b)
-		}
-	}
-	clear(c.transient[len(kept):])
-	c.transient = kept
-}
-
 // releaseTransientBuffers immediately returns an operation-owned subset of
 // transients to the C-side pool and detaches it from the later Recycle sweep.
 // The caller holds cudaMu and has already fenced/drained any kernel that may
@@ -384,12 +368,6 @@ func (c *cudaBackend) GraphBegin() bool {
 	return false
 }
 
-// graphPrewarmDepth is the spare-buffer headroom per pool size class seeded before each capture.
-// The peak same-size live transient count in one decode forward scales with layer count (a couple
-// per layer); 128 comfortably covers deep models while costing only a few hundred bytes × 128 per
-// distinct small size — negligible VRAM, paid once per token boundary and almost entirely reused.
-const graphPrewarmDepth = 128
-
 // GraphEndLaunch instantiates, launches, and fences the captured CUDA graph for
 // the token — the replay half of GraphBegin.
 func (c *cudaBackend) GraphEndLaunch() {
@@ -408,11 +386,6 @@ func (c *cudaBackend) GraphEndLaunch() {
 	}
 	cudaGraphReplays.Add(1)
 }
-
-// Qwen35GDNCaptureLegal reports that fcuda_qwen35_gdn_decode_f32 skips its in-op stream
-// synchronize while a capture is open, so a hybrid decode step can be captured and its
-// asynchronous faults surface at the graph fence (GraphEndLaunch).
-func (c *cudaBackend) Qwen35GDNCaptureLegal() bool { return true }
 
 // GraphReset drops the kept exec graph so a new session captures fresh (the exec is bound
 // to one session's buffer addresses). The HAL calls it at NewBackendSession.
@@ -436,17 +409,6 @@ func (c *cudaBackend) GraphAbort() {
 	defer cudaMu.Unlock()
 	c.capturing = false
 	C.fcuda_graph_abort()
-}
-
-// IsCapturing reports whether a CUDA graph capture is currently open on g_stream (#10716).
-// Constant and parameter uploads consult this to bypass host-side skip caching.
-func (c *cudaBackend) IsCapturing() bool {
-	if c == nil {
-		return false
-	}
-	cudaMu.Lock()
-	defer cudaMu.Unlock()
-	return c.capturing
 }
 
 // UploadConstantParam uploads parameter or constant float32 data into dst. Under
@@ -519,102 +481,12 @@ func colMajorFlag(w Tensor) C.int {
 	return 0
 }
 
-// SupportsDeviceWeightDtype reports the exact dtype set cudaBackend.MatMul has a case
-// for, matching that switch: F32, F16, Q8_0, Q4_K, Q5_K, Q6_K, Q2_0, Q2_K, Q3_K, IQ4_XS and NVFP4. Every other
-// dtype falls to the switch's CUDAOpError default, so it is reported false here.
-func (c *cudaBackend) SupportsDeviceWeightDtype(dt Dtype) bool {
-	return cudaDeviceWeightDtypeSupported(dt)
-}
-
-const cudaNVFP4IntMax = int(^uint32(0) >> 1)
-
-type cudaNVFP4ResidentMeta struct {
-	buf              *cudaBuf
-	packedBytes      int
-	linearScaleBytes int
-	globalScale      float32
-	linearScale      unsafe.Pointer
-}
-
-// checkedCUDANVFP4Resident validates only the canonical packed-plus-linear
-// resident contract shared by W4A16 and explicit W4A4. Lt tiled geometry is
-// intentionally absent here so ordinary uploads retain their original shape.
-func (c *cudaBackend) checkedCUDANVFP4Resident(t Tensor) (cudaNVFP4ResidentMeta, error) {
-	if t.Backend() != c || t.Dtype != NVFP4 || t.Layout != RowMajor {
-		return cudaNVFP4ResidentMeta{}, fmt.Errorf("%w: requires an owned row-major NVFP4 tensor", ErrNVFP4Shape)
-	}
-	packedBytes, linearBytes, err := nvfp4PayloadShape(t.Shape)
-	if err != nil {
-		return cudaNVFP4ResidentMeta{}, err
-	}
-	q := t.Quant
-	if q == nil || q.Block != NVFP4BlockSize || q.Axis != 2 || q.Bits != 4 ||
-		!q.Symmetric || q.StaticAct || len(q.ZeroPoint) != 0 || len(q.Scale) != 1 {
-		return cudaNVFP4ResidentMeta{}, fmt.Errorf("%w: invalid CUDA NVFP4 quantization metadata", ErrNVFP4Scale)
-	}
-	global := q.Scale[0]
-	if !nvfp4Finite(global) || global < 0 {
-		return cudaNVFP4ResidentMeta{}, fmt.Errorf("%w: tensor scale must be finite and non-negative", ErrNVFP4Scale)
-	}
-	b, ok := t.buf.(*cudaBuf)
-	if !ok || b == nil || b.ptr == nil {
-		return cudaNVFP4ResidentMeta{}, fmt.Errorf("%w: invalid resident CUDA NVFP4 payload", ErrNVFP4Shape)
-	}
-	linear := unsafe.Add(b.ptr, packedBytes)
-	if b.view {
-		if b.n != packedBytes || b.scales == nil || b.scalesN != linearBytes {
-			return cudaNVFP4ResidentMeta{}, fmt.Errorf("%w: invalid CUDA NVFP4 row view", ErrNVFP4Shape)
-		}
-		linear = b.scales
-	} else if b.n != packedBytes+linearBytes || b.scales != nil {
-		return cudaNVFP4ResidentMeta{}, fmt.Errorf("%w: invalid resident CUDA NVFP4 payload", ErrNVFP4Shape)
-	}
-	return cudaNVFP4ResidentMeta{b, packedBytes, linearBytes, global, linear}, nil
-}
-
-func cudaNVFP4SM(tier string) (int, bool) {
-	value, ok := strings.CutPrefix(tier, "sm_")
-	if !ok {
-		return 0, false
-	}
-	sm, err := strconv.Atoi(value)
-	return sm, err == nil
-}
-
 func cudaNVFP4LtUnsupportedStatus(status C.int) bool {
 	return status == C.FCUDA_NVFP4_LT_CAPTURE ||
 		status == C.FCUDA_NVFP4_LT_COMPILE_UNSUPPORTED ||
 		status == C.FCUDA_NVFP4_LT_RUNTIME_UNSUPPORTED ||
 		status == C.FCUDA_NVFP4_LT_WORKSPACE_UNAVAILABLE ||
 		status == C.FCUDA_NVFP4_LT_HEURISTIC_UNAVAILABLE
-}
-
-// cudaNVFP4Operands validates every host-visible part of the packed W4A16 contract before
-// a pointer crosses the C ABI. Raw E4M3FN bytes were validated by NewNVFP4 and again by
-// uploadNVFP4; after upload they are immutable device memory and need no host readback.
-func (c *cudaBackend) cudaNVFP4Operands(w, x Tensor, rows int, batched bool) (out, in int, global float32, scales unsafe.Pointer) {
-	resident, err := c.checkedCUDANVFP4Resident(w)
-	if err != nil {
-		panic(err)
-	}
-	out, in = w.Shape[0], w.Shape[1]
-	global, scales = resident.globalScale, resident.linearScale
-	validShape := !batched && rows == 1 && len(x.Shape) == 1 && x.Shape[0] == in
-	if batched {
-		validShape = rows > 0 && len(x.Shape) == 2 && x.Shape[0] == rows && x.Shape[1] == in
-	}
-	if !validShape || x.Dtype != F32 || x.Layout != RowMajor || x.Quant != nil {
-		panic(fmt.Errorf("%w: CUDA requires matching row-major F32 activations", ErrNVFP4Input))
-	}
-	xb, ok := x.buf.(*cudaBuf)
-	values, valuesOK := fp8Block32Product(rows, in)
-	bytes, bytesOK := fp8Block32Product(values, F32.Bytes())
-	outputs, outputsOK := fp8Block32Product(rows, out)
-	if !ok || xb == nil || xb.ptr == nil || !valuesOK || !bytesOK || !outputsOK || xb.n != bytes ||
-		out > cudaNVFP4IntMax || in > cudaNVFP4IntMax || rows > cudaNVFP4IntMax || outputs > cudaNVFP4IntMax {
-		panic(fmt.Errorf("%w: invalid or unrepresentable CUDA activation payload", ErrNVFP4Input))
-	}
-	return out, in, global, scales
 }
 func (c *cudaBackend) MatMulNVFP4(w, a Tensor) (Tensor, error) {
 	cudaMu.Lock()
@@ -792,26 +664,6 @@ func (c *cudaBackend) qwen35SequenceIQ2FenceLocked() int {
 func cudaQwen35IQ2SequenceRetirementFailedLocked(status int) {
 	C.fcuda_qwen35_iq2_sequence_retirement_failed(C.int(status))
 }
-
-func cudaQ56KMMVQSelected(w Tensor, p int) bool {
-	return (w.Dtype == Q5_K || w.Dtype == Q6_K) && p < 4 && cudaQ56KMMVQQualification
-}
-func cudaQ56KMMVQRefusal(reason string) error {
-	return &CUDAOpError{Op: "Q56KMMVQ", Site: "preflight", Msg: reason, Code: -75603, Class: MemoryActivation}
-}
-func (c *cudaBackend) cudaQ56KMMVQBuffer(t Tensor, n int) (*cudaBuf, error) {
-	b, ok := t.buf.(*cudaBuf)
-	if t.Backend() != c || !ok || b == nil || b.ptr == nil || b.device != 0 || b.managed || b.scales != nil || b.n < n || b.invalidForSubmit() {
-		return nil, cudaQ56KMMVQRefusal("require live owned device-0 storage, sufficient extent and no auxiliary scales")
-	}
-	if _, pending := cudaAsyncPending[b.ptr]; pending {
-		return nil, cudaQ56KMMVQRefusal("upload owner has not retired")
-	}
-	if cudaV41CompressorPendingIndex(b) >= 0 {
-		return nil, cudaQ56KMMVQRefusal("pending compressor owner is not adopted")
-	}
-	return b, nil
-}
 func (c *cudaBackend) validateQ56KMMVQWeight(w Tensor, p int) error {
 	if !cudaQ56KMMVQSelected(w, p) {
 		return nil
@@ -919,14 +771,6 @@ func (c *cudaBackend) cudaQ56KMMVQNullInputForTest(w, y Tensor) int {
 		return int(C.fcuda_q5k_matmul_checked_f32((*C.uint8_t)(wb.ptr), nil, (*C.float)(b.ptr), C.int(w.Shape[0]), C.int(w.Shape[1]), 1))
 	}
 	return int(C.fcuda_q6k_matmul_checked_f32((*C.uint8_t)(wb.ptr), nil, (*C.float)(b.ptr), C.int(w.Shape[0]), C.int(w.Shape[1]), 1))
-}
-
-// MatMul computes y = x @ Wᵀ as a decode GEMV (P=1), dispatching on the weight dtype to the
-// SGEMM (F32), tensor-core HGEMM (F16), or native Q8_0/Q4_K device GEMV; output is F32-resident.
-func (c *cudaBackend) MatMul(w, x Tensor) Tensor {
-	cudaMu.Lock()
-	defer cudaMu.Unlock()
-	return c.cudaMatMulLocked(w, x)
 }
 
 // Caller holds cudaMu; reused by the bounded compressor producer scope.
@@ -1060,14 +904,6 @@ func (c *cudaBackend) cudaMatMulLocked(w, x Tensor) Tensor {
 	}
 	completed = true
 	return y
-}
-
-// BatchedMatMul computes the prefill GEMM Y = X @ Wᵀ for P activation rows, dispatching on the
-// weight dtype to the SGEMM (F32), tensor-core HGEMM (F16), or native Q8_0/Q4_K device GEMM.
-func (c *cudaBackend) BatchedMatMul(w, X Tensor, P int) Tensor {
-	cudaMu.Lock()
-	defer cudaMu.Unlock()
-	return c.batchedMatMulLocked(w, X, P)
 }
 
 // batchedMatMulLocked preserves dispatch and tracing while the caller holds cudaMu.
@@ -1549,29 +1385,6 @@ func (c *cudaBackend) PrefillBatch(args PrefillBatchArgs) (PrefillBatchResult, e
 		Context: ctxDev,
 		Tokens:  P,
 	}, nil
-}
-
-func inspectCUDAPrefillKV(kv KVStore) (prec KVPrecision, paged bool, panelSupported bool) {
-	if kv == nil {
-		return KVPrecisionF32, false, true
-	}
-	switch s := kv.(type) {
-	case *cudaKV:
-		p := s.cfg.Precision
-		return p, false, p == 0 || p == KVPrecisionF32
-	case *cudaPagedKV:
-		p := s.cfg.Precision
-		return p, true, p == 0 || p == KVPrecisionF32
-	default:
-		return KVPrecisionF32, false, false
-	}
-}
-
-func (c *cudaBackend) uploadPrefillQKVPanels(qf, kf, vf []float32, P, qOut, kvOut int) (Tensor, Tensor, Tensor) {
-	qTen := c.Upload(NewF32(Default(), []int{P, qOut}, qf), F32)
-	kTen := c.Upload(NewF32(Default(), []int{P, kvOut}, kf), F32)
-	vTen := c.Upload(NewF32(Default(), []int{P, kvOut}, vf), F32)
-	return qTen, kTen, vTen
 }
 
 func (c *cudaBackend) promptPanelAttentionDirect(q, k, v Tensor, tokens, nH, nKV, hd int, scale float32) (Tensor, error) {

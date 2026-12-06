@@ -59,95 +59,30 @@ func qwen35VulkanSequenceDispatchLimit(groups int64, maxGroups uint64) bool {
 	return groups > 0 && maxGroups > 0 && uint64(groups) <= maxGroups
 }
 
+type qwen35VulkanOperand struct {
+	name   string
+	t      Tensor
+	matrix bool
+	shape  []int
+	layer  int
+}
+
 func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRequest) (*vulkanKV, error) {
 	fail := func(stage, reason string) (*vulkanKV, error) {
 		return nil, qwen35VulkanSequenceError(stage, -1, reason)
 	}
-	if req.Path != Qwen35SequencePrefillPath || len(req.TokenIDs) == 0 || len(req.TokenIDs) > math.MaxInt32 || req.StartPos < 0 || req.StartPos > math.MaxInt32-len(req.TokenIDs) {
-		return fail("request", "invalid capability, empty token panel, or invalid position range")
-	}
-	if err := qwen35SequenceFeatureContract(req); err != nil {
+	convDim, qWidth, kvWidth, maxGroups, err := v.validateQwen35VulkanSequenceGeometry(req)
+	if err != nil {
 		return nil, err
 	}
-	for _, d := range []int{req.Hidden, req.Intermediate, req.NumHeads, req.NumKVHeads, req.HeadDim, req.RotaryDim, req.NumKeyHeads, req.NumValueHeads, req.KeyHeadDim, req.ValueHeadDim, req.ConvKernel} {
-		if d <= 0 || int64(d) > math.MaxInt32 {
-			return fail("geometry", "dimensions must be positive signed shader integers")
-		}
-	}
-	if req.NumHeads%req.NumKVHeads != 0 || req.NumValueHeads%req.NumKeyHeads != 0 || req.HeadDim > 1024 || req.ValueHeadDim > 1024 || req.KeyHeadDim > 1024 || req.RotaryDim > req.HeadDim || req.RotaryDim%2 != 0 {
-		return fail("geometry", "invalid grouped heads, rotary dimension, or bounded head width")
-	}
-	if !(req.RMSNormEpsilon > 0) || math.IsNaN(float64(req.RMSNormEpsilon)) || math.IsInf(float64(req.RMSNormEpsilon), 0) {
-		return fail("geometry", "RMS epsilon must be finite and positive")
-	}
-	qkEpsilon := qwen35VulkanSequenceQKEpsilon(req)
-	if !(qkEpsilon > 0) || math.IsNaN(float64(qkEpsilon)) || math.IsInf(float64(qkEpsilon), 0) {
-		return fail("geometry", "Q/K RMS epsilon must be finite and positive")
-	}
-	if len(req.Layers) == 0 || len(req.Layers)%4 != 0 || len(req.States) != len(req.Layers) || len(req.RoPEThetaForLayer) != len(req.Layers) {
-		return fail("geometry", "complete four-layer hybrid groups require matching states and RoPE parameters")
-	}
-	keyDim, keyOK := qwen35VulkanSequenceSize(req.NumKeyHeads, req.KeyHeadDim)
-	valueDim, valueOK := qwen35VulkanSequenceSize(req.NumValueHeads, req.ValueHeadDim)
-	if !keyOK || !valueOK || int64(keyDim)*2+int64(valueDim) > math.MaxInt32 {
-		return fail("geometry", "GDN projection width overflows shader indexing")
-	}
-	convDim := 2*keyDim + valueDim
-	qWidth, qOK := qwen35VulkanSequenceSize(req.NumHeads, req.HeadDim)
-	kvWidth, kvOK := qwen35VulkanSequenceSize(req.NumKVHeads, req.HeadDim)
-	if !qOK || !kvOK || qWidth > math.MaxInt32/2 {
-		return fail("geometry", "attention projection width overflows shader indexing")
-	}
-	// These kernels dispatch in X only. Use the selected device's actual limit;
-	// Vulkan's minimum guarantee is not a ceiling on capable devices.
-	maxGroups := uint64(C.fvk_max_compute_work_group_count_x())
-	if maxGroups == 0 {
-		return fail("geometry", "Vulkan X workgroup limit is unavailable")
-	}
-	for _, groups := range []int64{
-		int64(len(req.TokenIDs)) * int64(req.NumHeads),
-		int64(req.NumValueHeads), (int64(convDim) + 63) / 64,
-		(int64(len(req.TokenIDs))*(int64(qWidth)+int64(kvWidth)) + 255) / 256,
-		(int64(len(req.TokenIDs))*int64(req.Hidden) + 255) / 256,
-		(int64(len(req.TokenIDs))*int64(req.Intermediate) + 255) / 256,
-	} {
-		if !qwen35VulkanSequenceDispatchLimit(groups, maxGroups) {
-			return fail("geometry", "sequence exceeds device Vulkan X workgroup limit")
-		}
-	}
-	for _, dims := range [][]int{
-		{len(req.TokenIDs), req.Hidden}, {len(req.TokenIDs), req.Intermediate},
-		{len(req.TokenIDs), 2 * qWidth}, {len(req.TokenIDs), convDim},
-		{len(req.TokenIDs), valueDim}, {len(req.TokenIDs), req.NumValueHeads},
-		{req.StartPos + len(req.TokenIDs), kvWidth},
-		{req.NumValueHeads, req.KeyHeadDim, req.ValueHeadDim},
-		{req.ConvKernel, convDim},
-	} {
-		n, ok := qwen35VulkanSequenceSize(dims...)
-		if !ok || int64(n)*4 > int64(^uint(0)>>1) || singleResourceCapExceeded(n*4, v.maxBufferBytes) {
-			return fail("geometry", "panel or persistent buffer exceeds shader/device allocation limits")
-		}
-	}
-	if len(req.Layers) == Qwen35DenseMainLayers && (req.Hidden != Qwen35DenseHidden || req.Intermediate != Qwen35DenseIntermediate || req.NumHeads != Qwen35DenseQueryHeads || req.NumKVHeads != Qwen35DenseKVHeads || req.HeadDim != Qwen35DenseHeadDim || req.RotaryDim != Qwen35DenseHeadDim/4 || req.NumKeyHeads != Qwen35DenseGDNGroups || req.NumValueHeads != Qwen35DenseGDNRank || req.KeyHeadDim != Qwen35DenseGDNState || req.ValueHeadDim != Qwen35DenseGDNState || req.ConvKernel != Qwen35DenseGDNConv) {
-		return fail("production-geometry", "64-layer dense text stack does not match Qwen3.8 geometry")
-	}
-	type operand struct {
-		name   string
-		t      Tensor
-		matrix bool
-		shape  []int
-		layer  int
-	}
-	var operands []operand
+	var operands []qwen35VulkanOperand
 	add := func(layer int, name string, t Tensor, matrix bool, shape ...int) {
-		operands = append(operands, operand{name, t, matrix, shape, layer})
+		operands = append(operands, qwen35VulkanOperand{name, t, matrix, shape, layer})
 	}
 	vocab, embeddingShape, err := qwen35SequenceEmbeddingContract(req)
 	if err != nil {
 		return nil, err
 	}
-	// Prefix-only calls do not submit a vocabulary projection. Keep validation
-	// for supplied heads and both logits modes without requiring unused storage.
 	requireOutput := req.Output.Buf() != nil || req.NeedLogits || req.NeedAllLogits
 	if int64(vocab) > math.MaxInt32 || (requireOutput && (int64(vocab)*4 > int64(^uint(0)>>1) || singleResourceCapExceeded(vocab*4, v.maxBufferBytes))) {
 		return fail("geometry", "output vector exceeds shader/device allocation limits")
@@ -177,16 +112,107 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 			return fail("kv-preflight", "sequence requires an unevicted contiguous prefix")
 		}
 	}
+	states, cachePointers, err := collectQwen35VulkanSequenceOperands(req, kv, convDim, qWidth, kvWidth, &operands)
+	if err != nil {
+		return nil, err
+	}
+	if err := v.validateQwen35VulkanSequenceOperands(req, operands, states, cachePointers, maxGroups); err != nil {
+		return nil, err
+	}
+	return kv, nil
+}
+
+func (v *vulkanBackend) validateQwen35VulkanSequenceGeometry(req Qwen35SequencePrefillRequest) (convDim, qWidth, kvWidth int, maxGroups uint64, err error) {
+	fail := func(stage, reason string) error {
+		return qwen35VulkanSequenceError(stage, -1, reason)
+	}
+	if req.Path != Qwen35SequencePrefillPath || len(req.TokenIDs) == 0 || len(req.TokenIDs) > math.MaxInt32 || req.StartPos < 0 || req.StartPos > math.MaxInt32-len(req.TokenIDs) {
+		return 0, 0, 0, 0, fail("request", "invalid capability, empty token panel, or invalid position range")
+	}
+	if err := qwen35SequenceFeatureContract(req); err != nil {
+		return 0, 0, 0, 0, err
+	}
+	for _, d := range []int{req.Hidden, req.Intermediate, req.NumHeads, req.NumKVHeads, req.HeadDim, req.RotaryDim, req.NumKeyHeads, req.NumValueHeads, req.KeyHeadDim, req.ValueHeadDim, req.ConvKernel} {
+		if d <= 0 || int64(d) > math.MaxInt32 {
+			return 0, 0, 0, 0, fail("geometry", "dimensions must be positive signed shader integers")
+		}
+	}
+	if req.NumHeads%req.NumKVHeads != 0 || req.NumValueHeads%req.NumKeyHeads != 0 || req.HeadDim > 1024 || req.ValueHeadDim > 1024 || req.KeyHeadDim > 1024 || req.RotaryDim > req.HeadDim || req.RotaryDim%2 != 0 {
+		return 0, 0, 0, 0, fail("geometry", "invalid grouped heads, rotary dimension, or bounded head width")
+	}
+	if !(req.RMSNormEpsilon > 0) || math.IsNaN(float64(req.RMSNormEpsilon)) || math.IsInf(float64(req.RMSNormEpsilon), 0) {
+		return 0, 0, 0, 0, fail("geometry", "RMS epsilon must be finite and positive")
+	}
+	qkEpsilon := qwen35VulkanSequenceQKEpsilon(req)
+	if !(qkEpsilon > 0) || math.IsNaN(float64(qkEpsilon)) || math.IsInf(float64(qkEpsilon), 0) {
+		return 0, 0, 0, 0, fail("geometry", "Q/K RMS epsilon must be finite and positive")
+	}
+	if len(req.Layers) == 0 || len(req.Layers)%4 != 0 || len(req.States) != len(req.Layers) || len(req.RoPEThetaForLayer) != len(req.Layers) {
+		return 0, 0, 0, 0, fail("geometry", "complete four-layer hybrid groups require matching states and RoPE parameters")
+	}
+	keyDim, keyOK := qwen35VulkanSequenceSize(req.NumKeyHeads, req.KeyHeadDim)
+	valueDim, valueOK := qwen35VulkanSequenceSize(req.NumValueHeads, req.ValueHeadDim)
+	if !keyOK || !valueOK || int64(keyDim)*2+int64(valueDim) > math.MaxInt32 {
+		return 0, 0, 0, 0, fail("geometry", "GDN projection width overflows shader indexing")
+	}
+	convDim = 2*keyDim + valueDim
+	qWidth, qOK := qwen35VulkanSequenceSize(req.NumHeads, req.HeadDim)
+	kvWidth, kvOK = qwen35VulkanSequenceSize(req.NumKVHeads, req.HeadDim)
+	if !qOK || !kvOK || qWidth > math.MaxInt32/2 {
+		return 0, 0, 0, 0, fail("geometry", "attention projection width overflows shader indexing")
+	}
+	maxGroups = uint64(C.fvk_max_compute_work_group_count_x())
+	if maxGroups == 0 {
+		return 0, 0, 0, 0, fail("geometry", "Vulkan X workgroup limit is unavailable")
+	}
+	for _, groups := range []int64{
+		int64(len(req.TokenIDs)) * int64(req.NumHeads),
+		int64(req.NumValueHeads), (int64(convDim) + 63) / 64,
+		(int64(len(req.TokenIDs))*(int64(qWidth)+int64(kvWidth)) + 255) / 256,
+		(int64(len(req.TokenIDs))*int64(req.Hidden) + 255) / 256,
+		(int64(len(req.TokenIDs))*int64(req.Intermediate) + 255) / 256,
+	} {
+		if !qwen35VulkanSequenceDispatchLimit(groups, maxGroups) {
+			return 0, 0, 0, 0, fail("geometry", "sequence exceeds device Vulkan X workgroup limit")
+		}
+	}
+	for _, dims := range [][]int{
+		{len(req.TokenIDs), req.Hidden}, {len(req.TokenIDs), req.Intermediate},
+		{len(req.TokenIDs), 2 * qWidth}, {len(req.TokenIDs), convDim},
+		{len(req.TokenIDs), valueDim}, {len(req.TokenIDs), req.NumValueHeads},
+		{req.StartPos + len(req.TokenIDs), kvWidth},
+		{req.NumValueHeads, req.KeyHeadDim, req.ValueHeadDim},
+		{req.ConvKernel, convDim},
+	} {
+		n, ok := qwen35VulkanSequenceSize(dims...)
+		if !ok || int64(n)*4 > int64(^uint(0)>>1) || singleResourceCapExceeded(n*4, v.maxBufferBytes) {
+			return 0, 0, 0, 0, fail("geometry", "panel or persistent buffer exceeds shader/device allocation limits")
+		}
+	}
+	if len(req.Layers) == Qwen35DenseMainLayers && (req.Hidden != Qwen35DenseHidden || req.Intermediate != Qwen35DenseIntermediate || req.NumHeads != Qwen35DenseQueryHeads || req.NumKVHeads != Qwen35DenseKVHeads || req.HeadDim != Qwen35DenseHeadDim || req.RotaryDim != Qwen35DenseHeadDim/4 || req.NumKeyHeads != Qwen35DenseGDNGroups || req.NumValueHeads != Qwen35DenseGDNRank || req.KeyHeadDim != Qwen35DenseGDNState || req.ValueHeadDim != Qwen35DenseGDNState || req.ConvKernel != Qwen35DenseGDNConv) {
+		return 0, 0, 0, 0, fail("production-geometry", "64-layer dense text stack does not match Qwen3.8 geometry")
+	}
+	return convDim, qWidth, kvWidth, maxGroups, nil
+}
+
+func collectQwen35VulkanSequenceOperands(req Qwen35SequencePrefillRequest, kv *vulkanKV, convDim, qWidth, kvWidth int, operands *[]qwen35VulkanOperand) (map[unsafe.Pointer]int, map[unsafe.Pointer]bool, error) {
+	fail := func(stage, reason string) error {
+		return qwen35VulkanSequenceError(stage, -1, reason)
+	}
+	add := func(layer int, name string, t Tensor, matrix bool, shape ...int) {
+		*operands = append(*operands, qwen35VulkanOperand{name, t, matrix, shape, layer})
+	}
+	valueDim := req.NumValueHeads * req.ValueHeadDim
 	states := make(map[unsafe.Pointer]int)
 	cachePointers := make(map[unsafe.Pointer]bool)
 	attention := 0
 	for i, layer := range req.Layers {
 		if layer.Linear != ((i+1)%4 != 0) {
-			return fail("geometry", "hybrid cadence must be three GDN blocks followed by attention")
+			return nil, nil, fail("geometry", "hybrid cadence must be three GDN blocks followed by attention")
 		}
 		theta := req.RoPEThetaForLayer[i]
 		if theta < math.SmallestNonzeroFloat32 || math.IsNaN(theta) || theta > math.MaxFloat32 {
-			return fail("geometry", "RoPE theta must be finite and positive")
+			return nil, nil, fail("geometry", "RoPE theta must be finite and positive")
 		}
 		add(i, "input_norm", layer.InputNorm, false, req.Hidden)
 		add(i, "post_norm", layer.PostNorm, false, req.Hidden)
@@ -201,7 +227,7 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 			convShape := layer.GDNConv.Shape
 			validConv := len(convShape) == 1 && convShape[0] == convDim*req.ConvKernel || len(convShape) == 2 && convShape[0] == convDim && convShape[1] == req.ConvKernel || len(convShape) == 3 && convShape[0] == convDim && convShape[1] == 1 && convShape[2] == req.ConvKernel
 			if !validConv {
-				return fail("tensor-preflight", "invalid depthwise convolution weight shape")
+				return nil, nil, fail("tensor-preflight", "invalid depthwise convolution weight shape")
 			}
 			add(i, "gdn_conv", layer.GDNConv, false, convShape...)
 			add(i, "gdn_a_log", layer.GDNALog, false, req.NumValueHeads)
@@ -213,10 +239,10 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 			for _, t := range []Tensor{req.States[i].Conv, req.States[i].Recurrent} {
 				b, ok := t.buf.(*vulkanBuf)
 				if !ok || b == nil || b.ptr == nil || b.class != MemoryKVCache {
-					return fail("state-preflight", "GDN state must use live durable KV allocations")
+					return nil, nil, fail("state-preflight", "GDN state must use live durable KV allocations")
 				}
 				if _, alias := states[b.ptr]; alias {
-					return fail("state-preflight", "GDN states must not alias")
+					return nil, nil, fail("state-preflight", "GDN states must not alias")
 				}
 				states[b.ptr] = i
 			}
@@ -226,7 +252,7 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 			add(i, "attention_v", layer.V, true, kvWidth, req.Hidden)
 			add(i, "attention_o", layer.O, true, req.Hidden, qWidth)
 			if (layer.QNorm.Buf() == nil) != (layer.KNorm.Buf() == nil) {
-				return fail("tensor-preflight", "Q/K normalization must be both present or both absent")
+				return nil, nil, fail("tensor-preflight", "Q/K normalization must be both present or both absent")
 			}
 			if layer.QNorm.Buf() != nil {
 				add(i, "q_norm", layer.QNorm, false, req.HeadDim)
@@ -234,11 +260,11 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 			}
 			for _, cache := range []vslice{kv.Kraw[attention], kv.K[attention], kv.V[attention]} {
 				if cache.len != req.StartPos*kvWidth || cache.cap < cache.len || (cache.cap > 0 && cache.ptr == nil) {
-					return fail("kv-preflight", "compact KV allocation or prefix length is invalid")
+					return nil, nil, fail("kv-preflight", "compact KV allocation or prefix length is invalid")
 				}
 				if cache.ptr != nil {
 					if cachePointers[cache.ptr] {
-						return fail("kv-preflight", "mutable KV buffers must not alias")
+						return nil, nil, fail("kv-preflight", "mutable KV buffers must not alias")
 					}
 					cachePointers[cache.ptr] = true
 				}
@@ -248,13 +274,17 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 	}
 	for ptr := range states {
 		if cachePointers[ptr] {
-			return fail("state-preflight", "GDN state aliases an attention cache")
+			return nil, nil, fail("state-preflight", "GDN state aliases an attention cache")
 		}
 	}
+	return states, cachePointers, nil
+}
+
+func (v *vulkanBackend) validateQwen35VulkanSequenceOperands(req Qwen35SequencePrefillRequest, operands []qwen35VulkanOperand, states map[unsafe.Pointer]int, cachePointers map[unsafe.Pointer]bool, maxGroups uint64) error {
 	kquants := qwen35SequenceKQuantPipelines{q6k: C.fvk_have_q6k_matmul() != 0, q5k: C.fvk_have_q5k_matmul() != 0, q3k: C.fvk_have_q3k_matmul() != 0}
 	for _, op := range operands {
-		bad := func(reason string) (*vulkanKV, error) {
-			return nil, qwen35VulkanSequenceError("tensor-preflight", op.layer, op.name+": "+reason)
+		bad := func(reason string) error {
+			return qwen35VulkanSequenceError("tensor-preflight", op.layer, op.name+": "+reason)
 		}
 		if len(op.t.Shape) != len(op.shape) {
 			return bad("shape mismatch")
@@ -273,7 +303,7 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 		if op.matrix {
 			if !isRawIQ(op.t.Dtype) {
 				if err := qwen35VulkanSequenceMatrixDtypeErr(op.t.Dtype, kquants); err != nil {
-					return nil, &Qwen35SequenceError{Stage: "tensor-preflight", Layer: op.layer, Reason: op.name + ": unsupported matrix dtype", Cause: fmt.Errorf("%s: %w", op.name, err)}
+					return &Qwen35SequenceError{Stage: "tensor-preflight", Layer: op.layer, Reason: op.name + ": unsupported matrix dtype", Cause: fmt.Errorf("%s: %w", op.name, err)}
 				}
 			}
 			rows := int64(len(req.TokenIDs))
@@ -291,7 +321,6 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 				groups = (rows*int64(op.shape[0]) + 63) / 64
 			}
 			if isRawIQ(op.t.Dtype) {
-				// iq*_matvec: row groups on X, tokens on Y.
 				groups = (int64(op.shape[0]) + 1) / 2
 			}
 			if !qwen35VulkanSequenceDispatchLimit(groups, maxGroups) {
@@ -339,7 +368,7 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 			default:
 				blockBytes, ok := RawIQBlockBytes(op.t.Dtype)
 				if !ok || !v.iqNativeLocked(op.t.Dtype) {
-					return nil, &Qwen35SequenceError{Stage: "tensor-preflight", Layer: op.layer, Reason: op.name + ": unsupported matrix dtype", Cause: fmt.Errorf("%s: %w %s", op.name, ErrQwen35SequenceUnsupportedMatrixDtype, op.t.Dtype)}
+					return &Qwen35SequenceError{Stage: "tensor-preflight", Layer: op.layer, Reason: op.name + ": unsupported matrix dtype", Cause: fmt.Errorf("%s: %w %s", op.name, ErrQwen35SequenceUnsupportedMatrixDtype, op.t.Dtype)}
 				}
 				if op.shape[1]%256 != 0 {
 					return bad("i-quant input width must be divisible by 256")
@@ -364,7 +393,7 @@ func (v *vulkanBackend) validateQwen35VulkanSequence(req Qwen35SequencePrefillRe
 			}
 		}
 	}
-	return kv, nil
+	return nil
 }
 
 func (v *vulkanBackend) qwen35VulkanSequenceMatMulLocked(w, x Tensor, tokens int) Tensor {

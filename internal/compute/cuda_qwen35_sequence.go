@@ -326,151 +326,166 @@ func (c *cudaBackend) validateQwen35SequenceStoreRequestLocked(req Qwen35Sequenc
 			}
 		}
 	}
-	keyDim := req.NumKeyHeads * req.KeyHeadDim
-	valueDim := req.NumValueHeads * req.ValueHeadDim
-	convDim := 2*keyDim + valueDim
 	compactAttention := 0
 	statePointers := make(map[unsafe.Pointer]int)
 	for index, layer := range req.Layers {
-		check := func(name string, tensor Tensor, matrix bool, shape ...int) error {
-			if matrix {
-				if err := validateQwen35SequenceIQ2(tensor, len(req.TokenIDs), qwen35SequenceIQ2Qualification); err != nil {
-					return &Qwen35SequenceError{Stage: "tensor-preflight", Layer: index, Reason: name, Cause: err}
-				}
-			}
-			if err := c.validateQwen35SequenceTensor(name, tensor, matrix, shape...); err != nil {
-				return &Qwen35SequenceError{Stage: "tensor-preflight", Layer: index, Cause: err}
-			}
-			return nil
-		}
-		if err := check("input_norm", layer.InputNorm, false, req.Hidden); err != nil {
+		if err := c.validateQwen35SequenceLayerLocked(req, layer, index, paged, kv, &compactAttention, statePointers); err != nil {
 			return nil, err
-		}
-		if err := check("post_norm", layer.PostNorm, false, req.Hidden); err != nil {
-			return nil, err
-		}
-		if err := check("mlp_gate", layer.Gate, true, req.Intermediate, req.Hidden); err != nil {
-			return nil, err
-		}
-		if err := check("mlp_up", layer.Up, true, req.Intermediate, req.Hidden); err != nil {
-			return nil, err
-		}
-		if err := check("mlp_down", layer.Down, true, req.Hidden, req.Intermediate); err != nil {
-			return nil, err
-		}
-		if layer.Linear {
-			if err := check("gdn_in_qkv", layer.GDNInQKV, true, convDim, req.Hidden); err != nil {
-				return nil, err
-			}
-			if err := check("gdn_in_z", layer.GDNInZ, true, valueDim, req.Hidden); err != nil {
-				return nil, err
-			}
-			if err := check("gdn_in_b", layer.GDNInB, true, req.NumValueHeads, req.Hidden); err != nil {
-				return nil, err
-			}
-			if err := check("gdn_in_a", layer.GDNInA, true, req.NumValueHeads, req.Hidden); err != nil {
-				return nil, err
-			}
-			for name, tensor := range map[string]Tensor{"gdn_in_qkv": layer.GDNInQKV, "gdn_in_z": layer.GDNInZ, "gdn_in_b": layer.GDNInB, "gdn_in_a": layer.GDNInA, "gdn_out": layer.GDNOut} {
-				if tensor.Dtype != F32 && tensor.Dtype != Q8_0 && !qwen35GDNPackedInput(tensor) {
-					return nil, qwen35SequenceFailure("tensor-preflight", index, name+" has an unsupported GDN projection dtype")
-				}
-				if err := c.validateQwen35GDNPackedInput(name, tensor, len(req.TokenIDs)); err != nil {
-					return nil, &Qwen35SequenceError{Stage: "tensor-preflight", Layer: index, Cause: err}
-				}
-			}
-			convShapeOK := qwen35SequenceSameShape(layer.GDNConv, convDim*req.ConvKernel) || qwen35SequenceSameShape(layer.GDNConv, convDim, req.ConvKernel) || qwen35SequenceSameShape(layer.GDNConv, convDim, 1, req.ConvKernel)
-			if !convShapeOK {
-				return nil, qwen35SequenceFailure("tensor-preflight", index, fmt.Sprintf("gdn_conv shape %v is not a depthwise [%d x %d] kernel", layer.GDNConv.Shape, convDim, req.ConvKernel))
-			}
-			if err := check("gdn_conv", layer.GDNConv, false, layer.GDNConv.Shape...); err != nil {
-				return nil, err
-			}
-			if err := check("gdn_A_log", layer.GDNALog, false, req.NumValueHeads); err != nil {
-				return nil, err
-			}
-			if err := check("gdn_dt_bias", layer.GDNDTBias, false, req.NumValueHeads); err != nil {
-				return nil, err
-			}
-			if err := check("gdn_norm", layer.GDNNorm, false, req.ValueHeadDim); err != nil {
-				return nil, err
-			}
-			if err := check("gdn_out", layer.GDNOut, true, req.Hidden, valueDim); err != nil {
-				return nil, err
-			}
-			if layer.GDNOutTiled {
-				return nil, qwen35SequenceFailure("tensor-preflight", index, "gdn_out in tiled input-column order needs a value-head tiling pass the CUDA sequence primitive does not run")
-			}
-			state := req.States[index]
-			if err := check("gdn_conv_state", state.Conv, false, req.ConvKernel-1, convDim); err != nil {
-				return nil, err
-			}
-			if err := check("gdn_recurrent_state", state.Recurrent, false, req.NumValueHeads, req.KeyHeadDim, req.ValueHeadDim); err != nil {
-				return nil, err
-			}
-			if state.Conv.buf.(*cudaBuf).class != MemoryKVCache || state.Recurrent.buf.(*cudaBuf).class != MemoryKVCache || state.Conv.buf.(*cudaBuf).ptr == state.Recurrent.buf.(*cudaBuf).ptr {
-				return nil, qwen35SequenceFailure("state-preflight", index, "GDN state must use distinct durable KV-cache allocations")
-			}
-			for _, stateBuf := range []*cudaBuf{state.Conv.buf.(*cudaBuf), state.Recurrent.buf.(*cudaBuf)} {
-				if prior, aliased := statePointers[stateBuf.ptr]; aliased {
-					return nil, qwen35SequenceFailure("state-preflight", index, fmt.Sprintf("GDN state aliases layer %d persistent state", prior))
-				}
-				statePointers[stateBuf.ptr] = index
-			}
-			for name, operand := range map[string]Tensor{
-				"input_norm": layer.InputNorm, "post_norm": layer.PostNorm,
-				"gdn_in_qkv": layer.GDNInQKV, "gdn_in_z": layer.GDNInZ,
-				"gdn_in_b": layer.GDNInB, "gdn_in_a": layer.GDNInA,
-				"gdn_conv": layer.GDNConv, "gdn_A_log": layer.GDNALog,
-				"gdn_dt_bias": layer.GDNDTBias, "gdn_norm": layer.GDNNorm,
-				"gdn_out": layer.GDNOut, "mlp_gate": layer.Gate,
-				"mlp_up": layer.Up, "mlp_down": layer.Down,
-			} {
-				operandPointer := operand.buf.(*cudaBuf).ptr
-				if operandPointer == state.Conv.buf.(*cudaBuf).ptr || operandPointer == state.Recurrent.buf.(*cudaBuf).ptr {
-					return nil, qwen35SequenceFailure("state-preflight", index, name+" aliases mutable GDN state")
-				}
-			}
-		} else {
-			qWidth := req.NumHeads * req.HeadDim
-			kvWidth := req.NumKVHeads * req.HeadDim
-			if err := check("attention_qg", layer.Q, true, 2*qWidth, req.Hidden); err != nil {
-				return nil, err
-			}
-			if err := check("attention_k", layer.K, true, kvWidth, req.Hidden); err != nil {
-				return nil, err
-			}
-			if err := check("attention_v", layer.V, true, kvWidth, req.Hidden); err != nil {
-				return nil, err
-			}
-			if err := check("attention_o", layer.O, true, req.Hidden, qWidth); err != nil {
-				return nil, err
-			}
-			if layer.QNorm.Buf() != nil {
-				if err := check("attention_q_norm", layer.QNorm, false, req.HeadDim); err != nil {
-					return nil, err
-				}
-			}
-			if layer.KNorm.Buf() != nil {
-				if err := check("attention_k_norm", layer.KNorm, false, req.HeadDim); err != nil {
-					return nil, err
-				}
-			}
-			if (layer.QNorm.Buf() == nil) != (layer.KNorm.Buf() == nil) {
-				return nil, qwen35SequenceFailure("tensor-preflight", index, "Q/K normalization weights must be both present or both absent")
-			}
-			if paged == nil {
-				width := kv.stride()
-				for _, cache := range []dslice{kv.Kraw[compactAttention], kv.K[compactAttention], kv.V[compactAttention]} {
-					if cache.len != req.StartPos*width {
-						return nil, qwen35SequenceFailure("kv-preflight", index, "compact attention cache length does not match start_pos")
-					}
-				}
-			}
-			compactAttention++
 		}
 	}
 	return kv, nil
+}
+
+func (c *cudaBackend) validateQwen35SequenceLayerLocked(
+	req Qwen35SequencePrefillRequest,
+	layer Qwen35SequenceLayer,
+	index int,
+	paged *cudaQwen35PagedSequence,
+	kv *cudaKV,
+	compactAttention *int,
+	statePointers map[unsafe.Pointer]int,
+) error {
+	keyDim := req.NumKeyHeads * req.KeyHeadDim
+	valueDim := req.NumValueHeads * req.ValueHeadDim
+	convDim := 2*keyDim + valueDim
+	check := func(name string, tensor Tensor, matrix bool, shape ...int) error {
+		if matrix {
+			if err := validateQwen35SequenceIQ2(tensor, len(req.TokenIDs), qwen35SequenceIQ2Qualification); err != nil {
+				return &Qwen35SequenceError{Stage: "tensor-preflight", Layer: index, Reason: name, Cause: err}
+			}
+		}
+		if err := c.validateQwen35SequenceTensor(name, tensor, matrix, shape...); err != nil {
+			return &Qwen35SequenceError{Stage: "tensor-preflight", Layer: index, Cause: err}
+		}
+		return nil
+	}
+	if err := check("input_norm", layer.InputNorm, false, req.Hidden); err != nil {
+		return err
+	}
+	if err := check("post_norm", layer.PostNorm, false, req.Hidden); err != nil {
+		return err
+	}
+	if err := check("mlp_gate", layer.Gate, true, req.Intermediate, req.Hidden); err != nil {
+		return err
+	}
+	if err := check("mlp_up", layer.Up, true, req.Intermediate, req.Hidden); err != nil {
+		return err
+	}
+	if err := check("mlp_down", layer.Down, true, req.Hidden, req.Intermediate); err != nil {
+		return err
+	}
+	if layer.Linear {
+		if err := check("gdn_in_qkv", layer.GDNInQKV, true, convDim, req.Hidden); err != nil {
+			return err
+		}
+		if err := check("gdn_in_z", layer.GDNInZ, true, valueDim, req.Hidden); err != nil {
+			return err
+		}
+		if err := check("gdn_in_b", layer.GDNInB, true, req.NumValueHeads, req.Hidden); err != nil {
+			return err
+		}
+		if err := check("gdn_in_a", layer.GDNInA, true, req.NumValueHeads, req.Hidden); err != nil {
+			return err
+		}
+		for name, tensor := range map[string]Tensor{"gdn_in_qkv": layer.GDNInQKV, "gdn_in_z": layer.GDNInZ, "gdn_in_b": layer.GDNInB, "gdn_in_a": layer.GDNInA, "gdn_out": layer.GDNOut} {
+			if tensor.Dtype != F32 && tensor.Dtype != Q8_0 && !qwen35GDNPackedInput(tensor) {
+				return qwen35SequenceFailure("tensor-preflight", index, name+" has an unsupported GDN projection dtype")
+			}
+			if err := c.validateQwen35GDNPackedInput(name, tensor, len(req.TokenIDs)); err != nil {
+				return &Qwen35SequenceError{Stage: "tensor-preflight", Layer: index, Cause: err}
+			}
+		}
+		convShapeOK := qwen35SequenceSameShape(layer.GDNConv, convDim*req.ConvKernel) || qwen35SequenceSameShape(layer.GDNConv, convDim, req.ConvKernel) || qwen35SequenceSameShape(layer.GDNConv, convDim, 1, req.ConvKernel)
+		if !convShapeOK {
+			return qwen35SequenceFailure("tensor-preflight", index, fmt.Sprintf("gdn_conv shape %v is not a depthwise [%d x %d] kernel", layer.GDNConv.Shape, convDim, req.ConvKernel))
+		}
+		if err := check("gdn_conv", layer.GDNConv, false, layer.GDNConv.Shape...); err != nil {
+			return err
+		}
+		if err := check("gdn_A_log", layer.GDNALog, false, req.NumValueHeads); err != nil {
+			return err
+		}
+		if err := check("gdn_dt_bias", layer.GDNDTBias, false, req.NumValueHeads); err != nil {
+			return err
+		}
+		if err := check("gdn_norm", layer.GDNNorm, false, req.ValueHeadDim); err != nil {
+			return err
+		}
+		if err := check("gdn_out", layer.GDNOut, true, req.Hidden, valueDim); err != nil {
+			return err
+		}
+		if layer.GDNOutTiled {
+			return qwen35SequenceFailure("tensor-preflight", index, "gdn_out in tiled input-column order needs a value-head tiling pass the CUDA sequence primitive does not run")
+		}
+		state := req.States[index]
+		if err := check("gdn_conv_state", state.Conv, false, req.ConvKernel-1, convDim); err != nil {
+			return err
+		}
+		if err := check("gdn_recurrent_state", state.Recurrent, false, req.NumValueHeads, req.KeyHeadDim, req.ValueHeadDim); err != nil {
+			return err
+		}
+		if state.Conv.buf.(*cudaBuf).class != MemoryKVCache || state.Recurrent.buf.(*cudaBuf).class != MemoryKVCache || state.Conv.buf.(*cudaBuf).ptr == state.Recurrent.buf.(*cudaBuf).ptr {
+			return qwen35SequenceFailure("state-preflight", index, "GDN state must use distinct durable KV-cache allocations")
+		}
+		for _, stateBuf := range []*cudaBuf{state.Conv.buf.(*cudaBuf), state.Recurrent.buf.(*cudaBuf)} {
+			if prior, aliased := statePointers[stateBuf.ptr]; aliased {
+				return qwen35SequenceFailure("state-preflight", index, fmt.Sprintf("GDN state aliases layer %d persistent state", prior))
+			}
+			statePointers[stateBuf.ptr] = index
+		}
+		for name, operand := range map[string]Tensor{
+			"input_norm": layer.InputNorm, "post_norm": layer.PostNorm,
+			"gdn_in_qkv": layer.GDNInQKV, "gdn_in_z": layer.GDNInZ,
+			"gdn_in_b": layer.GDNInB, "gdn_in_a": layer.GDNInA,
+			"gdn_conv": layer.GDNConv, "gdn_A_log": layer.GDNALog,
+			"gdn_dt_bias": layer.GDNDTBias, "gdn_norm": layer.GDNNorm,
+			"gdn_out": layer.GDNOut, "mlp_gate": layer.Gate,
+			"mlp_up": layer.Up, "mlp_down": layer.Down,
+		} {
+			operandPointer := operand.buf.(*cudaBuf).ptr
+			if operandPointer == state.Conv.buf.(*cudaBuf).ptr || operandPointer == state.Recurrent.buf.(*cudaBuf).ptr {
+				return qwen35SequenceFailure("state-preflight", index, name+" aliases mutable GDN state")
+			}
+		}
+	} else {
+		qWidth := req.NumHeads * req.HeadDim
+		kvWidth := req.NumKVHeads * req.HeadDim
+		if err := check("attention_qg", layer.Q, true, 2*qWidth, req.Hidden); err != nil {
+			return err
+		}
+		if err := check("attention_k", layer.K, true, kvWidth, req.Hidden); err != nil {
+			return err
+		}
+		if err := check("attention_v", layer.V, true, kvWidth, req.Hidden); err != nil {
+			return err
+		}
+		if err := check("attention_o", layer.O, true, req.Hidden, qWidth); err != nil {
+			return err
+		}
+		if layer.QNorm.Buf() != nil {
+			if err := check("attention_q_norm", layer.QNorm, false, req.HeadDim); err != nil {
+				return err
+			}
+		}
+		if layer.KNorm.Buf() != nil {
+			if err := check("attention_k_norm", layer.KNorm, false, req.HeadDim); err != nil {
+				return err
+			}
+		}
+		if (layer.QNorm.Buf() == nil) != (layer.KNorm.Buf() == nil) {
+			return qwen35SequenceFailure("tensor-preflight", index, "Q/K normalization weights must be both present or both absent")
+		}
+		if paged == nil {
+			width := kv.stride()
+			for _, cache := range []dslice{kv.Kraw[*compactAttention], kv.K[*compactAttention], kv.V[*compactAttention]} {
+				if cache.len != req.StartPos*width {
+					return qwen35SequenceFailure("kv-preflight", index, "compact attention cache length does not match start_pos")
+				}
+			}
+		}
+		*compactAttention++
+	}
+	return nil
 }
 
 func (c *cudaBackend) qwen35SequenceReleaseSinceLocked(start int, keep ...*cudaBuf) {
@@ -690,26 +705,17 @@ func (c *cudaBackend) runCUDASequenceFFNLayer(req Qwen35SequencePrefillRequest, 
 }
 
 func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (result Qwen35SequencePrefillResult, err error) {
-	if admitErr := c.faultLatch.Admit("qwen35-sequence-prefill"); admitErr != nil {
-		return result, &Qwen35SequenceError{Stage: "device-admission", Layer: -1, Cause: admitErr}
+	if err := c.admitCUDASequencePrefill(req); err != nil {
+		return result, err
 	}
-	var waitStarted time.Time
-	if cudaKernelProfileOn {
-		waitStarted = time.Now()
-	}
+	waitStarted := c.startCUDASequenceProfileWait()
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	if !waitStarted.IsZero() {
-		acquired := time.Now()
-		wait := acquired.Sub(waitStarted)
-		// Registered before cleanup defers: observe after their work, immediately
-		// before the existing unlock. Counter-update/unlock overhead is excluded.
-		defer func() { cudaQwen35SequenceLocks.observe(wait, time.Since(acquired)) }()
+		defer c.observeCUDASequenceLockWait(waitStarted)
 	}
-	// Admission and the C-global private owner must agree under the recording
-	// mutex; another backend instance may have failed while this caller waited.
-	if admitErr := c.faultLatch.Admit("qwen35-sequence-prefill"); admitErr != nil {
-		return result, &Qwen35SequenceError{Stage: "device-admission", Layer: -1, Cause: admitErr}
+	if err := c.admitCUDASequencePrefill(req); err != nil {
+		return result, err
 	}
 	var paged *cudaQwen35PagedSequence
 	if k, ok := req.KV.(*cudaPagedKV); ok {
@@ -730,9 +736,6 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 			}
 			var launch *CUDAOpError
 			if statesMayHaveAdvanced || (errors.As(err, &launch) && (launch.Op == cudaQwen35IQ2SequenceOp || launch.Op == cudaQ56KMMQOp)) {
-				// Stateful execution cannot be rolled back. Allocation errors,
-				// panics and other failed unwinds must not leave a retryable
-				// partially advanced session, regardless of the error type.
 				c.qwen35SequencePoisonStates(req)
 			}
 			c.qwen35SequenceReleaseSinceLocked(transientStart)
@@ -742,34 +745,9 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 	if err != nil {
 		return result, err
 	}
-	tokens := len(req.TokenIDs)
-	headRows := 0
-	if req.NeedLogits {
-		headRows = 1
-	}
-	if err := c.validateQ56KOperation(req, tokens, headRows); err != nil {
-		return result, &Qwen35SequenceError{Stage: "q56-operation-admission", Layer: -1, Cause: err}
-	}
-	arm, armErr := CUDAQ4KPrefillArmInUse()
-	plan, planErr := planCUDASequenceSplitScratch(req, arm, armErr)
-	if planErr != nil {
-		return result, planErr
-	}
-	var splitToken C.ulonglong
-	if plan.weightHalfBytes != 0 {
-		if c.promptPanel {
-			return result, qwen35SequenceFailure("split-scratch-scope", -1, "dense prompt panel scope is already open")
-		}
-		var status C.fcuda_sequence_split_status
-		if C.fcuda_sequence_split_begin(C.size_t(plan.weightHalfBytes), C.size_t(plan.activationHalfBytes), &splitToken, &status) != 0 {
-			// A clean preflight refusal has neither submitted work nor changed
-			// ownership. Do not poison an otherwise healthy captured stream.
-			if status.phase != C.FCUDA_SEQUENCE_SPLIT_CONTRACT &&
-				(status.phase != C.FCUDA_SEQUENCE_SPLIT_ALLOCATE || status.allocation_was_oom == 0) {
-				c.faultLatch.Observe(DeviceFaultExecution, "qwen35-sequence-split-begin", int(status.code))
-			}
-			return result, cudaSequenceSplitStatusError(status)
-		}
+	tokens, splitToken, splitErr := c.admitAndBeginCUDASequenceSplitLocked(req)
+	if splitErr != nil {
+		return result, splitErr
 	}
 	finishSplit := func() error {
 		if splitToken == 0 {
@@ -780,11 +758,6 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 		var status C.fcuda_sequence_split_status
 		if code := int(C.fcuda_sequence_split_end(token, &status)); code != 0 {
 			if paged != nil || req.CaptureRawHidden || qwen35SequenceIQ2Qualification || cudaQ56KMMQQualification {
-				// cudaMu still excludes all cleanup/submission. Raw capture must
-				// close the always-linked stop bridge even in ordinary builds:
-				// the split owner's private quarantine alone does not stop the
-				// generic transient cleanup from detaching retained raw rows.
-				// Preserve the first retirement failure before any cleanup.
 				cudaQwen35IQ2SequenceRetirementFailedLocked(code)
 			}
 			c.faultLatch.Observe(DeviceFaultExecution, "qwen35-sequence-split-end", int(status.code))
@@ -795,8 +768,6 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 	}
 	defer func() {
 		if cleanupErr := finishSplit(); cleanupErr != nil {
-			// Do not recover an outer panic/Goexit. Returned errors keep their
-			// original cause, and failed retirement never publishes outputs.
 			for i := transientStart; i < len(c.transient); i++ {
 				atomic.StoreUint32(&c.transient[i].invalid, 1)
 			}
@@ -806,84 +777,51 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 			err = errors.Join(err, cleanupErr)
 		}
 	}()
-	pagedControlH2D, err := c.reserveCUDASequenceKVLocked(req, kv, paged, tokens)
+	// BEGIN sequence KV reservation.
+	x, xBuf, pagedControlH2D, h2dStart, d2hStart, h2dAfterGather, d2hAfterGather, err := c.prepareCUDASequenceExecutionLocked(req, kv, paged, tokens)
 	if err != nil {
 		return result, err
 	}
-	h2dStart, d2hStart := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
-	if paged != nil {
-		paged.executing = true
-		paged.drained = false
-	}
-	x, xBuf, err := c.gatherCUDASequenceEmbeddingsLocked(req, tokens)
-	if err != nil {
-		return result, &Qwen35SequenceError{Stage: "embedding-gather", Layer: -1, Cause: err}
-	}
-	h2dAfterGather, d2hAfterGather := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
 	compactAttention := 0
 	for index, layer := range req.Layers {
 		normed, normBuf, normErr := c.qwen35SequenceRMSNormLocked(x, layer.InputNorm, tokens, req.RMSNormEpsilon, "input-norm")
 		if normErr != nil {
 			return result, &Qwen35SequenceError{Stage: "input-norm", Layer: index, Cause: normErr}
 		}
-		var postNorm Tensor
-		var postNormBuf *cudaBuf
-		var residualErr error
-		fusedResidual := false
 		if layer.Linear {
 			statesMayHaveAdvanced = true
 			branch, branchBuf, branchErr := c.qwen35SequenceGDNLocked(normed, layer, req.States[index], req, tokens, index)
 			if branchErr != nil {
 				return result, branchErr
 			}
-			postNorm, postNormBuf, fusedResidual, residualErr = c.qwen35SequenceResidualNormLocked(x, branch, layer.PostNorm, tokens, req.RMSNormEpsilon)
-			if residualErr != nil {
-				c.qwen35SequencePoisonStates(req)
-				return result, &Qwen35SequenceError{Stage: "residual-post-norm", Layer: index, Cause: residualErr}
+			if err := c.finishCUDASequenceGDNAndFFNLocked(req, layer, index, tokens, x, branch, normBuf, branchBuf); err != nil {
+				return result, err
 			}
-			if !fusedResidual {
-				C.fcuda_add_f32(c.cf(x), c.cf(branch), C.int(tokens*req.Hidden))
-			}
-			c.releaseTransientBuffers([]*cudaBuf{normBuf, branchBuf})
+		} else if err := c.runCUDASequenceAttentionAndFFNLocked(req, layer, index, compactAttention, tokens, x, normed, normBuf, kv, paged); err != nil {
+			return result, err
 		} else {
-			var attnErr error
-			postNorm, postNormBuf, fusedResidual, attnErr = c.runCUDASequenceAttentionLayer(req, layer, index, compactAttention, tokens, x, normed, normBuf, kv, paged)
-			if attnErr != nil {
-				return result, attnErr
-			}
 			compactAttention++
-		}
-		if ffnErr := c.runCUDASequenceFFNLayer(req, layer, index, tokens, x, postNorm, postNormBuf, fusedResidual); ffnErr != nil {
-			return result, ffnErr
 		}
 	}
 	// BEGIN CUDA raw-hidden publication tail.
-	// Preserve the exact final residual, not the normalized last row. No copy or
-	// new allocation is needed; the optional panel remains a token transient.
 	if req.CaptureRawHidden {
 		rawHiddenRows, rawHiddenBuf = x, xBuf
 	}
-	var finalPanel Tensor
-	var finalPanelBuf *cudaBuf
-	var last Tensor
-	var lastBuf *cudaBuf
+	var finalPanel, last Tensor
+	var finalPanelBuf, lastBuf *cudaBuf
 	if !req.NeedAllLogits {
 		var allocErr error
 		last, lastBuf, allocErr = c.qwen35SequenceAllocLocked([]int{req.Hidden}, "last-hidden")
 		if allocErr != nil {
 			return result, allocErr
 		}
-		// Only the last normalized row escapes in prefix/last-logits mode.
-		// Use the same row-local kernel and reduction, directly into its owner;
-		// keep the original residual panel intact for optional raw-hidden capture.
 		C.fcuda_rmsnorm_f32((*C.float)(offsetF(unsafe.Pointer(c.cf(x)), (tokens-1)*req.Hidden)), c.cf(req.OutputNorm), c.cf(last), C.int(1), C.int(req.Hidden), C.float(req.RMSNormEpsilon))
 	} else {
-		var finalErr error
+		var finalErr, allocErr error
 		finalPanel, finalPanelBuf, finalErr = c.qwen35SequenceRMSNormLocked(x, req.OutputNorm, tokens, req.RMSNormEpsilon, "output-norm")
 		if finalErr != nil {
 			return result, finalErr
 		}
-		var allocErr error
 		last, lastBuf, allocErr = c.qwen35SequenceAllocLocked([]int{req.Hidden}, "last-hidden")
 		if allocErr != nil {
 			return result, allocErr
@@ -893,11 +831,7 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 	var logitsRows Tensor
 	var logitsRowsBuf *cudaBuf
 	if req.NeedAllLogits {
-		// The vocabulary projection keeps its ordinary scratch path. Retire
-		// layer split owners before this potentially much larger panel head.
 		if splitErr := finishSplit(); splitErr != nil {
-			// finishSplit consumed the token before its checked end call, so
-			// the deferred no-op cannot perform this invalidation for us.
 			for i := transientStart; i < len(c.transient); i++ {
 				atomic.StoreUint32(&c.transient[i].invalid, 1)
 			}
@@ -912,7 +846,6 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 		logitsRows.Shape = []int{tokens, req.Output.Shape[0]}
 	}
 	if rawHiddenBuf == nil {
-		// The unrequested path keeps its original early-release order.
 		c.releaseTransientBuffers([]*cudaBuf{xBuf, finalPanelBuf})
 	} else {
 		c.releaseTransientBuffers([]*cudaBuf{finalPanelBuf})
@@ -926,7 +859,6 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 		}
 		logits.Shape = []int{req.Output.Shape[0]}
 	}
-	// Active-loan retirement is also this sequence's checked final fence.
 	var finalFenceErr error
 	if splitToken != 0 {
 		finalFenceErr = finishSplit()
@@ -946,14 +878,10 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 		return result, err
 	}
 	if paged != nil {
-		paged.drained = true
-		paged.executing = false
+		paged.drained, paged.executing = true, false
 	}
 	h2dEnd, d2hEnd := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
-	transfers := Qwen35SequenceTransferCounters{
-		H2DBytes: h2dEnd - h2dStart, D2HBytes: d2hEnd - d2hStart,
-		ActivationH2DBytes: h2dEnd - h2dAfterGather, ActivationD2HBytes: d2hEnd - d2hAfterGather,
-	}
+	transfers := Qwen35SequenceTransferCounters{H2DBytes: h2dEnd - h2dStart, D2HBytes: d2hEnd - d2hStart, ActivationH2DBytes: h2dEnd - h2dAfterGather, ActivationD2HBytes: d2hEnd - d2hAfterGather}
 	if paged != nil {
 		if pagedControlH2D > ^uint64(0)-transfers.H2DBytes {
 			return result, qwen35SequenceFailure("paged-control-counter", -1, "total H2D overflow")
@@ -964,21 +892,184 @@ func (c *cudaBackend) Qwen35SequencePrefill(req Qwen35SequencePrefillRequest) (r
 		c.qwen35SequencePoisonStates(req)
 		return result, qwen35SequenceFailure("transfer-witness", -1, fmt.Sprintf("activation traffic H2D=%d D2H=%d", transfers.ActivationH2DBytes, transfers.ActivationD2HBytes))
 	}
+	c.qwen35SequenceReleaseSinceLocked(transientStart, lastBuf, logitsBuf, logitsRowsBuf, rawHiddenBuf)
 	if paged != nil {
-		// Cleanup is still inside the retained transaction: a panic, Goexit or
-		// terminal latch must not publish a reusable partial paged sequence.
-		c.qwen35SequenceReleaseSinceLocked(transientStart, lastBuf, logitsBuf, logitsRowsBuf, rawHiddenBuf)
 		if err := paged.completeLocked(); err != nil {
 			return result, err
 		}
 	}
 	result = Qwen35SequencePrefillResult{LastHidden: last, RawHiddenRows: rawHiddenRows, Logits: logits, LogitsRows: logitsRows, Tokens: tokens, Transfers: transfers}
-	if paged == nil {
-		c.qwen35SequenceReleaseSinceLocked(transientStart, lastBuf, logitsBuf, logitsRowsBuf, rawHiddenBuf)
-	}
 	failed = false
 	return result, nil
 	// END CUDA raw-hidden publication tail.
+}
+
+func (c *cudaBackend) admitCUDASequencePrefill(req Qwen35SequencePrefillRequest) error {
+	if admitErr := c.faultLatch.Admit("qwen35-sequence-prefill"); admitErr != nil {
+		return &Qwen35SequenceError{Stage: "device-admission", Layer: -1, Cause: admitErr}
+	}
+	return nil
+}
+
+func (c *cudaBackend) startCUDASequenceProfileWait() time.Time {
+	if cudaKernelProfileOn {
+		return time.Now()
+	}
+	return time.Time{}
+}
+
+func (c *cudaBackend) admitAndBeginCUDASequenceSplitLocked(req Qwen35SequencePrefillRequest) (int, C.ulonglong, error) {
+	tokens := len(req.TokenIDs)
+	if err := c.validateCUDASequenceQ56KLocked(req, tokens); err != nil {
+		return 0, 0, err
+	}
+	splitToken, err := c.beginCUDASequenceSplitLocked(req)
+	return tokens, splitToken, err
+}
+
+func (c *cudaBackend) beginCUDASequenceSplitLocked(req Qwen35SequencePrefillRequest) (C.ulonglong, error) {
+	arm, armErr := CUDAQ4KPrefillArmInUse()
+	plan, planErr := planCUDASequenceSplitScratch(req, arm, armErr)
+	if planErr != nil {
+		return 0, planErr
+	}
+	var splitToken C.ulonglong
+	if plan.weightHalfBytes != 0 {
+		if c.promptPanel {
+			return 0, qwen35SequenceFailure("split-scratch-scope", -1, "dense prompt panel scope is already open")
+		}
+		var status C.fcuda_sequence_split_status
+		if C.fcuda_sequence_split_begin(C.size_t(plan.weightHalfBytes), C.size_t(plan.activationHalfBytes), &splitToken, &status) != 0 {
+			if status.phase != C.FCUDA_SEQUENCE_SPLIT_CONTRACT &&
+				(status.phase != C.FCUDA_SEQUENCE_SPLIT_ALLOCATE || status.allocation_was_oom == 0) {
+				c.faultLatch.Observe(DeviceFaultExecution, "qwen35-sequence-split-begin", int(status.code))
+			}
+			return 0, cudaSequenceSplitStatusError(status)
+		}
+	}
+	return splitToken, nil
+}
+
+func (c *cudaBackend) observeCUDASequenceLockWait(waitStarted time.Time) {
+	acquired := time.Now()
+	wait := acquired.Sub(waitStarted)
+	cudaQwen35SequenceLocks.observe(wait, time.Since(acquired))
+}
+
+func (c *cudaBackend) prepareCUDASequenceExecutionLocked(req Qwen35SequencePrefillRequest, kv *cudaKV, paged *cudaQwen35PagedSequence, tokens int) (Tensor, *cudaBuf, uint64, uint64, uint64, uint64, uint64, error) {
+	pagedControlH2D, err := c.reserveCUDASequenceKVLocked(req, kv, paged, tokens)
+	if err != nil {
+		return Tensor{}, nil, 0, 0, 0, 0, 0, err
+	}
+	h2dStart, d2hStart := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
+	if paged != nil {
+		paged.executing = true
+		paged.drained = false
+	}
+	x, xBuf, err := c.gatherCUDASequenceEmbeddingsLocked(req, tokens)
+	if err != nil {
+		return Tensor{}, nil, 0, 0, 0, 0, 0, &Qwen35SequenceError{Stage: "embedding-gather", Layer: -1, Cause: err}
+	}
+	h2dAfterGather, d2hAfterGather := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
+	return x, xBuf, pagedControlH2D, h2dStart, d2hStart, h2dAfterGather, d2hAfterGather, nil
+}
+
+func (c *cudaBackend) finishCUDASequenceGDNAndFFNLocked(req Qwen35SequencePrefillRequest, layer Qwen35SequenceLayer, index, tokens int, x, branch Tensor, normBuf, branchBuf *cudaBuf) error {
+	postNorm, postNormBuf, fusedResidual, resErr := c.finishCUDASequenceGDNLayer(req, layer, index, tokens, x, branch, normBuf, branchBuf)
+	if resErr != nil {
+		return resErr
+	}
+	return c.runCUDASequenceFFNLayer(req, layer, index, tokens, x, postNorm, postNormBuf, fusedResidual)
+}
+
+func (c *cudaBackend) runCUDASequenceAttentionAndFFNLocked(req Qwen35SequencePrefillRequest, layer Qwen35SequenceLayer, index, compactAttention, tokens int, x, normed Tensor, normBuf *cudaBuf, kv *cudaKV, paged *cudaQwen35PagedSequence) error {
+	postNorm, postNormBuf, fusedResidual, attnErr := c.runCUDASequenceAttentionLayer(req, layer, index, compactAttention, tokens, x, normed, normBuf, kv, paged)
+	if attnErr != nil {
+		return attnErr
+	}
+	return c.runCUDASequenceFFNLayer(req, layer, index, tokens, x, postNorm, postNormBuf, fusedResidual)
+}
+
+func (c *cudaBackend) validateCUDASequenceQ56KLocked(req Qwen35SequencePrefillRequest, tokens int) error {
+	headRows := 0
+	if req.NeedLogits {
+		headRows = 1
+	}
+	if err := c.validateQ56KOperation(req, tokens, headRows); err != nil {
+		return &Qwen35SequenceError{Stage: "q56-operation-admission", Layer: -1, Cause: err}
+	}
+	return nil
+}
+
+func (c *cudaBackend) finishCUDASequenceGDNLayer(
+	req Qwen35SequencePrefillRequest,
+	layer Qwen35SequenceLayer,
+	index, tokens int,
+	x, branch Tensor,
+	normBuf, branchBuf *cudaBuf,
+) (Tensor, *cudaBuf, bool, error) {
+	postNorm, postNormBuf, fusedResidual, residualErr := c.qwen35SequenceResidualNormLocked(x, branch, layer.PostNorm, tokens, req.RMSNormEpsilon)
+	if residualErr != nil {
+		c.qwen35SequencePoisonStates(req)
+		return Tensor{}, nil, false, &Qwen35SequenceError{Stage: "residual-post-norm", Layer: index, Cause: residualErr}
+	}
+	if !fusedResidual {
+		C.fcuda_add_f32(c.cf(x), c.cf(branch), C.int(tokens*req.Hidden))
+	}
+	c.releaseTransientBuffers([]*cudaBuf{normBuf, branchBuf})
+	return postNorm, postNormBuf, fusedResidual, nil
+}
+
+func (c *cudaBackend) runCUDASequenceOutputNormLocked(req Qwen35SequencePrefillRequest, x Tensor, tokens int) (Tensor, *cudaBuf, Tensor, *cudaBuf, error) {
+	if !req.NeedAllLogits {
+		last, lastBuf, allocErr := c.qwen35SequenceAllocLocked([]int{req.Hidden}, "last-hidden")
+		if allocErr != nil {
+			return Tensor{}, nil, Tensor{}, nil, allocErr
+		}
+		C.fcuda_rmsnorm_f32((*C.float)(offsetF(unsafe.Pointer(c.cf(x)), (tokens-1)*req.Hidden)), c.cf(req.OutputNorm), c.cf(last), C.int(1), C.int(req.Hidden), C.float(req.RMSNormEpsilon))
+		return Tensor{}, nil, last, lastBuf, nil
+	}
+	finalPanel, finalPanelBuf, finalErr := c.qwen35SequenceRMSNormLocked(x, req.OutputNorm, tokens, req.RMSNormEpsilon, "output-norm")
+	if finalErr != nil {
+		return Tensor{}, nil, Tensor{}, nil, finalErr
+	}
+	last, lastBuf, allocErr := c.qwen35SequenceAllocLocked([]int{req.Hidden}, "last-hidden")
+	if allocErr != nil {
+		return Tensor{}, nil, Tensor{}, nil, allocErr
+	}
+	C.fcuda_d2d(lastBuf.ptr, offsetF(finalPanelBuf.ptr, (tokens-1)*req.Hidden), C.size_t(req.Hidden*F32.Bytes()))
+	return finalPanel, finalPanelBuf, last, lastBuf, nil
+}
+
+func (c *cudaBackend) settleCUDASequencePrefillTransfersLocked(
+	req Qwen35SequencePrefillRequest,
+	paged *cudaQwen35PagedSequence,
+	h2dStart, d2hStart, h2dAfterGather, d2hAfterGather, pagedControlH2D uint64,
+	transientStart int,
+	lastBuf, logitsBuf, logitsRowsBuf, rawHiddenBuf *cudaBuf,
+) (Qwen35SequenceTransferCounters, error) {
+	if paged != nil {
+		paged.drained, paged.executing = true, false
+	}
+	h2dEnd, d2hEnd := uint64(C.fcuda_h2dxfer_bytes()), uint64(C.fcuda_hostxfer_bytes())
+	transfers := Qwen35SequenceTransferCounters{H2DBytes: h2dEnd - h2dStart, D2HBytes: d2hEnd - d2hStart, ActivationH2DBytes: h2dEnd - h2dAfterGather, ActivationD2HBytes: d2hEnd - d2hAfterGather}
+	if paged != nil {
+		if pagedControlH2D > ^uint64(0)-transfers.H2DBytes {
+			return transfers, qwen35SequenceFailure("paged-control-counter", -1, "total H2D overflow")
+		}
+		transfers.H2DBytes += pagedControlH2D
+	}
+	if transfers.ActivationH2DBytes != 0 || transfers.ActivationD2HBytes != 0 {
+		c.qwen35SequencePoisonStates(req)
+		return transfers, qwen35SequenceFailure("transfer-witness", -1, fmt.Sprintf("activation traffic H2D=%d D2H=%d", transfers.ActivationH2DBytes, transfers.ActivationD2HBytes))
+	}
+	if paged != nil {
+		c.qwen35SequenceReleaseSinceLocked(transientStart, lastBuf, logitsBuf, logitsRowsBuf, rawHiddenBuf)
+		if err := paged.completeLocked(); err != nil {
+			return transfers, err
+		}
+	}
+	return transfers, nil
 }
 
 // Admit only weights that will actually select the new P1..3 arm, before KV,

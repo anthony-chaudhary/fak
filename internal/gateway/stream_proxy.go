@@ -776,38 +776,8 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 
 	hb := newHeartbeatConfig()
 	hb.attachProgress(s.metrics, inflightIDFromCtx(ctx))
-	var hbTicker *time.Ticker
-	var hbStop chan struct{}
-	var hbStopped chan struct{}
-	var stopOnce sync.Once
-	stopHB := func() {
-		stopOnce.Do(func() {
-			if hbStop != nil {
-				close(hbStop)
-				<-hbStopped
-			}
-		})
-	}
+	stopHB := startStreamHeartbeat(liveCtx, w, hb)
 	defer stopHB()
-	if hb.enabled {
-		hbTicker = time.NewTicker(hb.interval)
-		hbStop = make(chan struct{})
-		hbStopped = make(chan struct{})
-		go func() {
-			defer close(hbStopped)
-			defer hbTicker.Stop()
-			for {
-				select {
-				case <-hbTicker.C:
-					hb.emitHeartbeat(w)
-				case <-hbStop:
-					return
-				case <-liveCtx.Done():
-					return
-				}
-			}
-		}()
-	}
 
 	var started, headersSent bool
 	commitHeaders := func() {
@@ -943,6 +913,40 @@ func (s *Server) streamChatLive(ctx context.Context, w http.ResponseWriter, req 
 	}
 
 	return s.finishChatLiveStream(ctx, w, flusher, id, reqModel, reqTrace, created, includeUsage, sessionTurn, began, comp, guard, utf8Fragments, reasoningFragments, &streamedReasoning, start, emitContent, chunk, resultAdmissions, inputTriggerRoute)
+}
+
+func startStreamHeartbeat(liveCtx context.Context, w http.ResponseWriter, hb *heartbeatConfig) func() {
+	var hbStop chan struct{}
+	var hbStopped chan struct{}
+	var stopOnce sync.Once
+	stopHB := func() {
+		stopOnce.Do(func() {
+			if hbStop != nil {
+				close(hbStop)
+				<-hbStopped
+			}
+		})
+	}
+	if hb.enabled {
+		hbTicker := time.NewTicker(hb.interval)
+		hbStop = make(chan struct{})
+		hbStopped = make(chan struct{})
+		go func() {
+			defer close(hbStopped)
+			defer hbTicker.Stop()
+			for {
+				select {
+				case <-hbTicker.C:
+					hb.emitHeartbeat(w)
+				case <-hbStop:
+					return
+				case <-liveCtx.Done():
+					return
+				}
+			}
+		}()
+	}
+	return stopHB
 }
 
 func (s *Server) writeStreamAdmissionError(w http.ResponseWriter, flusher http.Flusher, headersSent bool, admissionErr error) {

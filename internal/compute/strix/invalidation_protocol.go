@@ -175,117 +175,9 @@ func (r *DynamicReTiler) ExecuteTransition(req TransitionRequest) (*TransitionRe
 		req.PreviousTenant.PrefixFingerprint == req.IncomingTenant.PrefixFingerprint &&
 		req.PreviousTenant.PrefixSizeBytes > 0
 
-	var packets []BufferWBL2Packet
-	var err error
-	var invalidatedBytes int64
-	var invalidatedLines int
-	var preservedPrefixBytes int64
-	var fallbackTriggered bool
-	var fallbackReason string
-
-	// 2. Determine invalidation strategy according to arm and parameters
-	if req.ForceFallback || (r.config.EnableQuarantineFallback && req.AblationArm == Arm2GlobalCoarseFlush) {
-		// Quarantined / Coarse fallback: purge all previous tenant lines (prefix + private)
-		r.state = StateInvalidating
-		fallbackTriggered = true
-		if req.ForceFallback {
-			fallbackReason = "quarantined fallback forced by caller or fence timeout"
-		} else {
-			fallbackReason = "coarse global flush requested by ablation policy"
-		}
-
-		if req.PreviousTenant.PrefixSizeBytes > 0 {
-			pPackets, pErr := r.SynthesizeBufferWBL2Packets(req.PreviousTenant.PrefixBaseAddr, req.PreviousTenant.PrefixSizeBytes)
-			if pErr != nil {
-				return nil, pErr
-			}
-			packets = append(packets, pPackets...)
-			invalidatedBytes += req.PreviousTenant.PrefixSizeBytes
-			invalidatedLines += r.InvalidateRangeInCacheModel(req.PreviousTenant.PrefixBaseAddr, req.PreviousTenant.PrefixSizeBytes)
-		}
-		if req.PreviousTenant.PrivateSizeBytes > 0 {
-			prPackets, prErr := r.SynthesizeBufferWBL2Packets(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
-			if prErr != nil {
-				return nil, prErr
-			}
-			packets = append(packets, prPackets...)
-			invalidatedBytes += req.PreviousTenant.PrivateSizeBytes
-			invalidatedLines += r.InvalidateRangeInCacheModel(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
-		}
-		if invalidatedLines == 0 && invalidatedBytes > 0 {
-			invalidatedLines = int(invalidatedBytes / int64(MALLLineSizeBytes))
-		}
-	} else if arm == Arm1SelectiveInvalidation {
-		r.state = StateInvalidating
-		if sharedPrefix {
-			// Selective invalidation: retain shared root prefix, purge only tenant-private tail
-			preservedPrefixBytes = req.PreviousTenant.PrefixSizeBytes
-
-			if req.PreviousTenant.PrivateSizeBytes > 0 {
-				packets, err = r.SynthesizeBufferWBL2Packets(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
-				if err != nil {
-					return nil, err
-				}
-				invalidatedBytes = req.PreviousTenant.PrivateSizeBytes
-				invalidatedLines = r.InvalidateRangeInCacheModel(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
-				if invalidatedLines == 0 && req.PreviousTenant.PrivateSizeBytes > 0 {
-					invalidatedLines = int(req.PreviousTenant.PrivateSizeBytes / int64(MALLLineSizeBytes))
-				}
-			}
-		} else {
-			// Disjoint prefixes: purge both prefix and private ranges
-			if req.PreviousTenant.PrefixSizeBytes > 0 {
-				pPackets, pErr := r.SynthesizeBufferWBL2Packets(req.PreviousTenant.PrefixBaseAddr, req.PreviousTenant.PrefixSizeBytes)
-				if pErr != nil {
-					return nil, pErr
-				}
-				packets = append(packets, pPackets...)
-				invalidatedBytes += req.PreviousTenant.PrefixSizeBytes
-				invalidatedLines += r.InvalidateRangeInCacheModel(req.PreviousTenant.PrefixBaseAddr, req.PreviousTenant.PrefixSizeBytes)
-			}
-			if req.PreviousTenant.PrivateSizeBytes > 0 {
-				prPackets, prErr := r.SynthesizeBufferWBL2Packets(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
-				if prErr != nil {
-					return nil, prErr
-				}
-				packets = append(packets, prPackets...)
-				invalidatedBytes += req.PreviousTenant.PrivateSizeBytes
-				invalidatedLines += r.InvalidateRangeInCacheModel(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
-			}
-			if invalidatedLines == 0 && invalidatedBytes > 0 {
-				invalidatedLines = int(invalidatedBytes / int64(MALLLineSizeBytes))
-			}
-		}
-	} else if arm == Arm3LazyLRUBaseline {
-		// Arm 3: Lazy LRU baseline, no explicit invalidations emitted
-		r.state = StateInvalidating
-		packets = nil
-		invalidatedBytes = 0
-		invalidatedLines = 0
-		if sharedPrefix {
-			preservedPrefixBytes = req.PreviousTenant.PrefixSizeBytes
-		}
-	} else {
-		// Coarse flush
-		r.state = StateInvalidating
-		if req.PreviousTenant.PrefixSizeBytes > 0 {
-			pPackets, pErr := r.SynthesizeBufferWBL2Packets(req.PreviousTenant.PrefixBaseAddr, req.PreviousTenant.PrefixSizeBytes)
-			if pErr != nil {
-				return nil, pErr
-			}
-			packets = append(packets, pPackets...)
-			invalidatedBytes += req.PreviousTenant.PrefixSizeBytes
-			invalidatedLines += r.InvalidateRangeInCacheModel(req.PreviousTenant.PrefixBaseAddr, req.PreviousTenant.PrefixSizeBytes)
-		}
-		if req.PreviousTenant.PrivateSizeBytes > 0 {
-			prPackets, prErr := r.SynthesizeBufferWBL2Packets(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
-			if prErr != nil {
-				return nil, prErr
-			}
-			packets = append(packets, prPackets...)
-			invalidatedBytes += req.PreviousTenant.PrivateSizeBytes
-			invalidatedLines += r.InvalidateRangeInCacheModel(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
-		}
+	packets, invalidatedBytes, invalidatedLines, preservedPrefixBytes, fallbackTriggered, fallbackReason, err := r.executeTransitionInvalidation(req, arm, sharedPrefix)
+	if err != nil {
+		return nil, err
 	}
 
 	// 3. Dynamic Re-Tiling & Epoch Increment
@@ -353,6 +245,95 @@ func (r *DynamicReTiler) ExecuteTransition(req TransitionRequest) (*TransitionRe
 	}
 
 	return receipt, nil
+}
+
+func (r *DynamicReTiler) invalidateTenantRange(baseAddr uint64, sizeBytes int64) ([]BufferWBL2Packet, int, error) {
+	if sizeBytes <= 0 {
+		return nil, 0, nil
+	}
+	packets, err := r.SynthesizeBufferWBL2Packets(baseAddr, sizeBytes)
+	if err != nil {
+		return nil, 0, err
+	}
+	lines := r.InvalidateRangeInCacheModel(baseAddr, sizeBytes)
+	return packets, lines, nil
+}
+
+func (r *DynamicReTiler) invalidatePrefixAndPrivate(req TransitionRequest) ([]BufferWBL2Packet, int64, int, error) {
+	prev := req.PreviousTenant
+	var packets []BufferWBL2Packet
+	var invalidatedBytes int64
+	var invalidatedLines int
+	if pPackets, pLines, err := r.invalidateTenantRange(prev.PrefixBaseAddr, prev.PrefixSizeBytes); err != nil {
+		return nil, 0, 0, err
+	} else if prev.PrefixSizeBytes > 0 {
+		packets = append(packets, pPackets...)
+		invalidatedBytes += prev.PrefixSizeBytes
+		invalidatedLines += pLines
+	}
+	if prPackets, prLines, err := r.invalidateTenantRange(prev.PrivateBaseAddr, prev.PrivateSizeBytes); err != nil {
+		return nil, 0, 0, err
+	} else if prev.PrivateSizeBytes > 0 {
+		packets = append(packets, prPackets...)
+		invalidatedBytes += prev.PrivateSizeBytes
+		invalidatedLines += prLines
+	}
+	return packets, invalidatedBytes, invalidatedLines, nil
+}
+
+func (r *DynamicReTiler) executeTransitionInvalidation(req TransitionRequest, arm InvalidationAblationArm, sharedPrefix bool) ([]BufferWBL2Packet, int64, int, int64, bool, string, error) {
+	r.state = StateInvalidating
+	if req.ForceFallback || (r.config.EnableQuarantineFallback && req.AblationArm == Arm2GlobalCoarseFlush) {
+		reason := "coarse global flush requested by ablation policy"
+		if req.ForceFallback {
+			reason = "quarantined fallback forced by caller or fence timeout"
+		}
+		packets, bytes, lines, err := r.invalidatePrefixAndPrivate(req)
+		if err != nil {
+			return nil, 0, 0, 0, false, "", err
+		}
+		if lines == 0 && bytes > 0 {
+			lines = int(bytes / int64(MALLLineSizeBytes))
+		}
+		return packets, bytes, lines, 0, true, reason, nil
+	}
+	if arm == Arm1SelectiveInvalidation {
+		if sharedPrefix {
+			preserved := req.PreviousTenant.PrefixSizeBytes
+			packets, lines, err := r.invalidateTenantRange(req.PreviousTenant.PrivateBaseAddr, req.PreviousTenant.PrivateSizeBytes)
+			if err != nil {
+				return nil, 0, 0, 0, false, "", err
+			}
+			var bytes int64
+			if req.PreviousTenant.PrivateSizeBytes > 0 {
+				bytes = req.PreviousTenant.PrivateSizeBytes
+				if lines == 0 {
+					lines = int(bytes / int64(MALLLineSizeBytes))
+				}
+			}
+			return packets, bytes, lines, preserved, false, "", nil
+		}
+		packets, bytes, lines, err := r.invalidatePrefixAndPrivate(req)
+		if err != nil {
+			return nil, 0, 0, 0, false, "", err
+		}
+		if lines == 0 && bytes > 0 {
+			lines = int(bytes / int64(MALLLineSizeBytes))
+		}
+		return packets, bytes, lines, 0, false, "", nil
+	}
+	if arm == Arm3LazyLRUBaseline {
+		var preserved int64
+		if sharedPrefix {
+			preserved = req.PreviousTenant.PrefixSizeBytes
+		}
+		return nil, 0, 0, preserved, false, "", nil
+	}
+	packets, bytes, lines, err := r.invalidatePrefixAndPrivate(req)
+	if err != nil {
+		return nil, 0, 0, 0, false, "", err
+	}
+	return packets, bytes, lines, 0, false, "", nil
 }
 
 // CheckCrossTenantIsolation asserts that an access from candidateTenantID to targetAddr

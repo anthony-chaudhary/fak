@@ -719,6 +719,26 @@ func (c *cudaBackend) cudaV41MMIDConsumeChecked(statuses []V41DeferredStatus, ro
 	if err = ops.admit(c); err != nil {
 		return nil, nil, false, err
 	}
+	ptrs, sizes, offsets, total, verdictCount, prepErr := c.prepareCUDAV41MMIDRegions(site, statuses, rows, accepted)
+	if prepErr != nil {
+		return nil, nil, false, prepErr
+	}
+	raw := make([]byte, total)
+	status, done := ops.read(raw, ptrs, sizes, offsets)
+	fenced, complete = true, done
+	setStatus(status)
+	if err != nil || !complete {
+		if err == nil {
+			err = fail("native batch returned without known completion")
+		}
+		return nil, nil, false, err
+	}
+	verdicts, values = decodeCUDAV41MMIDResults(statuses, rows, raw, offsets, sizes, verdictCount)
+	return verdicts, values, false, nil
+}
+
+func (c *cudaBackend) prepareCUDAV41MMIDRegions(site string, statuses []V41DeferredStatus, rows []Tensor, accepted []cudaV41MMIDAccepted) ([]unsafe.Pointer, []int, []int, int, int, error) {
+	fail := func(message string) error { return cudaV41MMIDError(site, message, 2, nil) }
 	ptrs := make([]unsafe.Pointer, 0, len(statuses)+len(rows))
 	sizes := make([]int, 0, cap(ptrs))
 	offsets := make([]int, 0, cap(ptrs))
@@ -746,46 +766,40 @@ func (c *cudaBackend) cudaV41MMIDConsumeChecked(statuses []V41DeferredStatus, ro
 		if a.retain || !cudaV41MMIDStatusDomain(st) || st.Kind != issued.kind || st.Count != issued.count ||
 			st.Site != issued.site || st.Records != issued.records || st.Record.Dtype != F32 ||
 			st.Record.Layout != RowMajor || st.Record.Quant != nil || len(st.Record.Shape) != 1 {
-			return nil, nil, false, fail("deferred status does not match its fresh issuance")
+			return nil, nil, nil, 0, 0, fail("deferred status does not match its fresh issuance")
 		}
 		n := V41DeferredRecords(st)
 		if st.Record.Shape[0] != n*4 {
-			return nil, nil, false, fail("deferred status shape does not match its records")
+			return nil, nil, nil, 0, 0, fail("deferred status shape does not match its records")
 		}
 		b, invalid := c.cudaV41MMIDOperand(site, "status", st.Record, n*16)
 		if invalid != nil {
-			return nil, nil, false, invalid
+			return nil, nil, nil, 0, 0, invalid
 		}
 		if !appendRegion(b, n*16) {
-			return nil, nil, false, fail("deferred status image extent or alias")
+			return nil, nil, nil, 0, 0, fail("deferred status image extent or alias")
 		}
-		verdictCount += n // at most 64 descriptors * 8 records
+		verdictCount += n
 	}
 	for _, row := range rows {
 		elements, ok := cudaV41MMIDReadElements(row)
 		if !ok {
-			return nil, nil, false, fail("deferred row must be a bounded contiguous F32 row or panel")
+			return nil, nil, nil, 0, 0, fail("deferred row must be a bounded contiguous F32 row or panel")
 		}
 		n := elements * 4
 		b, invalid := c.cudaV41MMIDOperand(site, "row", row, n)
 		if invalid != nil {
-			return nil, nil, false, invalid
+			return nil, nil, nil, 0, 0, invalid
 		}
 		if !appendRegion(b, n) {
-			return nil, nil, false, fail("deferred row image extent or alias")
+			return nil, nil, nil, 0, 0, fail("deferred row image extent or alias")
 		}
 	}
-	raw := make([]byte, total)
-	status, done := ops.read(raw, ptrs, sizes, offsets)
-	fenced, complete = true, done
-	setStatus(status)
-	if err != nil || !complete {
-		if err == nil {
-			err = fail("native batch returned without known completion")
-		}
-		return nil, nil, false, err
-	}
-	verdicts = make([]error, 0, verdictCount)
+	return ptrs, sizes, offsets, total, verdictCount, nil
+}
+
+func decodeCUDAV41MMIDResults(statuses []V41DeferredStatus, rows []Tensor, raw []byte, offsets, sizes []int, verdictCount int) ([]error, [][]float32) {
+	verdicts := make([]error, 0, verdictCount)
 	for i, st := range statuses {
 		for r := 0; r < V41DeferredRecords(st); r++ {
 			at := offsets[i] + r*16
@@ -803,16 +817,15 @@ func (c *cudaBackend) cudaV41MMIDConsumeChecked(statuses []V41DeferredStatus, ro
 			verdicts = append(verdicts, cause)
 		}
 	}
-	values = make([][]float32, len(rows))
+	values := make([][]float32, len(rows))
 	for i := range rows {
-		// Return one flattened host slice per input tensor, not per panel row.
 		values[i] = make([]float32, sizes[len(statuses)+i]/4)
 		at := offsets[len(statuses)+i]
 		for j := range values[i] {
 			values[i][j] = math.Float32frombits(binary.LittleEndian.Uint32(raw[at+j*4:]))
 		}
 	}
-	return verdicts, values, false, nil
+	return verdicts, values
 }
 
 // cudaV41MMIDReadElements admits only the contiguous row-major domains used
