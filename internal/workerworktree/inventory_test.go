@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestLoadIntentReturnsDurableUniqueIssueBinding(t *testing.T) {
@@ -313,5 +314,58 @@ func TestSamePathResolvesSymlinkedParent(t *testing.T) {
 	}
 	if !samePath(realWorktree, filepath.Join(aliasRoot, "worker")) {
 		t.Fatalf("samePath did not resolve %q to %q", aliasRoot, realRoot)
+	}
+}
+
+func TestSaveIntentReplacesRetiredWarmPoolIntentButRefusesLiveLease(t *testing.T) {
+	t.Setenv(PoolCapEnv, "2")
+	wtRoot := t.TempDir()
+
+	firstGit := cleanPoolGit()
+	first := Prepare("/repo", "tools", "worker-a", "base-a", wtRoot, firstGit.run)
+	if !first.OK || first.Reused {
+		t.Fatalf("first prepare must create: %+v", first)
+	}
+	materializePoolPath(t, first.Path)
+	if err := SaveIntent(first.Path, "base-a", "feat(test): prior owner (#11) (fak test)", []string{"old.txt"}); err != nil {
+		t.Fatalf("prior SaveIntent: %v", err)
+	}
+
+	returned := Reap("/repo", first.Path, firstGit.run)
+	if !returned.OK || returned.Removed {
+		t.Fatalf("clean worktree should return to pool: %+v", returned)
+	}
+	mustPoolState(t, first.Path, poolStateIdle)
+
+	secondGit := cleanPoolGit()
+	owner := OwnerStamp{
+		PID:       2002,
+		LeaseID:   "resolve-tools-worker-b",
+		CreatedAt: time.Date(2026, time.August, 14, 12, 5, 0, 0, time.UTC),
+	}
+	second := PrepareOwned("/repo", "tools", "worker-b", "base-b", wtRoot, secondGit.run, owner)
+	if !second.OK || !second.Reused {
+		t.Fatalf("warm prepare must reuse: %+v", second)
+	}
+	if !samePath(second.Path, first.Path) {
+		t.Fatalf("warm prepare path = %q, want returned %q", second.Path, first.Path)
+	}
+	mustPoolState(t, second.Path, poolStateLeased)
+
+	if err := SaveIntent(second.Path, "base-b", "feat(test): next owner (#22) (fak test)", []string{"new.txt"}); err != nil {
+		t.Fatalf("warm-pool reuse must replace retired intent: %v", err)
+	}
+	replaced, err := LoadIntent(second.Path)
+	if err != nil {
+		t.Fatalf("LoadIntent after replacement: %v", err)
+	}
+	if replaced.Message != "feat(test): next owner (#22) (fak test)" || replaced.BaseSHA != "base-b" ||
+		replaced.IssueNumber != 22 || !reflect.DeepEqual(replaced.Paths, []string{"new.txt"}) {
+		t.Fatalf("replaced intent = %+v", replaced)
+	}
+
+	if err := SaveIntent(second.Path, "base-b", "feat(test): other owner (#33) (fak test)", []string{"new.txt", "other.txt"}); err == nil ||
+		!strings.Contains(err.Error(), "different coordinator metadata") {
+		t.Fatalf("live leased worker must refuse a different coordinator intent: %v", err)
 	}
 }

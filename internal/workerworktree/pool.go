@@ -347,6 +347,11 @@ func resetPooled(wt, base string, git GitRunner) bool {
 	return rc == 0
 }
 
+func clearRetiredIntent(wtPath string) {
+	_ = os.Remove(intentPath(wtPath))
+	_ = os.Remove(messagePath(wtPath))
+}
+
 func reserveAndResetLocked(root string, member poolMemberRecord, base string, git GitRunner, owner OwnerStamp) (Result, bool) {
 	meta := member.Meta
 	meta.State = poolStateLeased
@@ -356,6 +361,7 @@ func reserveAndResetLocked(root string, member poolMemberRecord, base string, gi
 		return Result{}, false
 	}
 	if resetPooled(member.Path, base, git) {
+		clearRetiredIntent(member.Path)
 		return Result{
 			OK: true, Path: member.Path, BaseSHA: base, Reused: true,
 			Reason: "warm worktree pool hit (#3572)", pooled: true,
