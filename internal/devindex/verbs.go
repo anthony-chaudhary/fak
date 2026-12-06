@@ -491,6 +491,8 @@ var verbManifest = []Verb{
 	{Name: "tool-width", Synopsis: "fold tool-width observations and ratchet batched-turn rate against a baseline", Lane: "cmd"},
 	{Name: "toolproc", Synopsis: "the kernel's process table for tool calls: fold a lifecycle journal into deadline/stall/orphan/kill verdicts", Lane: "cmd", Doc: "docs/notes/CONCEPT-TOOL-PROCESS-TABLE-2026-07-02.md"},
 	{Name: "top", Synopsis: "= fak ps --watch (the live process-table top mode)", Lane: "cmd", Doc: "docs/operator-control-plane.md"},
+	{Name: "train", Synopsis: "native analytical LoRA fine-tuning and PEFT safetensors export", Lane: "train"},
+	{Name: "finetune", Synopsis: "alias for fak train (native analytical LoRA fine-tuning)", Lane: "train"},
 	{Name: "traj", Synopsis: "the trajectory-corpus toolkit (similar/cluster/score/gc/export) over recorded turns", Lane: "cmd"},
 	{Name: "trajctl", Synopsis: "trajectory-control objective lifecycle (declare/close/list/curve/score/scorers) over the trajctl ledger", Lane: "cmd"},
 	{Name: "trajectory", Synopsis: "audit Claude and Codex trajectory logs into scrubbed JSONL and Markdown summaries", Lane: "cmd"},

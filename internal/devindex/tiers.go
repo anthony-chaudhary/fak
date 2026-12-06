@@ -169,6 +169,8 @@ var verbTiers = map[string]VerbTier{
 	"test-quality":          TierDev,
 	"tool-width":            TierDev,
 	"trajectory":            TierDev,
+	"train":                 TierDev,
+	"finetune":              TierDev,
 	"windows-setup":         TierDev,
 	"work-delivery":         TierDev,
 	"workpattern":           TierDev,

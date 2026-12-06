@@ -603,6 +603,7 @@ var tier = map[string]int{
 	"archreport":            2, // read-only query/report over the architest declaration source and package import graph.
 	"generationctl":         3,
 	"quantprov":             1,
+	"train":                 1,
 	"cudaarch":              1, // deterministic CUDA architecture compatibility matrix; stdlib-only pure parser/renderer.
 	"cubicquanteval":        1, // pinned-codebook quantization evaluation; stdlib-only leaf.
 	"kvquantquality":        1, // KV quantization quality budgets and witness parser; stdlib-only leaf.

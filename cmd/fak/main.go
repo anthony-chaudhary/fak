@@ -295,6 +295,8 @@ func dispatchCoreVerbA(name string, args []string) bool {
 		cmdLoop(args)
 	case "bgloop":
 		cmdBgloop(args)
+	case "train", "finetune":
+		os.Exit(runTrain(os.Stdout, os.Stderr, args))
 	default:
 		return false
 	}

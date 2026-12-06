@@ -144,6 +144,7 @@ concurrent = [
   "mtptune",
   "superstream",
   "quantprov",
+  "train",
   "kvquantmeta",
   "quantdetect",
   "codexresume",
@@ -736,6 +737,7 @@ autopick = [
   "streamrules",
   "generationctl",
   "quantprov",
+  "train",
   "kvquantmeta",
   "quantdetect",
   "codexresume",
@@ -1521,6 +1523,7 @@ archreport = ["internal/archreport/**"]
 archcheck = ["internal/archcheck/**"]
 generationctl = ["internal/generationctl/**"]
 quantprov = ["internal/quantprov/**"]
+train = ["internal/train/**"]
 kvquantmeta = ["internal/kvquantmeta/**"]
 quantdetect = ["internal/quantdetect/**"]
 codexresume = ["internal/codexresume/**"]

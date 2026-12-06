@@ -501,6 +501,8 @@ var maintainerDevCommands = []string{
 	"sensecheck",
 	"sessionsearch",
 	"sweep-speculative",
+	"train",
+	"finetune",
 }
 
 var labDevCommands = map[string]string{
