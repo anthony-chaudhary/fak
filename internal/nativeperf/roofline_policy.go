@@ -81,6 +81,36 @@ const (
 	RooflineDeviceDRAMScope                            = "device-dram"
 )
 
+type PerfRegime string
+
+const (
+	PerfRegimeEarlyBringup          PerfRegime = "EARLY_BRINGUP"
+	PerfRegimeSubNominal            PerfRegime = "SUB_NOMINAL"
+	PerfRegimeApproachingNominal    PerfRegime = "APPROACHING_NOMINAL"
+	PerfRegimeNominal               PerfRegime = "NOMINAL"
+	PerfRegimeNearRoofline          PerfRegime = "NEAR_ROOFLINE"
+	PerfRegimeExceedsPhysicsCeiling PerfRegime = "EXCEEDS_PHYSICS_CEILING"
+)
+
+func ClassifyPerfRegime(physicsAttainmentPct, nominalAttainmentPct float64) PerfRegime {
+	if physicsAttainmentPct > 105.0 {
+		return PerfRegimeExceedsPhysicsCeiling
+	}
+	if (physicsAttainmentPct > 0 && physicsAttainmentPct < 10.0) || (nominalAttainmentPct > 0 && nominalAttainmentPct < 20.0) {
+		return PerfRegimeEarlyBringup
+	}
+	if (physicsAttainmentPct > 0 && physicsAttainmentPct < 35.0) || (nominalAttainmentPct > 0 && nominalAttainmentPct < 50.0) {
+		return PerfRegimeSubNominal
+	}
+	if nominalAttainmentPct > 0 && nominalAttainmentPct < 80.0 {
+		return PerfRegimeApproachingNominal
+	}
+	if physicsAttainmentPct >= 70.0 && (nominalAttainmentPct == 0 || nominalAttainmentPct >= 80.0) {
+		return PerfRegimeNearRoofline
+	}
+	return PerfRegimeNominal
+}
+
 var (
 	ErrInvalidRooflinePolicy   = errors.New("nativeperf: invalid roofline policy")
 	ErrIncompatibleDenominator = errors.New("nativeperf: incompatible or ambiguous roofline denominator")

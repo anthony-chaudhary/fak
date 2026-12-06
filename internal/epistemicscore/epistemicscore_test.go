@@ -221,6 +221,22 @@ func TestNegativeControlsInjectedFailuresDetected(t *testing.T) {
 			wantKPI: "ml_perf_and_rsi_honesty",
 			wantSub: "0/0 vacuous-green",
 		},
+		{
+			name: "ungrounded_high_multiplier_native_prefill_claim",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# BENCHMARK AUTHORITY\n- 41x prefill gain: 285.65 tok/s pp1024 and 17.57 tok/s decode c=1.\n")
+			},
+			wantKPI: "ml_perf_and_rsi_honesty",
+			wantSub: DefectUngroundedMultiplier,
+		},
+		{
+			name: "hw_witnessed_results_missing_three_anchors",
+			mutate: func(t *testing.T, root string) {
+				writeFixtureFile(t, root, "docs/benchmarks/published/sample/RESULTS.md", "# Sample [HW-WITNESSED]\n\n- 12x decode speedup (48.0 tok/s)\n")
+			},
+			wantKPI: "ml_perf_and_rsi_honesty",
+			wantSub: DefectUngroundedMultiplier,
+		},
 	}
 
 	for _, tc := range cases {
@@ -339,4 +355,97 @@ func TestMLPerfAndRSIHonesty_SpeedupRequiresArtifactAndParity(t *testing.T) {
 	if len(kpiClean.Defects) != 0 {
 		t.Fatalf("expected 0 defects for grounded speedup claims, got %v", kpiClean.Defects)
 	}
+}
+
+func TestCheckPhysicsAndNominalGrounding(t *testing.T) {
+	t.Run("grounded_three_anchor_results_clean", func(t *testing.T) {
+		doc := strings.Join([]string{
+			"# Benchmark Receipt [HW-WITNESSED]",
+			"- decode_tok_s: 120.0",
+			"- physics_ceiling_tok_s: 180.0",
+			"- roofline_attainment_pct: 66.7%",
+			"- nominal_ref_tok_s: 130.0",
+			"- nominal_attainment_pct: 92.3%",
+			"- perf_regime: NOMINAL",
+			"- 2.4x decode gain over previous kernel",
+		}, "\n")
+		if defects := CheckPhysicsAndNominalGrounding("docs/benchmarks/published/gpu/RESULTS.md", doc); len(defects) != 0 {
+			t.Fatalf("expected 0 defects, got %v", defects)
+		}
+	})
+
+	t.Run("na_with_reason_accepted_for_early_bringup", func(t *testing.T) {
+		doc := strings.Join([]string{
+			"# Bring-up Receipt [HW-WITNESSED]",
+			"| Field | Value |",
+			"|---|---|",
+			"| physics_ceiling_tok_s | N/A (synthetic micro-op bring-up) |",
+			"| nominal_ref_tok_s | N/A (no matched OSS kernel yet) |",
+			"| perf_regime | EARLY_BRINGUP |",
+		}, "\n")
+		if defects := CheckPhysicsAndNominalGrounding("docs/benchmarks/published/bringup/RESULTS.md", doc); len(defects) != 0 {
+			t.Fatalf("expected 0 defects for valid N/A (<reason>), got %v", defects)
+		}
+	})
+
+	t.Run("bare_na_without_reason_rejected", func(t *testing.T) {
+		doc := strings.Join([]string{
+			"# Receipt [HW-WITNESSED]",
+			"- physics_ceiling_tok_s: N/A",
+			"- nominal_ref_tok_s: N/A ()",
+			"- perf_regime: EARLY_BRINGUP",
+		}, "\n")
+		defects := strings.Join(CheckPhysicsAndNominalGrounding("docs/benchmarks/published/badna/RESULTS.md", doc), "\n")
+		if !strings.Contains(defects, DefectMissingPhysicsCeiling) || !strings.Contains(defects, DefectMissingNominalRef) {
+			t.Fatalf("expected missing physics and nominal defects for bare N/A, got:\n%s", defects)
+		}
+	})
+
+	t.Run("ungrounded_high_multiplier_missing_all_anchors", func(t *testing.T) {
+		doc := "# Bring-up [HW-WITNESSED]\n- 41x prefill gain: 285.65 tok/s pp1024 and 17.57 tok/s decode c=1\n"
+		defects := strings.Join(CheckPhysicsAndNominalGrounding("docs/benchmarks/published/cold/RESULTS.md", doc), "\n")
+		for _, tok := range []string{DefectUngroundedMultiplier, DefectMissingPhysicsCeiling, DefectMissingNominalRef, DefectMissingPerfRegime} {
+			if !strings.Contains(defects, tok) {
+				t.Errorf("expected %s in defects, got:\n%s", tok, defects)
+			}
+		}
+	})
+
+	t.Run("sub_nominal_attainment_requires_sub_nominal_or_bringup_label", func(t *testing.T) {
+		doc := strings.Join([]string{
+			"# Receipt [HW-WITNESSED]",
+			"- physics_ceiling_tok_s: 3000",
+			"- roofline_attainment_pct: 9.5%",
+			"- nominal_ref_tok_s: 1500",
+			"- nominal_attainment_pct: 19.0%",
+			"- perf_regime: NOMINAL",
+		}, "\n")
+		defects := strings.Join(CheckPhysicsAndNominalGrounding("docs/benchmarks/published/subnom/RESULTS.md", doc), "\n")
+		if !strings.Contains(defects, DefectSubNominalUnmarked) {
+			t.Fatalf("expected %s, got:\n%s", DefectSubNominalUnmarked, defects)
+		}
+
+		fixed := strings.ReplaceAll(doc, "perf_regime: NOMINAL", "perf_regime: EARLY_BRINGUP")
+		if fixedDefects := CheckPhysicsAndNominalGrounding("docs/benchmarks/published/subnom/RESULTS.md", fixed); len(fixedDefects) != 0 {
+			t.Fatalf("expected 0 defects when labeled EARLY_BRINGUP, got %v", fixedDefects)
+		}
+	})
+
+	t.Run("non_results_or_non_hw_witnessed_ignored", func(t *testing.T) {
+		if d := CheckPhysicsAndNominalGrounding("docs/benchmarks/notes.md", "[HW-WITNESSED] 10x decode"); len(d) != 0 {
+			t.Fatalf("non-RESULTS.md should be ignored, got %v", d)
+		}
+		if d := CheckPhysicsAndNominalGrounding("docs/benchmarks/published/sim/RESULTS.md", "[SIMULATED] 10x decode"); len(d) != 0 {
+			t.Fatalf("non-HW-WITNESSED RESULTS.md should be ignored, got %v", d)
+		}
+	})
+
+	t.Run("line_level_perf_doc_grounded_vs_ungrounded", func(t *testing.T) {
+		root := cleanEpistemicFixture(t)
+		writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# Benchmarks\n- 41x prefill gain: 285.65 tok/s pp1024 (physics_ceiling_tok_s=4000, 7.1% of physics, nominal_ref_tok_s=2000, 14.3% of nominal, perf_regime=EARLY_BRINGUP).\n- Fractional ratio 0.5x decode vs reference does not trigger high-multiplier check.\n")
+		kpi := kpiMLPerfAndRSIHonesty(root)
+		if len(kpi.Defects) != 0 {
+			t.Fatalf("expected 0 defects for 3-anchor grounded high-multiplier line and fractional ratio, got %v", kpi.Defects)
+		}
+	})
 }

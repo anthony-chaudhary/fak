@@ -362,6 +362,15 @@ func kpiFrontdoorFactConsistency(root string) scorecard.KPI {
 		}
 	}
 
+	for _, rel := range collectHWResultsDocs(root) {
+		text := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(rel)))
+		if text == "" {
+			continue
+		}
+		examined++
+		defects = append(defects, CheckPhysicsAndNominalGrounding(rel, text)...)
+	}
+
 	if examined == 0 {
 		return scorecard.KPI{
 			Key: "frontdoor_fact_consistency", Group: "epistemic", Score: 0,
@@ -758,6 +767,15 @@ func kpiMLPerfAndRSIHonesty(root string) scorecard.KPI {
 						defects = append(defects, fmt.Sprintf("%s:%d: speedup claim missing cited artifact/witness and quality-parity check", rel, lineNo))
 					}
 				}
+
+				if !strings.HasPrefix(trimmed, "#") &&
+					!isQualificationNote &&
+					!hasSimCue &&
+					!hasExplicitSimOrModeledTag {
+					if defect := checkLineMultiplierGrounding(rel, lineNo, trimmed, low); defect != "" {
+						defects = append(defects, defect)
+					}
+				}
 			}
 
 			// 2. Check cited experiments/ and docs/benchmarks/ artifact paths exist unless prose explicitly marks them missing/gitignored/planned/example.
@@ -785,6 +803,15 @@ func kpiMLPerfAndRSIHonesty(root string) scorecard.KPI {
 				}
 			}
 		}
+	}
+
+	for _, rel := range collectHWResultsDocs(root) {
+		text := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(rel)))
+		if text == "" {
+			continue
+		}
+		examined++
+		defects = append(defects, CheckPhysicsAndNominalGrounding(rel, text)...)
 	}
 
 	if examined == 0 {

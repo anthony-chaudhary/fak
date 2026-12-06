@@ -37,10 +37,23 @@ Performance claims and tuning loops must guard against the four canonical measur
 
 1. **H1 — Timing & first-token integrity:** Use synchronized host/device timing. Never stop the TTFT clock on malformed SSE JSON, empty/whitespace deltas, or reasoning-only tokens when measuring visible content TTFT.
 2. **H2 — Quality parity alongside speed:** Pair every throughput or latency optimization with a non-trivial quality/accuracy gate (exact greedy match, KL divergence bound, or reference-relative error cap). Lower precision or skipped work without a passing quality gate is never a win.
-3. **H3 — Envelope, phase & baseline honesty:**
+3. **H3 — Envelope, phase, 3-anchor grounding & baseline honesty:**
    - Separate **prefill** microbenchmarks (especially `max_tokens=1` runs that leave visible TTFT unmeasured) from **end-to-end serving throughput** (`aggregate E2E output tok/s`).
    - Compare against a tuned baseline under a matched hardware, quantization, context, and concurrency envelope; report medians rather than cherry-picking best-of-N min/max.
    - Never fall back silently to CPU or external engines on native performance claims, and label analytical/projected runs explicitly as `[MODELED]` or `[SIMULATED]`.
+   - **3-Anchor Physics/Nominal Rule:** Every native performance report, benchmark authority row, or `[HW-WITNESSED]` `RESULTS.md` must state all three anchors together:
+     1. **Observed rate:** Measured `decode_tok_s` and `prefill_tok_s` (with context length, concurrency, and precision).
+     2. **100% hardware physics ceiling & `% of physics`:** `physics_ceiling_tok_s` and `roofline_attainment_pct` (labeled `[MODELED]` or `[HW-WITNESSED]`, or `N/A (<reason>)` when non-applicable).
+     3. **Nominal operating envelope reference & `% of nominal`:** `nominal_ref_tok_s` and `nominal_attainment_pct` against the matched hardware/model nominal target or tuned OSS reference (or `N/A (<reason>)`), together with an explicit `perf_regime` classification:
+        | `perf_regime` | Threshold | Meaning |
+        |---|---|---|
+        | `EARLY_BRINGUP` | `< 10%` physics OR `< 20%` nominal | Early bring-up only; never frame `Nx` gains as wins. |
+        | `SUB_NOMINAL` | `< 35%` physics OR `< 50%` nominal | Below useful operating envelope; prioritize bottleneck closure. |
+        | `APPROACHING_NOMINAL` | `< 80%` nominal | Closing the gap toward the matched nominal reference. |
+        | `NOMINAL` | `>= 80%` nominal and `< 70%` physics | Healthy operating envelope. |
+        | `NEAR_ROOFLINE` | `>= 70%` physics and `>= 80%` nominal | Silicon-bound; diminishing returns from software tuning. |
+        | `EXCEEDS_PHYSICS_CEILING` | `> 105%` physics | Measurement, caching, or model-assumption error — audit before claiming. |
+   - **Anti-Low-Base-Multiplier Rule:** A large relative multiplier (`Nx`, e.g., `10×` or `41x`) from a cold or broken bring-up baseline is not a win on its own. Never lead with a relative speedup multiplier unless the 3 anchors (physics ceiling, nominal reference) and `perf_regime` are stated alongside it. Deterministically enforced by `fak score epistemic` (`internal/epistemicscore`) and classified by `nativeperf.ClassifyPerfRegime` (`internal/nativeperf/roofline_policy.go`).
 4. **H4 — Fresh-input & anti-caching integrity:** Kernel tuners and serving benchmarks must vary inputs (randomized tensors, pointer/output-buffer integrity checks, or per-request nonces) so response caching or pointer memoization cannot pass as compute throughput.
 
 ---
@@ -64,7 +77,7 @@ Prose rules only hold when backed by deterministic checks that fail closed on I/
 |---|---|
 | 1 & 2 (Instructions, front-door prose, claims) | `fak score epistemic` (`internal/epistemicscore`), `go test ./internal/claimcheck/...`, `tools/readme_freshness_audit.py` |
 | 2 & 4 (Provenance & default-on realization) | `fak score conflation` (`internal/conflationscore`), `fak score default-value` (`internal/defaultvaluescore`), `fak score agent-readiness` (`internal/agentreadinessscore`) |
-| 3 (Inference perf, quality & anti-H4) | `internal/computetune`, `internal/nativeperf`, `internal/webbench`, `BENCHMARK-AUTHORITY.md` |
+| 3 (Inference perf, quality, 3-anchor grounding & anti-H4) | `fak score epistemic` (`internal/epistemicscore`), `internal/computetune`, `internal/nativeperf`, `internal/webbench`, `BENCHMARK-AUTHORITY.md` |
 | 4 (RSI & test-witness integrity) | `internal/guardrsi`, `internal/perfrsiscore`, `internal/dojocal`, `internal/antipattern`, `internal/verifierexposure` |
 
 Run `fak score epistemic --json` and `go test ./internal/claimcheck/...` to check Layers 1–5 against the repository.
