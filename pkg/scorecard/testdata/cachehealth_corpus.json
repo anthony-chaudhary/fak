@@ -1,0 +1,71 @@
+{
+  "schema": "fak-scorecard-labeled-corpus/1",
+  "corpus_id": "cachehealth-v1",
+  "corpus_revision": "2026-12-06.1",
+  "declared_rules": [
+    "managed_cache_posture",
+    "reuse_ratio",
+    "shed_effectiveness",
+    "witnessed_observed_agreement",
+    "upgrade_fired_rate"
+  ],
+  "samples": [
+    {
+      "id": "neg-all-healthy",
+      "negative": true,
+      "expected_rules": [],
+      "input": {
+        "managed_cache_posture": 0.92,
+        "reuse_ratio": 0.85,
+        "shed_effectiveness": 0.90,
+        "witnessed_observed_agreement": 0.95,
+        "upgrade_fired_rate": 0.80
+      }
+    },
+    {
+      "id": "neg-at-pass-line",
+      "negative": true,
+      "expected_rules": [],
+      "input": {
+        "managed_cache_posture": 0.50,
+        "reuse_ratio": 0.50,
+        "shed_effectiveness": 0.50,
+        "witnessed_observed_agreement": 0.50,
+        "upgrade_fired_rate": 0.50
+      }
+    },
+    {
+      "id": "pos-low-posture",
+      "expected_rules": ["managed_cache_posture"],
+      "input": {
+        "managed_cache_posture": 0.20,
+        "reuse_ratio": 0.80,
+        "shed_effectiveness": 0.80,
+        "witnessed_observed_agreement": 0.90,
+        "upgrade_fired_rate": 0.75
+      }
+    },
+    {
+      "id": "pos-low-reuse-and-shed",
+      "expected_rules": ["reuse_ratio", "shed_effectiveness"],
+      "input": {
+        "managed_cache_posture": 0.90,
+        "reuse_ratio": 0.25,
+        "shed_effectiveness": 0.30,
+        "witnessed_observed_agreement": 0.90,
+        "upgrade_fired_rate": 0.75
+      }
+    },
+    {
+      "id": "pos-low-agreement-and-upgrade",
+      "expected_rules": ["witnessed_observed_agreement", "upgrade_fired_rate"],
+      "input": {
+        "managed_cache_posture": 0.88,
+        "reuse_ratio": 0.78,
+        "shed_effectiveness": 0.82,
+        "witnessed_observed_agreement": 0.40,
+        "upgrade_fired_rate": 0.15
+      }
+    }
+  ]
+}
