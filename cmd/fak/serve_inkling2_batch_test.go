@@ -82,7 +82,7 @@ func TestInkling2CUDAPrefillDefaults(t *testing.T) {
 	}
 	for _, want := range []struct{ key, val string }{
 		{"FAK_INKLING2_BATCH_PREFIX_CACHE_MIB", "4096"},
-		{"FAK_INKLING2_PREFIX_SLOTS", "4"},
+		{"FAK_INKLING2_PREFIX_SLOTS", "8"},
 		{"FAK_INKLING2_HOL_BACKFILL_MAX", "4"},
 	} {
 		if value, _ := lookup(want.key); value != want.val {

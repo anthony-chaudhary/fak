@@ -171,8 +171,15 @@ func TestServeSourceWiresKeyPrincipalsIntoGatewayNew(t *testing.T) {
 	if !serveConfigAssignments(src)["KeyPrincipals"] {
 		t.Fatal("serve.go's gateway.New(gateway.Config{...}) literal must set KeyPrincipals; without it newKeyset gets nil and every --key-principal binding is dropped on the floor")
 	}
-	if strings.Index(src, "serveKeyPrincipals(sf.keyPrincipal") > strings.Index(src, "srv, err := gateway.New") {
+	resolveCall := strings.Index(src, "rt.resolveServeGatewayRoutingAndKeys(sf, &startupMessages)")
+	gatewayNew := strings.Index(src, "srv, err := gateway.New")
+	if resolveCall < 0 || gatewayNew < 0 || resolveCall > gatewayNew {
 		t.Fatal("the --key-principal specs must be resolved BEFORE gateway.New consumes them")
+	}
+	helperDef := strings.Index(src, "func (rt *serveRuntime) resolveServeGatewayRoutingAndKeys(")
+	resolveInHelper := strings.Index(src, "serveKeyPrincipals(sf.keyPrincipal")
+	if helperDef < 0 || resolveInHelper < helperDef {
+		t.Fatal("resolveServeGatewayRoutingAndKeys must resolve --key-principal specs via serveKeyPrincipals")
 	}
 	// The refusal must be terminal: a resolve failure that fell through would boot a gateway
 	// the operator believes is key-authenticated.

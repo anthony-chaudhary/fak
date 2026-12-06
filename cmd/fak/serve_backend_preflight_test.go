@@ -261,7 +261,12 @@ func TestServeBackendForwardPreflightProductionOrder(t *testing.T) {
 		t.Fatal(err)
 	}
 	frontDoor := string(serve)
-	for _, pair := range [][2]string{{"rt.loadModel(sf)", "rt.buildGateway(sf)"}, {"rt.loadModel(sf)", "rt.run(sf)"}} {
+	for _, pair := range [][2]string{
+		{"loadServeWeightsWithLeases(sf, rt, gatewayPrebuilt)", "buildAndWireServeGateway("},
+		{"loadServeWeightsWithLeases(sf, rt, gatewayPrebuilt)", "rt.run(sf)"},
+		{"func loadServeWeightsWithLeases(", "rt.loadModel(sf)"},
+		{"func buildAndWireServeGateway(", "rt.buildGateway(sf)"},
+	} {
 		before, after := strings.Index(frontDoor, pair[0]), strings.Index(frontDoor, pair[1])
 		if before < 0 || after < 0 || before >= after {
 			t.Fatalf("serve.go must place %s before %s (planner/listener construction stays downstream)", pair[0], pair[1])

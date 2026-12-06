@@ -357,9 +357,9 @@ func TestTurnkeyArmHostMemoryBudgetDeclinesOverHTTP(t *testing.T) {
 // memory guard and is installed right after it.
 func TestRunTurnkeyUpArmHostMemoryBudgetAfterMemGuard(t *testing.T) {
 	fset := token.NewFileSet()
-	file, err := parser.ParseFile(fset, "up.go", nil, 0)
+	file, err := parser.ParseFile(fset, "up_turnkey_cli.go", nil, 0)
 	if err != nil {
-		t.Fatalf("parse up.go: %v", err)
+		t.Fatalf("parse up_turnkey_cli.go: %v", err)
 	}
 	var fn *ast.FuncDecl
 	for _, decl := range file.Decls {
@@ -369,7 +369,7 @@ func TestRunTurnkeyUpArmHostMemoryBudgetAfterMemGuard(t *testing.T) {
 		}
 	}
 	if fn == nil || fn.Body == nil {
-		t.Fatal("runTurnkeyUp not found in up.go")
+		t.Fatal("runTurnkeyUp not found in up_turnkey_cli.go")
 	}
 	type call struct {
 		pos  token.Pos

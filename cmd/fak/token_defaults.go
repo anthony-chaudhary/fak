@@ -26,7 +26,10 @@ import (
 // docs/serving/token-defaults-scorecard.md deterministically, so a future default flip that the
 // doc would otherwise misreport is caught by TestTokenDefaultsSnapshotFresh.
 
-var reVDSOTrue = regexp.MustCompile(`VDSO:\s+true`)
+var (
+	reVDSOTrue                = regexp.MustCompile(`VDSO:\s+true`)
+	reDefaultElideResultBytes = regexp.MustCompile(`DefaultElideResultBytes\s*=\s*DocumentedElideResultBytes`)
+)
 
 // lever is one stacking token-saving method with its real default + honesty/lock state derived
 // from source. class is lossless (zero model-visible change — must be on), bounded (lossy but an
@@ -234,7 +237,7 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 		}
 	}
 	require(strings.Contains(gateway, "const DefaultCompactHistoryBudget = 48000"), "gateway.DefaultCompactHistoryBudget must stay default-on (the guard door's legacy posture)")
-	require(strings.Contains(gateway, "DefaultElideResultBytes = DocumentedElideResultBytes"), "gateway.DefaultElideResultBytes must arm oversized-result elision on by default at the documented threshold")
+	require(reDefaultElideResultBytes.MatchString(gateway), "gateway.DefaultElideResultBytes must arm oversized-result elision on by default at the documented threshold")
 	// The 2026-11-10 hosting-simplification split posture: the GUARD door keeps the
 	// armed savers (library consts); the SERVE door resolves its own raw context-plane
 	// defaults (gateway.DefaultServe*). Each door must wire its OWN posture const —
@@ -293,6 +296,7 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 	// ---- derive each lever's REAL default + state from the entrypoint source ----
 	elideWitnessed := exists("experiments/agent-live/elide-oversized-prevalence-2026-06-26.json")
 	elideStaleWitnessed := exists("experiments/agent-live/elide-stale-read-prevalence-2026-07-09.json")
+	mcpDefer := read("internal/gateway/mcp_defer.go")
 	levers := []lever{
 		{
 			key: "provider_cache", label: "provider_cache — provider prompt-cache prefix (byte-faithful passthrough)",
@@ -306,7 +310,7 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 		},
 		{
 			key: "mcptoolfilter", label: "mcptoolfilter — native MCP tools/list cold-schema filtering",
-			class: "bounded", on: strings.Contains(read("internal/gateway/mcp_defer.go"), "Native filtering is default-on"),
+			class: "bounded", on: strings.Contains(mcpDefer, `status.Mode = "active"`) && strings.Contains(mcpDefer, `status.Reason = "default_on"`),
 			witnessed: exists("internal/gateway/mcp_filter_ab_test.go"), blocker: blockerIf(!exists("internal/gateway/mcp_filter_ab_test.go"), "unwitnessed"), flag: "FAK_ABLATE_MCP_TOOL_FILTER=1", gated: false, noted: true, locked: true,
 		},
 		{
@@ -326,7 +330,7 @@ func collectTokenDefaultsScorecardWithInputs(root string, sources tokenDefaultSo
 		},
 		{
 			key: "elideresult", label: "elideresult — oversized-result elision (shrink a scrolled-past tool_result to head+tail; harness doors, the serving router resolves raw via gateway.DefaultServeElideResultBytes, re-arm --elide-result-bytes)",
-			class: "bounded", on: strings.Contains(gateway, "DefaultElideResultBytes = DocumentedElideResultBytes") && strings.Contains(guard, `fs.Int("elide-result-bytes", gateway.DefaultElideResultBytes`),
+			class: "bounded", on: reDefaultElideResultBytes.MatchString(gateway) && strings.Contains(guard, `fs.Int("elide-result-bytes", gateway.DefaultElideResultBytes`),
 			witnessed: elideWitnessed, blocker: blockerIf(!elideWitnessed, "unwitnessed"), flag: "--elide-result-bytes", gated: false, noted: true, locked: true,
 		},
 		{

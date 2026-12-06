@@ -105,7 +105,7 @@ type H2DCallSite struct {
 // the only dirty-gated request-scoped H2D (paged block table); row 8 is the
 // split-hybrid full-logits re-upload.
 var h2dInventory = []H2DCallSite{
-	{ID: "sampler-embed-row-hal", File: "internal/model/hal.go", Func: "tokenHALOutput",
+	{ID: "sampler-embed-row-hal", File: "internal/model/hal_token_prefill.go", Func: "embedTokenHAL",
 		Pattern: `"hal-token-input"`, Class: H2DPerToken, Copies: 1, BytesExpr: H2DBytesHiddenRowF32,
 		Note: "embedding-row upload when the device embedding table is not resident (host-fallback stage); zero when embed_tokens is device-resident"},
 	{ID: "sampler-embed-row-batch", File: "internal/model/qwen35_batch_decode.go", Func: "qwen35DecodeBatchRequests",
@@ -126,7 +126,7 @@ var h2dInventory = []H2DCallSite{
 	{ID: "paged-kv-block-table", File: "internal/compute/cuda_paged_kv.go", Func: "syncDeviceTableLocked",
 		Pattern: "C.fcuda_h2d(k.dTable", Class: H2DPerRequest, Copies: 1, BytesExpr: H2DBytesBlockTableF32,
 		Note: "dirty-gated block-table H2D on page allocation: at most one upload per table change, <= 4 x ceil(seq_len/block_tokens) bytes/request"},
-	{ID: "split-logits-reupload", File: "internal/model/hal.go", Func: "tokenHALOutput",
+	{ID: "split-logits-reupload", File: "internal/model/hal_token_prefill.go", Func: "finishSplitHALOutput",
 		Pattern: `"hal-split-logits"`, Class: H2DPerToken, Copies: 1, BytesExpr: H2DBytesVocabF32,
 		Note: "hybrid CPU/GPU split only: the full post-host-suffix logits vector is re-uploaded to the device after the host suffix"},
 }
@@ -361,6 +361,7 @@ func verifyH2DInventory(root string, inv []H2DCallSite) ([]H2DDrift, map[string]
 // paths gain new host-glue files.
 var h2dDiscoverFiles = []string{
 	"internal/model/hal.go",
+	"internal/model/hal_token_prefill.go",
 	"internal/model/qwen35_batch_decode.go",
 	"internal/model/constraint.go",
 	"internal/compute/cuda_kv.go",

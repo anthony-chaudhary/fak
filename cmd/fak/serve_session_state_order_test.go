@@ -37,22 +37,42 @@ func TestServeSessionStateRestorePrecedesExpensiveBoot(t *testing.T) {
 		return ""
 	}
 	var boot *ast.FuncDecl
+	helpers := map[string]*ast.FuncDecl{}
 	for _, decl := range parse("serve.go").Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok && fn.Name.Name == "cmdServe" {
-			boot = fn
+		if fn, ok := decl.(*ast.FuncDecl); ok {
+			if fn.Name.Name == "cmdServe" {
+				boot = fn
+			} else if fn.Body != nil {
+				helpers[fn.Name.Name] = fn
+			}
 		}
 	}
 	if boot == nil {
 		t.Fatal("actual cmdServe owner missing")
 	}
 	calls := map[string][]token.Pos{}
-	ast.Inspect(boot.Body, func(n ast.Node) bool {
-		if c, ok := n.(*ast.CallExpr); ok {
+	var collectCalls func(body *ast.BlockStmt, site token.Pos, seen map[string]bool)
+	collectCalls = func(body *ast.BlockStmt, site token.Pos, seen map[string]bool) {
+		ast.Inspect(body, func(n ast.Node) bool {
+			c, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
 			name := callName(c)
-			calls[name] = append(calls[name], c.Pos())
-		}
-		return true
-	})
+			pos := site
+			if pos == token.NoPos {
+				pos = c.Pos()
+			}
+			calls[name] = append(calls[name], pos)
+			if h, ok := helpers[name]; ok && !seen[name] {
+				seen[name] = true
+				collectCalls(h.Body, pos, seen)
+				delete(seen, name)
+			}
+			return true
+		})
+	}
+	collectCalls(boot.Body, token.NoPos, map[string]bool{})
 	restores := calls["restoreServeSessions"]
 	if len(restores) != 1 {
 		t.Fatalf("cmdServe actual restore count = %d, want 1", len(restores))

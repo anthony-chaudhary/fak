@@ -16,7 +16,7 @@ import (
 // comments because the audit is string-based over go/ast function spans (the
 // glue-census approach): only presence/absence in the right scope matters.
 var graphFixtureFiles = map[string]string{
-	"internal/model/hal.go": `package model
+	"internal/model/hal_token_prefill.go": `package model
 
 func (s *Session) tokenHALOutput(id, pos int) int {
 	// once.GraphOnceReplay(x, s.halKV, pos) steady-state capture-once replay seam
@@ -173,8 +173,8 @@ func (ioDiscard) Write(p []byte) (int, error) { return len(p), nil }
 // UNKNOWN, records DRIFT, and fails the run.
 func TestGraphAuditDriftRemovesCaptureSite(t *testing.T) {
 	root := writeGraphFixture(t, func(files map[string]string) {
-		files["internal/model/hal.go"] = strings.Replace(
-			files["internal/model/hal.go"],
+		files["internal/model/hal_token_prefill.go"] = strings.Replace(
+			files["internal/model/hal_token_prefill.go"],
 			"\t// once.GraphOnceReplay(x, s.halKV, pos) steady-state capture-once replay seam\n", "", 1)
 	})
 	code, _, errOut := runGraphAudit(t, "--root", root)

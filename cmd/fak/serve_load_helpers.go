@@ -348,6 +348,7 @@ func loadServeCPUOffloadDeviceErr(ggufPath string, backend compute.Backend, resi
 	}
 	if loadErr == nil && mm != nil {
 		if err := serveInstallMoEStaticPlacement(mm, backend, ggufPath, devFree, devKnown); err != nil {
+			_ = mm.CloseWeights()
 			return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 		}
 	}
@@ -420,6 +421,7 @@ func loadServeNonResidentDeviceErr(ggufPath string, backend compute.Backend, con
 			return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 		}
 		if err := serveRefuseUnsupportedQuants(mm, backend); err != nil {
+			_ = mm.CloseWeights()
 			return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 		}
 		modelengine.Preload(mm)

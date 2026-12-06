@@ -122,8 +122,11 @@ func TestGuardTerminalFunnelEmitsExactResumeCommand(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
-	resolve := strings.Index(text, "resumeCommand := formatGuardSessionResumeCommand(agentName, srv.DefaultTraceID())")
-	quiet := strings.Index(text, "emitResumeCommand := func() {\n\t\tif !quiet {")
+	if !strings.Contains(text, "exitGuardWithChildStatus(runErr, serr, guardExitCode, agentName, srv.DefaultTraceID(),") {
+		t.Fatal("guard terminal funnel no longer passes srv.DefaultTraceID() into exitGuardWithChildStatus")
+	}
+	resolve := strings.Index(text, "resumeCommand := formatGuardSessionResumeCommand(agentName, defaultTraceID)")
+	quiet := strings.Index(text, "emitResumeCommand := func() {\n\t\tif quiet {\n\t\t\treturn\n\t\t}")
 	if resolve < 0 || quiet < resolve {
 		t.Fatal("terminal funnel no longer resolves the exact current provider session behind the quiet stderr gate")
 	}

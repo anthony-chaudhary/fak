@@ -91,11 +91,11 @@ type GraphSite struct {
 var graphAuditInventory = []GraphSite{
 	// --- Decode paths: model level -------------------------------------------
 	{ID: "hal-capture-once-replay", Backend: "cuda", ModelPath: "hal-dense-decode",
-		File: "internal/model/hal.go", Func: "tokenHALOutput",
+		File: "internal/model/hal_token_prefill.go", Func: "tokenHALOutput",
 		Pattern: "once.GraphOnceReplay(", Class: GraphCaptured, Role: GraphPath,
 		Note: "steady-state capture-once replay: the dense F32 HAL decode step replays as ONE graph launch per token (the primary small-batch fast path)"},
 	{ID: "hal-classic-graph", Backend: "cuda", ModelPath: "hal-dense-decode",
-		File: "internal/model/hal.go", Func: "tokenHALOutput",
+		File: "internal/model/hal_token_prefill.go", Func: "tokenHALOutput",
 		Pattern: "gr.GraphBegin()", Class: GraphCaptured, Role: GraphPath,
 		Note: "classic per-token capture+replay fallback when capture-once is ineligible (still one launch per token under capture)"},
 	{ID: "glm-dsa-band-step", Backend: "any", ModelPath: "glm-moe-dsa-decode",
