@@ -54,6 +54,8 @@ func cmdTreeDoctor(argv []string) {
 	goTmp := fs.Bool("go-tmp", false, "inventory and safely bound the configured repository Go compiler scratch (preview by default; --apply quarantines and reclaims only proven stale unreferenced children)")
 	goTmpRoot := fs.String("go-tmp-root", "", "repository Go temp root (default: $GOTMPDIR, then <repo>/_scratch/go-tmp)")
 	goTmpGrace := fs.Duration("go-tmp-grace", treedoctor.DefaultGoTmpMinAge, "minimum quiet age before a Go temp child can be quarantined")
+	runs := fs.Bool("runs", false, "inventory and safely bound repository .fak/runs scratch and terminal re-exec receipts (preview by default; --apply reclaims proven stale unreferenced entries)")
+	runsGrace := fs.Duration("runs-grace", treedoctor.DefaultRunsScratchMinAge, "minimum quiet age before a .fak/runs scratch tree or terminal re-exec receipt can be reclaimed")
 	_ = fs.Parse(argv)
 
 	repoRoot := strings.TrimSpace(*root)
@@ -136,6 +138,26 @@ func cmdTreeDoctor(argv []string) {
 			}
 		} else {
 			writeGoTmpText(os.Stdout, rep)
+		}
+		if rep.Failed() {
+			os.Exit(1)
+		}
+		return
+	}
+
+	if *runs {
+		rep := treedoctor.SweepRuns(treedoctor.RunsOptions{
+			RepoRoot:     repoRoot,
+			MinAge:       *runsGrace,
+			ProcessAlive: dispatchPIDAlive,
+		}, *apply)
+		if *asJSON {
+			if err := writeRunsJSON(os.Stdout, rep); err != nil {
+				fmt.Fprintf(os.Stderr, "tree-doctor: encode runs JSON: %v\n", err)
+				os.Exit(1)
+			}
+		} else {
+			writeRunsText(os.Stdout, rep)
 		}
 		if rep.Failed() {
 			os.Exit(1)
@@ -300,6 +322,33 @@ func writeGoTmpText(w io.Writer, report treedoctor.GoTmpReport) {
 		}
 		if entry.RemoveErr != "" {
 			fmt.Fprintf(w, ", error: %s", entry.RemoveErr)
+		}
+		fmt.Fprintln(w)
+	}
+}
+
+func writeRunsJSON(w io.Writer, report treedoctor.RunsReport) error {
+	enc := json.NewEncoder(w)
+	enc.SetIndent("", "  ")
+	return enc.Encode(report)
+}
+
+func writeRunsText(w io.Writer, report treedoctor.RunsReport) {
+	fmt.Fprintln(w, report.Summary())
+	if report.Error != "" {
+		fmt.Fprintf(w, "  error: %s\n", report.Error)
+	}
+	for _, entry := range report.Entries {
+		fmt.Fprintf(w, "  - %s [%s]: %s (%s), %d files, %d bytes",
+			entry.Name, entry.Kind, entry.Verdict, entry.Reason, entry.Files, entry.Bytes)
+		if len(entry.ReferencedBy) > 0 {
+			fmt.Fprintf(w, ", referenced by PID(s) %v", entry.ReferencedBy)
+		}
+		if entry.EmptyDirGone {
+			fmt.Fprintf(w, ", empty run dir removed")
+		}
+		if entry.Error != "" {
+			fmt.Fprintf(w, ", error: %s", entry.Error)
 		}
 		fmt.Fprintln(w)
 	}

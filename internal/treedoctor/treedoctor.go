@@ -343,6 +343,20 @@ func Sweep(ctx context.Context, run Runner, opts Options, apply bool) (Report, [
 	if apply && prunedWorktree {
 		_, _, _ = run(ctx, opts.RepoRoot, "worktree", "prune")
 	}
+	if !opts.LocksOnly && strings.TrimSpace(opts.RepoRoot) != "" {
+		runsRep := SweepRuns(RunsOptions{
+			RepoRoot:     opts.RepoRoot,
+			Now:          opts.Now,
+			ProcessAlive: opts.ProcessAlive,
+		}, apply)
+		for _, target := range runsRep.Reaped {
+			if apply {
+				actions = append(actions, "reclaimed .fak/runs "+target)
+			} else {
+				actions = append(actions, "would reclaim .fak/runs "+target)
+			}
+		}
+	}
 	return rep, actions
 }
 
