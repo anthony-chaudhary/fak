@@ -169,3 +169,118 @@ func TestRunHotReloadClimbFourCandidateInkling(t *testing.T) {
 		t.Fatalf("roundtrip mismatch: %+v", decoded)
 	}
 }
+
+func newClimbTestRunner(t *testing.T) *enginekit.Runner {
+	t.Helper()
+	cacheDir := filepath.Join(t.TempDir(), "kernel-cache")
+	eng, err := enginekit.New("inkling-climb-engine", "0.1.0").
+		WithHardware(enginekit.HardwareTarget{Backend: "cuda", Device: "workstation", VRAMGB: 16, Count: 1}).
+		WithModel(enginekit.ModelTarget{ID: "qwen3.8-8b", Family: "qwen3.8", Format: "gguf", ContextWindow: 32768}).
+		WithUseCase(enginekit.UseCaseProfile{Audience: "local-dev", UseCase: "hotreload-climb"}).
+		WithComponent(enginekit.Component{
+			ID:         "inkling-decode",
+			Plane:      enginekit.PlaneDecoding,
+			Provenance: enginekit.Provenance{Source: "builtin", Version: "1.0.0"},
+		}).
+		WithCyber(enginekit.CyberPolicy{
+			Posture:        enginekit.CyberDefaultOpen,
+			SignedReceipts: true,
+		}).
+		Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	runner := enginekit.NewRunner(eng, enginekit.Hooks{})
+	runner.RegisterLoader(enginekit.PlaneDecoding, enginekit.NewSourceKernelReloader(enginekit.SourceKernelOptions{
+		CacheDir: cacheDir,
+	}))
+	return runner
+}
+
+func TestRunHotReloadClimbContinueOnError(t *testing.T) {
+	srcDir := t.TempDir()
+	basePath := writeInklingKernelSource(t, srcDir, "base.go", "inkling:", 10.0)
+	brokenCompilePath := filepath.Join(srcDir, "broken_compile.go")
+	if err := os.WriteFile(brokenCompilePath, []byte("package main\nfunc main() { syntax error }\n"), 0o644); err != nil {
+		t.Fatalf("write broken source: %v", err)
+	}
+	fasterPath := writeInklingKernelSource(t, srcDir, "faster.go", "inkling:", 4.0)
+
+	runner := newClimbTestRunner(t)
+	report, err := RunHotReloadClimb(context.Background(), runner, HotReloadClimbConfig{
+		ComponentID:        "inkling-decode",
+		Plane:              enginekit.PlaneDecoding,
+		BaselineSourcePath: basePath,
+		ProbePrompts:       []string{"probe-alpha"},
+		ContinueOnError:    true,
+		Candidates: []HotReloadCandidate{
+			{Name: "broken-compile", SourcePath: brokenCompilePath},
+			{Name: "faster-valid", SourcePath: fasterPath},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunHotReloadClimb: %v", err)
+	}
+	if report.FailedRungs != 1 {
+		t.Fatalf("FailedRungs = %d, want 1", report.FailedRungs)
+	}
+	if report.RejectedRungs != 1 {
+		t.Fatalf("RejectedRungs = %d, want 1", report.RejectedRungs)
+	}
+	if report.KeptRungs != 1 {
+		t.Fatalf("KeptRungs = %d, want 1", report.KeptRungs)
+	}
+	if report.OverallSpeedupX <= 2.0 {
+		t.Fatalf("OverallSpeedupX = %.3f, want > 2.0", report.OverallSpeedupX)
+	}
+	if report.TotalWallMs <= 0 || report.CandidatesPerSec <= 0 || report.UsefulProgressRate <= 0 {
+		t.Fatalf("expected positive metrics: %+v", report)
+	}
+}
+
+func TestRunHotReloadClimbTournament(t *testing.T) {
+	srcDir := t.TempDir()
+	basePath := writeInklingKernelSource(t, srcDir, "base.go", "inkling:", 10.0)
+	fasterPath := writeInklingKernelSource(t, srcDir, "v1.go", "inkling:", 6.0)
+	brokenParityPath := writeInklingKernelSource(t, srcDir, "v2_bad.go", "corrupt:", 2.0)
+	brokenCompilePath := filepath.Join(srcDir, "v3_compile_err.go")
+	if err := os.WriteFile(brokenCompilePath, []byte("package main\nfunc main( {}\n"), 0o644); err != nil {
+		t.Fatalf("write broken source: %v", err)
+	}
+	evenFasterPath := writeInklingKernelSource(t, srcDir, "v4.go", "inkling:", 2.5)
+
+	runner := newClimbTestRunner(t)
+	report, err := RunHotReloadClimb(context.Background(), runner, HotReloadClimbConfig{
+		ComponentID:        "inkling-decode",
+		Plane:              enginekit.PlaneDecoding,
+		BaselineSourcePath: basePath,
+		ProbePrompts:       []string{"probe-alpha", "probe-beta"},
+		Tournament:         true,
+		MaxConcurrency:     2,
+		ContinueOnError:    true,
+		Candidates: []HotReloadCandidate{
+			{Name: "faster", SourcePath: fasterPath},
+			{Name: "broken-parity", SourcePath: brokenParityPath},
+			{Name: "broken-compile", SourcePath: brokenCompilePath},
+			{Name: "even-faster", SourcePath: evenFasterPath},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunHotReloadClimb tournament: %v", err)
+	}
+	if report.FailedRungs != 1 {
+		t.Fatalf("FailedRungs = %d, want 1", report.FailedRungs)
+	}
+	if report.KeptRungs != 1 {
+		t.Fatalf("KeptRungs = %d, want 1", report.KeptRungs)
+	}
+	if report.BestTauMs != 2.5 {
+		t.Fatalf("BestTauMs = %v, want 2.5", report.BestTauMs)
+	}
+	if report.BestGeneration != runner.Generation() {
+		t.Fatalf("BestGeneration = %d, want %d", report.BestGeneration, runner.Generation())
+	}
+	if !report.Rungs[3].Kept || report.Rungs[0].Kept {
+		t.Fatalf("expected only rung 4 to be kept: %+v", report.Rungs)
+	}
+}

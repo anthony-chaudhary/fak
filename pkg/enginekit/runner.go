@@ -124,6 +124,7 @@ type Runner struct {
 	components     []ComponentState
 	history        []HotReloadReceipt
 	snapshots      []runnerSnapshot
+	baselineCache  map[string]cachedBaselineProbe
 	metrics        runnerMetrics
 	activePolicy   ExternalPolicy
 	policyHistory  []ExternalPolicy

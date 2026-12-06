@@ -1,8 +1,28 @@
 package rsi
 
-import "github.com/anthony-chaudhary/fak/pkg/enginekit"
+import (
+	"context"
+
+	"github.com/anthony-chaudhary/fak/pkg/enginekit"
+)
 
 const ReportSchema = "fak.engine.rsi.report/v1alpha1"
+
+type BatchProposer interface {
+	ProposeBatch(ctx context.Context, input ProposalInput, k int) ([]Proposal, error)
+}
+
+type LoopConfig struct {
+	TargetURL    string
+	Objective    Objective
+	MaxRounds    int
+	BatchSize    int
+	Patience     int
+	DisableDedup bool
+	Proposer     Proposer
+	Evaluator    Evaluator
+	Client       *Client
+}
 
 type Invariants struct {
 	MaxP95TTFTMs  float64 `json:"max_p95_ttft_ms,omitempty"`
@@ -20,13 +40,18 @@ type Objective struct {
 }
 
 type ProposalInput struct {
-	Round        int                          `json:"round"`
-	Objective    Objective                    `json:"objective"`
-	Spec         enginekit.EngineSpec         `json:"spec"`
-	ControlState enginekit.ControlState       `json:"control_state"`
-	ActivePolicy enginekit.ExternalPolicy     `json:"active_policy"`
-	Observation  enginekit.TrafficObservation `json:"observation"`
-	PriorRounds  []RoundReceipt               `json:"prior_rounds,omitempty"`
+	Round           int                          `json:"round"`
+	Objective       Objective                    `json:"objective"`
+	Spec            enginekit.EngineSpec         `json:"spec"`
+	ControlState    enginekit.ControlState       `json:"control_state"`
+	ActivePolicy    enginekit.ExternalPolicy     `json:"active_policy"`
+	BestScore       float64                      `json:"best_score,omitempty"`
+	BestPolicy      enginekit.ExternalPolicy     `json:"best_policy,omitempty"`
+	SeenDigests     []string                     `json:"seen_digests,omitempty"`
+	BottleneckHints []string                     `json:"bottleneck_hints,omitempty"`
+	FailureLessons  []string                     `json:"failure_lessons,omitempty"`
+	Observation     enginekit.TrafficObservation `json:"observation"`
+	PriorRounds     []RoundReceipt               `json:"prior_rounds,omitempty"`
 }
 
 type Proposal struct {
@@ -56,19 +81,25 @@ type RoundReceipt struct {
 }
 
 type LoopReport struct {
-	Schema            string         `json:"schema"`
-	TargetURL         string         `json:"target_url"`
-	EngineID          string         `json:"engine_id"`
-	SpecDigest        string         `json:"spec_digest"`
-	Objective         Objective      `json:"objective"`
-	ProposerName      string         `json:"proposer_name"`
-	BaselineScore     float64        `json:"baseline_score"`
-	FinalScore        float64        `json:"final_score"`
-	ImprovementPct    float64        `json:"improvement_pct"`
-	KeptRounds        int            `json:"kept_rounds"`
-	RevertedRounds    int            `json:"reverted_rounds"`
-	RejectedRounds    int            `json:"rejected_rounds"`
-	FinalPolicyDigest string         `json:"final_policy_digest,omitempty"`
-	Passed            bool           `json:"passed"`
-	Rounds            []RoundReceipt `json:"rounds"`
+	Schema              string         `json:"schema"`
+	TargetURL           string         `json:"target_url"`
+	EngineID            string         `json:"engine_id"`
+	SpecDigest          string         `json:"spec_digest"`
+	Objective           Objective      `json:"objective"`
+	ProposerName        string         `json:"proposer_name"`
+	BaselineScore       float64        `json:"baseline_score"`
+	FinalScore          float64        `json:"final_score"`
+	ImprovementPct      float64        `json:"improvement_pct"`
+	KeptRounds          int            `json:"kept_rounds"`
+	RevertedRounds      int            `json:"reverted_rounds"`
+	RejectedRounds      int            `json:"rejected_rounds"`
+	EvaluatedCandidates int            `json:"evaluated_candidates,omitempty"`
+	SkippedDuplicates   int            `json:"skipped_duplicates,omitempty"`
+	DurationMs          float64        `json:"duration_ms,omitempty"`
+	CandidatesPerSec    float64        `json:"candidates_per_sec,omitempty"`
+	UsefulProgressRate  float64        `json:"useful_progress_rate,omitempty"`
+	EarlyStopped        bool           `json:"early_stopped,omitempty"`
+	FinalPolicyDigest   string         `json:"final_policy_digest,omitempty"`
+	Passed              bool           `json:"passed"`
+	Rounds              []RoundReceipt `json:"rounds"`
 }

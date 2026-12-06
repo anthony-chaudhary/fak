@@ -105,8 +105,8 @@ func TestMCPInitializeToolsListAndHotReloadLifecycle(t *testing.T) {
 		if err := json.Unmarshal(resBytes, &listRes); err != nil {
 			t.Fatalf("decode tools/list: %v", err)
 		}
-		if len(listRes.Tools) != 3 {
-			t.Fatalf("tools count = %d, want 3", len(listRes.Tools))
+		if len(listRes.Tools) != 4 {
+			t.Fatalf("tools count = %d, want 4", len(listRes.Tools))
 		}
 		byName := make(map[string]mcpToolDefinition, len(listRes.Tools))
 		for _, tool := range listRes.Tools {
@@ -118,7 +118,7 @@ func TestMCPInitializeToolsListAndHotReloadLifecycle(t *testing.T) {
 				t.Fatalf("tool %s missing required", tool.Name)
 			}
 		}
-		for _, name := range []string{"engine_components", "engine_reload", "engine_rollback"} {
+		for _, name := range []string{"engine_components", "engine_reload", "engine_reload_batch", "engine_rollback"} {
 			if _, ok := byName[name]; !ok {
 				t.Fatalf("missing tool %s", name)
 			}
@@ -232,6 +232,35 @@ func TestMCPInitializeToolsListAndHotReloadLifecycle(t *testing.T) {
 		resInvalidRB := callTool(9, "engine_rollback", map[string]any{"generation": 99})
 		if !resInvalidRB.IsError {
 			t.Fatalf("expected invalid rollback to set isError=true: %s", resInvalidRB.Content[0].Text)
+		}
+
+		resBatch := callTool(10, "engine_reload_batch", map[string]any{
+			"candidates": []map[string]any{
+				{
+					"component_id":   "decode-v1",
+					"plane":          string(PlaneDecoding),
+					"source_path":    v2Path,
+					"require_parity": true,
+				},
+				{
+					"component_id":   "decode-v1",
+					"plane":          string(PlaneDecoding),
+					"source_path":    badPath,
+					"require_parity": true,
+				},
+			},
+			"continue_on_error": true,
+			"select_best":       true,
+		})
+		if resBatch.IsError {
+			t.Fatalf("engine_reload_batch returned error: %s", resBatch.Content[0].Text)
+		}
+		var batchReport HotReloadBatchReport
+		if err := json.Unmarshal([]byte(resBatch.Content[0].Text), &batchReport); err != nil {
+			t.Fatalf("decode batch report: %v", err)
+		}
+		if len(batchReport.Results) != 2 {
+			t.Fatalf("len(Results) = %d, want 2", len(batchReport.Results))
 		}
 	})
 }

@@ -7,15 +7,19 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 )
 
 const (
 	HotReloadSchema         = "fak.engine.hotreload/v1alpha1"
+	HotReloadBatchSchema    = "fak.engine.hotreload_batch/v1alpha1"
 	maxHotReloadHistory     = 32
 	maxRunnerSnapshots      = 16
+	maxBaselineCacheEntries = 16
 	defaultRegressionTolPct = 2.0
 )
 
@@ -79,25 +83,39 @@ type HotReloadRequest struct {
 	DryRun                 bool              `json:"dry_run,omitempty"`
 }
 
+type HotReloadTiming struct {
+	CompileMs       float64 `json:"compile_ms"`
+	BaselineEvalMs  float64 `json:"baseline_eval_ms"`
+	CandidateEvalMs float64 `json:"candidate_eval_ms"`
+	TotalMs         float64 `json:"total_ms"`
+	BaselineCached  bool    `json:"baseline_cached"`
+}
+
+type cachedBaselineProbe struct {
+	metrics      EvalMetrics
+	oracleDigest string
+}
+
 type HotReloadReceipt struct {
-	Schema             string          `json:"schema"`
-	Status             HotReloadStatus `json:"status"`
-	EngineID           string          `json:"engine_id"`
-	ComponentID        string          `json:"component_id"`
-	Plane              EnginePlane     `json:"plane"`
-	PreviousGeneration int             `json:"previous_generation"`
-	Generation         int             `json:"generation"`
-	OldSpecDigest      string          `json:"old_spec_digest"`
-	NewSpecDigest      string          `json:"new_spec_digest"`
-	ArtifactDigest     string          `json:"artifact_digest,omitempty"`
-	Parity             ParityReport    `json:"parity"`
-	Baseline           EvalMetrics     `json:"baseline"`
-	Candidate          EvalMetrics     `json:"candidate"`
-	Delta              MetricDelta     `json:"delta"`
-	AutoRolledBack     bool            `json:"auto_rolled_back,omitempty"`
-	RollbackGeneration int             `json:"rollback_generation,omitempty"`
-	Timestamp          string          `json:"timestamp"`
-	Reason             string          `json:"reason,omitempty"`
+	Schema             string           `json:"schema"`
+	Status             HotReloadStatus  `json:"status"`
+	EngineID           string           `json:"engine_id"`
+	ComponentID        string           `json:"component_id"`
+	Plane              EnginePlane      `json:"plane"`
+	PreviousGeneration int              `json:"previous_generation"`
+	Generation         int              `json:"generation"`
+	OldSpecDigest      string           `json:"old_spec_digest"`
+	NewSpecDigest      string           `json:"new_spec_digest"`
+	ArtifactDigest     string           `json:"artifact_digest,omitempty"`
+	Parity             ParityReport     `json:"parity"`
+	Baseline           EvalMetrics      `json:"baseline"`
+	Candidate          EvalMetrics      `json:"candidate"`
+	Delta              MetricDelta      `json:"delta"`
+	Timing             *HotReloadTiming `json:"timing,omitempty"`
+	AutoRolledBack     bool             `json:"auto_rolled_back,omitempty"`
+	RollbackGeneration int              `json:"rollback_generation,omitempty"`
+	Timestamp          string           `json:"timestamp"`
+	Reason             string           `json:"reason,omitempty"`
 }
 
 type ComponentState struct {
@@ -130,6 +148,38 @@ type ComponentLoader interface {
 	Load(ctx context.Context, req HotReloadRequest, current EngineSpec) (LoadedComponent, error)
 }
 
+type Precompiler interface {
+	Precompile(ctx context.Context, req HotReloadRequest) (string, string, error)
+}
+
+type HotReloadBatchRequest struct {
+	Candidates      []HotReloadRequest `json:"candidates"`
+	MaxConcurrency  int                `json:"max_concurrency,omitempty"`
+	ContinueOnError bool               `json:"continue_on_error,omitempty"`
+	SelectBest      bool               `json:"select_best,omitempty"`
+}
+
+type HotReloadBatchItem struct {
+	Index   int              `json:"index"`
+	Receipt HotReloadReceipt `json:"receipt"`
+	Error   string           `json:"error,omitempty"`
+}
+
+type HotReloadBatchReport struct {
+	Schema             string               `json:"schema"`
+	EngineID           string               `json:"engine_id"`
+	BaselineGeneration int                  `json:"baseline_generation"`
+	WinnerIndex        int                  `json:"winner_index"`
+	WinnerGeneration   int                  `json:"winner_generation"`
+	BaselineCached     bool                 `json:"baseline_cached"`
+	TotalWallMs        float64              `json:"total_wall_ms"`
+	CompileWallMs      float64              `json:"compile_wall_ms"`
+	EvalWallMs         float64              `json:"eval_wall_ms"`
+	CandidatesPerSec   float64              `json:"candidates_per_sec"`
+	UsefulProgressRate float64              `json:"useful_progress_rate"`
+	Results            []HotReloadBatchItem `json:"results"`
+}
+
 func (r *Runner) RegisterLoader(plane EnginePlane, loader ComponentLoader) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -159,6 +209,7 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	if err := ctx.Err(); err != nil {
 		return HotReloadReceipt{}, err
 	}
+	totalStart := time.Now()
 	r.reloadMu.Lock()
 	defer r.reloadMu.Unlock()
 
@@ -219,6 +270,7 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	artifactDigest := req.Provenance.Digest
 	var loadedClose, loadedCommit, loadedRollback func() error
 	var loadedSlotName string
+	var compileMs float64
 
 	if req.Hook != nil {
 		candidateHooks = mergeHooks(prevHooks, req.Hook)
@@ -228,9 +280,12 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 			loader = NewSourceKernelReloader(SourceKernelOptions{})
 		}
 		if loader != nil {
+			compileStart := time.Now()
 			loaded, err := loader.Load(ctx, req, candidateSpec)
+			compileMs = elapsedMs(compileStart)
 			if err != nil {
 				receipt.Reason = err.Error()
+				receipt.Timing = &HotReloadTiming{CompileMs: compileMs, TotalMs: elapsedMs(totalStart)}
 				return receipt, err
 			}
 			loadedClose = loaded.Close
@@ -244,11 +299,8 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 					receipt.Status = HotReloadRolledBack
 					receipt.AutoRolledBack = true
 					receipt.RollbackGeneration = prevGen
-					receipt.ArtifactDigest = loaded.ArtifactDigest
+					receipt.Generation = prevGen
 					receipt.Reason = kp.Reason
-					r.mu.Lock()
-					r.history = appendHistoryRing(r.history, receipt)
-					r.mu.Unlock()
 					return receipt, nil
 				}
 			}
@@ -263,12 +315,14 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 				if err := enforceLockedCyberFloors(prevSpec.Cyber, candidateSpec.Cyber); err != nil {
 					closeLoaded(loadedClose)
 					receipt.Reason = err.Error()
+					receipt.Timing = &HotReloadTiming{CompileMs: compileMs, TotalMs: elapsedMs(totalStart)}
 					return receipt, err
 				}
 				candidateEngine, err = (&Builder{spec: candidateSpec}).Build()
 				if err != nil {
 					closeLoaded(loadedClose)
 					receipt.Reason = err.Error()
+					receipt.Timing = &HotReloadTiming{CompileMs: compileMs, TotalMs: elapsedMs(totalStart)}
 					return receipt, err
 				}
 			}
@@ -278,25 +332,35 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	receipt.NewSpecDigest = candidateEngine.SpecDigest()
 	receipt.ArtifactDigest = artifactDigest
 
-	prompts := req.ProbePrompts
-	if len(prompts) == 0 {
-		prompts = []string{
-			"probe-1: summarize kv cache state",
-			"probe-2: verify deterministic decode",
-			"probe-3: check latency envelope",
-		}
-	}
+	prompts := defaultProbePrompts(req.ProbePrompts)
 
-	baseline, oracleDigest, err := runProbeSuite(ctx, prevEng, prevHooks, prevState, prevStep, prevGen, prompts)
+	baseline, oracleDigest, baselineCached, baselineEvalMs, err := r.getOrRunBaselineProbe(
+		ctx, prevEng, prevHooks, prevState, prevStep, prevGen, prompts,
+	)
 	if err != nil {
 		closeLoaded(loadedClose)
 		receipt.Reason = fmt.Sprintf("baseline probe failed: %v", err)
+		receipt.Timing = &HotReloadTiming{
+			CompileMs:      compileMs,
+			BaselineEvalMs: baselineEvalMs,
+			TotalMs:        elapsedMs(totalStart),
+			BaselineCached: baselineCached,
+		}
 		return receipt, err
 	}
+	candStart := time.Now()
 	candidateMetrics, candidateDigest, err := runProbeSuite(ctx, candidateEngine, candidateHooks, prevState, prevStep, prevGen+1, prompts)
+	candidateEvalMs := elapsedMs(candStart)
 	if err != nil {
 		closeLoaded(loadedClose)
 		receipt.Reason = fmt.Sprintf("candidate probe failed: %v", err)
+		receipt.Timing = &HotReloadTiming{
+			CompileMs:       compileMs,
+			BaselineEvalMs:  baselineEvalMs,
+			CandidateEvalMs: candidateEvalMs,
+			TotalMs:         elapsedMs(totalStart),
+			BaselineCached:  baselineCached,
+		}
 		return receipt, err
 	}
 
@@ -311,6 +375,13 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		KernelProbes:    kernelParity.KernelProbes,
 		KernelMatched:   kernelParity.KernelMatched,
 	}
+	timing := &HotReloadTiming{
+		CompileMs:       compileMs,
+		BaselineEvalMs:  baselineEvalMs,
+		CandidateEvalMs: candidateEvalMs,
+		BaselineCached:  baselineCached,
+	}
+	receipt.Timing = timing
 	if req.RequireParity && candidateDigest != oracleDigest {
 		closeLoaded(loadedClose)
 		receipt.Parity.Passed = false
@@ -318,6 +389,18 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		receipt.Parity.Reason = "candidate output digest mismatch"
 		receipt.Status = HotReloadRejected
 		receipt.Reason = receipt.Parity.Reason
+		if loadedCommit != nil {
+		if err := loadedCommit(); err != nil {
+			closeLoaded(loadedClose)
+			receipt.Status = HotReloadRejected
+			receipt.Generation = prevGen
+			receipt.NewSpecDigest = prevEng.SpecDigest()
+			receipt.Reason = fmt.Sprintf("commit loaded component: %v", err)
+			return receipt, &Error{Code: CodeConflict, Op: "hotreload.commit", Err: err}
+		}
+	}
+
+	timing.TotalMs = elapsedMs(totalStart)
 		return receipt, nil
 	}
 
@@ -331,6 +414,18 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		closeLoaded(loadedClose)
 		receipt.Status = HotReloadApplied
 		receipt.Reason = "dry_run"
+		if loadedCommit != nil {
+		if err := loadedCommit(); err != nil {
+			closeLoaded(loadedClose)
+			receipt.Status = HotReloadRejected
+			receipt.Generation = prevGen
+			receipt.NewSpecDigest = prevEng.SpecDigest()
+			receipt.Reason = fmt.Sprintf("commit loaded component: %v", err)
+			return receipt, &Error{Code: CodeConflict, Op: "hotreload.commit", Err: err}
+		}
+	}
+
+	timing.TotalMs = elapsedMs(totalStart)
 		return receipt, nil
 	}
 
@@ -362,6 +457,18 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		receipt.Generation = prevGen
 		receipt.NewSpecDigest = prevEng.SpecDigest()
 		receipt.Reason = fmt.Sprintf("auto-rolled back due to regression (tau_delta_pct=%.2f%% > %.2f%%)", receipt.Delta.TauDeltaPct, tol)
+		if loadedCommit != nil {
+		if err := loadedCommit(); err != nil {
+			closeLoaded(loadedClose)
+			receipt.Status = HotReloadRejected
+			receipt.Generation = prevGen
+			receipt.NewSpecDigest = prevEng.SpecDigest()
+			receipt.Reason = fmt.Sprintf("commit loaded component: %v", err)
+			return receipt, &Error{Code: CodeConflict, Op: "hotreload.commit", Err: err}
+		}
+	}
+
+	timing.TotalMs = elapsedMs(totalStart)
 
 		r.mu.Lock()
 		r.history = appendHistoryRing(r.history, receipt)
@@ -380,6 +487,7 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		}
 	}
 
+	timing.TotalMs = elapsedMs(totalStart)
 	r.mu.Lock()
 	r.engine = candidateEngine
 	r.hooks = candidateHooks
@@ -387,6 +495,7 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	r.components = newComps
 	r.snapshots = appendSnapshotRing(r.snapshots, newSnap)
 	r.history = appendHistoryRing(r.history, receipt)
+	clear(r.baselineCache)
 	r.mu.Unlock()
 
 	return receipt, nil
@@ -436,6 +545,7 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 	r.hooks = found.hooks
 	r.generation = found.generation
 	r.components = cloneComponentStates(found.components)
+	clear(r.baselineCache)
 
 	var curSlotRollbacks map[string]func() error
 	if n := len(r.snapshots); n > 0 {
@@ -470,6 +580,463 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 	}
 	r.history = appendHistoryRing(r.history, receipt)
 	return receipt, nil
+}
+
+type batchCandidateState struct {
+	engine         Engine
+	hooks          Hooks
+	spec           EngineSpec
+	req            HotReloadRequest
+	artifactDigest string
+}
+
+func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) (HotReloadBatchReport, error) {
+	if err := ctx.Err(); err != nil {
+		return HotReloadBatchReport{}, err
+	}
+	if len(req.Candidates) == 0 {
+		return HotReloadBatchReport{}, &Error{Code: CodeInvalid, Op: "hotreload.batch", Err: errors.New("at least one candidate is required")}
+	}
+
+	totalStart := time.Now()
+	r.mu.Lock()
+	initialEng := r.engine
+	initialGen := r.generation
+	stage1Loaders := maps.Clone(r.loaders)
+	r.mu.Unlock()
+
+	report := HotReloadBatchReport{
+		Schema:             HotReloadBatchSchema,
+		EngineID:           initialEng.Spec().ID,
+		BaselineGeneration: initialGen,
+		WinnerIndex:        -1,
+		WinnerGeneration:   initialGen,
+		Results:            make([]HotReloadBatchItem, len(req.Candidates)),
+	}
+
+	defaultReloader := NewSourceKernelReloader(SourceKernelOptions{})
+	prepared := slices.Clone(req.Candidates)
+	compileErrs := make([]error, len(req.Candidates))
+	compileMs := make([]float64, len(req.Candidates))
+
+	maxConc := req.MaxConcurrency
+	if maxConc <= 0 {
+		maxConc = min(runtime.GOMAXPROCS(0), len(req.Candidates))
+		if maxConc < 1 {
+			maxConc = 1
+		}
+	}
+
+	compileStart := time.Now()
+	sem := make(chan struct{}, maxConc)
+	var wg sync.WaitGroup
+	for i, cand := range req.Candidates {
+		if cand.Hook != nil || strings.TrimSpace(cand.ArtifactPath) != "" || strings.TrimSpace(cand.SourcePath) == "" {
+			continue
+		}
+		loader := stage1Loaders[cand.Plane]
+		if loader == nil && (cand.Plane == PlaneHardware || cand.Plane == PlaneDecoding) {
+			loader = defaultReloader
+		}
+		pc, ok := loader.(Precompiler)
+		if !ok {
+			continue
+		}
+		wg.Add(1)
+		go func(idx int, c HotReloadRequest, p Precompiler) {
+			defer wg.Done()
+			select {
+			case sem <- struct{}{}:
+				defer func() { <-sem }()
+			case <-ctx.Done():
+				compileErrs[idx] = ctx.Err()
+				return
+			}
+			cStart := time.Now()
+			binPath, _, err := p.Precompile(ctx, c)
+			compileMs[idx] = elapsedMs(cStart)
+			if err != nil {
+				compileErrs[idx] = err
+				return
+			}
+			next := c
+			next.ArtifactPath = binPath
+			next.SourcePath = ""
+			if next.Provenance.Source == "" {
+				next.Provenance.Source = c.SourcePath
+			}
+			prepared[idx] = next
+		}(i, cand, pc)
+	}
+	wg.Wait()
+	report.CompileWallMs = elapsedMs(compileStart)
+
+	r.reloadMu.Lock()
+	defer r.reloadMu.Unlock()
+
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	r.mu.Lock()
+	prevEng := r.engine
+	prevHooks := r.hooks
+	prevGen := r.generation
+	prevState := r.state
+	prevStep := r.step
+	prevComps := cloneComponentStates(r.components)
+	loaders := maps.Clone(r.loaders)
+	r.mu.Unlock()
+
+	prevSpec := prevEng.Spec()
+	report.EngineID = prevSpec.ID
+	report.BaselineGeneration = prevGen
+	report.WinnerGeneration = prevGen
+
+	evalStart := time.Now()
+	loadedCloses := make([]func() error, len(req.Candidates))
+	defer func() {
+		for _, fn := range loadedCloses {
+			closeLoaded(fn)
+		}
+	}()
+
+	states := make([]*batchCandidateState, len(req.Candidates))
+	winnerIdx := -1
+	winnerTau := 0.0
+	usefulCount := 0
+	var firstErr error
+
+	for i, cand := range prepared {
+		candStart := time.Now()
+		receipt := HotReloadReceipt{
+			Schema:             HotReloadSchema,
+			Status:             HotReloadRejected,
+			EngineID:           prevSpec.ID,
+			ComponentID:        cand.ComponentID,
+			Plane:              cand.Plane,
+			PreviousGeneration: prevGen,
+			Generation:         prevGen,
+			OldSpecDigest:      prevEng.SpecDigest(),
+			NewSpecDigest:      prevEng.SpecDigest(),
+			Timestamp:          now,
+		}
+		recordErr := func(err error) {
+			if firstErr == nil {
+				firstErr = err
+			}
+			receipt.Reason = err.Error()
+			receipt.Timing = &HotReloadTiming{
+				CompileMs: compileMs[i],
+				TotalMs:   compileMs[i] + elapsedMs(candStart),
+			}
+			report.Results[i] = HotReloadBatchItem{
+				Index:   i,
+				Receipt: receipt,
+				Error:   err.Error(),
+			}
+		}
+
+		if compileErrs[i] != nil {
+			recordErr(compileErrs[i])
+			if !req.ContinueOnError {
+				break
+			}
+			continue
+		}
+		if strings.TrimSpace(cand.ComponentID) == "" {
+			recordErr(&Error{Code: CodeInvalid, Op: "hotreload.batch", Err: errors.New("component_id is required")})
+			if !req.ContinueOnError {
+				break
+			}
+			continue
+		}
+		if !isSupportedPlane(cand.Plane) {
+			recordErr(&Error{Code: CodeUnsupported, Op: "hotreload.batch", Err: fmt.Errorf("unsupported plane %q", cand.Plane)})
+			if !req.ContinueOnError {
+				break
+			}
+			continue
+		}
+
+		candidateSpec, err := buildCandidateSpec(prevSpec, cand)
+		if err != nil {
+			recordErr(err)
+			if !req.ContinueOnError {
+				break
+			}
+			continue
+		}
+		if err := enforceLockedCyberFloors(prevSpec.Cyber, candidateSpec.Cyber); err != nil {
+			recordErr(err)
+			if !req.ContinueOnError {
+				break
+			}
+			continue
+		}
+		candidateEngine, err := (&Builder{spec: candidateSpec}).Build()
+		if err != nil {
+			recordErr(err)
+			if !req.ContinueOnError {
+				break
+			}
+			continue
+		}
+
+		candidateHooks := prevHooks
+		artifactDigest := cand.Provenance.Digest
+		var loadedClose func() error
+		if cand.Hook != nil {
+			candidateHooks = mergeHooks(prevHooks, cand.Hook)
+		} else {
+			loader := loaders[cand.Plane]
+			if loader == nil && (cand.SourcePath != "" || cand.ArtifactPath != "") &&
+				(cand.Plane == PlaneHardware || cand.Plane == PlaneDecoding) {
+				loader = defaultReloader
+			}
+			if loader != nil {
+				loadStart := time.Now()
+				loaded, err := loader.Load(ctx, cand, candidateSpec)
+				if compileMs[i] == 0 {
+					compileMs[i] = elapsedMs(loadStart)
+				}
+				if err != nil {
+					recordErr(err)
+					if !req.ContinueOnError {
+						break
+					}
+					continue
+				}
+				loadedClose = loaded.Close
+				if loaded.Hooks != nil {
+					candidateHooks = mergeHooks(prevHooks, loaded.Hooks)
+				}
+				if loaded.ArtifactDigest != "" {
+					artifactDigest = loaded.ArtifactDigest
+				}
+				if loaded.Component.ID != "" {
+					candidateSpec = upsertComponent(candidateSpec, loaded.Component)
+					if err := enforceLockedCyberFloors(prevSpec.Cyber, candidateSpec.Cyber); err != nil {
+						closeLoaded(loadedClose)
+						recordErr(err)
+						if !req.ContinueOnError {
+							break
+						}
+						continue
+					}
+					candidateEngine, err = (&Builder{spec: candidateSpec}).Build()
+					if err != nil {
+						closeLoaded(loadedClose)
+						recordErr(err)
+						if !req.ContinueOnError {
+							break
+						}
+						continue
+					}
+				}
+			}
+		}
+		loadedCloses[i] = loadedClose
+		receipt.NewSpecDigest = candidateEngine.SpecDigest()
+		receipt.ArtifactDigest = artifactDigest
+
+		prompts := defaultProbePrompts(cand.ProbePrompts)
+		baseline, oracleDigest, baselineCached, baselineEvalMs, err := r.getOrRunBaselineProbe(
+			ctx, prevEng, prevHooks, prevState, prevStep, prevGen, prompts,
+		)
+		if err != nil {
+			closeLoaded(loadedClose)
+			loadedCloses[i] = nil
+			recordErr(err)
+			if !req.ContinueOnError {
+				break
+			}
+			continue
+		}
+		if baselineCached {
+			report.BaselineCached = true
+		}
+
+		probeStart := time.Now()
+		candidateMetrics, candidateDigest, err := runProbeSuite(ctx, candidateEngine, candidateHooks, prevState, prevStep, prevGen+1, prompts)
+		candidateEvalMs := elapsedMs(probeStart)
+		if err != nil {
+			closeLoaded(loadedClose)
+			loadedCloses[i] = nil
+			recordErr(err)
+			if !req.ContinueOnError {
+				break
+			}
+			continue
+		}
+
+		receipt.Baseline = baseline
+		receipt.Candidate = candidateMetrics
+		receipt.Parity = ParityReport{
+			Checked:         cand.RequireParity,
+			Passed:          true,
+			OracleDigest:    oracleDigest,
+			CandidateDigest: candidateDigest,
+		}
+		if cand.RequireParity && candidateDigest != oracleDigest {
+			receipt.Parity.Passed = false
+			receipt.Parity.MaxDiff = 1.0
+			receipt.Parity.Reason = "candidate output digest mismatch"
+			receipt.Status = HotReloadRejected
+			receipt.Reason = receipt.Parity.Reason
+		}
+
+		tol := cand.RegressionTolerancePct
+		if tol <= 0 {
+			tol = defaultRegressionTolPct
+		}
+		receipt.Delta = computeMetricDelta(baseline, candidateMetrics, tol)
+		receipt.Timing = &HotReloadTiming{
+			CompileMs:       compileMs[i],
+			BaselineEvalMs:  baselineEvalMs,
+			CandidateEvalMs: candidateEvalMs,
+			TotalMs:         compileMs[i] + elapsedMs(candStart),
+			BaselineCached:  baselineCached,
+		}
+
+		parityOK := !cand.RequireParity || receipt.Parity.Passed
+		if parityOK && receipt.Delta.Verdict == VerdictImproved {
+			usefulCount++
+		}
+
+		eligible := parityOK && receipt.Delta.Verdict != VerdictRegressed && !cand.DryRun
+		if eligible && (winnerIdx == -1 || (req.SelectBest && candidateMetrics.TauMsPerTok < winnerTau)) {
+			winnerIdx = i
+			winnerTau = candidateMetrics.TauMsPerTok
+		}
+
+		states[i] = &batchCandidateState{
+			engine:         candidateEngine,
+			hooks:          candidateHooks,
+			spec:           candidateSpec,
+			req:            cand,
+			artifactDigest: artifactDigest,
+		}
+		report.Results[i] = HotReloadBatchItem{
+			Index:   i,
+			Receipt: receipt,
+		}
+	}
+
+	if (req.ContinueOnError || firstErr == nil) && winnerIdx >= 0 && states[winnerIdx] != nil {
+		loadedCloses[winnerIdx] = nil
+		win := states[winnerIdx]
+		newGen := prevGen + 1
+		newComps := updateComponentStates(prevComps, win.spec.Components, win.req.Plane, win.req.ComponentID, newGen, win.artifactDigest, now)
+		newSnap := runnerSnapshot{
+			generation: newGen,
+			engine:     win.engine,
+			hooks:      win.hooks,
+			components: cloneComponentStates(newComps),
+		}
+
+		report.Results[winnerIdx].Receipt.Status = HotReloadApplied
+		report.Results[winnerIdx].Receipt.Generation = newGen
+		report.Results[winnerIdx].Receipt.Reason = ""
+		report.WinnerIndex = winnerIdx
+		report.WinnerGeneration = newGen
+
+		r.mu.Lock()
+		r.engine = win.engine
+		r.hooks = win.hooks
+		r.generation = newGen
+		r.components = newComps
+		r.snapshots = appendSnapshotRing(r.snapshots, newSnap)
+		r.history = appendHistoryRing(r.history, report.Results[winnerIdx].Receipt)
+		clear(r.baselineCache)
+		r.mu.Unlock()
+	}
+
+	for i := range report.Results {
+		if i != winnerIdx && report.Results[i].Error == "" && report.Results[i].Receipt.Schema != "" {
+			report.Results[i].Receipt.Status = HotReloadRejected
+			if report.Results[i].Receipt.Reason == "" {
+				report.Results[i].Receipt.Reason = "not selected as batch winner"
+			}
+		}
+	}
+
+	report.EvalWallMs = elapsedMs(evalStart)
+	report.TotalWallMs = elapsedMs(totalStart)
+	if report.TotalWallMs > 0 {
+		report.CandidatesPerSec = float64(len(req.Candidates)) / (report.TotalWallMs / 1000.0)
+	}
+	report.UsefulProgressRate = float64(usefulCount) / float64(len(req.Candidates))
+
+	if !req.ContinueOnError && firstErr != nil {
+		return report, firstErr
+	}
+	return report, nil
+}
+
+func defaultProbePrompts(prompts []string) []string {
+	if len(prompts) > 0 {
+		return prompts
+	}
+	return []string{
+		"probe-1: summarize kv cache state",
+		"probe-2: verify deterministic decode",
+		"probe-3: check latency envelope",
+	}
+}
+
+func baselineCacheKey(gen int, specDigest string, prompts []string) string {
+	h := sha256.New()
+	for _, p := range prompts {
+		h.Write([]byte(p))
+		h.Write([]byte{0})
+	}
+	return fmt.Sprintf("%d|%s|%s", gen, specDigest, hex.EncodeToString(h.Sum(nil)))
+}
+
+func (r *Runner) getOrRunBaselineProbe(
+	ctx context.Context,
+	eng Engine,
+	hooks Hooks,
+	state ControlState,
+	step int,
+	gen int,
+	prompts []string,
+) (EvalMetrics, string, bool, float64, error) {
+	key := baselineCacheKey(gen, eng.SpecDigest(), prompts)
+	r.mu.Lock()
+	if cached, ok := r.baselineCache[key]; ok {
+		r.mu.Unlock()
+		return cached.metrics, cached.oracleDigest, true, 0, nil
+	}
+	r.mu.Unlock()
+
+	start := time.Now()
+	baseline, oracleDigest, err := runProbeSuite(ctx, eng, hooks, state, step, gen, prompts)
+	evalMs := elapsedMs(start)
+	if err != nil {
+		return EvalMetrics{}, "", false, evalMs, err
+	}
+
+	r.mu.Lock()
+	if r.generation == gen {
+		if r.baselineCache == nil {
+			r.baselineCache = make(map[string]cachedBaselineProbe)
+		}
+		if _, exists := r.baselineCache[key]; !exists && len(r.baselineCache) >= maxBaselineCacheEntries {
+			for k := range r.baselineCache {
+				delete(r.baselineCache, k)
+				break
+			}
+		}
+		r.baselineCache[key] = cachedBaselineProbe{
+			metrics:      baseline,
+			oracleDigest: oracleDigest,
+		}
+	}
+	r.mu.Unlock()
+	return baseline, oracleDigest, false, evalMs, nil
+}
+
+func elapsedMs(start time.Time) float64 {
+	return float64(time.Since(start).Microseconds()) / 1000.0
 }
 
 func buildCandidateSpec(base EngineSpec, req HotReloadRequest) (EngineSpec, error) {

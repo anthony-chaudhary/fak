@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 )
 
@@ -209,5 +210,171 @@ func TestSourceKernelReloaderCustomBuildCmdAndToolchain(t *testing.T) {
 		Toolchain:   "unknown-tc",
 	}); err == nil {
 		t.Fatal("expected error for unsupported toolchain")
+	}
+}
+
+func writePersistentTestKernelSource(t *testing.T, dir, name, textPrefix string, tau float64) string {
+	t.Helper()
+	src := fmt.Sprintf(`package main
+
+import (
+	"encoding/json"
+	"os"
+)
+
+type req struct {
+	Prompt    string `+"`json:\"prompt\"`"+`
+	MaxTokens int    `+"`json:\"max_tokens\"`"+`
+}
+
+type resp struct {
+	Text        string  `+"`json:\"text\"`"+`
+	Tokens      int     `+"`json:\"tokens\"`"+`
+	TauMsPerTok float64 `+"`json:\"tau_ms_per_tok\"`"+`
+	TTFTMs      float64 `+"`json:\"ttft_ms\"`"+`
+	KVPressure  float64 `+"`json:\"kv_pressure\"`"+`
+}
+
+func main() {
+	dec := json.NewDecoder(os.Stdin)
+	enc := json.NewEncoder(os.Stdout)
+	for {
+		var r req
+		if err := dec.Decode(&r); err != nil {
+			return
+		}
+		toks := r.MaxTokens
+		if toks <= 0 {
+			toks = 4
+		}
+		_ = enc.Encode(resp{
+			Text:        %q + r.Prompt,
+			Tokens:      toks,
+			TauMsPerTok: %v,
+			TTFTMs:      8.0,
+			KVPressure:  0.1,
+		})
+	}
+}
+`, textPrefix, tau)
+
+	p := filepath.Join(dir, name)
+	if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
+		t.Fatalf("write %s: %v", p, err)
+	}
+	return p
+}
+
+func TestSourceKernelReloaderPersistentWorkerAndClose(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "kernel-cache")
+	srcPath := writePersistentTestKernelSource(t, srcDir, "persist.go", "persist:", 3.0)
+
+	reloader := NewSourceKernelReloader(SourceKernelOptions{
+		CacheDir:         cacheDir,
+		PersistentWorker: true,
+	})
+	loaded, err := reloader.Load(context.Background(), HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		SourcePath:  srcPath,
+	}, EngineSpec{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if loaded.Close == nil {
+		t.Fatal("expected non-nil Close for persistent worker")
+	}
+
+	for i := 0; i < 4; i++ {
+		res, err := loaded.Hooks.DecodeStep(context.Background(), EngineSpec{}, TurnRequest{
+			Prompt:    fmt.Sprintf("p%d", i),
+			MaxTokens: 4,
+		}, ScheduleDecision{BatchSize: 1}, ControlState{KVTier: "fp16"})
+		if err != nil {
+			t.Fatalf("turn %d failed: %v", i, err)
+		}
+		if res.Text != fmt.Sprintf("persist:p%d", i) {
+			t.Fatalf("turn %d text = %q", i, res.Text)
+		}
+	}
+
+	if err := loaded.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if _, err := loaded.Hooks.DecodeStep(context.Background(), EngineSpec{}, TurnRequest{
+		Prompt:    "after-close",
+		MaxTokens: 4,
+	}, ScheduleDecision{BatchSize: 1}, ControlState{KVTier: "fp16"}); err == nil {
+		t.Fatal("expected error after worker Close")
+	}
+}
+
+func TestSourceKernelReloaderPersistentWorkerFallbackToOneShot(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "kernel-cache")
+	srcPath := writeTestKernelSource(t, srcDir, "oneshot.go", "oneshot:", 4.0)
+
+	reloader := NewSourceKernelReloader(SourceKernelOptions{
+		CacheDir:         cacheDir,
+		PersistentWorker: true,
+	})
+	loaded, err := reloader.Load(context.Background(), HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		SourcePath:  srcPath,
+	}, EngineSpec{})
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	defer loaded.Close()
+
+	for i := 0; i < 3; i++ {
+		res, err := loaded.Hooks.DecodeStep(context.Background(), EngineSpec{}, TurnRequest{
+			Prompt:    fmt.Sprintf("turn-%d", i),
+			MaxTokens: 4,
+		}, ScheduleDecision{BatchSize: 1}, ControlState{KVTier: "fp16"})
+		if err != nil {
+			t.Fatalf("turn %d failed with fallback: %v", i, err)
+		}
+		if res.Text != fmt.Sprintf("oneshot:turn-%d", i) {
+			t.Fatalf("turn %d text = %q", i, res.Text)
+		}
+	}
+}
+
+func TestSourceKernelReloaderSingleflightPrecompile(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "kernel-cache")
+	srcPath := writeTestKernelSource(t, srcDir, "sf.go", "sf:", 3.5)
+
+	reloader := NewSourceKernelReloader(SourceKernelOptions{CacheDir: cacheDir})
+	req := HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		SourcePath:  srcPath,
+	}
+
+	const workers = 4
+	bins := make([]string, workers)
+	digests := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			bins[idx], digests[idx], errs[idx] = reloader.Precompile(context.Background(), req)
+		}(i)
+	}
+	wg.Wait()
+
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("worker %d precompile err: %v", i, errs[i])
+		}
+		if bins[i] == "" || bins[i] != bins[0] || digests[i] == "" || digests[i] != digests[0] {
+			t.Fatalf("worker %d mismatch: bin=%q digest=%q vs (%q, %q)", i, bins[i], digests[i], bins[0], digests[0])
+		}
 	}
 }

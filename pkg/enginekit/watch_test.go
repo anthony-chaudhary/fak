@@ -141,3 +141,29 @@ func main() {
 		t.Fatal("watch did not stop on context cancel")
 	}
 }
+
+func TestWatchStatCacheSkipsUnchangedFile(t *testing.T) {
+	dir := t.TempDir()
+	filePath := filepath.Join(dir, "kernel.go")
+	if err := os.WriteFile(filePath, []byte("package main\n"), 0o644); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	h1, stat1, has1, err := hashSourcePathStat(filePath, fileStatSignature{}, false)
+	if err != nil || h1 == "" || !has1 {
+		t.Fatalf("initial stat hash failed: h=%q has=%v err=%v", h1, has1, err)
+	}
+
+	h2, stat2, has2, err := hashSourcePathStat(filePath, stat1, has1)
+	if err != nil || h2 != "" || !has2 {
+		t.Fatalf("expected stat cache hit (empty hash), got h=%q has=%v err=%v", h2, has2, err)
+	}
+
+	if err := os.WriteFile(filePath, []byte("package main\nfunc x() {}\n"), 0o644); err != nil {
+		t.Fatalf("rewrite: %v", err)
+	}
+	h3, _, has3, err := hashSourcePathStat(filePath, stat2, has2)
+	if err != nil || h3 == "" || h3 == h1 || !has3 {
+		t.Fatalf("expected new hash after modification, got h3=%q h1=%q has=%v err=%v", h3, h1, has3, err)
+	}
+}

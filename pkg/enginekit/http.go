@@ -345,6 +345,49 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		writeJSON(w, http.StatusOK, receipt)
 	})
 
+	mux.HandleFunc("/v1/engine/components/reload/batch", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodPost {
+			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
+			return
+		}
+		if r == nil {
+			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
+			return
+		}
+		body := http.MaxBytesReader(w, req.Body, maxChatRequestBytes)
+		defer body.Close()
+		var payload HotReloadBatchRequest
+		if err := decodeStrictJSON(body, &payload); err != nil {
+			writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", "invalid_json", err.Error())
+			return
+		}
+
+		report, err := r.HotReloadBatch(req.Context(), payload)
+		eng := r.Engine()
+		setEngineHeaders(w, eng.Spec().ID, eng.SpecDigest(), r.Generation())
+
+		if err != nil {
+			var kerr *Error
+			if errors.As(err, &kerr) {
+				switch kerr.Code {
+				case CodePolicyViolation, CodeUnauthorized:
+					writeHTTPError(w, http.StatusForbidden, "policy_error", string(kerr.Code), kerr.Error())
+					return
+				case CodeConflict:
+					writeHTTPError(w, http.StatusConflict, "conflict_error", string(kerr.Code), kerr.Error())
+					return
+				case CodeInvalid, CodeUnsupported:
+					writeHTTPError(w, http.StatusBadRequest, "invalid_request_error", string(kerr.Code), kerr.Error())
+					return
+				}
+			}
+			writeHTTPError(w, http.StatusInternalServerError, "server_error", "reload_batch_failed", err.Error())
+			return
+		}
+
+		writeJSON(w, http.StatusOK, report)
+	})
+
 	mux.HandleFunc("/v1/engine/components/rollback", func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")

@@ -243,4 +243,21 @@ func TestHTTPHandlerComponentRoutes(t *testing.T) {
 			t.Fatalf("invalid reload status = %d, want 400, body = %s", badRec.Code, badRec.Body.String())
 		}
 	})
+
+	t.Run("reload_batch", func(t *testing.T) {
+		batchBody := `{"candidates":[{"component_id":"sched-1","plane":"scheduler","config":{"policy":"fifo"}},{"component_id":"sched-1","plane":"scheduler","config":{"policy":"sjf"}}],"select_best":true,"continue_on_error":true}`
+		req := httptest.NewRequest(http.MethodPost, "/v1/engine/components/reload/batch", bytes.NewBufferString(batchBody))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reload batch status = %d, body = %s", rec.Code, rec.Body.String())
+		}
+		var report HotReloadBatchReport
+		if err := json.Unmarshal(rec.Body.Bytes(), &report); err != nil {
+			t.Fatalf("decode batch report: %v", err)
+		}
+		if len(report.Results) != 2 {
+			t.Fatalf("len(Results) = %d, want 2", len(report.Results))
+		}
+	})
 }

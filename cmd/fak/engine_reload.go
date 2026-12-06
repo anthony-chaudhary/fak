@@ -87,8 +87,6 @@ func runEngineReload(stdout, stderr io.Writer, argv []string) int {
 	buildCmd := fs.String("build-cmd", "", "custom space-separated build command with {source}/{output}")
 	var cfg kvFlags
 	fs.Var(&cfg, "config", "component config key=value (repeatable)")
-	kernelSlot := fs.String("kernel-slot", "", "live in-process kernel slot for nvcc-ptx images (e.g. argmax_f32)")
-	kernelEntry := fs.String("kernel-entry", "", "PTX entry symbol for --kernel-slot (default: slot's entry)")
 	parity := fs.Bool("parity", false, "require output parity against baseline")
 	rollbackOnReg := fs.Bool("rollback-on-regression", false, "automatically roll back on latency regression")
 	dryRun := fs.Bool("dry-run", false, "validate and evaluate without committing generation")
@@ -97,7 +95,7 @@ func runEngineReload(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*addr) == "" || strings.TrimSpace(*component) == "" {
-		fmt.Fprintln(stderr, "usage: fak engine reload --url <addr> --component <id> [--plane hardware] [--source <path>] [--artifact <path>] [--config k=v] [--kernel-slot <slot>] [--kernel-entry <sym>] [--parity] [--rollback-on-regression] [--dry-run] [--json]")
+		fmt.Fprintln(stderr, "usage: fak engine reload --url <addr> --component <id> [--plane hardware] [--source <path>] [--artifact <path>] [--config k=v] [--parity] [--rollback-on-regression] [--dry-run] [--json]")
 		return 2
 	}
 
@@ -112,15 +110,6 @@ func runEngineReload(stdout, stderr io.Writer, argv []string) int {
 		RequireParity:        *parity,
 		RollbackOnRegression: *rollbackOnReg,
 		DryRun:               *dryRun,
-	}
-	if slot := strings.TrimSpace(*kernelSlot); slot != "" {
-		if reqBody.Config == nil {
-			reqBody.Config = make(map[string]string, 2)
-		}
-		reqBody.Config[enginekit.ConfigKernelSlot] = slot
-		if entry := strings.TrimSpace(*kernelEntry); entry != "" {
-			reqBody.Config[enginekit.ConfigKernelEntry] = entry
-		}
 	}
 	status, raw, err := doEngineJSONRequest(http.MethodPost, normalizeEngineURL(*addr)+"/v1/engine/components/reload", reqBody)
 	if err != nil {
@@ -213,6 +202,13 @@ func runEngineWatch(stdout, stderr io.Writer, argv []string) int {
 		fmt.Fprintf(stderr, "fak engine watch: %v\n", err)
 		return 1
 	}
+	statInfo, err := os.Stat(absSrc)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak engine watch: %v\n", err)
+		return 1
+	}
+	lastMod := statInfo.ModTime()
+	lastSize := statInfo.Size()
 	lastHash, err := fileSHA256(absSrc)
 	if err != nil {
 		fmt.Fprintf(stderr, "fak engine watch: %v\n", err)
@@ -227,6 +223,15 @@ func runEngineWatch(stdout, stderr io.Writer, argv []string) int {
 
 	events := 0
 	for range ticker.C {
+		curStat, err := os.Stat(absSrc)
+		if err != nil {
+			continue
+		}
+		if curStat.ModTime().Equal(lastMod) && curStat.Size() == lastSize {
+			continue
+		}
+		lastMod = curStat.ModTime()
+		lastSize = curStat.Size()
 		curHash, err := fileSHA256(absSrc)
 		if err != nil || curHash == lastHash {
 			continue
@@ -368,6 +373,7 @@ func writeJSONLine(stdout, stderr io.Writer, v any) int {
 func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("fak engine climb", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	addr := fs.String("url", "", "live enginekit HTTP base URL")
 	component := fs.String("component", "decode-kernel", "component ID to climb")
 	plane := fs.String("plane", string(enginekit.PlaneHardware), "target engine plane")
 	baseline := fs.String("baseline", "", "baseline kernel source path")
@@ -375,30 +381,17 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	toolchain := fs.String("toolchain", "", "kernel build toolchain (go, c-cc, nvcc-ptx)")
 	buildCmd := fs.String("build-cmd", "", "custom space-separated build command")
 	promoteOut := fs.String("promote-out", "", "copy winning candidate source to this path")
+	tournament := fs.Bool("tournament", false, "evaluate candidates in parallel tournament mode")
+	concurrency := fs.Int("concurrency", 0, "max concurrent candidate compilations")
+	continueOnErr := fs.Bool("continue-on-error", false, "record compile/load errors as rejected rungs instead of aborting")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(argv); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*candidatesCSV) == "" {
-		fmt.Fprintln(stderr, "usage: fak engine climb --candidates <p1,p2,...> [--baseline <path>] [--component decode-kernel] [--plane hardware] [--toolchain go] [--build-cmd \"...\"] [--promote-out <path>] [--json]")
+		fmt.Fprintln(stderr, "usage: fak engine climb --candidates <p1,p2,...> [--url <addr>] [--baseline <path>] [--component decode-kernel] [--plane hardware] [--toolchain go] [--build-cmd \"...\"] [--promote-out <path>] [--tournament] [--concurrency N] [--continue-on-error] [--json]")
 		return 2
 	}
-
-	eng, err := enginekit.New("cli-climb-engine", "0.1.0").
-		WithHardware(enginekit.HardwareTarget{Backend: "cpu", Device: "host"}).
-		WithModel(enginekit.ModelTarget{ID: "climb-target"}).
-		WithComponent(enginekit.Component{
-			ID:         *component,
-			Plane:      enginekit.EnginePlane(*plane),
-			Provenance: enginekit.Provenance{Source: "cli-climb", Version: "v1"},
-		}).
-		Build()
-	if err != nil {
-		fmt.Fprintf(stderr, "fak engine climb: %v\n", err)
-		return 1
-	}
-	r := enginekit.NewRunner(eng, enginekit.Hooks{})
-	r.RegisterLoader(enginekit.EnginePlane(*plane), enginekit.NewSourceKernelReloader(enginekit.SourceKernelOptions{}))
 
 	var candidates []climb.HotReloadCandidate
 	buildArgs := strings.Fields(*buildCmd)
@@ -421,12 +414,39 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 
-	report, err := climb.RunHotReloadClimb(context.Background(), r, climb.HotReloadClimbConfig{
-		ComponentID:        *component,
-		Plane:              enginekit.EnginePlane(*plane),
-		BaselineSourcePath: strings.TrimSpace(*baseline),
-		Candidates:         candidates,
-	})
+	var (
+		report climb.HotReloadClimbReport
+		err    error
+	)
+	if strings.TrimSpace(*addr) != "" {
+		report, err = runRemoteEngineClimb(*addr, *component, enginekit.EnginePlane(*plane), strings.TrimSpace(*baseline), candidates, *tournament, *concurrency, *continueOnErr)
+	} else {
+		eng, buildErr := enginekit.New("cli-climb-engine", "0.1.0").
+			WithHardware(enginekit.HardwareTarget{Backend: "cpu", Device: "host"}).
+			WithModel(enginekit.ModelTarget{ID: "climb-target"}).
+			WithComponent(enginekit.Component{
+				ID:         *component,
+				Plane:      enginekit.EnginePlane(*plane),
+				Provenance: enginekit.Provenance{Source: "cli-climb", Version: "v1"},
+			}).
+			Build()
+		if buildErr != nil {
+			fmt.Fprintf(stderr, "fak engine climb: %v\n", buildErr)
+			return 1
+		}
+		r := enginekit.NewRunner(eng, enginekit.Hooks{})
+		r.RegisterLoader(enginekit.EnginePlane(*plane), enginekit.NewSourceKernelReloader(enginekit.SourceKernelOptions{}))
+
+		report, err = climb.RunHotReloadClimb(context.Background(), r, climb.HotReloadClimbConfig{
+			ComponentID:        *component,
+			Plane:              enginekit.EnginePlane(*plane),
+			BaselineSourcePath: strings.TrimSpace(*baseline),
+			Candidates:         candidates,
+			Tournament:         *tournament,
+			MaxConcurrency:     *concurrency,
+			ContinueOnError:    *continueOnErr,
+		})
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "fak engine climb: %v\n", err)
 		return 1
@@ -463,4 +483,252 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	fmt.Fprintf(stdout, "HOT RELOAD CLIMB | kept=%d rejected=%d rolled_back=%d speedup=%.2fx best_gen=%d\n",
 		report.KeptRungs, report.RejectedRungs, report.RolledBackRungs, report.OverallSpeedupX, report.BestGeneration)
 	return 0
+}
+
+func runRemoteEngineClimb(
+	addr string,
+	component string,
+	plane enginekit.EnginePlane,
+	baseline string,
+	candidates []climb.HotReloadCandidate,
+	tournament bool,
+	concurrency int,
+	continueOnErr bool,
+) (climb.HotReloadClimbReport, error) {
+	baseURL := normalizeEngineURL(addr)
+	totalStart := time.Now()
+	report := climb.HotReloadClimbReport{
+		Schema:          climb.HotReloadClimbSchema,
+		OverallSpeedupX: 1.0,
+		Rungs:           make([]climb.HotReloadRungResult, 0, len(candidates)),
+	}
+
+	if baseline != "" {
+		status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/reload", enginekit.HotReloadRequest{
+			ComponentID: component,
+			Plane:       plane,
+			SourcePath:  baseline,
+		})
+		if err != nil {
+			return report, fmt.Errorf("seed baseline: %w", err)
+		}
+		if status != http.StatusOK {
+			return report, fmt.Errorf("seed baseline: %s", extractEngineHTTPError(status, raw))
+		}
+		var baseRec enginekit.HotReloadReceipt
+		if err := json.Unmarshal(raw, &baseRec); err != nil {
+			return report, fmt.Errorf("decode baseline receipt: %w", err)
+		}
+		if baseRec.Status != enginekit.HotReloadApplied {
+			return report, fmt.Errorf("seed baseline status %s: %s", baseRec.Status, baseRec.Reason)
+		}
+		report.BaselineGeneration = baseRec.Generation
+		report.BestGeneration = baseRec.Generation
+		report.BaselineTauMs = baseRec.Candidate.TauMsPerTok
+		report.BestTauMs = baseRec.Candidate.TauMsPerTok
+	}
+
+	if tournament {
+		reqs := make([]enginekit.HotReloadRequest, 0, len(candidates))
+		for _, c := range candidates {
+			compID := c.ComponentID
+			if compID == "" {
+				compID = component
+			}
+			p := c.Plane
+			if p == "" {
+				p = plane
+			}
+			reqs = append(reqs, enginekit.HotReloadRequest{
+				ComponentID:          compID,
+				Plane:                p,
+				SourcePath:           c.SourcePath,
+				ArtifactPath:         c.ArtifactPath,
+				Toolchain:            c.Toolchain,
+				BuildCmd:             c.BuildCmd,
+				Config:               c.Config,
+				RequireParity:        true,
+				RollbackOnRegression: true,
+			})
+		}
+		payload := struct {
+			Candidates      []enginekit.HotReloadRequest `json:"candidates"`
+			MaxConcurrency  int                          `json:"max_concurrency,omitempty"`
+			ContinueOnError bool                         `json:"continue_on_error,omitempty"`
+			SelectBest      bool                         `json:"select_best,omitempty"`
+		}{
+			Candidates:      reqs,
+			MaxConcurrency:  concurrency,
+			ContinueOnError: continueOnErr,
+			SelectBest:      true,
+		}
+		status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/reload/batch", payload)
+		if err != nil {
+			return report, err
+		}
+		if status != http.StatusOK {
+			return report, fmt.Errorf("%s", extractEngineHTTPError(status, raw))
+		}
+		var batchResp struct {
+			EngineID           string  `json:"engine_id"`
+			BaselineGeneration int     `json:"baseline_generation"`
+			WinnerIndex        int     `json:"winner_index"`
+			WinnerGeneration   int     `json:"winner_generation"`
+			TotalWallMs        float64 `json:"total_wall_ms"`
+			CompileWallMs      float64 `json:"compile_wall_ms"`
+			EvalWallMs         float64 `json:"eval_wall_ms"`
+			CandidatesPerSec   float64 `json:"candidates_per_sec"`
+			UsefulProgressRate float64 `json:"useful_progress_rate"`
+			Results            []struct {
+				Index   int                        `json:"index"`
+				Receipt enginekit.HotReloadReceipt `json:"receipt"`
+				Error   string                     `json:"error,omitempty"`
+			} `json:"results"`
+		}
+		if err := json.Unmarshal(raw, &batchResp); err != nil {
+			return report, fmt.Errorf("decode batch response: %w", err)
+		}
+		report.EngineID = batchResp.EngineID
+		if report.BaselineGeneration == 0 {
+			report.BaselineGeneration = batchResp.BaselineGeneration
+		}
+		report.BestGeneration = batchResp.WinnerGeneration
+		report.TotalWallMs = batchResp.TotalWallMs
+		report.CompileWallMs = batchResp.CompileWallMs
+		report.EvalWallMs = batchResp.EvalWallMs
+		report.CandidatesPerSec = batchResp.CandidatesPerSec
+		report.UsefulProgressRate = batchResp.UsefulProgressRate
+
+		for i, item := range batchResp.Results {
+			name := fmt.Sprintf("rung-%d", i+1)
+			if i < len(candidates) && candidates[i].Name != "" {
+				name = candidates[i].Name
+			}
+			rec := item.Receipt
+			if item.Error != "" {
+				report.FailedRungs++
+				report.RejectedRungs++
+				if rec.Status == "" {
+					rec.Status = enginekit.HotReloadRejected
+					rec.Reason = item.Error
+				}
+			} else {
+				switch rec.Status {
+				case enginekit.HotReloadApplied:
+					report.KeptRungs++
+				case enginekit.HotReloadRejected:
+					report.RejectedRungs++
+				case enginekit.HotReloadRolledBack:
+					report.RolledBackRungs++
+				}
+			}
+			if report.BaselineTauMs == 0 && rec.Baseline.TauMsPerTok > 0 {
+				report.BaselineTauMs = rec.Baseline.TauMsPerTok
+			}
+			kept := item.Index == batchResp.WinnerIndex && rec.Status == enginekit.HotReloadApplied
+			if kept && rec.Candidate.TauMsPerTok > 0 {
+				report.BestTauMs = rec.Candidate.TauMsPerTok
+			}
+			report.Rungs = append(report.Rungs, climb.HotReloadRungResult{
+				Rung:    i + 1,
+				Name:    name,
+				Receipt: rec,
+				Kept:    kept,
+			})
+		}
+		if report.BaselineTauMs > 0 && report.BestTauMs > 0 {
+			report.OverallSpeedupX = report.BaselineTauMs / report.BestTauMs
+		}
+		return report, nil
+	}
+
+	for i, c := range candidates {
+		compID := c.ComponentID
+		if compID == "" {
+			compID = component
+		}
+		p := c.Plane
+		if p == "" {
+			p = plane
+		}
+		name := c.Name
+		if name == "" {
+			name = fmt.Sprintf("rung-%d", i+1)
+		}
+		status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/reload", enginekit.HotReloadRequest{
+			ComponentID:          compID,
+			Plane:                p,
+			SourcePath:           c.SourcePath,
+			ArtifactPath:         c.ArtifactPath,
+			Toolchain:            c.Toolchain,
+			BuildCmd:             c.BuildCmd,
+			Config:               c.Config,
+			RequireParity:        true,
+			RollbackOnRegression: true,
+		})
+		if err != nil {
+			if !continueOnErr {
+				return report, fmt.Errorf("rung %d (%s): %w", i+1, name, err)
+			}
+			report.FailedRungs++
+			report.RejectedRungs++
+			report.Rungs = append(report.Rungs, climb.HotReloadRungResult{
+				Rung:    i + 1,
+				Name:    name,
+				Receipt: enginekit.HotReloadReceipt{ComponentID: compID, Plane: p, Status: enginekit.HotReloadRejected, Reason: err.Error()},
+			})
+			continue
+		}
+		var rec enginekit.HotReloadReceipt
+		if (status != http.StatusOK && status != http.StatusConflict) || json.Unmarshal(raw, &rec) != nil || rec.Status == "" {
+			msg := extractEngineHTTPError(status, raw)
+			if !continueOnErr {
+				return report, fmt.Errorf("rung %d (%s): %s", i+1, name, msg)
+			}
+			report.FailedRungs++
+			report.RejectedRungs++
+			report.Rungs = append(report.Rungs, climb.HotReloadRungResult{
+				Rung:    i + 1,
+				Name:    name,
+				Receipt: enginekit.HotReloadReceipt{ComponentID: compID, Plane: p, Status: enginekit.HotReloadRejected, Reason: msg},
+			})
+			continue
+		}
+		if report.BaselineTauMs == 0 && rec.Baseline.TauMsPerTok > 0 {
+			report.BaselineTauMs = rec.Baseline.TauMsPerTok
+			if report.BestTauMs == 0 {
+				report.BestTauMs = rec.Baseline.TauMsPerTok
+			}
+		}
+		kept := rec.Status == enginekit.HotReloadApplied
+		switch rec.Status {
+		case enginekit.HotReloadApplied:
+			report.KeptRungs++
+			report.BestGeneration = rec.Generation
+			if rec.Candidate.TauMsPerTok > 0 {
+				report.BestTauMs = rec.Candidate.TauMsPerTok
+			}
+		case enginekit.HotReloadRejected:
+			report.RejectedRungs++
+		case enginekit.HotReloadRolledBack:
+			report.RolledBackRungs++
+		}
+		report.Rungs = append(report.Rungs, climb.HotReloadRungResult{
+			Rung:    i + 1,
+			Name:    name,
+			Receipt: rec,
+			Kept:    kept,
+		})
+	}
+	if report.BaselineTauMs > 0 && report.BestTauMs > 0 {
+		report.OverallSpeedupX = report.BaselineTauMs / report.BestTauMs
+	}
+	report.TotalWallMs = float64(time.Since(totalStart).Microseconds()) / 1000.0
+	if report.TotalWallMs > 0 && len(candidates) > 0 {
+		report.CandidatesPerSec = float64(len(candidates)) / (report.TotalWallMs / 1000.0)
+	}
+	if len(candidates) > 0 {
+		report.UsefulProgressRate = float64(report.KeptRungs) / float64(len(candidates))
+	}
+	return report, nil
 }

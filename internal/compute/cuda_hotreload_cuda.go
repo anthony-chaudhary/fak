@@ -25,9 +25,20 @@ type cudaHRSlotEntry struct {
 	digest         string
 }
 
+type cudaHRBaselineKey struct {
+	generation int
+	iters      int
+}
+
+type cudaHRBaselineEntry struct {
+	out []float32
+	us  float64
+}
+
 type cudaHRSlotState struct {
-	mu      sync.Mutex
-	history []cudaHRSlotEntry
+	mu        sync.Mutex
+	history   []cudaHRSlotEntry
+	baselines map[cudaHRBaselineKey]cudaHRBaselineEntry
 }
 
 var cudaHRSlots [3]cudaHRSlotState
@@ -152,15 +163,19 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 		ParityPassed:       !parityChecked,
 	}
 
-	baseOut, baseUs, err := runCUDAHotReloadOpBench(slotIdx, iters)
+	evalStart := time.Now()
+	baseOut, baseUs, baseCached, err := getOrRunBaselineLocked(slotIdx, slotState, prev.generation, iters)
 	if err != nil {
+		receipt.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
 		receipt.Status = "rejected"
 		receipt.Reason = fmt.Sprintf("baseline execution failed: %v", err)
 		return receipt, err
 	}
+	receipt.BaselineCached = baseCached
 	receipt.BaselineUs = baseUs
 
 	if err := loadPTXIntoSlot(slotIdx, ptx, symbol, blockDim, req.SharedMemBytes); err != nil {
+		receipt.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
 		receipt.Status = "rejected"
 		receipt.Reason = err.Error()
 		return receipt, err
@@ -169,6 +184,7 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 	candOut, candUs, err := runCUDAHotReloadOpBench(slotIdx, iters)
 	if err != nil {
 		_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+		receipt.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
 		receipt.Status = "rejected"
 		receipt.Reason = fmt.Sprintf("candidate execution failed: %v", err)
 		return receipt, err
@@ -184,12 +200,25 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 		receipt.ParityPassed = ok
 		if !ok {
 			_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+			receipt.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
 			receipt.Status = "rejected"
 			receipt.Reason = fmt.Sprintf("parity mismatch: max_abs_diff=%g exceeds tol=%g", maxDiff, tol)
 			return receipt, errors.New(receipt.Reason)
 		}
 	}
 
+	if req.RollbackOnRegression && receipt.SpeedupX > 0 {
+		regTol := req.regressionTolerancePct()
+		if receipt.SpeedupX < 1.0-regTol/100.0 {
+			_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+			receipt.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
+			receipt.Status = "rolled_back"
+			receipt.Reason = fmt.Sprintf("performance regression: speedup_x=%.4f below threshold %.4f", receipt.SpeedupX, 1.0-regTol/100.0)
+			return receipt, errors.New(receipt.Reason)
+		}
+	}
+
+	receipt.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
 	slotState.history = append(slotState.history, cudaHRSlotEntry{
 		generation:     newGen,
 		ptx:            ptx,
@@ -202,6 +231,323 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 	receipt.Status = "applied"
 	receipt.Launches = uint64(C.fcuda_hotreload_launches(C.int(slotIdx)))
 	return receipt, nil
+}
+
+func getOrRunBaselineLocked(slotIdx int, slotState *cudaHRSlotState, generation, iters int) ([]float32, float64, bool, error) {
+	key := cudaHRBaselineKey{generation: generation, iters: iters}
+	if slotState.baselines != nil {
+		if entry, ok := slotState.baselines[key]; ok {
+			return entry.out, entry.us, true, nil
+		}
+	}
+	baseOut, baseUs, err := runCUDAHotReloadOpBench(slotIdx, iters)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if slotState.baselines == nil {
+		slotState.baselines = make(map[cudaHRBaselineKey]cudaHRBaselineEntry)
+	}
+	slotState.baselines[key] = cudaHRBaselineEntry{
+		out: append([]float32(nil), baseOut...),
+		us:  baseUs,
+	}
+	return baseOut, baseUs, false, nil
+}
+
+type compiledBatchCandidate struct {
+	ptx       []byte
+	symbol    string
+	blockDim  int
+	digest    string
+	compileMs float64
+	err       error
+}
+
+func HotReloadCUDABatch(ctx context.Context, req CUDAHotReloadBatchRequest) (CUDAHotReloadBatchReceipt, error) {
+	totalStart := time.Now()
+	slotIdx, opName, err := parseCUDAHotReloadSlot(req.Op)
+	if err != nil {
+		return CUDAHotReloadBatchReceipt{Op: req.Op, WinnerIndex: -1}, err
+	}
+	if len(req.Candidates) == 0 {
+		return CUDAHotReloadBatchReceipt{Op: opName, WinnerIndex: -1}, errors.New("at least one candidate is required")
+	}
+	if C.fcuda_hotreload_available() == 0 {
+		return CUDAHotReloadBatchReceipt{Op: opName, WinnerIndex: -1}, errors.New("cuda driver API (libcuda.so.1) unavailable for hot reload")
+	}
+	defaultArch, err := ensureCUDADeviceForHotReload()
+	if err != nil {
+		return CUDAHotReloadBatchReceipt{Op: opName, WinnerIndex: -1}, err
+	}
+
+	n := len(req.Candidates)
+	maxConc := req.MaxConcurrency
+	if maxConc <= 0 || maxConc > n {
+		maxConc = n
+	}
+
+	compiled := make([]compiledBatchCandidate, n)
+	compileStart := time.Now()
+	sem := make(chan struct{}, maxConc)
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+
+			cand := req.Candidates[idx]
+			if strings.TrimSpace(cand.Op) != "" {
+				if cSlot, _, cErr := parseCUDAHotReloadSlot(cand.Op); cErr != nil {
+					compiled[idx].err = cErr
+					return
+				} else if cSlot != slotIdx {
+					compiled[idx].err = fmt.Errorf("candidate %d op %q does not match batch op %q", idx, cand.Op, opName)
+					return
+				}
+			}
+			symbol := strings.TrimSpace(cand.Symbol)
+			if symbol == "" {
+				symbol = defaultCUDAHotReloadSymbol(opName)
+			}
+			ptx, compileMs, cErr := resolveCUDAHotReloadPTX(ctx, cand, defaultArch)
+			compiled[idx] = compiledBatchCandidate{
+				ptx:       ptx,
+				symbol:    symbol,
+				blockDim:  cand.blockDimOrDefault(),
+				compileMs: compileMs,
+				err:       cErr,
+			}
+			if cErr == nil {
+				compiled[idx].digest = sha256Digest(ptx)
+			}
+		}(i)
+	}
+	wg.Wait()
+	compileWallMs := float64(time.Since(compileStart).Microseconds()) / 1000.0
+
+	results := make([]CUDAHotReloadReceipt, n)
+	if !req.ContinueOnError {
+		for i := 0; i < n; i++ {
+			if compiled[i].err != nil {
+				results[i] = CUDAHotReloadReceipt{
+					Op:        opName,
+					Symbol:    compiled[i].symbol,
+					Status:    "rejected",
+					CompileMs: compiled[i].compileMs,
+					Reason:    compiled[i].err.Error(),
+				}
+				return CUDAHotReloadBatchReceipt{
+					Op:            opName,
+					WinnerIndex:   -1,
+					TotalWallMs:   float64(time.Since(totalStart).Microseconds()) / 1000.0,
+					CompileWallMs: compileWallMs,
+					Results:       results,
+				}, compiled[i].err
+			}
+		}
+	}
+
+	slotState := &cudaHRSlots[slotIdx]
+	slotState.mu.Lock()
+	defer slotState.mu.Unlock()
+
+	prev := slotState.history[len(slotState.history)-1]
+	newGen := prev.generation + 1
+
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+
+	winnerIdx := -1
+	bestSpeedup := 0.0
+	anyBaselineCached := false
+
+	for i := 0; i < n; i++ {
+		cand := req.Candidates[i]
+		c := compiled[i]
+		if c.err != nil {
+			results[i] = CUDAHotReloadReceipt{
+				Op:                 opName,
+				Symbol:             c.symbol,
+				Generation:         prev.generation,
+				PreviousGeneration: prev.generation,
+				Status:             "rejected",
+				CompileMs:          c.compileMs,
+				Reason:             c.err.Error(),
+			}
+			continue
+		}
+
+		parityChecked := cand.parityEnabled()
+		tol := cand.parityTolerance()
+		iters := cand.benchmarkItersOrDefault()
+		rec := CUDAHotReloadReceipt{
+			Op:                 opName,
+			Symbol:             c.symbol,
+			Generation:         prev.generation,
+			PreviousGeneration: prev.generation,
+			ArtifactDigest:     c.digest,
+			CompileMs:          c.compileMs,
+			ParityChecked:      parityChecked,
+			ParityPassed:       !parityChecked,
+		}
+
+		evalStart := time.Now()
+		baseOut, baseUs, baseCached, bErr := getOrRunBaselineLocked(slotIdx, slotState, prev.generation, iters)
+		if baseCached {
+			anyBaselineCached = true
+		}
+		if bErr != nil {
+			rec.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
+			rec.Status = "rejected"
+			rec.Reason = fmt.Sprintf("baseline execution failed: %v", bErr)
+			results[i] = rec
+			if !req.ContinueOnError {
+				_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+				return CUDAHotReloadBatchReceipt{
+					Op:               opName,
+					WinnerIndex:      -1,
+					WinnerGeneration: prev.generation,
+					BaselineCached:   anyBaselineCached,
+					TotalWallMs:      float64(time.Since(totalStart).Microseconds()) / 1000.0,
+					CompileWallMs:    compileWallMs,
+					Results:          results,
+				}, bErr
+			}
+			continue
+		}
+		rec.BaselineCached = baseCached
+		rec.BaselineUs = baseUs
+
+		if lErr := loadPTXIntoSlot(slotIdx, c.ptx, c.symbol, c.blockDim, cand.SharedMemBytes); lErr != nil {
+			rec.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
+			rec.Status = "rejected"
+			rec.Reason = lErr.Error()
+			results[i] = rec
+			if !req.ContinueOnError {
+				_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+				return CUDAHotReloadBatchReceipt{
+					Op:               opName,
+					WinnerIndex:      -1,
+					WinnerGeneration: prev.generation,
+					BaselineCached:   anyBaselineCached,
+					TotalWallMs:      float64(time.Since(totalStart).Microseconds()) / 1000.0,
+					CompileWallMs:    compileWallMs,
+					Results:          results,
+				}, lErr
+			}
+			continue
+		}
+
+		candOut, candUs, rErr := runCUDAHotReloadOpBench(slotIdx, iters)
+		if rErr != nil {
+			rec.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
+			rec.Status = "rejected"
+			rec.Reason = fmt.Sprintf("candidate execution failed: %v", rErr)
+			results[i] = rec
+			if !req.ContinueOnError {
+				_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+				return CUDAHotReloadBatchReceipt{
+					Op:               opName,
+					WinnerIndex:      -1,
+					WinnerGeneration: prev.generation,
+					BaselineCached:   anyBaselineCached,
+					TotalWallMs:      float64(time.Since(totalStart).Microseconds()) / 1000.0,
+					CompileWallMs:    compileWallMs,
+					Results:          results,
+				}, rErr
+			}
+			continue
+		}
+
+		rec.SwappedUs = candUs
+		if candUs > 0 {
+			rec.SpeedupX = baseUs / candUs
+		}
+		if parityChecked {
+			maxDiff, ok := compareFloatSlices(baseOut, candOut, tol)
+			rec.MaxAbsDiff = maxDiff
+			rec.ParityPassed = ok
+			if !ok {
+				rec.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
+				rec.Status = "rejected"
+				rec.Reason = fmt.Sprintf("parity mismatch: max_abs_diff=%g exceeds tol=%g", maxDiff, tol)
+				results[i] = rec
+				if !req.ContinueOnError {
+					_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+					return CUDAHotReloadBatchReceipt{
+						Op:               opName,
+						WinnerIndex:      -1,
+						WinnerGeneration: prev.generation,
+						BaselineCached:   anyBaselineCached,
+						TotalWallMs:      float64(time.Since(totalStart).Microseconds()) / 1000.0,
+						CompileWallMs:    compileWallMs,
+						Results:          results,
+					}, errors.New(rec.Reason)
+				}
+				continue
+			}
+		}
+
+		if cand.RollbackOnRegression && rec.SpeedupX > 0 {
+			regTol := cand.regressionTolerancePct()
+			if rec.SpeedupX < 1.0-regTol/100.0 {
+				rec.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
+				rec.Status = "rolled_back"
+				rec.Reason = fmt.Sprintf("performance regression: speedup_x=%.4f below threshold %.4f", rec.SpeedupX, 1.0-regTol/100.0)
+				results[i] = rec
+				continue
+			}
+		}
+
+		rec.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
+		rec.Status = "evaluated"
+		results[i] = rec
+		if winnerIdx < 0 || rec.SpeedupX > bestSpeedup {
+			winnerIdx = i
+			bestSpeedup = rec.SpeedupX
+		}
+	}
+
+	batchReceipt := CUDAHotReloadBatchReceipt{
+		Op:               opName,
+		WinnerIndex:      winnerIdx,
+		WinnerGeneration: prev.generation,
+		BaselineCached:   anyBaselineCached,
+		CompileWallMs:    compileWallMs,
+		Results:          results,
+	}
+
+	if winnerIdx < 0 {
+		_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+		batchReceipt.TotalWallMs = float64(time.Since(totalStart).Microseconds()) / 1000.0
+		return batchReceipt, errors.New("no candidate passed parity and regression checks")
+	}
+
+	winCand := req.Candidates[winnerIdx]
+	winComp := compiled[winnerIdx]
+	if err := loadPTXIntoSlot(slotIdx, winComp.ptx, winComp.symbol, winComp.blockDim, winCand.SharedMemBytes); err != nil {
+		_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
+		batchReceipt.WinnerIndex = -1
+		batchReceipt.TotalWallMs = float64(time.Since(totalStart).Microseconds()) / 1000.0
+		return batchReceipt, err
+	}
+
+	slotState.history = append(slotState.history, cudaHRSlotEntry{
+		generation:     newGen,
+		ptx:            winComp.ptx,
+		symbol:         winComp.symbol,
+		blockDim:       winComp.blockDim,
+		sharedMemBytes: winCand.SharedMemBytes,
+		digest:         winComp.digest,
+	})
+	results[winnerIdx].Generation = newGen
+	results[winnerIdx].Status = "applied"
+	results[winnerIdx].Launches = uint64(C.fcuda_hotreload_launches(C.int(slotIdx)))
+	batchReceipt.WinnerGeneration = newGen
+	batchReceipt.TotalWallMs = float64(time.Since(totalStart).Microseconds()) / 1000.0
+	return batchReceipt, nil
 }
 
 func RollbackCUDAKernel(_ context.Context, op string, targetGen int) (CUDAHotReloadReceipt, error) {

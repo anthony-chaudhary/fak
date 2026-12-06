@@ -181,10 +181,6 @@ func mcpToolDefinitions() []mcpToolDefinition {
 							"type": "string",
 						},
 					},
-					"config": map[string]any{
-						"type":        "object",
-						"description": "Optional component config map (e.g. kernel_slot, kernel_entry).",
-					},
 					"require_parity": map[string]any{
 						"type":        "boolean",
 						"description": "Reject reload if candidate probe outputs diverge from baseline.",
@@ -199,6 +195,35 @@ func mcpToolDefinitions() []mcpToolDefinition {
 					},
 				},
 				"required": []string{"component_id"},
+			},
+		},
+		{
+			Name:        "engine_reload_batch",
+			Description: "Compile and evaluate a batch of candidate component hot-reloads in a tournament, optionally committing the best passing candidate.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"candidates": map[string]any{
+						"type":        "array",
+						"description": "Candidate hot-reload requests to compile and evaluate.",
+						"items": map[string]any{
+							"type": "object",
+						},
+					},
+					"max_concurrency": map[string]any{
+						"type":        "integer",
+						"description": "Maximum concurrent candidate compilations.",
+					},
+					"continue_on_error": map[string]any{
+						"type":        "boolean",
+						"description": "Record compile or load errors per candidate instead of aborting the batch.",
+					},
+					"select_best": map[string]any{
+						"type":        "boolean",
+						"description": "Select and atomically commit only the best passing candidate.",
+					},
+				},
+				"required": []string{"candidates"},
 			},
 		},
 		{
@@ -251,6 +276,19 @@ func handleMCPToolCall(req *http.Request, r *Runner, rawParams json.RawMessage) 
 		}
 		isErr := receipt.Status == HotReloadRejected || receipt.Status == HotReloadRolledBack
 		return buildMCPToolResult(receipt, isErr), nil
+
+	case "engine_reload_batch":
+		var batchReq HotReloadBatchRequest
+		if len(params.Arguments) > 0 && string(params.Arguments) != "null" {
+			if err := json.Unmarshal(params.Arguments, &batchReq); err != nil {
+				return buildMCPToolResult(map[string]any{"error": fmt.Sprintf("invalid arguments: %v", err)}, true), nil
+			}
+		}
+		report, err := r.HotReloadBatch(req.Context(), batchReq)
+		if err != nil {
+			return buildMCPToolResult(map[string]any{"error": err.Error()}, true), nil
+		}
+		return buildMCPToolResult(report, false), nil
 
 	case "engine_rollback":
 		var args struct {

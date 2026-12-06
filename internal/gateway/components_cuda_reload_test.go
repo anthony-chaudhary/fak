@@ -51,4 +51,13 @@ func TestCUDAKernelComponentReloaderSurface(t *testing.T) {
 	if badResp.StatusCode == http.StatusOK {
 		t.Fatalf("expected non-200 when CUDA hot-reload unavailable or payload invalid, got %d", badResp.StatusCode)
 	}
+
+	batchResp, err := http.Post(ts.URL+"/v1/fak/components/reload", "application/json", strings.NewReader(`{"component_id":"cuda-kernel","payload":{"op":"rmsnorm","candidates":[{"source_code":"__global__ void k(){}"}]}}`))
+	if err != nil {
+		t.Fatalf("POST batch /v1/fak/components/reload: %v", err)
+	}
+	batchResp.Body.Close()
+	if batchResp.StatusCode == http.StatusOK {
+		t.Fatalf("expected non-200 for batch reload when CUDA hot-reload unavailable, got %d", batchResp.StatusCode)
+	}
 }

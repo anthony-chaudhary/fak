@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,52 @@ func (r *cudaKernelComponentReloader) Reload(ctx context.Context, payload json.R
 	if len(strings.TrimSpace(string(payload))) == 0 {
 		return ComponentReloadResult{}, errors.New("cuda-kernel reload payload is required")
 	}
+	var probe struct {
+		Candidates json.RawMessage `json:"candidates"`
+	}
+	if err := json.Unmarshal(payload, &probe); err != nil {
+		return ComponentReloadResult{}, fmt.Errorf("invalid cuda-kernel payload: %w", err)
+	}
+	if len(probe.Candidates) > 0 && string(bytes.TrimSpace(probe.Candidates)) != "null" {
+		var batchReq compute.CUDAHotReloadBatchRequest
+		if err := json.Unmarshal(payload, &batchReq); err != nil {
+			return ComponentReloadResult{}, fmt.Errorf("invalid cuda-kernel batch payload: %w", err)
+		}
+		batchReceipt, err := compute.HotReloadCUDABatch(ctx, batchReq)
+		now := time.Now().UTC().Format(time.RFC3339)
+
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.lastReloadAt = now
+		if err != nil {
+			r.lastStatus = "rejected"
+			r.lastError = err.Error()
+			return ComponentReloadResult{}, err
+		}
+
+		r.reloads++
+		r.generation++
+		r.lastOp = batchReceipt.Op
+		r.lastStatus = "applied"
+		r.lastError = ""
+		winSymbol := ""
+		winDigest := ""
+		if batchReceipt.WinnerIndex >= 0 && batchReceipt.WinnerIndex < len(batchReceipt.Results) {
+			winSymbol = batchReceipt.Results[batchReceipt.WinnerIndex].Symbol
+			winDigest = batchReceipt.Results[batchReceipt.WinnerIndex].ArtifactDigest
+		}
+		summaryBytes, _ := json.Marshal(batchReceipt)
+		return ComponentReloadResult{
+			ComponentID: r.ID(),
+			Plane:       r.Plane(),
+			Generation:  r.generation,
+			Reloaded:    true,
+			Source:      batchReceipt.Op + ":" + winSymbol,
+			Summary:     string(summaryBytes),
+			Digest:      winDigest,
+		}, nil
+	}
+
 	var req compute.CUDAHotReloadRequest
 	if err := json.Unmarshal(payload, &req); err != nil {
 		return ComponentReloadResult{}, fmt.Errorf("invalid cuda-kernel payload: %w", err)

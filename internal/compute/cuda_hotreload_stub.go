@@ -17,6 +17,13 @@ func HotReloadCUDAKernel(_ context.Context, req CUDAHotReloadRequest) (CUDAHotRe
 	}, errCUDAHotReloadUnsupported
 }
 
+func HotReloadCUDABatch(_ context.Context, req CUDAHotReloadBatchRequest) (CUDAHotReloadBatchReceipt, error) {
+	return CUDAHotReloadBatchReceipt{
+		Op:          req.Op,
+		WinnerIndex: -1,
+	}, errCUDAHotReloadUnsupported
+}
+
 func RollbackCUDAKernel(_ context.Context, op string, _ int) (CUDAHotReloadReceipt, error) {
 	return CUDAHotReloadReceipt{
 		Op:     op,

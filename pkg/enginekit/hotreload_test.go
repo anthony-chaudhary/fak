@@ -5,7 +5,9 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func testHotReloadEngine(t *testing.T, locked bool) Engine {
@@ -304,5 +306,192 @@ func TestHotReloadKVAndSchedulerPlanes(t *testing.T) {
 	rb, err := r.Rollback(context.Background(), 2)
 	if err != nil || rb.Status != HotReloadRolledBack || r.Generation() != 2 {
 		t.Fatalf("rollback to kvmmu gen 2 failed: %+v err=%v", rb, err)
+	}
+}
+
+func TestHotReloadBaselineProbeCacheAndInvalidation(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	var baselineCalls atomic.Int32
+	baseHook := Hooks{
+		DecodeStep: func(_ context.Context, _ EngineSpec, req TurnRequest, _ ScheduleDecision, _ ControlState) (DecodeResult, error) {
+			baselineCalls.Add(1)
+			return DecodeResult{
+				Tokens:      4,
+				Text:        "base:" + req.Prompt,
+				TauMsPerTok: 10.0,
+				TTFTMs:      12.0,
+				KVPressure:  0.12,
+			}, nil
+		},
+	}
+	r := NewRunner(eng, baseHook)
+	ctx := context.Background()
+
+	rec1, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID:   "decode-v1",
+		Plane:         PlaneDecoding,
+		Hook:          makeDecodeHook("divergent", 5.0),
+		RequireParity: true,
+	})
+	if err != nil {
+		t.Fatalf("HotReload 1: %v", err)
+	}
+	if rec1.Timing == nil || rec1.Timing.BaselineCached {
+		t.Fatalf("expected uncached baseline on first call, got %+v", rec1.Timing)
+	}
+	callsAfterFirst := baselineCalls.Load()
+	if callsAfterFirst == 0 {
+		t.Fatal("expected baseline probe to run")
+	}
+
+	rec2, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID:   "decode-v1",
+		Plane:         PlaneDecoding,
+		Hook:          makeDecodeHook("divergent-2", 4.0),
+		RequireParity: true,
+	})
+	if err != nil {
+		t.Fatalf("HotReload 2: %v", err)
+	}
+	if rec2.Timing == nil || !rec2.Timing.BaselineCached || rec2.Timing.BaselineEvalMs != 0 {
+		t.Fatalf("expected cached baseline on second call, got %+v", rec2.Timing)
+	}
+	if baselineCalls.Load() != callsAfterFirst {
+		t.Fatalf("baselineCalls = %d, want %d (cached)", baselineCalls.Load(), callsAfterFirst)
+	}
+
+	rec3, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID:   "decode-v1",
+		Plane:         PlaneDecoding,
+		Hook:          makeDecodeHook("base", 4.0),
+		RequireParity: true,
+	})
+	if err != nil {
+		t.Fatalf("HotReload 3: %v", err)
+	}
+	if rec3.Status != HotReloadApplied || rec3.Generation != 2 {
+		t.Fatalf("expected applied gen 2, got %+v", rec3)
+	}
+	if !rec3.Timing.BaselineCached {
+		t.Fatalf("expected cached baseline before gen 2 commit, got %+v", rec3.Timing)
+	}
+
+	r.mu.Lock()
+	cacheLen := len(r.baselineCache)
+	r.mu.Unlock()
+	if cacheLen != 0 {
+		t.Fatalf("expected baselineCache cleared on generation change, got len=%d", cacheLen)
+	}
+}
+
+type mockPrecompileLoader struct {
+	precompileCount atomic.Int32
+	active          atomic.Int32
+	maxConcurrent   atomic.Int32
+	closedIDs       []string
+	mu              sync.Mutex
+}
+
+func (m *mockPrecompileLoader) Precompile(_ context.Context, req HotReloadRequest) (string, string, error) {
+	if strings.Contains(req.SourcePath, "fail") {
+		return "", "", errors.New("compile failed")
+	}
+	cur := m.active.Add(1)
+	for {
+		prev := m.maxConcurrent.Load()
+		if cur <= prev || m.maxConcurrent.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	time.Sleep(25 * time.Millisecond)
+	m.active.Add(-1)
+	m.precompileCount.Add(1)
+	return "artifact:" + req.SourcePath, "sha256:precompiled", nil
+}
+
+func (m *mockPrecompileLoader) Load(_ context.Context, req HotReloadRequest, _ EngineSpec) (LoadedComponent, error) {
+	tau := 8.0
+	prefix := "ok"
+	switch req.ArtifactPath {
+	case "artifact:fast":
+		tau = 2.0
+	case "artifact:medium":
+		tau = 5.0
+	case "artifact:slow":
+		tau = 20.0
+	case "artifact:divergent":
+		tau = 1.0
+		prefix = "bad"
+	}
+	src := req.ArtifactPath
+	return LoadedComponent{
+		Component: Component{
+			ID:    req.ComponentID,
+			Plane: req.Plane,
+		},
+		Hooks:          makeDecodeHook(prefix, tau),
+		ArtifactDigest: "sha256:" + src,
+		Close: func() error {
+			m.mu.Lock()
+			m.closedIDs = append(m.closedIDs, src)
+			m.mu.Unlock()
+			return nil
+		},
+	}, nil
+}
+
+func TestHotReloadBatchTournamentAndParallelPrecompile(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("ok", 10.0))
+	loader := &mockPrecompileLoader{}
+	r.RegisterLoader(PlaneDecoding, loader)
+
+	report, err := r.HotReloadBatch(context.Background(), HotReloadBatchRequest{
+		MaxConcurrency:  4,
+		ContinueOnError: true,
+		SelectBest:      true,
+		Candidates: []HotReloadRequest{
+			{ComponentID: "decode-v1", Plane: PlaneDecoding, SourcePath: "fail"},
+			{ComponentID: "decode-v1", Plane: PlaneDecoding, SourcePath: "divergent", RequireParity: true},
+			{ComponentID: "decode-v1", Plane: PlaneDecoding, SourcePath: "slow", RequireParity: true},
+			{ComponentID: "decode-v1", Plane: PlaneDecoding, SourcePath: "medium", RequireParity: true},
+			{ComponentID: "decode-v1", Plane: PlaneDecoding, SourcePath: "fast", RequireParity: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("HotReloadBatch: %v", err)
+	}
+	if report.WinnerIndex != 4 || report.WinnerGeneration != 2 || r.Generation() != 2 {
+		t.Fatalf("unexpected batch winner: %+v gen=%d", report, r.Generation())
+	}
+	if !report.BaselineCached || report.CandidatesPerSec <= 0 || report.UsefulProgressRate <= 0 {
+		t.Fatalf("unexpected batch metrics: %+v", report)
+	}
+	if loader.maxConcurrent.Load() < 2 {
+		t.Fatalf("expected parallel precompile >= 2, got %d", loader.maxConcurrent.Load())
+	}
+	if report.Results[0].Error == "" {
+		t.Fatalf("expected compile error recorded on item 0: %+v", report.Results[0])
+	}
+	if report.Results[4].Receipt.Status != HotReloadApplied {
+		t.Fatalf("expected winner status applied, got %+v", report.Results[4].Receipt)
+	}
+
+	loader.mu.Lock()
+	closedCount := len(loader.closedIDs)
+	for _, id := range loader.closedIDs {
+		if id == "artifact:fast" {
+			loader.mu.Unlock()
+			t.Fatal("winner handle should not be closed")
+		}
+	}
+	loader.mu.Unlock()
+	if closedCount != 3 {
+		t.Fatalf("expected 3 losing handles closed, got %d", closedCount)
+	}
+
+	turn, err := r.ExecuteTurn(context.Background(), TurnRequest{Prompt: "hello", MaxTokens: 4})
+	if err != nil || turn.Generation != 2 || turn.Decode.TauMsPerTok != 2.0 {
+		t.Fatalf("unexpected turn after batch commit: %+v err=%v", turn, err)
 	}
 }

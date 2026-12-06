@@ -287,35 +287,135 @@ func TestEngineClimbCLIAndPromote(t *testing.T) {
 	}
 }
 
-func TestEngineReloadKernelSlotFlags(t *testing.T) {
-	var got enginekit.HotReloadRequest
+func TestEngineClimbRemoteURLAndContinueOnError(t *testing.T) {
+	r, srv := newTestHotReloadServer(t)
+	srcDir := t.TempDir()
+	basePath := writeCLIKernelSource(t, srcDir, "base.go", "ok:", 10.0)
+	fastPath := writeCLIKernelSource(t, srcDir, "fast.go", "ok:", 4.0)
+	brokenPath := filepath.Join(srcDir, "broken.go")
+	if err := os.WriteFile(brokenPath, []byte("package main\nfunc main( {}\n"), 0o644); err != nil {
+		t.Fatalf("write broken: %v", err)
+	}
+
+	var out, errOut bytes.Buffer
+	code := runEngineCommand(&out, &errOut, []string{
+		"climb",
+		"--url", srv.URL,
+		"--baseline", basePath,
+		"--candidates", strings.Join([]string{brokenPath, fastPath}, ","),
+		"--continue-on-error",
+		"--json",
+	})
+	if code != 0 {
+		t.Fatalf("remote climb code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
+	}
+	var report struct {
+		KeptRungs       int     `json:"kept_rungs"`
+		RejectedRungs   int     `json:"rejected_rungs"`
+		FailedRungs     int     `json:"failed_rungs"`
+		OverallSpeedupX float64 `json:"overall_speedup_x"`
+		BestGeneration  int     `json:"best_generation"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode remote climb report: %v", err)
+	}
+	if report.FailedRungs != 1 || report.RejectedRungs != 1 || report.KeptRungs != 1 || report.OverallSpeedupX <= 2.0 {
+		t.Fatalf("unexpected remote climb report: %+v", report)
+	}
+	if r.Generation() != report.BestGeneration || r.Generation() < 3 {
+		t.Fatalf("runner generation = %d, best = %d", r.Generation(), report.BestGeneration)
+	}
+}
+
+func TestEngineClimbRemoteTournamentBatchEndpoint(t *testing.T) {
+	srcDir := t.TempDir()
+	basePath := writeCLIKernelSource(t, srcDir, "base.go", "ok:", 10.0)
+	fastPath := writeCLIKernelSource(t, srcDir, "fast.go", "ok:", 2.5)
+	slowPath := writeCLIKernelSource(t, srcDir, "slow.go", "ok:", 12.0)
+	promotePath := filepath.Join(srcDir, "promoted", "winner.go")
+
+	var gotBatchReq struct {
+		Candidates      []enginekit.HotReloadRequest `json:"candidates"`
+		MaxConcurrency  int                          `json:"max_concurrency"`
+		ContinueOnError bool                         `json:"continue_on_error"`
+		SelectBest      bool                         `json:"select_best"`
+	}
+	var hitBatch bool
+
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
-			t.Fatalf("decode request: %v", err)
+		switch r.URL.Path {
+		case "/v1/engine/components/reload":
+			_ = json.NewEncoder(w).Encode(enginekit.HotReloadReceipt{
+				Status:     enginekit.HotReloadApplied,
+				Generation: 2,
+				Candidate:  enginekit.EvalMetrics{TauMsPerTok: 10.0},
+			})
+		case "/v1/engine/components/reload/batch":
+			hitBatch = true
+			if err := json.NewDecoder(r.Body).Decode(&gotBatchReq); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"engine_id":            "mock-engine",
+				"baseline_generation":  2,
+				"winner_index":         0,
+				"winner_generation":    3,
+				"total_wall_ms":        12.5,
+				"compile_wall_ms":      8.0,
+				"eval_wall_ms":         4.5,
+				"candidates_per_sec":   160.0,
+				"useful_progress_rate": 0.5,
+				"results": []map[string]any{
+					{
+						"index": 0,
+						"receipt": enginekit.HotReloadReceipt{
+							Status:     enginekit.HotReloadApplied,
+							Generation: 3,
+							Baseline:   enginekit.EvalMetrics{TauMsPerTok: 10.0},
+							Candidate:  enginekit.EvalMetrics{TauMsPerTok: 2.5},
+						},
+					},
+					{
+						"index": 1,
+						"receipt": enginekit.HotReloadReceipt{
+							Status:    enginekit.HotReloadRolledBack,
+							Baseline:  enginekit.EvalMetrics{TauMsPerTok: 10.0},
+							Candidate: enginekit.EvalMetrics{TauMsPerTok: 12.0},
+						},
+					},
+				},
+			})
+		default:
+			http.NotFound(w, r)
 		}
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(enginekit.HotReloadReceipt{
-			Schema:      enginekit.HotReloadSchema,
-			Status:      enginekit.HotReloadApplied,
-			ComponentID: got.ComponentID,
-			Generation:  2,
-		})
 	}))
 	defer srv.Close()
 
 	var out, errOut bytes.Buffer
 	code := runEngineCommand(&out, &errOut, []string{
-		"reload", "--url", srv.URL, "--component", "argmax", "--plane", "hardware",
-		"--toolchain", "nvcc-ptx", "--artifact", "argmax.ptx",
-		"--kernel-slot", "argmax_f32", "--kernel-entry", "fak_custom_argmax_f32", "--json",
+		"climb",
+		"--url", srv.URL,
+		"--baseline", basePath,
+		"--candidates", strings.Join([]string{fastPath, slowPath}, ","),
+		"--tournament",
+		"--concurrency", "2",
+		"--continue-on-error",
+		"--promote-out", promotePath,
+		"--json",
 	})
 	if code != 0 {
-		t.Fatalf("reload code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
+		t.Fatalf("tournament remote climb code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
 	}
-	if got.Config[enginekit.ConfigKernelSlot] != "argmax_f32" {
-		t.Fatalf("kernel_slot=%q want argmax_f32", got.Config[enginekit.ConfigKernelSlot])
+	if !hitBatch || !gotBatchReq.SelectBest || gotBatchReq.MaxConcurrency != 2 || !gotBatchReq.ContinueOnError || len(gotBatchReq.Candidates) != 2 {
+		t.Fatalf("unexpected batch request: hit=%v req=%+v", hitBatch, gotBatchReq)
 	}
-	if got.Config[enginekit.ConfigKernelEntry] != "fak_custom_argmax_f32" {
-		t.Fatalf("kernel_entry=%q want fak_custom_argmax_f32", got.Config[enginekit.ConfigKernelEntry])
+	promoted, err := os.ReadFile(promotePath)
+	if err != nil {
+		t.Fatalf("read promoted: %v", err)
+	}
+	want, _ := os.ReadFile(fastPath)
+	if string(promoted) != string(want) {
+		t.Fatalf("promoted winner mismatch")
 	}
 }
