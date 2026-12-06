@@ -573,3 +573,65 @@ func TestDiscoverDocsSkipsSymlinks(t *testing.T) {
 		t.Fatalf("curated link changed: %+v", curated)
 	}
 }
+
+func TestLoadDocsSurfacesExplainersAndCourses(t *testing.T) {
+	root := t.TempDir()
+	files := map[string]string{
+		"docs/explainers/SASS-QUESTIONS.md":           "# SASS questions — graded diagnostic bank\n",
+		"docs/explainers/nested/ignored.md":           "# Deep Ignored\n",
+		"docs/course-metal-to-sass/README.md":         "# Metal to Cubin & SASS\n",
+		"docs/course-metal-to-sass/EXERCISES.md":      "# Exercises — Metal to Cubin & SASS\n",
+		"docs/courses/end-to-end-inference.md":        "# End to End Inference\n",
+		"docs/notes/2026-12-05-ignored-dated-note.md": "# Dated Note\n",
+	}
+	for rel, body := range files {
+		full := filepath.Join(root, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	c := LoadDocs(root)
+	byPath := map[string]Doc{}
+	for _, d := range c.Docs {
+		byPath[d.Path] = d
+	}
+	for _, want := range []string{
+		"docs/explainers/SASS-QUESTIONS.md",
+		"docs/course-metal-to-sass/README.md",
+		"docs/course-metal-to-sass/EXERCISES.md",
+		"docs/courses/end-to-end-inference.md",
+	} {
+		if _, ok := byPath[want]; !ok {
+			t.Errorf("LoadDocs missing %s; got %+v", want, c.Docs)
+		}
+	}
+	for _, unwanted := range []string{
+		"docs/explainers/nested/ignored.md",
+		"docs/notes/2026-12-05-ignored-dated-note.md",
+	} {
+		if _, ok := byPath[unwanted]; ok {
+			t.Errorf("LoadDocs unexpectedly included %s", unwanted)
+		}
+	}
+
+	sassHits := c.SearchDocs("SASS-QUESTIONS")
+	if len(sassHits) == 0 || sassHits[0].Path != "docs/explainers/SASS-QUESTIONS.md" {
+		t.Fatalf("SearchDocs(SASS-QUESTIONS) = %+v, want docs/explainers/SASS-QUESTIONS.md first", sassHits)
+	}
+
+	courseHits := c.SearchDocs("course-metal-to-sass")
+	foundCourse := false
+	for _, d := range courseHits {
+		if strings.HasPrefix(d.Path, "docs/course-metal-to-sass/") {
+			foundCourse = true
+			break
+		}
+	}
+	if !foundCourse {
+		t.Fatalf("SearchDocs(course-metal-to-sass) = %+v, want docs/course-metal-to-sass/*", courseHits)
+	}
+}

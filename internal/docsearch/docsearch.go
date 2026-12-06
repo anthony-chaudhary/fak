@@ -105,28 +105,58 @@ func DiscoverDocs(root string) []Doc {
 	}
 	var docs []Doc
 	for _, entry := range entries {
-		if !entry.Type().IsRegular() {
+		if entry.Type().IsRegular() {
+			if d, ok := discoverDocFile(root, "docs", entry.Name()); ok {
+				docs = append(docs, d)
+			}
 			continue
 		}
-		ext := strings.ToLower(filepath.Ext(entry.Name()))
-		if ext != ".md" && ext != ".txt" {
-			continue
+		if entry.Type().IsDir() && isDiscoverableSubdir(entry.Name()) {
+			docs = append(docs, discoverDocsDir(root, "docs/"+entry.Name())...)
 		}
-		path := "docs/" + filepath.ToSlash(entry.Name())
-		h1 := discoverH1(filepath.Join(root, "docs", entry.Name()))
-		if h1 == "" {
-			h1 = pathTitle(path)
-		}
-		docs = append(docs, Doc{
-			Title:      pathTitle(path),
-			Path:       path,
-			Blurb:      h1,
-			Sources:    []string{"tree"},
-			Discovered: true,
-		})
 	}
 	sort.Slice(docs, func(i, j int) bool { return docs[i].Path < docs[j].Path })
 	return docs
+}
+
+func isDiscoverableSubdir(name string) bool {
+	return name == "explainers" || name == "courses" || strings.HasPrefix(name, "course-")
+}
+
+func discoverDocsDir(root, relDir string) []Doc {
+	entries, err := os.ReadDir(filepath.Join(root, filepath.FromSlash(relDir)))
+	if err != nil {
+		return nil
+	}
+	var docs []Doc
+	for _, entry := range entries {
+		if !entry.Type().IsRegular() {
+			continue
+		}
+		if d, ok := discoverDocFile(root, relDir, entry.Name()); ok {
+			docs = append(docs, d)
+		}
+	}
+	return docs
+}
+
+func discoverDocFile(root, relDir, name string) (Doc, bool) {
+	ext := strings.ToLower(filepath.Ext(name))
+	if ext != ".md" && ext != ".txt" {
+		return Doc{}, false
+	}
+	path := relDir + "/" + filepath.ToSlash(name)
+	h1 := discoverH1(filepath.Join(root, filepath.FromSlash(relDir), name))
+	if h1 == "" {
+		h1 = pathTitle(path)
+	}
+	return Doc{
+		Title:      pathTitle(path),
+		Path:       path,
+		Blurb:      h1,
+		Sources:    []string{"tree"},
+		Discovered: true,
+	}, true
 }
 
 // discoverH1 returns the file's first ATX H1 heading text, or "" when the head
