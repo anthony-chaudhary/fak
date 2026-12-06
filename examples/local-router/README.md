@@ -25,14 +25,49 @@ fak route init --profile hybrid --out-dir .fak-router
    export ANTHROPIC_API_KEY="sk-ant-..."
    ```
 
-2. Start `fak serve` with the roster, manifest, and tool-call guard:
+2. Start `fak serve` with the roster, manifest, and tool-call guard. `fak serve`
+   listens on `127.0.0.1:8080` by default, the same port as the local server,
+   so give it its own `--addr`; it also refuses to start without a default
+   model, so point `--base-url` at the local server (or pass `--mock` to try the
+   routing table with no local server and no keys):
 
    ```bash
-   fak serve --route-accounts examples/local-router/accounts.json --route-manifest examples/local-router/manifest.json --guard
+   fak serve --addr 127.0.0.1:8090 --base-url http://127.0.0.1:8080/v1 \
+     --route-accounts examples/local-router/accounts.json \
+     --route-manifest examples/local-router/manifest.json --guard
    ```
 
 3. Inspect live routing and failover state:
 
    ```bash
-   curl -s http://127.0.0.1:8080/v1/router/status
+   curl -s http://127.0.0.1:8090/v1/router/status
    ```
+
+## How long it takes
+
+Measured on a Windows 11 x86-64 workstation with a prebuilt `fak` binary
+(`go build -o fak ./cmd/fak` first; on a cold Go build cache that compile
+took about 14 min once on the same machine):
+
+- Step 2 to a 200 from `/v1/router/status`: startup takes 1.1 s to 3.7 s
+  wall clock in 9 of 10 starts (`--mock` and `--base-url` alike). One start
+  took 35.6 s; we did not isolate why, so budget up to about a minute.
+- `fak route init --profile hybrid --out-dir <dir>` takes 3.8 s to 8.2 s
+  per run over 2 runs.
+
+None of this includes model inference: request latency depends on your local
+server and on the cloud fallbacks.
+
+## What a re-run repeats
+
+- Restarting `fak serve` with the same `accounts.json` and `manifest.json`
+  returns a byte-identical `/v1/router/status` body before any traffic
+  (988 bytes, same hash over 6 restarts): every route starts `healthy` with
+  `cooldown_remaining_ms: 0`.
+- `fak route init --profile hybrid` writes byte-identical files on every run.
+  They are equivalent to the bundled files here but not byte-identical
+  (key order and formatting differ), so diff them as JSON, not as text.
+- What varies: once requests flow, route `state` and `cooldown_remaining_ms`
+  change as upstreams fail and recover, and that state is in memory only, so a
+  restart resets it. Completions themselves come from the upstream models and are
+  not deterministic.
