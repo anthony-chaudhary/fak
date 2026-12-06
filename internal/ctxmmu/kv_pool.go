@@ -1,4 +1,4 @@
-﻿package ctxmmu
+package ctxmmu
 
 import (
 	"errors"
@@ -768,4 +768,50 @@ func (p *KVPool) ForkSequence(parentID, childID string) (*KVSequence, error) {
 	}
 	p.sequences[childID] = child
 	return child, nil
+}
+
+var (
+	defaultKVPoolMu sync.Mutex
+	defaultKVPool   *KVPool
+	mmuKVPoolMu     sync.Mutex
+	mmuKVPools      = make(map[*MMU]*KVPool)
+)
+
+func getDefaultKVPool() *KVPool {
+	defaultKVPoolMu.Lock()
+	defer defaultKVPoolMu.Unlock()
+	if defaultKVPool == nil {
+		defaultKVPool, _ = NewKVPool(KVPoolConfig{TotalPages: 1024})
+	}
+	return defaultKVPool
+}
+
+func (m *MMU) KVPool(cfg ...KVPoolConfig) *KVPool {
+	if m == nil {
+		if len(cfg) > 0 {
+			p, _ := NewKVPool(cfg[0])
+			return p
+		}
+		return getDefaultKVPool()
+	}
+	mmuKVPoolMu.Lock()
+	defer mmuKVPoolMu.Unlock()
+	p := mmuKVPools[m]
+	if p == nil || len(cfg) > 0 {
+		var c KVPoolConfig
+		if len(cfg) > 0 {
+			c = cfg[0]
+		} else {
+			c = KVPoolConfig{TotalPages: 1024}
+		}
+		if c.DiskStore == nil {
+			c.DiskStore = m.DiskStore()
+		}
+		newP, err := NewKVPool(c)
+		if err == nil {
+			p = newP
+			mmuKVPools[m] = p
+		}
+	}
+	return p
 }
