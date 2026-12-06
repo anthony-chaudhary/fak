@@ -427,3 +427,89 @@ func TestSessionAffinitySeverelySkewedFallback(t *testing.T) {
 		t.Fatalf("affinity after skew fallback = %q, want w1", aff)
 	}
 }
+
+func TestReplicaRouterDefaultKnownTierWeightingAndUnknownFallback(t *testing.T) {
+	msgs := []agent.Message{
+		{Role: agent.RoleSystem, Content: "sys-0"},
+		{Role: agent.RoleUser, Content: "sys-1"},
+		{Role: agent.RoleAssistant, Content: "sys-2"},
+		{Role: agent.RoleUser, Content: "sys-3"},
+	}
+	prefix := prefixSegments(msgs)
+	if len(prefix) < 4 {
+		t.Fatalf("expected >=4 prefix segments, got %d", len(prefix))
+	}
+
+	idx := NewPrefixResidencyIndex(16)
+	idx.ObserveTier("disk-w", prefix, TierDisk)
+	idx.ObserveTier("device-w", prefix[:2], TierDevice)
+	idx.IngestResidentPrefixes("unknown-w", fakeResidentSource{prefixes: [][]string{prefix[:3]}})
+	idx.ObserveTier("mixed-w", prefix[:1], TierDevice)
+	idx.IngestResidentPrefixes("mixed-w", fakeResidentSource{prefixes: [][]string{prefix[:3]}})
+
+	p := NewCacheAwarePolicy(idx, DefaultSkewThreshold())
+	if !p.tierEnabled {
+		t.Fatal("tier weighting must be enabled by default")
+	}
+	if got := p.TierContribution("disk-w", prefix, nil); got.Credit != 1.0 {
+		t.Fatalf("disk-w credit = %g, want 1.0", got.Credit)
+	}
+	if got := p.TierContribution("device-w", prefix, nil); got.Credit != 2.0 {
+		t.Fatalf("device-w credit = %g, want 2.0", got.Credit)
+	}
+	if got := p.TierContribution("unknown-w", prefix, nil); got.RawOverlap != 3 || got.Credit != 3.0 {
+		t.Fatalf("unknown-w must fall back to raw credit=3.0, got %+v", got)
+	}
+	if got := p.TierContribution("mixed-w", prefix, nil); got.RawOverlap != 3 || got.Credit != 3.0 {
+		t.Fatalf("mixed known+unknown starting at prefix[0] must preserve raw credit for unknown blocks (1+2=3), got %+v", got)
+	}
+
+	rKnown, err := NewReplicaDispatch("fleet", []PlannerReplica{
+		{Name: "disk-w", Planner: &replicaDispatchTestPlanner{name: "disk-w"}},
+		{Name: "device-w", Planner: &replicaDispatchTestPlanner{name: "device-w"}},
+	})
+	if err != nil {
+		t.Fatalf("NewReplicaDispatch: %v", err)
+	}
+	rKnown.WithPickPolicy(p)
+	comp1, err := rKnown.Complete(context.Background(), msgs, nil)
+	if err != nil {
+		t.Fatalf("rKnown.Complete: %v", err)
+	}
+	if comp1.Message.Content != "device-w" {
+		t.Fatalf("default tier weighting routed to %q, want device-w", comp1.Message.Content)
+	}
+
+	rUnknown, err := NewReplicaDispatch("fleet", []PlannerReplica{
+		{Name: "disk-w", Planner: &replicaDispatchTestPlanner{name: "disk-w"}},
+		{Name: "unknown-w", Planner: &replicaDispatchTestPlanner{name: "unknown-w"}},
+	})
+	if err != nil {
+		t.Fatalf("NewReplicaDispatch(unknown): %v", err)
+	}
+	rUnknown.WithPickPolicy(p)
+	comp2, err := rUnknown.Complete(context.Background(), msgs, nil)
+	if err != nil {
+		t.Fatalf("rUnknown.Complete: %v", err)
+	}
+	if comp2.Message.Content != "unknown-w" {
+		t.Fatalf("unknown-w raw fallback routed to %q, want unknown-w", comp2.Message.Content)
+	}
+
+	p.WithTierWeightedOverlap(false, DefaultTierWeights())
+	rOptOut, err := NewReplicaDispatch("fleet", []PlannerReplica{
+		{Name: "disk-w", Planner: &replicaDispatchTestPlanner{name: "disk-w"}},
+		{Name: "device-w", Planner: &replicaDispatchTestPlanner{name: "device-w"}},
+	})
+	if err != nil {
+		t.Fatalf("NewReplicaDispatch(optout): %v", err)
+	}
+	rOptOut.WithPickPolicy(p)
+	comp3, err := rOptOut.Complete(context.Background(), msgs, nil)
+	if err != nil {
+		t.Fatalf("rOptOut.Complete: %v", err)
+	}
+	if comp3.Message.Content != "disk-w" {
+		t.Fatalf("explicit opt-out routed to %q, want disk-w", comp3.Message.Content)
+	}
+}

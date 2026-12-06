@@ -396,17 +396,18 @@ const (
 )
 
 type CacheAwarePolicy struct {
-	mu          sync.Mutex
-	index       *PrefixResidencyIndex
-	scorer      *PrefixResidencyScorer
-	skew        SkewThreshold
-	tierEnabled bool
-	tierWeights TierWeights
-	decode      decodeFootprintRouteState
-	affinityTTL time.Duration
-	affinityMax int
-	affinities  map[string]affinityTarget
-	now         func() time.Time
+	mu           sync.Mutex
+	index        *PrefixResidencyIndex
+	scorer       *PrefixResidencyScorer
+	skew         SkewThreshold
+	tierEnabled  bool
+	tierExplicit bool
+	tierWeights  TierWeights
+	decode       decodeFootprintRouteState
+	affinityTTL  time.Duration
+	affinityMax  int
+	affinities   map[string]affinityTarget
+	now          func() time.Time
 }
 
 func NewCacheAwarePolicy(index *PrefixResidencyIndex, skew SkewThreshold) *CacheAwarePolicy {
@@ -428,6 +429,8 @@ func NewCacheAwarePolicy(index *PrefixResidencyIndex, skew SkewThreshold) *Cache
 		index:       index,
 		scorer:      scorer,
 		skew:        skew,
+		tierEnabled: true,
+		tierWeights: DefaultTierWeights(),
 		decode:      newDecodeFootprintRouteState(DefaultDecodeFootprintConfig()),
 		affinityTTL: defaultAffinityTTL,
 		affinityMax: defaultAffinityMax,
@@ -585,6 +588,7 @@ func (p *CacheAwarePolicy) WithTierWeightedOverlap(enabled bool, weights TierWei
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.tierEnabled = enabled
+	p.tierExplicit = true
 	p.tierWeights = weights
 	return p
 }
@@ -610,14 +614,7 @@ func (p *CacheAwarePolicy) TierContribution(worker string, prefix []string, ext 
 		}
 	}
 	held := p.index.TierOverlap(worker, prefix)
-	credit := float64(raw)
-	if p.tierEnabled {
-		if envEnabled("FAK_GATEWAY_MIXED_TIER_CHAIN_CREDIT") {
-			credit = MixedTierChainCredit(p.tierWeights, mixedTierChainFromHeld(held))
-		} else {
-			credit = TierWeightedOverlapCredit(p.tierWeights, held)
-		}
-	}
+	credit := p.overlapCreditLocked(raw, held)
 	return TierRouteContribution{worker, raw, held, credit, load, ScoreWithTierWeightedOverlap(credit, load), p.tierEnabled, "fak_native", "Qwen3.8"}
 }
 
@@ -834,4 +831,35 @@ func MeasureCacheAwareRouting(spec KVFleetWorkloadSpec) CacheAwareRoutingResult 
 		res.HitRateLift = res.CacheAwareHitRate / res.RoundRobinHitRate
 	}
 	return res
+}
+
+func (p *CacheAwarePolicy) overlapCreditLocked(raw int, held []TierHeldOverlap) float64 {
+	if !p.tierEnabled {
+		return float64(raw)
+	}
+	if p.tierExplicit {
+		if envEnabled("FAK_GATEWAY_MIXED_TIER_CHAIN_CREDIT") {
+			return MixedTierChainCredit(p.tierWeights, mixedTierChainFromHeld(held))
+		}
+		return TierWeightedOverlapCredit(p.tierWeights, held)
+	}
+	knownBlocks := 0
+	for _, entry := range held {
+		if entry.Blocks > 0 && entry.Tier != 0 {
+			knownBlocks += entry.Blocks
+		}
+	}
+	if knownBlocks == 0 {
+		return float64(raw)
+	}
+	var weighted float64
+	if envEnabled("FAK_GATEWAY_MIXED_TIER_CHAIN_CREDIT") {
+		weighted = MixedTierChainCredit(p.tierWeights, mixedTierChainFromHeld(held))
+	} else {
+		weighted = TierWeightedOverlapCredit(p.tierWeights, held)
+	}
+	if raw > knownBlocks {
+		weighted += float64(raw - knownBlocks)
+	}
+	return weighted
 }

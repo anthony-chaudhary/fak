@@ -319,10 +319,7 @@ func (p *CacheAwarePolicy) decodeScoresLocked(workers []string, prefix []string,
 		}
 		effective := saturatingNonnegativeAdd(base, booked)
 		overlap := p.index.Overlap(worker, prefix)
-		credit := float64(overlap)
-		if p.tierEnabled {
-			credit = TierWeightedOverlapCredit(p.tierWeights, p.index.TierOverlap(worker, prefix))
-		}
+		credit := p.overlapCreditLocked(overlap, p.index.TierOverlap(worker, prefix))
 		out = append(out, DecodeFootprintScore{
 			Worker:             worker,
 			Overlap:            overlap,
