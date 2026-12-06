@@ -22,6 +22,8 @@ import (
 // any dojo-rsi recalibration commit into DefaultLedgerRel.
 const MinRecalibrationSample = 20
 
+const GenesisHashSentinel = "genesis"
+
 // LedgerRow is one durable, append-only history line (a flattened projection of
 // the folded report, so the ledger is a self-describing time series).
 type LedgerRow struct {
@@ -220,17 +222,125 @@ func VerifyLedgerChain(rows []LedgerRow) error {
 		if r.Hash != want {
 			return fmt.Errorf("ledger row %d (%s): hash mismatch (got %s, want %s)", i, r.Date, r.Hash, want)
 		}
-		if i > 0 {
-			prevWant := rows[i-1].Hash
-			if prevWant == "" {
-				prevWant = RowHash(rows[i-1])
+		if i == 0 {
+			if r.PrevHash != "" && r.PrevHash != GenesisHashSentinel {
+				return fmt.Errorf("ledger row %d (%s): unexpected genesis prev_hash %s", i, r.Date, r.PrevHash)
 			}
-			if r.PrevHash != prevWant {
+			continue
+		}
+		prevWant := rows[i-1].Hash
+		if prevWant == "" {
+			prevWant = RowHash(rows[i-1])
+			if r.PrevHash != prevWant && r.PrevHash != GenesisHashSentinel {
 				return fmt.Errorf("ledger row %d (%s): prev_hash mismatch (got %s, want %s)", i, r.Date, r.PrevHash, prevWant)
 			}
+			continue
+		}
+		if r.PrevHash != prevWant {
+			return fmt.Errorf("ledger row %d (%s): prev_hash mismatch (got %s, want %s)", i, r.Date, r.PrevHash, prevWant)
 		}
 	}
 	return nil
+}
+
+type LedgerVerifyReport struct {
+	Schema      string `json:"schema"`
+	Valid       bool   `json:"valid"`
+	RowCount    int    `json:"row_count"`
+	ChainedRows int    `json:"chained_rows"`
+	LegacyRows  int    `json:"legacy_rows"`
+	MerkleRoot  string `json:"merkle_root,omitempty"`
+	Error       string `json:"error,omitempty"`
+}
+
+func AppendLedgerRow(prior []LedgerRow, candidate LedgerRow) (LedgerRow, string, error) {
+	if err := VerifyLedgerChain(prior); err != nil {
+		return LedgerRow{}, "", err
+	}
+	if len(prior) == 0 && candidate.PrevHash == "" {
+		candidate.PrevHash = GenesisHashSentinel
+	}
+	chained := ChainLedgerRow(candidate, prior)
+	line, err := AppendLedgerLine(chained)
+	if err != nil {
+		return LedgerRow{}, "", err
+	}
+	return chained, line, nil
+}
+
+func ParseLedgerStrict(content string) ([]LedgerRow, error) {
+	var rows []LedgerRow
+	for idx, raw := range strings.Split(content, "\n") {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		var r LedgerRow
+		if err := json.Unmarshal([]byte(trimmed), &r); err != nil {
+			return nil, fmt.Errorf("ledger line %d: invalid json: %w", idx+1, err)
+		}
+		if r.Schema != LedgerSchema || r.Date == "" {
+			return nil, fmt.Errorf("ledger line %d: invalid ledger row schema=%q date=%q", idx+1, r.Schema, r.Date)
+		}
+		rows = append(rows, r)
+	}
+	return rows, nil
+}
+
+func LedgerMerkleRoot(rows []LedgerRow) string {
+	if len(rows) == 0 {
+		return ""
+	}
+	level := make([][32]byte, len(rows))
+	for i, r := range rows {
+		h := r.Hash
+		if h == "" {
+			h = RowHash(r)
+		}
+		level[i] = sha256.Sum256([]byte("dojo-merkle-leaf:" + h))
+	}
+	for len(level) > 1 {
+		next := make([][32]byte, 0, (len(level)+1)/2)
+		for i := 0; i < len(level); i += 2 {
+			left := level[i]
+			right := left
+			if i+1 < len(level) {
+				right = level[i+1]
+			}
+			buf := make([]byte, 0, 17+64+1)
+			buf = append(buf, "dojo-merkle-node:"...)
+			buf = append(buf, hex.EncodeToString(left[:])...)
+			buf = append(buf, ':')
+			buf = append(buf, hex.EncodeToString(right[:])...)
+			next = append(next, sha256.Sum256(buf))
+		}
+		level = next
+	}
+	return "sha256:" + hex.EncodeToString(level[0][:])
+}
+
+func VerifyLedger(content string) (LedgerVerifyReport, error) {
+	rep := LedgerVerifyReport{Schema: "fak-dojo-ledger-verify/1"}
+	rows, err := ParseLedgerStrict(content)
+	if err != nil {
+		rep.Error = err.Error()
+		return rep, err
+	}
+	rep.RowCount = len(rows)
+	for _, r := range rows {
+		if r.Hash != "" {
+			rep.ChainedRows++
+		} else {
+			rep.LegacyRows++
+		}
+	}
+	if err := VerifyLedgerChain(rows); err != nil {
+		rep.Error = err.Error()
+		return rep, err
+	}
+	rep.MerkleRoot = LedgerMerkleRoot(rows)
+	rep.Valid = true
+	return rep, nil
 }
 
 // AdmitRecalibrationCommit enforces the append-only DefaultLedgerRel hash-chain

@@ -46,6 +46,7 @@ usage:
   fak dojo list   [--json]
   fak dojo post   [--rollup latest|trend] [--corpus DIR] [--ledger FILE]
                   [--dry-run] [--channel ID] [--token TOK] [--source WHO]
+  fak dojo verify-ledger [--ledger FILE] [--workspace DIR] [--json]
 
 run    scores every default lever's predicted saving against billed reality over
        the corpus, folds the episodes, and (with --append-history) trends the
@@ -93,11 +94,13 @@ func runDojo(stdout, stderr io.Writer, argv []string) int {
 		return runDojoBoard(stdout, stderr, argv[1:])
 	case "post":
 		return runDojoPost(stdout, stderr, argv[1:])
+	case "verify-ledger":
+		return runDojoVerifyLedger(stdout, stderr, argv[1:])
 	case "-h", "--help", "help":
 		fmt.Fprintln(stdout, dojoUsage)
 		return 0
 	default:
-		fmt.Fprintf(stderr, "fak dojo: unknown subcommand %q (want run, list, ablate, board, or post)\n", argv[0])
+		fmt.Fprintf(stderr, "fak dojo: unknown subcommand %q (want run, list, ablate, board, post, or verify-ledger)\n", argv[0])
 		return 2
 	}
 }
@@ -188,6 +191,16 @@ func runDojoRun(stdout, stderr io.Writer, argv []string) int {
 	prior := readLedgerFile(ledgerPath, dojo.ParseLedger)
 	trend := dojo.TrendVsLast(row, prior)
 	report.Trend = &trend
+	if *appendHistory {
+		if err := dojo.VerifyLedgerChain(prior); err != nil {
+			fmt.Fprintf(stderr, "fak dojo run: append ledger: %v\n", err)
+			return 1
+		}
+		if len(prior) == 0 && row.PrevHash == "" {
+			row.PrevHash = dojo.GenesisHashSentinel
+		}
+		row = dojo.ChainLedgerRow(row, prior)
+	}
 	if code := appendReportHistory(stdout, stderr, *appendHistory, !*asJSON && !*check, root, ledgerPath,
 		"dojo run", "dojo", row, dojo.AppendLedgerLine); code != 0 {
 		return code
@@ -1210,4 +1223,49 @@ func compactionEpisodesFromBacktest(rep CompactionBacktestReport) []dojo.ScoredI
 	}
 
 	return out
+}
+
+func runDojoVerifyLedger(stdout, stderr io.Writer, argv []string) int {
+	fs := flag.NewFlagSet("dojo verify-ledger", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	ledger := fs.String("ledger", "", "ledger path override (default: <root>/"+dojo.DefaultLedgerRel+")")
+	workspace := fs.String("workspace", "", "workspace root (default: repo root)")
+	asJSON := fs.Bool("json", false, "emit verification report as JSON")
+	if !parseFlags(fs, argv) {
+		return 2
+	}
+	root := *workspace
+	if root == "" {
+		root = repoRoot()
+	}
+	ledgerPath := *ledger
+	if ledgerPath == "" {
+		ledgerPath = filepath.Join(root, filepath.FromSlash(dojo.DefaultLedgerRel))
+	}
+	raw, err := os.ReadFile(ledgerPath)
+	if err != nil {
+		if *asJSON {
+			_ = writeIndentedJSONNoEscape(stdout, dojo.LedgerVerifyReport{
+				Schema: "fak-dojo-ledger-verify/1",
+				Valid:  false,
+				Error:  err.Error(),
+			})
+		} else {
+			fmt.Fprintf(stderr, "fak dojo verify-ledger: read %s: %v\n", ledgerPath, err)
+		}
+		return 1
+	}
+	rep, verifyErr := dojo.VerifyLedger(string(raw))
+	if *asJSON {
+		_ = writeIndentedJSONNoEscape(stdout, rep)
+	} else if verifyErr != nil {
+		fmt.Fprintf(stderr, "fak dojo verify-ledger: FAIL: %v\n", verifyErr)
+	} else {
+		fmt.Fprintf(stdout, "PASS rows=%d chained=%d legacy=%d merkle_root=%s\n",
+			rep.RowCount, rep.ChainedRows, rep.LegacyRows, rep.MerkleRoot)
+	}
+	if verifyErr != nil {
+		return 1
+	}
+	return 0
 }

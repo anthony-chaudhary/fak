@@ -789,3 +789,50 @@ func TestDojoCatalogMatchesVcacheEmittedMetrics(t *testing.T) {
 		}
 	}
 }
+
+func TestDojoVerifyLedgerCLI(t *testing.T) {
+	dir := t.TempDir()
+	ledgerPath := filepath.Join(dir, "history.jsonl")
+
+	r0, l0, err := dojo.AppendLedgerRow(nil, dojo.LedgerRow{
+		Schema: dojo.LedgerSchema, Date: "2026-12-01", Commit: "c0",
+		GeneratedAt: "2026-12-01T00:00:00Z", Verdict: "OK",
+		LeverCount: 1, EpisodeCount: 1, Measured: 1, Calibrated: 1,
+		MeanCalibErr: 0.02, Grade: "A",
+	})
+	if err != nil {
+		t.Fatalf("append r0: %v", err)
+	}
+	_, l1, err := dojo.AppendLedgerRow([]dojo.LedgerRow{r0}, dojo.LedgerRow{
+		Schema: dojo.LedgerSchema, Date: "2026-12-02", Commit: "c1",
+		GeneratedAt: "2026-12-02T00:00:00Z", Verdict: "OK",
+		LeverCount: 1, EpisodeCount: 1, Measured: 1, Calibrated: 1,
+		MeanCalibErr: 0.01, Grade: "A",
+	})
+	if err != nil {
+		t.Fatalf("append r1: %v", err)
+	}
+	if err := os.WriteFile(ledgerPath, []byte(l0+"\n"+l1+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var out, errb bytes.Buffer
+	code := runDojo(&out, &errb, []string{"verify-ledger", "--ledger", ledgerPath, "--json"})
+	if code != 0 {
+		t.Fatalf("verify-ledger valid exit = %d, want 0 (stderr=%s out=%s)", code, errb.String(), out.String())
+	}
+	if !strings.Contains(out.String(), `"valid": true`) || !strings.Contains(out.String(), `"merkle_root": "sha256:`) {
+		t.Fatalf("unexpected verify-ledger json output: %s", out.String())
+	}
+
+	tampered := strings.Replace(l0+"\n"+l1+"\n", "0.02", "0.95", 1)
+	if err := os.WriteFile(ledgerPath, []byte(tampered), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errb.Reset()
+	code = runDojo(&out, &errb, []string{"verify-ledger", "--ledger", ledgerPath})
+	if code == 0 {
+		t.Fatalf("verify-ledger tampered unexpectedly succeeded: %s", out.String())
+	}
+}
