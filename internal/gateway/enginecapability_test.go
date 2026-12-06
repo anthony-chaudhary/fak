@@ -8,20 +8,20 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/anthony-chaudhary/fak/internal/engine"
+	"github.com/anthony-chaudhary/fak/internal/engine/cachecap"
 	"github.com/anthony-chaudhary/fak/internal/testenv/repotest"
 )
 
-type fakeCapProducer struct{ cc engine.CacheCapability }
+type fakeCapProducer struct{ cc cachecap.CacheCapability }
 
-func (f fakeCapProducer) CacheCapability() engine.CacheCapability { return f.cc }
+func (f fakeCapProducer) CacheCapability() cachecap.CacheCapability { return f.cc }
 
 func TestReportEngineCacheCapabilityClosedVocabulary(t *testing.T) {
-	for _, v := range engine.CacheVerdicts() {
-		cc := engine.CacheCapability{
+	for _, v := range cachecap.CacheVerdicts() {
+		cc := cachecap.CacheCapability{
 			Engine:          "fake-engine",
 			Verdict:         v,
-			Provenance:      engine.ProvenanceProvider,
+			Provenance:      cachecap.ProvenanceProvider,
 			Evidence:        "unit-test",
 			ColdPathCorrect: true, // so active verdicts are not demoted
 		}
@@ -40,11 +40,11 @@ func TestReportEngineCacheCapabilityClosedVocabulary(t *testing.T) {
 
 func TestReportEngineCacheCapabilityNilProducer(t *testing.T) {
 	got := ReportEngineCacheCapability(nil)
-	if got.Verdict != engine.CacheUnknown {
-		t.Errorf("nil producer verdict = %q, want %q", got.Verdict, engine.CacheUnknown)
+	if got.Verdict != cachecap.CacheUnknown {
+		t.Errorf("nil producer verdict = %q, want %q", got.Verdict, cachecap.CacheUnknown)
 	}
-	if got.Provenance != engine.ProvenanceKernel {
-		t.Errorf("nil producer provenance = %q, want %q", got.Provenance, engine.ProvenanceKernel)
+	if got.Provenance != cachecap.ProvenanceKernel {
+		t.Errorf("nil producer provenance = %q, want %q", got.Provenance, cachecap.ProvenanceKernel)
 	}
 	if !got.Valid() {
 		t.Errorf("nil producer report is not well-formed: %+v", got)
@@ -52,32 +52,32 @@ func TestReportEngineCacheCapabilityNilProducer(t *testing.T) {
 }
 
 func TestReportEngineCacheCapabilityFailsClosed(t *testing.T) {
-	got := ReportEngineCacheCapability(fakeCapProducer{engine.CacheCapability{
+	got := ReportEngineCacheCapability(fakeCapProducer{cachecap.CacheCapability{
 		Verdict:    "totally-bogus",
 		Provenance: "totally-bogus",
 	}})
-	if got.Verdict != engine.CacheUnknown {
-		t.Errorf("bogus verdict reported as %q, want %q", got.Verdict, engine.CacheUnknown)
+	if got.Verdict != cachecap.CacheUnknown {
+		t.Errorf("bogus verdict reported as %q, want %q", got.Verdict, cachecap.CacheUnknown)
 	}
-	if got.Provenance != engine.ProvenanceKernel {
-		t.Errorf("bogus provenance reported as %q, want %q", got.Provenance, engine.ProvenanceKernel)
+	if got.Provenance != cachecap.ProvenanceKernel {
+		t.Errorf("bogus provenance reported as %q, want %q", got.Provenance, cachecap.ProvenanceKernel)
 	}
 }
 
 func TestReportEngineCacheCapabilityColdPathGate(t *testing.T) {
-	for _, v := range engine.CacheVerdicts() {
+	for _, v := range cachecap.CacheVerdicts() {
 		if !v.Active() {
 			continue
 		}
-		unproven := ReportEngineCacheCapability(fakeCapProducer{engine.CacheCapability{
-			Verdict: v, Provenance: engine.ProvenanceKernel, ColdPathCorrect: false,
+		unproven := ReportEngineCacheCapability(fakeCapProducer{cachecap.CacheCapability{
+			Verdict: v, Provenance: cachecap.ProvenanceKernel, ColdPathCorrect: false,
 		}})
-		if unproven.Verdict != engine.CacheUnknown {
+		if unproven.Verdict != cachecap.CacheUnknown {
 			t.Errorf("active %q without cold-path witness reported as %q, want %q",
-				v, unproven.Verdict, engine.CacheUnknown)
+				v, unproven.Verdict, cachecap.CacheUnknown)
 		}
-		proven := ReportEngineCacheCapability(fakeCapProducer{engine.CacheCapability{
-			Verdict: v, Provenance: engine.ProvenanceKernel, ColdPathCorrect: true,
+		proven := ReportEngineCacheCapability(fakeCapProducer{cachecap.CacheCapability{
+			Verdict: v, Provenance: cachecap.ProvenanceKernel, ColdPathCorrect: true,
 		}})
 		if proven.Verdict != v {
 			t.Errorf("active %q with cold-path witness reported as %q, want %q",
@@ -104,7 +104,7 @@ func TestReportEngineCacheCapabilityIsWireNeutral(t *testing.T) {
 		imports = append(imports, p)
 	}
 
-	const contract = "github.com/anthony-chaudhary/fak/internal/engine"
+	const contract = "github.com/anthony-chaudhary/fak/internal/engine/cachecap"
 	sawContract := false
 	for _, p := range imports {
 		if p == contract {
