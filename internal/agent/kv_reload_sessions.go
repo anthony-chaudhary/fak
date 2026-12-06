@@ -84,41 +84,10 @@ func (p *InKernelPlanner) RestorePriorSessions(ctx context.Context, opts PriorSe
 		maxEntries = defaultWarmDiskEntries
 	}
 
-	dirEntries, err := os.ReadDir(resolved.Dir)
-	if err != nil {
+	candidates, indices, ok := collectPriorSessionCandidates(resolved.Dir)
+	if !ok {
 		return report, nil
 	}
-
-	var candidates []priorSessionCandidate
-	indices := make(map[string]learnedIndex)
-	for _, de := range dirEntries {
-		if !de.IsDir() || de.Name() == warmDiskSlotsDir {
-			continue
-		}
-		subdir := de.Name()
-		idx, ok, valid := loadLearnedIndex(filepath.Join(resolved.Dir, subdir, learnedIndexFile))
-		if !ok || !valid {
-			continue
-		}
-		indices[subdir] = idx
-		identityUsed, _ := readWordFile(filepath.Join(resolved.Dir, subdir, learnedUsedFile))
-		for _, st := range idx.States {
-			candidates = append(candidates, priorSessionCandidate{subdir: subdir, identityUsed: identityUsed, entry: st})
-		}
-	}
-
-	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].identityUsed != candidates[j].identityUsed {
-			return candidates[i].identityUsed > candidates[j].identityUsed
-		}
-		if candidates[i].entry.Used != candidates[j].entry.Used {
-			return candidates[i].entry.Used > candidates[j].entry.Used
-		}
-		if candidates[i].entry.Key != candidates[j].entry.Key {
-			return candidates[i].entry.Key < candidates[j].entry.Key
-		}
-		return candidates[i].subdir < candidates[j].subdir
-	})
 
 	execution := p.warmDiskExecutionIdentity()
 	stores := make(map[string]*learnedPrefixStore)
@@ -135,177 +104,205 @@ func (p *InKernelPlanner) RestorePriorSessions(ctx context.Context, opts PriorSe
 			report.Duration = time.Since(start)
 			return report, err
 		}
-
 		report.Scanned++
-		rec := PriorSessionReloadEntry{
-			IdentityDir: cand.subdir,
-			Key:         cand.entry.Key,
-		}
-
-		store := stores[cand.subdir]
-		if store == nil {
-			if legacyStore == nil {
-				legacyStore, err = l3kv.NewDiskStore(resolved.Dir)
-				if err != nil {
-					rec.Outcome = "fault"
-					rec.Reason = "store_open_failed"
-					report.Faulted++
-					report.Entries = append(report.Entries, rec)
-					continue
-				}
-			}
-			subStore, err := l3kv.NewDiskStore(filepath.Join(resolved.Dir, cand.subdir))
-			if err != nil {
-				rec.Outcome = "fault"
-				rec.Reason = "store_open_failed"
-				report.Faulted++
-				report.Entries = append(report.Entries, rec)
-				continue
-			}
-			idx := indices[cand.subdir]
-			var maxTick int64
-			for _, st := range idx.States {
-				if st.Used > maxTick {
-					maxTick = st.Used
-				}
-			}
-			store = &learnedPrefixStore{
-				cfg:      resolved,
-				root:     resolved.Dir,
-				identity: cand.subdir,
-				store:    subStore,
-				legacy:   legacyStore,
-				index:    idx,
-				tick:     maxTick,
-			}
-			stores[cand.subdir] = store
-		}
-
-		payload, found, err := store.lookupRecord(ctx, cand.entry.Key, resolved.MaxRecordBytes)
-		if err != nil {
-			rec.Outcome = "fault"
-			rec.Reason = "read_failed"
-			report.Faulted++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-		if !found {
-			rec.Outcome = "skipped"
-			rec.Reason = "absent"
-			report.Skipped++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-		rec.ReadBytes = int64(len(payload))
-		report.ReadBytes += rec.ReadBytes
-
-		var envelope warmDiskEnvelope
-		if json.Unmarshal(payload, &envelope) != nil {
-			rec.Outcome = "fault"
-			rec.Reason = "envelope_invalid"
-			report.Faulted++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-
-		rec.Scope = envelope.Spec.Scope
-		rec.SpecIdentity = envelope.Spec.Identity
-		rec.Tokens = len(envelope.Tokens)
-
-		if opts.ScopeFilter != nil && envelope.Spec.Scope != *opts.ScopeFilter {
-			rec.Outcome = "skipped"
-			rec.Reason = "scope_filtered"
-			report.Skipped++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-		if envelope.Version != warmDiskEnvelopeVersion {
-			rec.Outcome = "skipped"
-			rec.Reason = "version_mismatch"
-			report.Skipped++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-		if envelope.ModelIdentity != identity {
-			rec.Outcome = "skipped"
-			rec.Reason = "model_identity_changed"
-			report.Skipped++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-		if envelope.Execution != execution {
-			rec.Outcome = "skipped"
-			rec.Reason = "execution_mismatch"
-			report.Skipped++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-		if len(envelope.Logits) != p.m.Cfg.VocabSize {
-			rec.Outcome = "fault"
-			rec.Reason = "logits_shape_mismatch"
-			report.Faulted++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-		if envelope.ExecutionPolicy > model.ExecutionPolicyDeviceOnly || envelope.DenseGPULayers < 0 || envelope.GPULayers < 0 ||
-			envelope.DenseGPULayers > p.m.Cfg.NumLayers || envelope.GPULayers > p.m.Cfg.NumLayers {
-			rec.Outcome = "fault"
-			rec.Reason = "snapshot_policy_invalid"
-			report.Faulted++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-
-		var snap *model.PrefixSnapshot
-		err = nil
-		switch envelope.Codec {
-		case "cpu-v1":
-			snap, err = model.DecodeCPUPrefixSnapshot(envelope.Snapshot, p.m.Cfg)
-		case "host-v1":
-			var host *model.HostPrefixSnapshot
-			host, err = model.DecodeHostPrefixSnapshot(envelope.Snapshot, p.backend, p.m.Cfg)
-			if err == nil {
-				snap, err = host.Restore()
-				host.Close()
-			}
-		default:
-			err = errors.New("unknown snapshot codec")
-		}
-		if err != nil {
-			rec.Outcome = "fault"
-			rec.Reason = "snapshot_decode_failed"
-			report.Faulted++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-
-		snap.ExecutionPolicy = envelope.ExecutionPolicy
-		snap.DenseGPULayers = envelope.DenseGPULayers
-		snap.GPULayers = envelope.GPULayers
-		if snap.Tokens != len(envelope.Tokens) || snap.Tokens <= 0 {
-			snap.Close()
-			rec.Outcome = "fault"
-			rec.Reason = "snapshot_token_mismatch"
-			report.Faulted++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-
-		if err := p.admitWarmDiskSnapshot(envelope.Spec.Scope, envelope.Tokens, snap, envelope.Logits); err != nil {
-			snap.Close()
-			rec.Outcome = "fault"
-			rec.Reason = "snapshot_admission_failed"
-			report.Faulted++
-			report.Entries = append(report.Entries, rec)
-			continue
-		}
-
-		_ = store.touch(cand.entry.Key)
-		rec.Outcome = "restored"
-		report.Restored++
-		report.RestoredTokens += len(envelope.Tokens)
+		rec := p.restorePriorSessionCandidate(ctx, resolved, identity, execution, opts, cand, stores, &legacyStore, indices, &report)
 		report.Entries = append(report.Entries, rec)
 	}
 
 	return report, nil
+}
+
+func collectPriorSessionCandidates(dir string) ([]priorSessionCandidate, map[string]learnedIndex, bool) {
+	dirEntries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, nil, false
+	}
+	var candidates []priorSessionCandidate
+	indices := make(map[string]learnedIndex)
+	for _, de := range dirEntries {
+		if !de.IsDir() || de.Name() == warmDiskSlotsDir {
+			continue
+		}
+		subdir := de.Name()
+		idx, ok, valid := loadLearnedIndex(filepath.Join(dir, subdir, learnedIndexFile))
+		if !ok || !valid {
+			continue
+		}
+		indices[subdir] = idx
+		identityUsed, _ := readWordFile(filepath.Join(dir, subdir, learnedUsedFile))
+		for _, st := range idx.States {
+			candidates = append(candidates, priorSessionCandidate{subdir: subdir, identityUsed: identityUsed, entry: st})
+		}
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].identityUsed != candidates[j].identityUsed {
+			return candidates[i].identityUsed > candidates[j].identityUsed
+		}
+		if candidates[i].entry.Used != candidates[j].entry.Used {
+			return candidates[i].entry.Used > candidates[j].entry.Used
+		}
+		if candidates[i].entry.Key != candidates[j].entry.Key {
+			return candidates[i].entry.Key < candidates[j].entry.Key
+		}
+		return candidates[i].subdir < candidates[j].subdir
+	})
+	return candidates, indices, true
+}
+
+func (p *InKernelPlanner) restorePriorSessionCandidate(
+	ctx context.Context,
+	resolved WarmDiskConfig,
+	identity, execution string,
+	opts PriorSessionReloadOptions,
+	cand priorSessionCandidate,
+	stores map[string]*learnedPrefixStore,
+	legacyStore **l3kv.DiskStore,
+	indices map[string]learnedIndex,
+	report *PriorSessionReloadReport,
+) PriorSessionReloadEntry {
+	rec := PriorSessionReloadEntry{
+		IdentityDir: cand.subdir,
+		Key:         cand.entry.Key,
+	}
+	store, err := openPriorSessionStore(resolved, cand.subdir, stores, legacyStore, indices)
+	if err != nil {
+		rec.Outcome, rec.Reason = "fault", "store_open_failed"
+		report.Faulted++
+		return rec
+	}
+	payload, found, err := store.lookupRecord(ctx, cand.entry.Key, resolved.MaxRecordBytes)
+	if err != nil {
+		rec.Outcome, rec.Reason = "fault", "read_failed"
+		report.Faulted++
+		return rec
+	}
+	if !found {
+		rec.Outcome, rec.Reason = "skipped", "absent"
+		report.Skipped++
+		return rec
+	}
+	rec.ReadBytes = int64(len(payload))
+	report.ReadBytes += rec.ReadBytes
+
+	var envelope warmDiskEnvelope
+	if json.Unmarshal(payload, &envelope) != nil {
+		rec.Outcome, rec.Reason = "fault", "envelope_invalid"
+		report.Faulted++
+		return rec
+	}
+	rec.Scope = envelope.Spec.Scope
+	rec.SpecIdentity = envelope.Spec.Identity
+	rec.Tokens = len(envelope.Tokens)
+
+	if reason, skip := p.validatePriorSessionEnvelope(envelope, identity, execution, opts); skip {
+		rec.Outcome, rec.Reason = "skipped", reason
+		report.Skipped++
+		return rec
+	} else if reason != "" {
+		rec.Outcome, rec.Reason = "fault", reason
+		report.Faulted++
+		return rec
+	}
+
+	snap, err := p.decodeWarmDiskSnapshot(envelope)
+	if err != nil {
+		rec.Outcome, rec.Reason = "fault", "snapshot_decode_failed"
+		report.Faulted++
+		return rec
+	}
+	snap.ExecutionPolicy = envelope.ExecutionPolicy
+	snap.DenseGPULayers = envelope.DenseGPULayers
+	snap.GPULayers = envelope.GPULayers
+	if snap.Tokens != len(envelope.Tokens) || snap.Tokens <= 0 {
+		snap.Close()
+		rec.Outcome, rec.Reason = "fault", "snapshot_token_mismatch"
+		report.Faulted++
+		return rec
+	}
+	if err := p.admitWarmDiskSnapshot(envelope.Spec.Scope, envelope.Tokens, snap, envelope.Logits); err != nil {
+		snap.Close()
+		rec.Outcome, rec.Reason = "fault", "snapshot_admission_failed"
+		report.Faulted++
+		return rec
+	}
+	_ = store.touch(cand.entry.Key)
+	rec.Outcome = "restored"
+	report.Restored++
+	report.RestoredTokens += len(envelope.Tokens)
+	return rec
+}
+
+func openPriorSessionStore(resolved WarmDiskConfig, subdir string, stores map[string]*learnedPrefixStore, legacyStore **l3kv.DiskStore, indices map[string]learnedIndex) (*learnedPrefixStore, error) {
+	if store := stores[subdir]; store != nil {
+		return store, nil
+	}
+	if *legacyStore == nil {
+		ls, err := l3kv.NewDiskStore(resolved.Dir)
+		if err != nil {
+			return nil, err
+		}
+		*legacyStore = ls
+	}
+	subStore, err := l3kv.NewDiskStore(filepath.Join(resolved.Dir, subdir))
+	if err != nil {
+		return nil, err
+	}
+	idx := indices[subdir]
+	var maxTick int64
+	for _, st := range idx.States {
+		if st.Used > maxTick {
+			maxTick = st.Used
+		}
+	}
+	store := &learnedPrefixStore{
+		cfg:      resolved,
+		root:     resolved.Dir,
+		identity: subdir,
+		store:    subStore,
+		legacy:   *legacyStore,
+		index:    idx,
+		tick:     maxTick,
+	}
+	stores[subdir] = store
+	return store, nil
+}
+
+func (p *InKernelPlanner) validatePriorSessionEnvelope(envelope warmDiskEnvelope, identity, execution string, opts PriorSessionReloadOptions) (string, bool) {
+	if opts.ScopeFilter != nil && envelope.Spec.Scope != *opts.ScopeFilter {
+		return "scope_filtered", true
+	}
+	if envelope.Version != warmDiskEnvelopeVersion {
+		return "version_mismatch", true
+	}
+	if envelope.ModelIdentity != identity {
+		return "model_identity_changed", true
+	}
+	if envelope.Execution != execution {
+		return "execution_mismatch", true
+	}
+	if len(envelope.Logits) != p.m.Cfg.VocabSize {
+		return "logits_shape_mismatch", false
+	}
+	if envelope.ExecutionPolicy > model.ExecutionPolicyDeviceOnly || envelope.DenseGPULayers < 0 || envelope.GPULayers < 0 ||
+		envelope.DenseGPULayers > p.m.Cfg.NumLayers || envelope.GPULayers > p.m.Cfg.NumLayers {
+		return "snapshot_policy_invalid", false
+	}
+	return "", false
+}
+
+func (p *InKernelPlanner) decodeWarmDiskSnapshot(envelope warmDiskEnvelope) (*model.PrefixSnapshot, error) {
+	switch envelope.Codec {
+	case "cpu-v1":
+		return model.DecodeCPUPrefixSnapshot(envelope.Snapshot, p.m.Cfg)
+	case "host-v1":
+		host, err := model.DecodeHostPrefixSnapshot(envelope.Snapshot, p.backend, p.m.Cfg)
+		if err != nil {
+			return nil, err
+		}
+		snap, err := host.Restore()
+		host.Close()
+		return snap, err
+	default:
+		return nil, errors.New("unknown snapshot codec")
+	}
 }

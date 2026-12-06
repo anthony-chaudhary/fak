@@ -1013,200 +1013,36 @@ func (p *HTTPPlanner) completeStreamOnce(ctx context.Context, sink StreamSink, m
 	}
 	defer resp.Body.Close()
 
-	// Some "OpenAI-compatible" servers ignore stream:true and answer with a single
-	// buffered JSON body. Detect that by content-type and fall back to the buffered
-	// parser — deliver the whole content as one fragment — so the client gets the
-	// correct (if not incremental) turn instead of an empty stream.
 	if !upstreamStreamsSSE(resp) {
-		raw := bufferedRaw
-		comp, perr := call.adapter.ParseResponse(raw)
-		if perr != nil {
-			return nil, fmt.Errorf("planner: %s: %w", call.adapter.Provider(), perr)
-		}
-		comp = normalizeCompletionToolCalls(comp, offered)
-		attachProviderReportedCost(comp, raw)
-		if sink != nil && comp.Message.Content != "" {
-			if serr := sink(comp.Message.Content); serr != nil {
-				return nil, serr
-			}
-		}
-		p.attachProviderCacheTelemetry(comp, call.body, call.adapter.Provider())
-		comp.Raw = raw
-		comp.PreSendQuarantines = call.quarantined
-		comp.PreSendRedactions = call.redacted
-		comp.PreSendRedactionRecords = call.redactions
-		return comp, nil
+		return p.finishBufferedStreamFallback(call, bufferedRaw, offered, sink)
 	}
 
-	var (
-		content   strings.Builder
-		reasoning strings.Builder
-		rawBuf    bytes.Buffer // reconstructs the wire transcript for Completion.Raw
-		toolAcc   = map[int]*streamToolCallAcc{}
-		usage     Usage
-		timings   *Timings
-		model     string
-		finish    string
-		selected  bool
-		choiceErr error
-	)
-	// Idle-read deadline: an upstream that opens the stream then goes silent (a transient
-	// overload / "API issue") fails in ≤p.streamStallWindow() rather than blocking the
-	// scanner on resp.Body.Read until the whole-request Client.Timeout (600s under guard)
-	// fires. A healthy stream's steady deltas reset the window; only true silence trips it.
-	// The second window (the planner's StreamProgressTimeout config field) catches the
-	// upstream that stays WARM without advancing — keepalive comments and empty-delta chunks
-	// re-arm the byte deadline but are not progress, so only a real delta below calls
-	// sr.noteProgress (#5486).
-	progressWindow := p.streamProgressWindow()
-	var sr *stallReader
-	var sc *bufio.Scanner
-	if os.Getenv("FAK_AGENT_STALL_WATCHDOG") == "1" {
-		wd := NewComputeProgressWatchdog(resp.Body, p.streamStallWindow(), progressWindow, nil)
-		sr = wd.reader
-		defer wd.Close()
-		sc = bufio.NewScanner(wd)
-	} else {
-		sr = newStallReader(resp.Body, p.streamStallWindow(), progressWindow, streamMaxDuration())
-		defer sr.Close()
-		sc = bufio.NewScanner(sr)
+	st := &streamReadState{
+		toolAcc:         map[int]*streamToolCallAcc{},
+		held:            streamHeldActivity(ctx),
+		reasoningSink:   streamReasoningSink(ctx),
+		completionProof: newStreamCompletionProof(call.body),
+		promptProgress:  newStreamPromptProgress(call.body),
 	}
-	// Arm the SOFT no-progress diagnostic (#10638): it fires WELL BEFORE the hard progress
-	// deadline above, hands the gateway an elapsed-since-progress + retry-attempt receipt, and
-	// leaves the stream RUNNING — a slow-but-alive turn still gets every chance to finish.
-	sr.armSoftProgress(p.streamSoftProgressWindow(progressWindow), func() int { return call.attemptsUsed }, p.SoftStallNotify)
-	held := streamHeldActivity(ctx)
-	reasoningSink := streamReasoningSink(ctx)
-	completionProof := newStreamCompletionProof(call.body)
-	promptProgress := newStreamPromptProgress(call.body)
-	// A single SSE data line can carry a large tool-call argument fragment; raise the
-	// scanner ceiling well past the 64 KiB default so a big chunk is never truncated.
-	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	sr, sc, closeReader := p.openStreamScanner(resp.Body, call)
+	defer closeReader()
 	for sc.Scan() {
-		// Keep the raw frames so the streamed Completion carries the same Raw transcript
-		// witness the buffered path does (the bytes are otherwise consumed line-by-line).
-		rawBuf.Write(sc.Bytes())
-		rawBuf.WriteByte('\n')
+		st.rawBuf.Write(sc.Bytes())
+		st.rawBuf.WriteByte('\n')
 		data, ok := strings.CutPrefix(sc.Text(), "data:")
 		if !ok {
-			continue // SSE comments / event: lines / blank separators
+			continue
 		}
 		data = strings.TrimSpace(data)
 		if data == "" {
 			continue
 		}
 		if data == "[DONE]" {
-			completionProof.done = true
+			st.completionProof.done = true
 			break
 		}
-		var chunk openAIStreamChunk
-		if err := json.Unmarshal([]byte(data), &chunk); err != nil {
-			// Keep heartbeat tolerance, but a valid choice envelope with an invalid
-			// index must not disappear and let a later DONE certify partial output.
-			var envelope struct {
-				Choices []struct {
-					Index json.RawMessage `json:"index"`
-				} `json:"choices"`
-			}
-			if json.Unmarshal([]byte(data), &envelope) == nil {
-				for _, ch := range envelope.Choices {
-					var index *int
-					if len(ch.Index) > 0 && json.Unmarshal(ch.Index, &index) != nil && choiceErr == nil {
-						choiceErr = fmt.Errorf("planner: %s: %w: invalid choice index", call.adapter.Provider(), ErrUpstreamIncompleteStream)
-					}
-				}
-			}
-			continue // tolerate a keep-alive or non-JSON heartbeat line
-		}
-		if serr := parseStreamErrorFrame(chunk.Error); serr != nil {
-			return nil, serr
-		}
-		// A Completion represents choice zero, never a concatenation of alternatives.
-		// Validate the entire frame before releasing any selected fragment. Keep a
-		// schema refusal latched while retaining provider/read error precedence.
-		seen := make(map[int]bool, len(chunk.Choices))
-		for _, ch := range chunk.Choices {
-			i := 0 // Legacy singleton chunks may omit the index.
-			if ch.Index != nil {
-				i = *ch.Index
-			}
-			if i < 0 || (completionProof.choices > 0 && i >= completionProof.choices) || seen[i] || (ch.Index == nil && len(chunk.Choices) > 1) {
-				if choiceErr == nil {
-					choiceErr = fmt.Errorf("planner: %s: %w: invalid or ambiguous choice index", call.adapter.Provider(), ErrUpstreamIncompleteStream)
-				}
-			}
-			seen[i] = true
-		}
-		if choiceErr != nil {
-			continue
-		}
-		if openAIChunkAdvancesTurn(chunk) {
-			promptProgress.enabled = false // prefill evidence cannot extend generation
-			sr.noteProgress()              // real content/tool/finish — the TURN moved, not just the socket
-		} else if promptProgress.advance(chunk.PromptProgress) {
-			sr.noteProgress() // configured upstream reports newly processed prompt tokens
-			if held != nil {
-				held()
-			}
-		}
-		if chunk.Model != "" {
-			model = chunk.Model
-		}
-		if chunk.Usage != nil {
-			usage = *chunk.Usage
-		}
-		if parsed := parseOptionalTimings(chunk.Timings); parsed != nil {
-			timings = parsed
-		}
-		for _, ch := range chunk.Choices {
-			if ch.FinishReason != "" {
-				completionProof.finish(ch.Index)
-			}
-			if ch.Index != nil && *ch.Index != 0 {
-				continue
-			}
-			selected = true
-			if ch.FinishReason != "" {
-				finish = ch.FinishReason
-			}
-			if ch.Delta.Content != "" {
-				content.WriteString(ch.Delta.Content)
-				if sink != nil {
-					if err := sink(ch.Delta.Content); err != nil {
-						return nil, err
-					}
-				}
-			}
-			if ch.Delta.ReasoningContent != "" {
-				reasoning.WriteString(ch.Delta.ReasoningContent)
-			}
-			if held != nil && (ch.Delta.ReasoningContent != "" || len(ch.Delta.ToolCalls) > 0) {
-				held()
-			}
-			// After held(): the caller's irreversible-emission boundary must be set
-			// before reasoning bytes reach its wire.
-			if reasoningSink != nil && ch.Delta.ReasoningContent != "" {
-				if err := reasoningSink(ch.Delta.ReasoningContent); err != nil {
-					return nil, err
-				}
-			}
-			for _, tcd := range ch.Delta.ToolCalls {
-				acc := toolAcc[tcd.Index]
-				if acc == nil {
-					acc = &streamToolCallAcc{callType: "function"}
-					toolAcc[tcd.Index] = acc
-				}
-				if tcd.ID != "" {
-					acc.id = tcd.ID
-				}
-				if tcd.Type != "" {
-					acc.callType = tcd.Type
-				}
-				if tcd.Function.Name != "" {
-					acc.name = tcd.Function.Name
-				}
-				acc.arguments.WriteString(tcd.Function.Arguments)
-			}
+		if err := st.consumeSSEData(data, call, sr, sink); err != nil {
+			return nil, err
 		}
 	}
 	if err := sc.Err(); err != nil {
@@ -1217,31 +1053,194 @@ func (p *HTTPPlanner) completeStreamOnce(ctx context.Context, sink StreamSink, m
 		return nil, fmt.Errorf("planner: %s: stream read: %w", call.adapter.Provider(), err)
 	}
 
-	if choiceErr != nil {
-		return nil, choiceErr
+	if st.choiceErr != nil {
+		return nil, st.choiceErr
 	}
-	if !selected || !completionProof.complete() {
+	if !st.selected || !st.completionProof.complete() {
 		return nil, fmt.Errorf("planner: %s: %w", call.adapter.Provider(), ErrUpstreamIncompleteStream)
 	}
 
-	calls := make([]ToolCall, 0, len(toolAcc))
-	for _, idx := range sortedIndices(toolAcc) {
-		calls = append(calls, toolAcc[idx].toolCall())
+	calls := make([]ToolCall, 0, len(st.toolAcc))
+	for _, idx := range sortedIndices(st.toolAcc) {
+		calls = append(calls, st.toolAcc[idx].toolCall())
 	}
 	comp := normalizeCompletionToolCalls(&Completion{
-		Message:      Message{Role: RoleAssistant, Content: content.String(), ReasoningContent: reasoning.String(), ToolCalls: calls},
-		FinishReason: finish,
-		Usage:        usage,
-		Model:        model,
+		Message:      Message{Role: RoleAssistant, Content: st.content.String(), ReasoningContent: st.reasoning.String(), ToolCalls: calls},
+		FinishReason: st.finish,
+		Usage:        st.usage,
+		Model:        st.model,
 	}, offered)
-	comp.Timings = timings
-	attachProviderReportedCost(comp, rawBuf.Bytes())
+	comp.Timings = st.timings
+	attachProviderReportedCost(comp, st.rawBuf.Bytes())
 	p.attachProviderCacheTelemetry(comp, call.body, call.adapter.Provider())
-	comp.Raw = rawBuf.Bytes()
+	comp.Raw = st.rawBuf.Bytes()
 	comp.PreSendQuarantines = call.quarantined
 	comp.PreSendRedactions = call.redacted
 	comp.PreSendRedactionRecords = call.redactions
 	return comp, nil
+}
+
+func (p *HTTPPlanner) finishBufferedStreamFallback(call *upstreamCall, raw []byte, offered OfferedTools, sink StreamSink) (*Completion, error) {
+	comp, perr := call.adapter.ParseResponse(raw)
+	if perr != nil {
+		return nil, fmt.Errorf("planner: %s: %w", call.adapter.Provider(), perr)
+	}
+	comp = normalizeCompletionToolCalls(comp, offered)
+	attachProviderReportedCost(comp, raw)
+	if sink != nil && comp.Message.Content != "" {
+		if serr := sink(comp.Message.Content); serr != nil {
+			return nil, serr
+		}
+	}
+	p.attachProviderCacheTelemetry(comp, call.body, call.adapter.Provider())
+	comp.Raw = raw
+	comp.PreSendQuarantines = call.quarantined
+	comp.PreSendRedactions = call.redacted
+	comp.PreSendRedactionRecords = call.redactions
+	return comp, nil
+}
+
+func (p *HTTPPlanner) openStreamScanner(body io.ReadCloser, call *upstreamCall) (*stallReader, *bufio.Scanner, func()) {
+	progressWindow := p.streamProgressWindow()
+	var sr *stallReader
+	var sc *bufio.Scanner
+	var closeFn func()
+	if os.Getenv("FAK_AGENT_STALL_WATCHDOG") == "1" {
+		wd := NewComputeProgressWatchdog(body, p.streamStallWindow(), progressWindow, nil)
+		sr = wd.reader
+		closeFn = func() { _ = wd.Close() }
+		sc = bufio.NewScanner(wd)
+	} else {
+		sr = newStallReader(body, p.streamStallWindow(), progressWindow, streamMaxDuration())
+		closeFn = func() { _ = sr.Close() }
+		sc = bufio.NewScanner(sr)
+	}
+	sr.armSoftProgress(p.streamSoftProgressWindow(progressWindow), func() int { return call.attemptsUsed }, p.SoftStallNotify)
+	sc.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+	return sr, sc, closeFn
+}
+
+type streamReadState struct {
+	content         strings.Builder
+	reasoning       strings.Builder
+	rawBuf          bytes.Buffer
+	toolAcc         map[int]*streamToolCallAcc
+	usage           Usage
+	timings         *Timings
+	model           string
+	finish          string
+	selected        bool
+	choiceErr       error
+	held            func()
+	reasoningSink   StreamSink
+	completionProof streamCompletionProof
+	promptProgress  streamPromptProgress
+}
+
+func (st *streamReadState) consumeSSEData(data string, call *upstreamCall, sr *stallReader, sink StreamSink) error {
+	var chunk openAIStreamChunk
+	if err := json.Unmarshal([]byte(data), &chunk); err != nil {
+		var envelope struct {
+			Choices []struct {
+				Index json.RawMessage `json:"index"`
+			} `json:"choices"`
+		}
+		if json.Unmarshal([]byte(data), &envelope) == nil {
+			for _, ch := range envelope.Choices {
+				var index *int
+				if len(ch.Index) > 0 && json.Unmarshal(ch.Index, &index) != nil && st.choiceErr == nil {
+					st.choiceErr = fmt.Errorf("planner: %s: %w: invalid choice index", call.adapter.Provider(), ErrUpstreamIncompleteStream)
+				}
+			}
+		}
+		return nil
+	}
+	if serr := parseStreamErrorFrame(chunk.Error); serr != nil {
+		return serr
+	}
+	seen := make(map[int]bool, len(chunk.Choices))
+	for _, ch := range chunk.Choices {
+		i := 0
+		if ch.Index != nil {
+			i = *ch.Index
+		}
+		if i < 0 || (st.completionProof.choices > 0 && i >= st.completionProof.choices) || seen[i] || (ch.Index == nil && len(chunk.Choices) > 1) {
+			if st.choiceErr == nil {
+				st.choiceErr = fmt.Errorf("planner: %s: %w: invalid or ambiguous choice index", call.adapter.Provider(), ErrUpstreamIncompleteStream)
+			}
+		}
+		seen[i] = true
+	}
+	if st.choiceErr != nil {
+		return nil
+	}
+	if openAIChunkAdvancesTurn(chunk) {
+		st.promptProgress.enabled = false
+		sr.noteProgress()
+	} else if st.promptProgress.advance(chunk.PromptProgress) {
+		sr.noteProgress()
+		if st.held != nil {
+			st.held()
+		}
+	}
+	if chunk.Model != "" {
+		st.model = chunk.Model
+	}
+	if chunk.Usage != nil {
+		st.usage = *chunk.Usage
+	}
+	if parsed := parseOptionalTimings(chunk.Timings); parsed != nil {
+		st.timings = parsed
+	}
+	for _, ch := range chunk.Choices {
+		if ch.FinishReason != "" {
+			st.completionProof.finish(ch.Index)
+		}
+		if ch.Index != nil && *ch.Index != 0 {
+			continue
+		}
+		st.selected = true
+		if ch.FinishReason != "" {
+			st.finish = ch.FinishReason
+		}
+		if ch.Delta.Content != "" {
+			st.content.WriteString(ch.Delta.Content)
+			if sink != nil {
+				if err := sink(ch.Delta.Content); err != nil {
+					return err
+				}
+			}
+		}
+		if ch.Delta.ReasoningContent != "" {
+			st.reasoning.WriteString(ch.Delta.ReasoningContent)
+		}
+		if st.held != nil && (ch.Delta.ReasoningContent != "" || len(ch.Delta.ToolCalls) > 0) {
+			st.held()
+		}
+		if st.reasoningSink != nil && ch.Delta.ReasoningContent != "" {
+			if err := st.reasoningSink(ch.Delta.ReasoningContent); err != nil {
+				return err
+			}
+		}
+		for _, tcd := range ch.Delta.ToolCalls {
+			acc := st.toolAcc[tcd.Index]
+			if acc == nil {
+				acc = &streamToolCallAcc{callType: "function"}
+				st.toolAcc[tcd.Index] = acc
+			}
+			if tcd.ID != "" {
+				acc.id = tcd.ID
+			}
+			if tcd.Type != "" {
+				acc.callType = tcd.Type
+			}
+			if tcd.Function.Name != "" {
+				acc.name = tcd.Function.Name
+			}
+			acc.arguments.WriteString(tcd.Function.Arguments)
+		}
+	}
+	return nil
 }
 
 type streamToolCallAcc struct {

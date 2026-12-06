@@ -138,72 +138,8 @@ func CompactMessagesWithOptions(messages []Message, opts CompactOptions) ([]Mess
 		}
 	}
 
-	// 5. Resolve goal pin, role alternation, and interior tool-orphan safety.
-	goalIdx := lastMessageGoalInRange(messages, compactStart, keepStart)
-	stubRole := RoleUser
-	goalBeforeStub := false
-	if goalIdx >= 0 {
-		for {
-			goalIdx = lastMessageGoalInRange(messages, compactStart, keepStart)
-			if goalIdx < 0 {
-				return messages, CompactOutcome{
-					Reason:                CompactReasonWindowNoDrop,
-					ProtectedPrefixTokens: prefixTokens,
-					SuffixTokens:          suffixTokens,
-				}
-			}
-			goalRole := messages[goalIdx].Role
-			if goalRole != RoleUser && goalRole != "user" && goalRole != RoleAssistant && goalRole != "assistant" {
-				return messages, CompactOutcome{
-					Reason:                CompactReasonWindowNoDrop,
-					ProtectedPrefixTokens: prefixTokens,
-					SuffixTokens:          suffixTokens,
-				}
-			}
-			isUserGoal := goalRole == RoleUser || goalRole == "user"
-			if isUserGoal {
-				stubRole = RoleAssistant
-				goalBeforeStub = true
-			} else {
-				stubRole = RoleUser
-				goalBeforeStub = false
-			}
-			// Pair leads non-system messages as [user, assistant], so the kept window must start on user.
-			if keepStart < len(messages) && (messages[keepStart].Role == RoleUser || messages[keepStart].Role == "user") && !isMessageToolResult(messages[keepStart]) && !keptMessagesOrphanToolCall(messages, compactStart, keepStart) {
-				break
-			}
-			keepStart++
-			if keepStart >= len(messages) {
-				return messages, CompactOutcome{
-					Reason:                CompactReasonWindowNoDrop,
-					ProtectedPrefixTokens: prefixTokens,
-					SuffixTokens:          suffixTokens,
-				}
-			}
-		}
-	} else {
-		// Stub leads non-system messages as RoleUser, so kept window should start on RoleAssistant.
-		if messages[keepStart].Role == RoleUser || messages[keepStart].Role == "user" {
-			if keepStart+1 < len(messages) && !isMessageToolResult(messages[keepStart+1]) && messages[keepStart+1].Role != RoleUser && messages[keepStart+1].Role != "user" && !keptMessagesOrphanToolCall(messages, compactStart, keepStart+1) {
-				keepStart++
-			} else if keepStart-1 > compactStart && (messages[keepStart-1].Role == RoleAssistant || messages[keepStart-1].Role == "assistant") && !keptMessagesOrphanToolCall(messages, compactStart, keepStart-1) {
-				keepStart--
-			}
-		}
-		// Re-check goal pin if advancing keepStart swept a goal into the drop range.
-		if g := lastMessageGoalInRange(messages, compactStart, keepStart); g >= 0 {
-			goalIdx = g
-			isUserGoal := messages[goalIdx].Role == RoleUser || messages[goalIdx].Role == "user"
-			if isUserGoal {
-				stubRole = RoleAssistant
-				goalBeforeStub = true
-			} else {
-				stubRole = RoleUser
-				goalBeforeStub = false
-			}
-		}
-	}
-	if keepStart <= compactStart || keepStart >= len(messages) || isMessageToolResult(messages[keepStart]) || keptMessagesOrphanToolCall(messages, compactStart, keepStart) {
+	keepStart, goalIdx, stubRole, goalBeforeStub, ok := resolveCompactWindow(messages, compactStart, keepStart)
+	if !ok {
 		return messages, CompactOutcome{
 			Reason:                CompactReasonWindowNoDrop,
 			ProtectedPrefixTokens: prefixTokens,
@@ -211,26 +147,7 @@ func CompactMessagesWithOptions(messages []Message, opts CompactOptions) ([]Mess
 		}
 	}
 
-	var restoreID, restoreExcerpt string
-	var restoreBytes []byte
-	if priorExcerpt, priorID, ok := existingMessageTombstone(messages, compactStart, keepStart); ok {
-		// Re-compaction carries the original restore handle forward without re-hashing or stashing the synthetic stub.
-		restoreExcerpt, restoreID, restoreBytes = priorExcerpt, priorID, nil
-	} else if (messages[compactStart].Role == RoleUser || messages[compactStart].Role == "user") && goalIdx != compactStart && !strings.Contains(messages[compactStart].Content, compactStubPrefix) {
-		content := strings.TrimSpace(messages[compactStart].Content)
-		excerpt := content
-		runes := []rune(excerpt)
-		if len(runes) > compactTombstoneCap {
-			excerpt = string(runes[:compactTombstoneCap]) + "..."
-		}
-		sum := sha256.Sum256([]byte(content))
-		restoreID = hex.EncodeToString(sum[:])
-		restoreExcerpt = excerpt
-		restoreBytes = []byte(content)
-		if opts.RestoreStash != nil {
-			opts.RestoreStash(restoreID, excerpt, restoreBytes)
-		}
-	}
+	restoreID, restoreExcerpt, restoreBytes := buildCompactTombstone(messages, compactStart, keepStart, goalIdx, opts)
 
 	droppedCount := 0
 	droppedTokens := 0
@@ -289,6 +206,82 @@ func CompactMessagesWithOptions(messages []Message, opts CompactOptions) ([]Mess
 		RestoreExcerpt:        restoreExcerpt,
 		RestoreBytes:          restoreBytes,
 	}
+}
+
+func resolveCompactWindow(messages []Message, compactStart, keepStart int) (int, int, string, bool, bool) {
+	goalIdx := lastMessageGoalInRange(messages, compactStart, keepStart)
+	stubRole := RoleUser
+	goalBeforeStub := false
+	if goalIdx >= 0 {
+		for {
+			goalIdx = lastMessageGoalInRange(messages, compactStart, keepStart)
+			if goalIdx < 0 {
+				return 0, -1, "", false, false
+			}
+			goalRole := messages[goalIdx].Role
+			if goalRole != RoleUser && goalRole != "user" && goalRole != RoleAssistant && goalRole != "assistant" {
+				return 0, -1, "", false, false
+			}
+			if goalRole == RoleUser || goalRole == "user" {
+				stubRole = RoleAssistant
+				goalBeforeStub = true
+			} else {
+				stubRole = RoleUser
+				goalBeforeStub = false
+			}
+			if keepStart < len(messages) && (messages[keepStart].Role == RoleUser || messages[keepStart].Role == "user") && !isMessageToolResult(messages[keepStart]) && !keptMessagesOrphanToolCall(messages, compactStart, keepStart) {
+				break
+			}
+			keepStart++
+			if keepStart >= len(messages) {
+				return 0, -1, "", false, false
+			}
+		}
+	} else {
+		if messages[keepStart].Role == RoleUser || messages[keepStart].Role == "user" {
+			if keepStart+1 < len(messages) && !isMessageToolResult(messages[keepStart+1]) && messages[keepStart+1].Role != RoleUser && messages[keepStart+1].Role != "user" && !keptMessagesOrphanToolCall(messages, compactStart, keepStart+1) {
+				keepStart++
+			} else if keepStart-1 > compactStart && (messages[keepStart-1].Role == RoleAssistant || messages[keepStart-1].Role == "assistant") && !keptMessagesOrphanToolCall(messages, compactStart, keepStart-1) {
+				keepStart--
+			}
+		}
+		if g := lastMessageGoalInRange(messages, compactStart, keepStart); g >= 0 {
+			goalIdx = g
+			if messages[goalIdx].Role == RoleUser || messages[goalIdx].Role == "user" {
+				stubRole = RoleAssistant
+				goalBeforeStub = true
+			} else {
+				stubRole = RoleUser
+				goalBeforeStub = false
+			}
+		}
+	}
+	if keepStart <= compactStart || keepStart >= len(messages) || isMessageToolResult(messages[keepStart]) || keptMessagesOrphanToolCall(messages, compactStart, keepStart) {
+		return 0, -1, "", false, false
+	}
+	return keepStart, goalIdx, stubRole, goalBeforeStub, true
+}
+
+func buildCompactTombstone(messages []Message, compactStart, keepStart, goalIdx int, opts CompactOptions) (string, string, []byte) {
+	if priorExcerpt, priorID, ok := existingMessageTombstone(messages, compactStart, keepStart); ok {
+		return priorID, priorExcerpt, nil
+	}
+	if (messages[compactStart].Role != RoleUser && messages[compactStart].Role != "user") || goalIdx == compactStart || strings.Contains(messages[compactStart].Content, compactStubPrefix) {
+		return "", "", nil
+	}
+	content := strings.TrimSpace(messages[compactStart].Content)
+	excerpt := content
+	runes := []rune(excerpt)
+	if len(runes) > compactTombstoneCap {
+		excerpt = string(runes[:compactTombstoneCap]) + "..."
+	}
+	sum := sha256.Sum256([]byte(content))
+	restoreID := hex.EncodeToString(sum[:])
+	restoreBytes := []byte(content)
+	if opts.RestoreStash != nil {
+		opts.RestoreStash(restoreID, excerpt, restoreBytes)
+	}
+	return restoreID, excerpt, restoreBytes
 }
 
 func isMessageToolResult(m Message) bool {

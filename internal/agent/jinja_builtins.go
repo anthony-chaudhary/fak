@@ -145,50 +145,9 @@ func (s *jinjaState) builtin(name string, args []*jinjaValue, names []string, po
 		}
 		s.fail("template-refused", pos)
 	case "namespace", "dict":
-		v := s.obj(name == "namespace")
-		for i, arg := range args {
-			if names[i] != "" {
-				s.setObject(v.object, names[i], arg, pos)
-				continue
-			}
-			if i != 0 || arg.kind != "object" {
-				s.fail("object-constructor", pos)
-			}
-			for _, k := range arg.object.keys {
-				s.setObject(v.object, k, arg.object.values[k], pos)
-			}
-			v.tainted = v.tainted || arg.tainted
-		}
-		return v
+		return s.builtinObject(name, args, names, pos)
 	case "range":
-		if len(args) < 1 || len(args) > 3 {
-			s.fail("range-arity", pos)
-		}
-		for i, a := range args {
-			if names[i] != "" || a.kind != "int" {
-				s.fail("range-type", pos)
-			}
-		}
-		start, stop, step := int64(0), args[0].i, int64(1)
-		if len(args) >= 2 {
-			start, stop = args[0].i, args[1].i
-		}
-		if len(args) == 3 {
-			step = args[2].i
-		}
-		if step == 0 {
-			s.fail("range-step", pos)
-		}
-		v := s.value("array")
-		for i := start; (step > 0 && i < stop) || (step < 0 && i > stop); {
-			s.charge(0, 1, pos)
-			v.array = append(v.array, s.integer(i, true))
-			if (step > 0 && i > math.MaxInt64-step) || (step < 0 && i < math.MinInt64-step) {
-				s.fail("range-overflow", pos)
-			}
-			i += step
-		}
-		return v
+		return s.builtinRange(args, names, pos)
 	case "default", "d":
 		a := s.bind(args, names, []string{"value", "default_value", "boolean"}, 1, 3, pos)
 		if a[2].kind != "undefined" && a[2].kind != "bool" {
@@ -208,39 +167,107 @@ func (s *jinjaState) builtin(name string, args []*jinjaValue, names []string, po
 		a := s.bind(args, names, []string{"value"}, 1, 1, pos)
 		return s.asText(a[0], pos)
 	case "int", "float":
-		a := s.bind(args, names, []string{"value"}, 1, 1, pos)
-		v := a[0]
-		if v.kind == "int" {
-			if name == "int" {
-				return v
-			}
-			return s.number(float64(v.i), v.tainted)
+		return s.builtinNumber(name, args, names, pos)
+	case "lower", "upper", "trim", "strip", "lstrip", "rstrip", "replace", "split", "startswith", "endswith":
+		return s.builtinString(name, args, names, pos)
+	case "join", "first", "last", "list", "reverse", "items", "keys", "values", "dictsort", "get", "map":
+		return s.builtinCollection(name, args, names, pos)
+	case "selectattr", "rejectattr", "select", "reject":
+		return s.builtinSelect(name, args, names, pos)
+	case "tojson":
+		return s.builtinToJSON(args, names, pos)
+	}
+	s.fail("unsupported-builtin", pos)
+	return nil
+}
+
+func (s *jinjaState) builtinObject(name string, args []*jinjaValue, names []string, pos int) *jinjaValue {
+	v := s.obj(name == "namespace")
+	for i, arg := range args {
+		if names[i] != "" {
+			s.setObject(v.object, names[i], arg, pos)
+			continue
 		}
-		if v.kind == "float" {
-			if name == "float" {
-				return v
-			}
-			if v.f >= float64(math.MaxInt64) || v.f < float64(math.MinInt64) {
-				s.fail("integer-overflow", pos)
-			}
-			return s.integer(int64(v.f), v.tainted)
+		if i != 0 || arg.kind != "object" {
+			s.fail("object-constructor", pos)
 		}
-		if v.kind != "string" {
-			s.fail("number-conversion", pos)
+		for _, k := range arg.object.keys {
+			s.setObject(v.object, k, arg.object.values[k], pos)
 		}
-		raw := strings.TrimSpace(s.flatten(v, pos))
+		v.tainted = v.tainted || arg.tainted
+	}
+	return v
+}
+
+func (s *jinjaState) builtinRange(args []*jinjaValue, names []string, pos int) *jinjaValue {
+	if len(args) < 1 || len(args) > 3 {
+		s.fail("range-arity", pos)
+	}
+	for i, a := range args {
+		if names[i] != "" || a.kind != "int" {
+			s.fail("range-type", pos)
+		}
+	}
+	start, stop, step := int64(0), args[0].i, int64(1)
+	if len(args) >= 2 {
+		start, stop = args[0].i, args[1].i
+	}
+	if len(args) == 3 {
+		step = args[2].i
+	}
+	if step == 0 {
+		s.fail("range-step", pos)
+	}
+	v := s.value("array")
+	for i := start; (step > 0 && i < stop) || (step < 0 && i > stop); {
+		s.charge(0, 1, pos)
+		v.array = append(v.array, s.integer(i, true))
+		if (step > 0 && i > math.MaxInt64-step) || (step < 0 && i < math.MinInt64-step) {
+			s.fail("range-overflow", pos)
+		}
+		i += step
+	}
+	return v
+}
+
+func (s *jinjaState) builtinNumber(name string, args []*jinjaValue, names []string, pos int) *jinjaValue {
+	a := s.bind(args, names, []string{"value"}, 1, 1, pos)
+	v := a[0]
+	if v.kind == "int" {
 		if name == "int" {
-			n, e := strconv.ParseInt(raw, 10, 64)
-			if e != nil {
-				s.fail("number-conversion", pos)
-			}
-			return s.integer(n, v.tainted)
+			return v
 		}
-		f, e := strconv.ParseFloat(raw, 64)
+		return s.number(float64(v.i), v.tainted)
+	}
+	if v.kind == "float" {
+		if name == "float" {
+			return v
+		}
+		if v.f >= float64(math.MaxInt64) || v.f < float64(math.MinInt64) {
+			s.fail("integer-overflow", pos)
+		}
+		return s.integer(int64(v.f), v.tainted)
+	}
+	if v.kind != "string" {
+		s.fail("number-conversion", pos)
+	}
+	raw := strings.TrimSpace(s.flatten(v, pos))
+	if name == "int" {
+		n, e := strconv.ParseInt(raw, 10, 64)
 		if e != nil {
 			s.fail("number-conversion", pos)
 		}
-		return s.number(f, v.tainted)
+		return s.integer(n, v.tainted)
+	}
+	f, e := strconv.ParseFloat(raw, 64)
+	if e != nil {
+		s.fail("number-conversion", pos)
+	}
+	return s.number(f, v.tainted)
+}
+
+func (s *jinjaState) builtinString(name string, args []*jinjaValue, names []string, pos int) *jinjaValue {
+	switch name {
 	case "lower", "upper":
 		a := s.bind(args, names, []string{"value"}, 1, 1, pos)
 		if a[0].kind != "string" {
@@ -324,15 +351,32 @@ func (s *jinjaState) builtin(name string, args []*jinjaValue, names []string, po
 			if !limited {
 				s.fail("split-budget", pos)
 			}
-			count = max
 		}
-		s.charge(0, count, pos)
+		s.charge(0, min(count, max), pos)
 		v := s.value("array")
 		v.tainted = s.anyTaint(a[0], pos) || s.anyTaint(a[1], pos)
 		for _, part := range strings.SplitN(raw, sep, max) {
 			v.array = append(v.array, s.text(part, !v.tainted))
 		}
 		return v
+	case "startswith", "endswith":
+		a := s.bind(args, names, []string{"value", "prefix"}, 2, 2, pos)
+		if a[0].kind != "string" || a[1].kind != "string" {
+			s.fail("string-type", pos)
+		}
+		x, y := s.flatten(a[0], pos), s.flatten(a[1], pos)
+		r := strings.HasPrefix(x, y)
+		if name == "endswith" {
+			r = strings.HasSuffix(x, y)
+		}
+		return s.boolean(r, a[0].tainted || a[1].tainted)
+	}
+	s.fail("unsupported-builtin", pos)
+	return nil
+}
+
+func (s *jinjaState) builtinCollection(name string, args []*jinjaValue, names []string, pos int) *jinjaValue {
+	switch name {
 	case "join":
 		a := s.bind(args, names, []string{"value", "d", "attribute"}, 1, 3, pos)
 		if a[0].kind != "array" {
@@ -436,64 +480,6 @@ func (s *jinjaState) builtin(name string, args []*jinjaValue, names []string, po
 			return s.value("none")
 		}
 		return a[2]
-	case "startswith", "endswith":
-		a := s.bind(args, names, []string{"value", "prefix"}, 2, 2, pos)
-		if a[0].kind != "string" || a[1].kind != "string" {
-			s.fail("string-type", pos)
-		}
-		x, y := s.flatten(a[0], pos), s.flatten(a[1], pos)
-		r := strings.HasPrefix(x, y)
-		if name == "endswith" {
-			r = strings.HasSuffix(x, y)
-		}
-		return s.boolean(r, a[0].tainted || a[1].tainted)
-	case "selectattr", "rejectattr", "select", "reject":
-		var a []*jinjaValue
-		var attr, test, arg *jinjaValue
-		if name == "select" || name == "reject" {
-			a = s.bind(args, names, []string{"value", "test", "argument"}, 1, 3, pos)
-			attr = s.value("undefined")
-			test = a[1]
-			arg = a[2]
-		} else {
-			a = s.bind(args, names, []string{"value", "attribute", "test", "argument"}, 2, 4, pos)
-			attr = a[1]
-			test = a[2]
-			arg = a[3]
-		}
-		if a[0].kind != "array" {
-			s.fail("select-type", pos)
-		}
-		if attr.kind != "undefined" && attr.kind != "string" {
-			s.fail("select-attribute", pos)
-		}
-		if test.kind != "undefined" && test.kind != "string" {
-			s.fail("select-test", pos)
-		}
-		out := s.value("array")
-		out.tainted = a[0].tainted
-		for _, v := range a[0].array {
-			x := v
-			if attr.kind != "undefined" {
-				x = s.at(v, attr, pos)
-			}
-			yes := jinjaTruth(x)
-			if test.kind != "undefined" {
-				args := []*jinjaValue{x}
-				if arg.kind != "undefined" {
-					args = append(args, arg)
-				}
-				yes = s.test(s.flatten(test, pos), args, pos).b
-			}
-			if name == "reject" || name == "rejectattr" {
-				yes = !yes
-			}
-			if yes {
-				s.charge(0, 1, pos)
-				out.array = append(out.array, v)
-			}
-		}
-		return out
 	case "map":
 		a := s.bind(args, names, []string{"value", "attribute", "default"}, 1, 3, pos)
 		if a[0].kind != "array" || a[1].kind != "string" {
@@ -510,44 +496,95 @@ func (s *jinjaState) builtin(name string, args []*jinjaValue, names []string, po
 			out.array = append(out.array, x)
 		}
 		return out
-	case "tojson":
-		a := s.bind(args, names, []string{"value", "ensure_ascii", "indent", "separators", "sort_keys"}, 1, 5, pos)
-		if a[1].kind != "undefined" && a[1].kind != "bool" {
-			s.fail("tojson-ascii", pos)
-		}
-		if a[4].kind != "undefined" && (a[4].kind != "bool" || a[4].b) {
-			s.fail("unsupported-json-sort", pos)
-		}
-		indent := -1
-		if a[2].kind != "undefined" && a[2].kind != "none" {
-			if a[2].kind != "int" || a[2].i < 0 || a[2].i > 8 {
-				s.fail("tojson-indent", pos)
-			}
-			indent = int(a[2].i)
-		}
-		item, key := ", ", ": "
-		if indent >= 0 {
-			item = ","
-		}
-		if a[3].kind != "undefined" {
-			if a[3].kind != "array" || len(a[3].array) != 2 || a[3].array[0].kind != "string" || a[3].array[1].kind != "string" {
-				s.fail("tojson-separators", pos)
-			}
-			item = s.flatten(a[3].array[0], pos)
-			key = s.flatten(a[3].array[1], pos)
-			if len(item) > 16 || len(key) > 16 {
-				s.fail("tojson-separators", pos)
-			}
-		}
-		text := s.jsonText(a[0], indent, item, key, jinjaTruth(a[1]), pos)
-		taint := s.anyTaint(a[0], pos)
-		if a[3].kind != "undefined" {
-			taint = taint || s.anyTaint(a[3], pos)
-		}
-		return s.text(text, !taint)
 	}
 	s.fail("unsupported-builtin", pos)
 	return nil
+}
+
+func (s *jinjaState) builtinSelect(name string, args []*jinjaValue, names []string, pos int) *jinjaValue {
+	var a []*jinjaValue
+	var attr, test, arg *jinjaValue
+	if name == "select" || name == "reject" {
+		a = s.bind(args, names, []string{"value", "test", "argument"}, 1, 3, pos)
+		attr = s.value("undefined")
+		test = a[1]
+		arg = a[2]
+	} else {
+		a = s.bind(args, names, []string{"value", "attribute", "test", "argument"}, 2, 4, pos)
+		attr = a[1]
+		test = a[2]
+		arg = a[3]
+	}
+	if a[0].kind != "array" {
+		s.fail("select-type", pos)
+	}
+	if attr.kind != "undefined" && attr.kind != "string" {
+		s.fail("select-attribute", pos)
+	}
+	if test.kind != "undefined" && test.kind != "string" {
+		s.fail("select-test", pos)
+	}
+	out := s.value("array")
+	out.tainted = a[0].tainted
+	for _, v := range a[0].array {
+		x := v
+		if attr.kind != "undefined" {
+			x = s.at(v, attr, pos)
+		}
+		yes := jinjaTruth(x)
+		if test.kind != "undefined" {
+			targs := []*jinjaValue{x}
+			if arg.kind != "undefined" {
+				targs = append(targs, arg)
+			}
+			yes = s.test(s.flatten(test, pos), targs, pos).b
+		}
+		if name == "reject" || name == "rejectattr" {
+			yes = !yes
+		}
+		if yes {
+			s.charge(0, 1, pos)
+			out.array = append(out.array, v)
+		}
+	}
+	return out
+}
+
+func (s *jinjaState) builtinToJSON(args []*jinjaValue, names []string, pos int) *jinjaValue {
+	a := s.bind(args, names, []string{"value", "ensure_ascii", "indent", "separators", "sort_keys"}, 1, 5, pos)
+	if a[1].kind != "undefined" && a[1].kind != "bool" {
+		s.fail("tojson-ascii", pos)
+	}
+	if a[4].kind != "undefined" && (a[4].kind != "bool" || a[4].b) {
+		s.fail("unsupported-json-sort", pos)
+	}
+	indent := -1
+	if a[2].kind != "undefined" && a[2].kind != "none" {
+		if a[2].kind != "int" || a[2].i < 0 || a[2].i > 8 {
+			s.fail("tojson-indent", pos)
+		}
+		indent = int(a[2].i)
+	}
+	item, key := ", ", ": "
+	if indent >= 0 {
+		item = ","
+	}
+	if a[3].kind != "undefined" {
+		if a[3].kind != "array" || len(a[3].array) != 2 || a[3].array[0].kind != "string" || a[3].array[1].kind != "string" {
+			s.fail("tojson-separators", pos)
+		}
+		item = s.flatten(a[3].array[0], pos)
+		key = s.flatten(a[3].array[1], pos)
+		if len(item) > 16 || len(key) > 16 {
+			s.fail("tojson-separators", pos)
+		}
+	}
+	text := s.jsonText(a[0], indent, item, key, jinjaTruth(a[1]), pos)
+	taint := s.anyTaint(a[0], pos)
+	if a[3].kind != "undefined" {
+		taint = taint || s.anyTaint(a[3], pos)
+	}
+	return s.text(text, !taint)
 }
 func (s *jinjaState) jsonText(v *jinjaValue, indent int, item, key string, ascii bool, pos int) string {
 	var b strings.Builder

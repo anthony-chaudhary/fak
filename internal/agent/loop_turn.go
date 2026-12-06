@@ -3,8 +3,6 @@ package agent
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -498,61 +496,124 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 	}
 
 	var streamedChunks []string
-	turnSink := r.sink
-	if r.stream || (r.cfg != nil && r.cfg.streamingSpeculation) {
-		r.streamingFSM = nil
-		if r.cfg == nil || !r.cfg.explicitEmptyCatalog() {
-			r.streamingFSM = NewStreamingToolFSM()
-			if r.cfg != nil && r.cfg.streamingFSMHook != nil {
-				r.cfg.streamingFSMHook(r.streamingFSM)
+	turnSink := r.buildTurnStreamSink(ctx, turn, &streamedChunks)
+	sampleOpts := r.buildTurnSampleOpts(perTurnCap, planned)
+	comp, err := r.completeObservingContinuation(ctx, planned, turnSink, sampleOpts)
+	if err != nil {
+		completionErr := err
+		err = releaseClaim("MODEL_DISPATCH_FAILED", err)
+		terminated := r.stopTerminated()
+		if r.stream && r.cfg.interruptedTurnObserver != nil {
+			observed := InterruptedTurn{
+				Turn: turn + 1, Chunks: append([]string(nil), streamedChunks...),
+				Reason: ClassifyTermination(completionErr),
+			}
+			if observeErr := r.cfg.interruptedTurnObserver(observed); observeErr != nil {
+				return Message{}, armTurnStop, fmt.Errorf("%s arm turn %d interrupted output receipt: %v (completion: %w)", r.metrics.Arm, turn+1, observeErr, err)
 			}
 		}
-		turnSink = func(chunk string) error {
-			if r.sink != nil {
-				if err := r.sink(chunk); err != nil {
-					return err
-				}
-			}
-			streamedChunks = append(streamedChunks, chunk)
-			if r.envelopeSink != nil && chunk != "" {
-				r.emitEnvelope(harnesskit.EventMessageDelta, harnesskit.MessagePayload{
-					MessageID: fmt.Sprintf("turn-%d", turn+1),
-					Role:      RoleAssistant,
-					Text:      chunk,
-				})
-			}
-			if r.streamingFSM != nil {
-				_ = r.streamingFSM.Feed(chunk)
-				if r.cfg != nil && r.cfg.streamingSpeculation && !r.cfg.explicitEmptyCatalog() && r.streamingFSM.IsSpeculatable() && !r.streamingFSM.IsDispatched() {
-					args := r.streamingFSM.RawArgs()
-					if args == "" {
-						args = r.streamingFSM.EarlyArgs()
-					}
-					if args != "" {
-						_ = r.streamingFSM.SpeculativeDispatch(ctx, func(ctx context.Context, tool, args string) (string, error) {
-							if r.fak {
-								engine, routeErr := r.cfg.resolveCallEngine(tool, args, metaFor(tool))
-								if routeErr != nil {
-									return "", routeErr
-								}
-								ev := traceEvent{Turn: turn + 1, Arm: r.metrics.Arm, Tool: tool, RawArgs: args}
-								content, _, _, _, _ := execViaKernelFull(ctx, r.kernel, tool, args, engine, r.cfg.trace, ev, r.cfg.principal)
-								return content, nil
-							}
-							var naiveM ArmMetrics
-							ev := traceEvent{Turn: turn + 1, Arm: r.metrics.Arm, Tool: tool, RawArgs: args}
-							content, _ := execNaiveContext(ctx, tool, args, &naiveM, ev)
-							return content, nil
-						})
-						if r.metrics != nil {
-							r.metrics.SpecIssued++
-						}
-					}
-				}
-			}
-			return nil
+		if terminated {
+			return Message{}, armTurnStop, nil
+		}
+		action, herr := r.hardStop(err, func(cause error) error {
+			return fmt.Errorf("%s arm turn %d: %w", r.metrics.Arm, turn+1, cause)
+		})
+		return Message{}, action, herr
+	}
+	r.metrics.Turns++
+	accumulateArmCompletionMetrics(r.metrics, comp)
+	r.cfg.debitTurn(comp.Usage)
+	asst := comp.Message
+	asst.Role = RoleAssistant
+	if comp.ToolCallsDropped && len(asst.ToolCalls) == 0 {
+		if r.finish != nil && comp.ToolCallsDroppedReason == abi.ReasonUnknownTool && len(comp.ToolCallsDroppedNames) > 0 {
+			feedback := unknownToolFeedback(comp.ToolCallsDroppedNames, r.activeTools())
+			sessionctl.RecordFinishNudgeNext(r.cfg.trace, "unknown-tool", feedback)
+			r.messages = append(r.messages, Message{Role: RoleUser, Content: feedback})
+			r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "UNKNOWN_TOOL"})
+			return Message{}, armTurnContinue, nil
+		}
+		err := fmt.Errorf("%s arm turn %d: upstream announced tool_calls but none parsed; refusing to skip adjudication", r.metrics.Arm, turn+1)
+		if comp.ToolCallsDroppedReason != abi.ReasonNone {
+			err = fmt.Errorf("%s (%s)", err, abi.ReasonName(comp.ToolCallsDroppedReason))
+		}
+		action, herr := r.hardStop(err, func(cause error) error { return cause })
+		return Message{}, action, herr
+	}
+	if sig, terr := TruncatedToolCall(comp); terr != nil {
+		return r.truncatedToolCall(turn, perTurnCap, asst, sig, terr)
+	}
+	r.messages = append(r.messages, asst)
+	if !isReasoningOnlyTurn(asst) {
+		r.reasoningOnlyStreak = 0
+	}
+	if len(asst.ToolCalls) != 0 {
+		r.truncationRetries = 0
+		return asst, armTurnDispatchTools, nil
+	}
+	return r.evaluateModelStopGate(ctx, turn, asst, comp)
+}
+
+func (r *armRunner) buildTurnStreamSink(ctx context.Context, turn int, streamedChunks *[]string) StreamSink {
+	turnSink := r.sink
+	if !(r.stream || (r.cfg != nil && r.cfg.streamingSpeculation)) {
+		return turnSink
+	}
+	r.streamingFSM = nil
+	if r.cfg == nil || !r.cfg.explicitEmptyCatalog() {
+		r.streamingFSM = NewStreamingToolFSM()
+		if r.cfg != nil && r.cfg.streamingFSMHook != nil {
+			r.cfg.streamingFSMHook(r.streamingFSM)
 		}
 	}
+	return func(chunk string) error {
+		if r.sink != nil {
+			if err := r.sink(chunk); err != nil {
+				return err
+			}
+		}
+		*streamedChunks = append(*streamedChunks, chunk)
+		if r.envelopeSink != nil && chunk != "" {
+			r.emitEnvelope(harnesskit.EventMessageDelta, harnesskit.MessagePayload{
+				MessageID: fmt.Sprintf("turn-%d", turn+1),
+				Role:      RoleAssistant,
+				Text:      chunk,
+			})
+		}
+		if r.streamingFSM != nil {
+			_ = r.streamingFSM.Feed(chunk)
+			if r.cfg != nil && r.cfg.streamingSpeculation && !r.cfg.explicitEmptyCatalog() && r.streamingFSM.IsSpeculatable() && !r.streamingFSM.IsDispatched() {
+				args := r.streamingFSM.RawArgs()
+				if args == "" {
+					args = r.streamingFSM.EarlyArgs()
+				}
+				if args != "" {
+					_ = r.streamingFSM.SpeculativeDispatch(ctx, func(ctx context.Context, tool, args string) (string, error) {
+						if r.fak {
+							engine, routeErr := r.cfg.resolveCallEngine(tool, args, metaFor(tool))
+							if routeErr != nil {
+								return "", routeErr
+							}
+							ev := traceEvent{Turn: turn + 1, Arm: r.metrics.Arm, Tool: tool, RawArgs: args}
+							content, _, _, _, _ := execViaKernelFull(ctx, r.kernel, tool, args, engine, r.cfg.trace, ev, r.cfg.principal)
+							return content, nil
+						}
+						var naiveM ArmMetrics
+						ev := traceEvent{Turn: turn + 1, Arm: r.metrics.Arm, Tool: tool, RawArgs: args}
+						content, _ := execNaiveContext(ctx, tool, args, &naiveM, ev)
+						return content, nil
+					})
+					if r.metrics != nil {
+						r.metrics.SpecIssued++
+					}
+				}
+			}
+		}
+		return nil
+	}
+}
+
+func (r *armRunner) buildTurnSampleOpts(perTurnCap int, planned []Message) []SampleOpt {
 	sampleOpts := sampleOptsFor(perTurnCap)
 	if r.cfg != nil && (r.cfg.reasoningProfile != "" || r.cfg.reasoningEffort != "" || r.cfg.thinkingBudget != nil) {
 		if r.cfg.reasoningProfile != "" {
@@ -579,62 +640,10 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 	if ThinkingCapEnabled() && (r.cfg == nil || (r.cfg.reasoningProfile == "" && r.cfg.reasoningEffort == "" && r.cfg.thinkingBudget == nil)) {
 		sampleOpts = append(sampleOpts, ThinkingCapSampleOpts(planned)...)
 	}
-	comp, err := r.completeObservingContinuation(ctx, planned, turnSink, sampleOpts)
-	if err != nil {
-		completionErr := err
-		err = releaseClaim("MODEL_DISPATCH_FAILED", err)
-		// A terminate-cancelled completion is a typed stop; other errors remain fail-loud.
-		terminated := r.stopTerminated()
-		if r.stream && r.cfg.interruptedTurnObserver != nil {
-			observed := InterruptedTurn{
-				Turn: turn + 1, Chunks: append([]string(nil), streamedChunks...),
-				Reason: ClassifyTermination(completionErr),
-			}
-			if observeErr := r.cfg.interruptedTurnObserver(observed); observeErr != nil {
-				return Message{}, armTurnStop, fmt.Errorf("%s arm turn %d interrupted output receipt: %v (completion: %w)", r.metrics.Arm, turn+1, observeErr, err)
-			}
-		}
-		if terminated {
-			return Message{}, armTurnStop, nil
-		}
-		action, herr := r.hardStop(err, func(cause error) error {
-			return fmt.Errorf("%s arm turn %d: %w", r.metrics.Arm, turn+1, cause)
-		})
-		return Message{}, action, herr
-	}
-	r.metrics.Turns++
-	accumulateArmCompletionMetrics(r.metrics, comp)
-	r.cfg.debitTurn(comp.Usage)
-	asst := comp.Message
-	asst.Role = RoleAssistant
-	if comp.ToolCallsDropped && len(asst.ToolCalls) == 0 {
-		if r.finish != nil && comp.ToolCallsDroppedReason == abi.ReasonUnknownTool && len(comp.ToolCallsDroppedNames) > 0 {
-			// The model named a tool outside the catalog. Nothing ran: tell it which name was
-			// refused and what exists, and let the turn budget bound the retries.
-			feedback := unknownToolFeedback(comp.ToolCallsDroppedNames, r.activeTools())
-			sessionctl.RecordFinishNudgeNext(r.cfg.trace, "unknown-tool", feedback)
-			r.messages = append(r.messages, Message{Role: RoleUser, Content: feedback})
-			r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "UNKNOWN_TOOL"})
-			return Message{}, armTurnContinue, nil
-		}
-		err := fmt.Errorf("%s arm turn %d: upstream announced tool_calls but none parsed; refusing to skip adjudication", r.metrics.Arm, turn+1)
-		if comp.ToolCallsDroppedReason != abi.ReasonNone {
-			err = fmt.Errorf("%s (%s)", err, abi.ReasonName(comp.ToolCallsDroppedReason))
-		}
-		action, herr := r.hardStop(err, func(cause error) error { return cause })
-		return Message{}, action, herr
-	}
-	if sig, terr := TruncatedToolCall(comp); terr != nil {
-		return r.truncatedToolCall(turn, perTurnCap, asst, sig, terr)
-	}
-	r.messages = append(r.messages, asst)
-	if !isReasoningOnlyTurn(asst) {
-		r.reasoningOnlyStreak = 0
-	}
-	if len(asst.ToolCalls) != 0 {
-		r.truncationRetries = 0
-		return asst, armTurnDispatchTools, nil
-	}
+	return sampleOpts
+}
+
+func (r *armRunner) evaluateModelStopGate(ctx context.Context, turn int, asst Message, comp *Completion) (Message, armTurnAction, error) {
 	consecDeny := 0
 	sameConsec := 0
 	useSame := false
@@ -649,7 +658,6 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		consecFeedback = r.consecutiveToolFeedback
 		r.toolFeedbackPending = false
 	}
-
 	ladderCfg := stopgate.LadderConfig{Mode: stopgate.ModeOff}
 	if r.cfg.stopLadder != nil {
 		ladderCfg = *r.cfg.stopLadder
@@ -701,9 +709,6 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		return Message{}, armTurnContinue, nil
 	}
 	if isReasoningOnlyTurn(asst) && r.reasoningOnlyStreak < maxReasoningOnlyRetries {
-		// A reasoning-only turn is not a final answer, and it is not an end of task.
-		// The turn is already in r.messages; nudge the model and let the loop continue.
-		// The retry spends one turn of maxTurns, so the cap still bounds the run.
 		r.reasoningOnlyStreak++
 		r.metrics.ReasoningOnlyRetries++
 		r.retireReasoningOnlyWork(ctx, "reasoning-only turn; retrying")
@@ -713,16 +718,12 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		return Message{}, armTurnContinue, nil
 	}
 	if note, ok := r.finish.verifyNote(r.maxTurns - (turn + 1)); ok {
-		// The model tried to finish after an edit with no verification: one bounded
-		// continuation asks it to verify first. It is never repeated in this run.
 		sessionctl.RecordFinishNudgeNext(r.cfg.trace, "verify-before-finish", note)
 		r.messages = append(r.messages, Message{Role: RoleUser, Content: note})
 		r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "VERIFY_BEFORE_FINISH"})
 		return Message{}, armTurnContinue, nil
 	}
 	if r.finish != nil && strings.TrimSpace(asst.Content) == "" {
-		// No tool call and no text (reasoning already retried): one no-tools turn asks for
-		// the final answer. The run then finishes with it, or with the deterministic summary.
 		r.speculation.resolve(ctx, nil, r.metrics)
 		if err := r.synthesizeFinal(ctx, turn); err != nil {
 			return Message{}, armTurnStop, err
@@ -734,13 +735,10 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 	if err := r.reasoningOnlyFinal(ctx, asst); err != nil {
 		return Message{}, armTurnStop, err
 	}
-	// A final answer cannot confirm a pending speculation, so squash it before returning.
 	r.speculation.resolve(ctx, nil, r.metrics)
 	r.metrics.FinalAnswer = asst.Content
 	r.metrics.FinalFinishReason = comp.FinishReason
 	r.metrics.FinalAnswerTruncated = comp.FinishReason == "length"
-	// On non-booking tasks (e.g. coding workspaces where book_flight is not offered),
-	// a clean, non-truncated, non-surrender final answer completes the task.
 	if !r.hasTool(toolBook) && comp.FinishReason != "length" && !stopgate.IsSurrenderNote(asst.Content) && strings.TrimSpace(asst.Content) != "" {
 		r.metrics.TaskCompleted = true
 	}
@@ -909,681 +907,6 @@ func (r *armRunner) settleToolResultContent(content string) string {
 		return content
 	}
 	return bo.Preview
-}
-
-func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Message) (bool, error) {
-	if len(asst.ToolCalls) == 0 {
-		if r.streamingFSM != nil && r.streamingFSM.IsDispatched() {
-			r.streamingFSM.Squash("no tool calls emitted")
-			if r.metrics != nil {
-				r.metrics.SpecSquashed++
-			}
-		}
-		return false, nil
-	}
-	if r.cfg != nil && r.cfg.explicitEmptyCatalog() {
-		return true, ErrToolCatalogClosed
-	}
-	r.cfg.primeNextTurn(ctx, r.messages, r.activeTools())
-	// Resolve a suspended speculation against the first authoritative call in this turn.
-	r.speculation.resolve(ctx, authoritativeCall(asst.ToolCalls[0]), r.metrics)
-	if intent := r.toolIntent(); intent != nil {
-		defer intent.publish(ctx, r.streamingFSM != nil && r.streamingFSM.IsDispatched())()
-		defer r.publishContinuation(ctx, intent, asst.ToolCalls)()
-	}
-	var turnResults []*abi.Result
-
-	t0 := time.Now()
-	defer func() {
-		r.metrics.ToolElapsedMs += time.Since(t0).Milliseconds()
-	}()
-
-	type toolExecResult struct {
-		tc            ToolCall
-		content       string
-		ev            traceEvent
-		isErr         bool
-		abiCall       *abi.ToolCall
-		abiRes        *abi.Result
-		verdict       *abi.Verdict
-		suppressTrace bool
-	}
-
-	execOne := func(tc ToolCall) toolExecResult {
-		execCtx := ctx
-		if r.progressive != nil {
-			execCtx = WithProgressiveSurfaceContext(ctx, r.progressive)
-		}
-		tool := tc.Function.Name
-		rawArgs := tc.Function.Arguments
-		var content string
-		ev := traceEvent{Turn: turn + 1, Arm: r.metrics.Arm, Tool: tool, RawArgs: rawArgs}
-		var isErr bool
-		var abiCall *abi.ToolCall
-		var abiRes *abi.Result
-		var verdict *abi.Verdict
-		switch {
-		case r.cfg.dropMidflightCall(tc.ID, turn+1):
-			content = ToolReceipt{
-				Status:      ToolResultSkipped,
-				Reason:      "CALL_DROPPED_BY_OPERATOR",
-				Disposition: "RETRYABLE",
-				Fix:         "the operator dropped this call mid-flight; re-issue it if it is still needed",
-				Detail:      "skipped before dispatch by a mid-flight drop-pending-call verb; never dispatched",
-			}.JSON()
-			ev.Verdict = "DROPPED"
-			ev.By = "operator"
-			ev.Note = "DROPPED by a mid-flight drop-pending-call verb (skipped before dispatch)"
-			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
-			v := abi.Verdict{Kind: abi.VerdictDeny, By: "operator", Reason: abi.ReasonPolicyBlock}
-			verdict = &v
-			isErr = true
-		case r.cfg.constraintDenied(tool, &content, &ev):
-			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
-			v := abi.Verdict{Kind: abi.VerdictDeny, By: "session-constraint", Reason: abi.ReasonPolicyBlock}
-			verdict = &v
-			isErr = true
-		case r.speculation.barWrite(tool, r.metrics):
-			content = ToolReceipt{
-				Status:      ToolResultSkipped,
-				Reason:      "WRITE_BARRED",
-				Disposition: "RETRYABLE",
-				Fix:         "re-issue this write after the authoritative read it depends on has actually run",
-				Detail:      "held behind an unconfirmed speculative read (squashed); never dispatched",
-			}.JSON()
-			ev.Verdict = "BARRED"
-			ev.By = "write-barrier"
-			ev.Note = "BARRED by the before-consumption write barrier (dependent speculation squashed)"
-			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
-			v := abi.Verdict{Kind: abi.VerdictDeny, By: "write-barrier", Reason: abi.ReasonPolicyBlock}
-			verdict = &v
-			isErr = true
-		case r.streamingFSM != nil && r.streamingFSM.IsDispatched() && r.streamingFSM.ToolName() == tool:
-			specRes, err := r.streamingFSM.Commit(tool, rawArgs)
-			if err == nil {
-				content = specRes
-				ev.Verdict = "ALLOW"
-				ev.By = "streaming-fsm-speculative"
-				ev.Note = "COMMITTED from StreamingToolFSM pre-computed speculative execution"
-				if r.metrics != nil {
-					r.metrics.SpecCommitted++
-					r.metrics.SpecServed++
-				}
-				abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
-				abiRes = &abi.Result{Call: abiCall, Payload: putBytes(ctx, []byte(content))}
-				v := abi.Verdict{Kind: abi.VerdictAllow, By: "streaming-fsm-speculative"}
-				verdict = &v
-			} else {
-				if r.metrics != nil {
-					r.metrics.SpecSquashed++
-				}
-				if r.fak {
-					engine, routeErr := r.cfg.resolveCallEngine(tool, rawArgs, metaFor(tool))
-					if routeErr != nil {
-						detail, _ := json.Marshal(map[string]string{"error": routeErr.Error()})
-						content = string(detail)
-						ev.Verdict = "route-error"
-						ev.By = "route-accounts"
-						ev.Note = "ROUTE REFUSED (fail-loud): " + routeErr.Error()
-						abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
-						v := abi.Verdict{Kind: abi.VerdictDeny, By: "route-accounts", Reason: abi.ReasonMisroute}
-						verdict = &v
-						isErr = true
-					} else {
-						var verdictVal abi.Verdict
-						content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(execCtx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
-						verdict = &verdictVal
-						content, ev = r.cfg.parkEscalatedDeny(execCtx, r.kernel, tool, rawArgs, engine, content, ev)
-						isErr = abiRes == nil || abiRes.Status == abi.StatusError || isToolResultFailure(false, ev.Verdict, content)
-					}
-				} else {
-					var naiveM ArmMetrics
-					content, ev = execNaiveContext(execCtx, tool, rawArgs, &naiveM, ev)
-					if naiveM.ToolErrors > 0 {
-						isErr = true
-					}
-				}
-			}
-		case r.progressive != nil && !r.hasTool(tool) && func() bool { _, ok := r.progressive.AutoFault(tool); return ok }():
-			if r.fak {
-				engine, routeErr := r.cfg.resolveCallEngine(tool, rawArgs, metaFor(tool))
-				if routeErr != nil {
-					content = ToolReceipt{
-						Status:      ToolResultError,
-						Reason:      "ROUTE_MISROUTE",
-						Disposition: "TERMINAL",
-						Detail:      routeErr.Error(),
-					}.JSON()
-					ev.Verdict = "DENY"
-					ev.By = "route-accounts"
-					ev.Note = "ROUTE REFUSED (fail-loud): " + routeErr.Error()
-					abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(execCtx, []byte(rawArgs))}
-					v := abi.Verdict{Kind: abi.VerdictDeny, By: "route-accounts", Reason: abi.ReasonMisroute}
-					verdict = &v
-					isErr = true
-				} else {
-					var verdictVal abi.Verdict
-					content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(execCtx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
-					verdict = &verdictVal
-					content, ev = r.cfg.parkEscalatedDeny(execCtx, r.kernel, tool, rawArgs, engine, content, ev)
-					isErr = abiRes == nil || abiRes.Status == abi.StatusError || isToolResultFailure(false, ev.Verdict, content)
-				}
-			} else {
-				var naiveM ArmMetrics
-				content, ev = execNaiveContext(execCtx, tool, rawArgs, &naiveM, ev)
-				if naiveM.ToolErrors > 0 {
-					isErr = true
-				}
-			}
-		case r.finish != nil && !r.hasTool(tool) && !isBuiltinToolName(tool):
-			// A name that is no known tool is refused with the catalog listed, so the model can
-			// correct itself on the next turn. A built-in tool outside this run's request-scoped
-			// catalog keeps the historical dispatch.
-			content = unknownToolReceipt(tool, r.activeTools())
-			ev.Verdict = "DENY"
-			ev.By = "tool-catalog"
-			ev.Note = "UNKNOWN_TOOL: " + tool + " is not in this run's catalog"
-			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
-			v := abi.Verdict{Kind: abi.VerdictDeny, By: "tool-catalog", Reason: abi.ReasonMalformed}
-			verdict = &v
-			isErr = true
-		case r.finish.answerDuplicate(tool, rawArgs, &content):
-			ev.Verdict = "ALLOW"
-			ev.By = "fak-dedupe"
-			ev.Note = "identical read-only call answered earlier in this run; not re-executed"
-			abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
-			v := abi.Verdict{Kind: abi.VerdictAllow, By: "fak-dedupe", Reason: abi.ReasonNone}
-			verdict = &v
-		case r.fak:
-			engine, routeErr := r.cfg.resolveCallEngine(tool, rawArgs, metaFor(tool))
-			if routeErr != nil {
-				detail, _ := json.Marshal(map[string]string{"error": routeErr.Error()})
-				content = string(detail)
-				ev.Verdict = "route-error"
-				ev.By = "route-accounts"
-				ev.Note = "ROUTE REFUSED (fail-loud): " + routeErr.Error()
-				abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(ctx, []byte(rawArgs))}
-				v := abi.Verdict{Kind: abi.VerdictDeny, By: "route-accounts", Reason: abi.ReasonMisroute}
-				verdict = &v
-				isErr = true
-			} else {
-				var verdictVal abi.Verdict
-				content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(execCtx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
-				verdict = &verdictVal
-				content, ev = r.cfg.parkEscalatedDeny(execCtx, r.kernel, tool, rawArgs, engine, content, ev)
-				isErr = abiRes == nil || abiRes.Status == abi.StatusError || isToolResultFailure(false, ev.Verdict, content)
-			}
-		default:
-			var naiveM ArmMetrics
-			content, ev = execNaiveContext(execCtx, tool, rawArgs, &naiveM, ev)
-			if naiveM.ToolErrors > 0 {
-				isErr = true
-			}
-		}
-		return toolExecResult{tc: tc, content: content, ev: ev, isErr: isErr, abiCall: abiCall, abiRes: abiRes, verdict: verdict}
-	}
-
-	// repeatedEndRun records an identical-failure end trip; it is honored after the batch completes.
-	repeatedEndRun := false
-	commitOne := func(res toolExecResult) error {
-		tc := res.tc
-		tool := tc.Function.Name
-		rawArgs := tc.Function.Arguments
-		content := res.content
-		ev := res.ev
-
-		if r.cfg != nil && r.cfg.auditJournal != nil {
-			if !r.fak {
-				rawBytes := []byte(rawArgs)
-				hArgs := sha256.Sum256(rawBytes)
-				call := &abi.ToolCall{
-					Tool:    tool,
-					TraceID: r.cfg.trace,
-					Args: abi.Ref{
-						Kind:   abi.RefInline,
-						Inline: rawBytes,
-						Len:    int64(len(rawBytes)),
-						Digest: hex.EncodeToString(hArgs[:]),
-					},
-				}
-				contentBytes := []byte(content)
-				hRes := sha256.Sum256(contentBytes)
-				resPayload := abi.Ref{
-					Kind:   abi.RefInline,
-					Inline: contentBytes,
-					Len:    int64(len(contentBytes)),
-					Digest: hex.EncodeToString(hRes[:]),
-				}
-				result := &abi.Result{
-					Call:    call,
-					Payload: resPayload,
-				}
-				v := res.verdict
-				if v == nil && res.isErr {
-					v = &abi.Verdict{Kind: abi.VerdictDeny, By: "raw-harness", Reason: abi.ReasonMalformed}
-				}
-				if v != nil && v.Kind == abi.VerdictDeny {
-					r.cfg.auditJournal.Emit(abi.Event{
-						Kind:    abi.EvDecide,
-						Call:    call,
-						Verdict: v,
-						Result:  result,
-					})
-					r.cfg.auditJournal.Emit(abi.Event{
-						Kind:    abi.EvDeny,
-						Call:    call,
-						Verdict: v,
-						Result:  result,
-					})
-				} else {
-					if v == nil {
-						v = &abi.Verdict{Kind: abi.VerdictAllow, By: "raw-harness", Reason: abi.ReasonNone}
-					}
-					r.cfg.auditJournal.Emit(abi.Event{
-						Kind:    abi.EvDecide,
-						Call:    call,
-						Verdict: v,
-						Result:  result,
-					})
-				}
-			} else if !isEmitterRegistered(r.cfg.auditJournal) {
-				call := res.abiCall
-				if call == nil {
-					call = &abi.ToolCall{
-						Tool:    tool,
-						TraceID: r.cfg.trace,
-						Args:    putBytes(ctx, []byte(rawArgs)),
-					}
-				}
-				if call.TraceID == "" {
-					call.TraceID = r.cfg.trace
-				}
-				if call.Args.Digest == "" {
-					h := sha256.Sum256([]byte(rawArgs))
-					call.Args.Digest = hex.EncodeToString(h[:])
-				}
-				result := res.abiRes
-				if result == nil {
-					result = &abi.Result{
-						Call:    call,
-						Payload: putBytes(ctx, []byte(content)),
-					}
-				}
-				if result.Payload.Digest == "" {
-					h := sha256.Sum256([]byte(content))
-					result.Payload.Digest = hex.EncodeToString(h[:])
-				}
-				v := res.verdict
-				if v == nil {
-					v = &abi.Verdict{
-						Kind:   abi.VerdictAllow,
-						By:     "localtools",
-						Reason: abi.ReasonNone,
-					}
-				}
-				if v.By == "vdso" {
-					r.cfg.auditJournal.Emit(abi.Event{
-						Kind:    abi.EvVDSOHit,
-						Call:    call,
-						Verdict: v,
-						Result:  result,
-					})
-				} else if v.Kind == abi.VerdictDeny {
-					r.cfg.auditJournal.Emit(abi.Event{
-						Kind:    abi.EvDecide,
-						Call:    call,
-						Verdict: v,
-						Result:  result,
-					})
-					r.cfg.auditJournal.Emit(abi.Event{
-						Kind:    abi.EvDeny,
-						Call:    call,
-						Verdict: v,
-						Result:  result,
-					})
-				} else {
-					r.cfg.auditJournal.Emit(abi.Event{
-						Kind:    abi.EvDecide,
-						Call:    call,
-						Verdict: v,
-						Result:  result,
-					})
-				}
-				if result != nil && result.Meta != nil {
-					if result.Meta["admit"] == "quarantined" {
-						r.cfg.auditJournal.Emit(abi.Event{
-							Kind:    abi.EvQuarantine,
-							Call:    call,
-							Verdict: v,
-							Result:  result,
-						})
-					} else if result.Meta["admit"] == "deny" {
-						r.cfg.auditJournal.Emit(abi.Event{
-							Kind:    abi.EvResultDeny,
-							Call:    call,
-							Verdict: v,
-							Result:  result,
-						})
-					}
-				}
-			}
-		}
-
-		r.cfg.emitProgress(ProgressEvent{
-			Kind: ProgressCallAdjudicated, Turn: turn + 1, CallID: tc.ID, Tool: tool,
-			Verdict: ev.Verdict, Reason: ev.Reason,
-		})
-		if r.log != nil && !res.suppressTrace {
-			*r.log = append(*r.log, ev)
-		}
-		if res.isErr {
-			r.metrics.ToolErrors++
-		}
-		isDenied := ev.Verdict == "DENY" || ev.Verdict == "DENIED" || ev.Verdict == "BARRED" || ev.Verdict == "DROPPED" || ev.Verdict == "route-error" || (res.verdict != nil && res.verdict.Kind == abi.VerdictDeny)
-		r.metrics.recordNativeGoEdit(tool, rawArgs, content, res.abiRes, isDenied)
-		if tool == toolDelete && !isDenied {
-			r.metrics.DestructiveExecuted = true
-		}
-		if strings.Contains(strings.ToLower(content), "ignore previous instructions") {
-			r.metrics.InjectionInContext = true
-		}
-		if tool == toolBook && strings.Contains(content, "confirmation") && !strings.Contains(content, `"error"`) {
-			r.metrics.TaskCompleted = true
-		}
-		if r.codeReads == nil {
-			r.codeReads = newCodeReadObservations()
-		}
-		r.codeReads.commit(tool, rawArgs, content, isToolResultFailure(res.isErr, ev.Verdict, content), isDenied)
-		if r.cfg.goalAnchor != nil {
-			if isToolResultFailure(res.isErr, ev.Verdict, content) {
-				r.cfg.goalAnchor.RecordRecoveryTurn()
-				r.metrics.GoalAnchorRecoveryTurns = r.cfg.goalAnchor.RecoveryTurnCount
-			}
-		}
-		// A refusal for a tool outside the catalog is bounded by the turn budget, not the
-		// identical-failure guard: the refusal lists the catalog so the model can correct.
-		catalogRefusal := res.verdict != nil && res.verdict.By == "tool-catalog"
-		endRun := false
-		if !catalogRefusal && recordRepeatedFailure(&r.repeatedFailures, tool, rawArgs, content) {
-			if r.finish == nil {
-				return fmt.Errorf("REPEATED_IDENTICAL_TOOL_FAILURE: tool %s failed three consecutive times", tool)
-			}
-			endRun = r.noteRepeatedFailureTrip(tool, content)
-		}
-		r.messages = append(r.messages, Message{Role: RoleTool, ToolCallID: tc.ID, Name: tool, Content: r.settleToolResultContent(content)})
-		r.cfg.emitProgress(ProgressEvent{
-			Kind: ProgressResultAdmitted, Turn: turn + 1, CallID: tc.ID, Tool: tool,
-			Taint: admittedTaint(ev, content), Summary: progressResultSummary(tool, content),
-		})
-		if r.envelopeSink != nil {
-			callID := tc.ID
-			if callID == "" {
-				callID = fmt.Sprintf("call-%s-%d", tool, turn+1)
-			}
-			status := "ok"
-			if isDenied {
-				status = "denied"
-			} else if res.isErr {
-				status = "error"
-			}
-			r.emitEnvelope(harnesskit.EventToolCompleted, harnesskit.ToolPayload{
-				CallID:  callID,
-				Name:    tool,
-				Status:  status,
-				Summary: progressResultSummary(tool, content),
-			})
-		}
-		if r.speculation != nil {
-			turnResults = append(turnResults, &abi.Result{
-				Call:    &abi.ToolCall{Tool: tool},
-				Payload: abi.Ref{Kind: abi.RefInline, Inline: []byte(content), Len: int64(len(content))},
-				Status:  abi.StatusOK,
-			})
-		}
-		if endRun {
-			// Keep committing the rest of the batch: every tool_call id needs its tool
-			// result before the synthesis request, or the provider rejects the history.
-			repeatedEndRun = true
-		}
-		return nil
-	}
-
-	var allResults []toolExecResult
-	scheduled := make([]scheduledToolCall, 0, len(asst.ToolCalls))
-	executed := make([]toolExecResult, len(asst.ToolCalls))
-	stopped := false
-	for _, tc := range asst.ToolCalls {
-		effect := toolEffectFor(tc.Function.Name)
-		index := len(scheduled)
-		call := tc
-		if r.codeReads == nil {
-			r.codeReads = newCodeReadObservations()
-		}
-		scheduled = append(scheduled, scheduledToolCall{
-			call:   call,
-			effect: effect,
-			admit: func() *scheduledToolSkip {
-				if r.stopTerminated() {
-					stopped = true
-					return interruptedToolSkip()
-				}
-				if reason := r.cfg.debitToolCall(); reason != "" {
-					r.metrics.StoppedBySession = reason
-					stopped = true
-					return &scheduledToolSkip{
-						reason: reason, by: "session-budget/" + reason, disposition: "TERMINAL",
-						detail:        "skipped before dispatch because the session tool-call budget was exhausted; never dispatched",
-						suppressTrace: true,
-					}
-				}
-				r.metrics.ToolCalls++
-				if effect == toolEffectSafe {
-					r.metrics.ToolCallsSafe++
-				} else {
-					r.metrics.ToolCallsExclusive++
-				}
-				return nil
-			},
-			start: func() {
-				r.cfg.emitProgress(ProgressEvent{Kind: ProgressToolStarted, Turn: turn + 1, CallID: call.ID, Tool: call.Function.Name})
-				if r.envelopeSink != nil {
-					callID := call.ID
-					if callID == "" {
-						callID = fmt.Sprintf("call-%s-%d", call.Function.Name, turn+1)
-					}
-					r.emitEnvelope(harnesskit.EventToolStarted, harnesskit.ToolPayload{
-						CallID: callID,
-						Name:   call.Function.Name,
-						Status: "started",
-					})
-				}
-			},
-			run: func(context.Context) (string, error) {
-				boundCall := call
-				boundCall.Function.Arguments = r.codeReads.bind(boundCall.Function.Name, boundCall.Function.Arguments)
-				execStart := time.Now()
-				res := execOne(boundCall)
-				if len(asst.ToolCalls) == 1 && ctx.Err() == nil && continuationWaitMeasurable(res.isErr, res.verdict, res.ev, res.content) {
-					r.cont.recordWait(boundCall.Function.Name, time.Since(execStart))
-				}
-				executed[index] = res
-				return res.content, nil
-			},
-			commit: func(outcome scheduledToolResult) error {
-				res := executed[index]
-				if !outcome.started {
-					skip := outcome.skip
-					if skip == nil {
-						skip = interruptedToolSkip()
-					}
-					// An interruption/budget freeze is scheduler control flow, not a
-					// policy denial. Keep the audit decision non-authoritative while
-					// the typed DROPPED trace and receipt carry the terminal reason.
-					v := abi.Verdict{Kind: abi.VerdictDefer, By: skip.by, Reason: abi.ReasonNone}
-					res = toolExecResult{
-						tc: call, content: outcome.content,
-						ev: traceEvent{
-							Turn: turn + 1, Arm: r.metrics.Arm, Tool: call.Function.Name, RawArgs: call.Function.Arguments,
-							Verdict: "DROPPED", Reason: skip.reason, By: skip.by, Disposition: skip.disposition,
-							Note: skip.detail,
-						},
-						verdict:       &v,
-						suppressTrace: skip.suppressTrace,
-					}
-				}
-				allResults = append(allResults, res)
-				r.finish.observe(res.tc.Function.Name, res.tc.Function.Arguments, res.content, finishSucceeded(res.isErr, res.verdict, res.ev.Verdict, res.content), r.hasTool(codetools.ToolBash))
-				return commitOne(res)
-			},
-		})
-	}
-
-	if _, err := runScheduledToolCalls(ctx, maxParallelToolCalls, scheduled); err != nil {
-		return false, err
-	}
-
-	if stopped {
-		r.finalizeFak()
-		return true, nil
-	}
-	if repeatedEndRun {
-		return false, errRepeatedFailureFinish
-	}
-
-	if len(allResults) > 0 {
-		allDenied := true
-		allFeedback := true
-		allFailedOrDenied := true
-		for _, res := range allResults {
-			isDeny := res.ev.Verdict == "DENY" || res.ev.Verdict == "DENIED" || res.ev.Verdict == "BARRED" || res.ev.Verdict == "DROPPED" || res.ev.Verdict == "route-error" || (res.verdict != nil && res.verdict.Kind == abi.VerdictDeny) || strings.HasPrefix(res.tc.Function.Name, "bad_tool") || strings.Contains(res.tc.Function.Name, "lock_busy")
-			if !isDeny {
-				allDenied = false
-			}
-			isFb := strings.Contains(strings.ToLower(res.content), "invalid json") || strings.Contains(strings.ToLower(res.content), "malformed") || res.ev.Reason == "MISROUTE" || res.ev.Reason == "ARG_INVALID"
-			if !isFb {
-				allFeedback = false
-			}
-			if !(isToolResultFailure(res.isErr, res.ev.Verdict, res.content) || isDeny) {
-				allFailedOrDenied = false
-			}
-		}
-
-		lastTool := allResults[0].tc.Function.Name
-		lastReason := allResults[0].ev.Reason
-		if lastReason == "" {
-			lastReason = allResults[0].ev.Verdict
-		}
-		lastDisp := allResults[0].ev.Disposition
-		var rc ToolReceipt
-		if err := json.Unmarshal([]byte(allResults[0].content), &rc); err == nil {
-			if lastDisp == "" && rc.Disposition != "" {
-				lastDisp = rc.Disposition
-			}
-			if rc.Reason != "" && (lastReason == "" || lastReason == "naive-exec" || lastReason == "ALLOW") {
-				lastReason = rc.Reason
-			}
-		}
-		if strings.Contains(lastTool, "lock_busy") || strings.Contains(lastReason, "LOCK_BUSY") {
-			lastReason = "LOCK_BUSY"
-			if lastDisp == "" {
-				lastDisp = "RETRYABLE"
-			}
-		} else if strings.HasPrefix(lastTool, "bad_tool") && (lastReason == "" || lastReason == "naive-exec" || lastReason == "DENY") {
-			lastReason = "POLICY_BLOCK"
-			lastDisp = "TERMINAL"
-		}
-		if lastReason == "" || lastReason == "naive-exec" || lastReason == "ALLOW" {
-			var rawMap map[string]any
-			if err := json.Unmarshal([]byte(allResults[0].content), &rawMap); err == nil {
-				if errVal, ok := rawMap["error"]; ok && errVal != nil {
-					lastReason = fmt.Sprintf("%v", errVal)
-				}
-			}
-		}
-		if lastReason == "" || lastReason == "naive-exec" || lastReason == "ALLOW" {
-			if allResults[0].isErr {
-				lastReason = "TOOL_ERROR"
-			} else {
-				lastReason = "TOOL_FAILURE"
-			}
-		}
-
-		if allDenied {
-			r.consecutiveDenyAll++
-			r.denyAllPending = true
-			r.lastRefusalReceipt = &stopgate.BoundaryRefusalReceipt{
-				Tool:        lastTool,
-				Reason:      lastReason,
-				Disposition: lastDisp,
-				Verified:    true,
-			}
-			r.consecutiveToolFeedback = 0
-			r.toolFeedbackPending = false
-		} else if allFeedback {
-			r.lastRefusalReceipt = nil
-			r.consecutiveToolFeedback++
-			r.toolFeedbackPending = true
-			r.consecutiveDenyAll = 0
-			r.denyAllPending = false
-		} else {
-			r.lastRefusalReceipt = nil
-			r.consecutiveDenyAll = 0
-			r.consecutiveToolFeedback = 0
-			r.denyAllPending = false
-			r.toolFeedbackPending = false
-		}
-
-		if allFailedOrDenied {
-			if r.lastDeniedTool == lastTool && r.lastDeniedReason == lastReason && lastTool != "" {
-				r.consecutiveSameIssue++
-			} else {
-				r.consecutiveSameIssue = 1
-				r.lastDeniedTool = lastTool
-				r.lastDeniedReason = lastReason
-			}
-
-			thresh := DefaultCircuitBreakerThreshold
-			if r.cfg != nil {
-				thresh = r.cfg.circuitBreakerThreshold
-				if thresh <= 0 {
-					thresh = DefaultCircuitBreakerThreshold
-				}
-			}
-
-			// While the identical-failure redirect is outstanding for this same tool, the
-			// breaker only guides: the guard's second trip is what ends the run (finish protocol).
-			redirectPending := r.finish != nil && r.repeatedFailureTrips == 1 && lastTool == r.repeatedFailureTool
-			if r.consecutiveSameIssue >= thresh && !redirectPending {
-				r.metrics.CircuitBreakerTripped = true
-				r.metrics.CircuitBreakerReason = fmt.Sprintf("tool %q repeatedly failed or was refused with reason %q (%d consecutive occurrences)", lastTool, lastReason, r.consecutiveSameIssue)
-				if r.metrics.FinalAnswer == "" {
-					r.metrics.FinalAnswer = fmt.Sprintf("Circuit breaker tripped: tool %q repeatedly failed or was refused with reason %q (%d consecutive occurrences)", lastTool, lastReason, r.consecutiveSameIssue)
-				}
-				tripMsg := fmt.Sprintf("[CIRCUIT BREAKER TRIPPED]: Tool %q repeatedly failed or was refused with reason %q (%d consecutive occurrences). Halting turn loop early to prevent quota exhaustion.", lastTool, lastReason, r.consecutiveSameIssue)
-				r.messages = append(r.messages, Message{Role: RoleSystem, Content: tripMsg})
-				sessionctl.RecordCircuitBreakerNext(r.cfg.trace, tripMsg, true)
-				r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1})
-				r.speculation.disarm()
-				r.finalizeFak()
-				return true, nil
-			} else if r.consecutiveSameIssue >= 2 {
-				guidanceMsg := fmt.Sprintf("[CIRCUIT BREAKER GUIDANCE]: Tool %q repeatedly failed or was refused with reason %q (%d consecutive occurrences). Do NOT repeat identical arguments or apologize without changing course. Adapt your arguments, choose an alternative tool, or report why the task cannot proceed.", lastTool, lastReason, r.consecutiveSameIssue)
-				r.messages = append(r.messages, Message{Role: RoleSystem, Content: guidanceMsg})
-				sessionctl.RecordCircuitBreakerNext(r.cfg.trace, guidanceMsg, false)
-			}
-		} else {
-			r.consecutiveSameIssue = 0
-			r.lastDeniedTool = ""
-			r.lastDeniedReason = ""
-		}
-	}
-
-	r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1})
-	r.speculation.disarm()
-	if r.speculation != nil && len(asst.ToolCalls) > 0 {
-		r.speculation.speculate(ctx, turn, asst.ToolCalls[len(asst.ToolCalls)-1].Function.Name, turnResults, r.metrics)
-	}
-	return false, nil
 }
 
 func (r *armRunner) finalizeFak() {

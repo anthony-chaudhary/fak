@@ -156,6 +156,272 @@ type inKernelQwenRequestState struct {
 // reuse, publish early results independently, and preserve FIFO across model kinds.
 // Final receipts are returned to the drainer for publication after gate release
 // and baton handoff, so an idle completion cannot leave ownership behind it.
+type qwenCohortRunner struct {
+	p                *InKernelPlanner
+	cohortID         uint64
+	active           []*inKernelQwenRequestState
+	final            []*inKernelCoalesceRequest
+	joinedCloses     uint32
+	panels, peak     int
+	macs             int64
+	terminal         error
+	primary          any
+	cause            *inKernelCoalesceRequest
+	preparing        *inKernelQwenRequestState
+	boundary         *inKernelPrefillBoundary
+	boundaryPending  bool
+	unstarted        []*inKernelCoalesceRequest
+	iteration        *inKernelDecodeIteration
+	share            inKernelDecodeShare
+	health           *batchStepHealth
+	healthCalibrated bool
+}
+
+func (r *qwenCohortRunner) setPrimary(value any, request *inKernelCoalesceRequest) {
+	if r.primary != nil {
+		return
+	}
+	r.primary, r.cause, r.terminal = value, request, errInKernelQwenCohortAborted
+	if r.cause == nil && len(r.active) > 0 {
+		r.cause = r.active[0].req
+	}
+	if r.cause == nil && len(r.final) > 0 {
+		r.cause = r.final[0]
+	}
+}
+
+func (r *qwenCohortRunner) publish(state *inKernelQwenRequestState) {
+	request := state.req
+	request.receipt.CohortID = r.cohortID
+	request.receipt.SessionCloses = r.joinedCloses
+	ending := len(r.active) == 0 && (r.preparing == nil || r.preparing == state)
+	if ending || r.primary != nil || r.terminal != nil {
+		r.final = append(r.final, request)
+	} else {
+		request.publishReceipt()
+	}
+}
+
+func (r *qwenCohortRunner) prepare(requests []*inKernelCoalesceRequest, interleave bool) {
+	for index, request := range requests {
+		state := &inKernelQwenRequestState{req: request}
+		r.unstarted = requests[index+1:]
+		if r.primary != nil || r.terminal != nil {
+			request.result <- inKernelCoalesceResult{err: errInKernelQwenCohortAborted}
+			close(request.done)
+			r.publish(state)
+			continue
+		}
+		r.preparing = state
+		r.boundary = nil
+		if interleave {
+			r.boundary = &inKernelPrefillBoundary{ready: make(chan struct{}), resume: make(chan error)}
+		}
+		requestBoundary := r.boundary
+		segmentStart, segmentDecoding := time.Now(), len(r.active) > 0
+		go func() {
+			var out inKernelCoalesceResult
+			returned := false
+			defer func() {
+				if value := recover(); value != nil {
+					if err, known := recoverDevicePanic(value); known {
+						out.err = err
+					} else {
+						state.panic, out.err = value, errInKernelQwenCohortAborted
+					}
+				}
+				if !returned && out.err == nil {
+					out.err = errInKernelQwenCohortAborted
+				}
+				request.result <- out
+				close(request.done)
+				select {
+				case request.prepared <- nil:
+				default:
+				}
+			}()
+			runCtx := context.WithValue(request.ctx, inKernelCoalesceContextKey{}, request)
+			if requestBoundary != nil {
+				runCtx = context.WithValue(runCtx, inKernelPrefillBoundaryKey{}, requestBoundary)
+			}
+			out.result, out.err = request.run(runCtx)
+			returned = true
+		}()
+		lane := r.awaitPreparedLane(request, requestBoundary, segmentStart, segmentDecoding)
+		if lane != nil {
+			state.lane, lane.ctx = lane, request.ctx
+			r.active = append(r.active, state)
+			r.iteration = nil
+		} else {
+			<-request.done
+			r.joinedCloses += request.closes.Load()
+			if state.panic != nil {
+				r.setPrimary(state.panic, request)
+			}
+			r.publish(state)
+		}
+		r.preparing, r.boundary = nil, nil
+	}
+	r.unstarted = nil
+}
+
+func (r *qwenCohortRunner) awaitPreparedLane(request *inKernelCoalesceRequest, requestBoundary *inKernelPrefillBoundary, segmentStart time.Time, segmentDecoding bool) *decodeLane {
+	if requestBoundary == nil {
+		return <-request.prepared
+	}
+	for {
+		select {
+		case lane := <-request.prepared:
+			r.share.stepped(time.Since(segmentStart).Nanoseconds(), segmentDecoding)
+			return lane
+		case <-requestBoundary.ready:
+			r.boundaryPending = true
+			r.share.stepped(time.Since(segmentStart).Nanoseconds(), segmentDecoding)
+			func() {
+				defer func() {
+					if value := recover(); value != nil {
+						if err, known := recoverDevicePanic(value); known {
+							r.terminal = err
+						} else {
+							r.setPrimary(value, nil)
+						}
+					}
+				}()
+				if len(r.active) > 0 && r.primary == nil && r.terminal == nil {
+					r.stepRound()
+				}
+			}()
+			var resumeErr error
+			if r.primary != nil || r.terminal != nil {
+				resumeErr = errInKernelQwenCohortAborted
+			}
+			segmentStart, segmentDecoding = time.Now(), len(r.active) > 0
+			requestBoundary.resume <- resumeErr
+			r.boundaryPending = false
+		}
+	}
+}
+
+func (r *qwenCohortRunner) retire(all bool) bool {
+	finished := make([]*inKernelQwenRequestState, 0, len(r.active))
+	kept := r.active[:0]
+	for _, state := range r.active {
+		lane := state.lane
+		if all || lane.done || lane.gen >= lane.maxNew {
+			if all && lane.err == nil && !lane.done && lane.gen < lane.maxNew {
+				lane.err, lane.done = r.terminal, true
+			}
+			finished = append(finished, state)
+		} else {
+			kept = append(kept, state)
+		}
+	}
+	clear(r.active[len(kept):])
+	r.active = kept
+	for _, state := range finished {
+		state.req.proceed <- state.lane.err
+	}
+	for _, state := range finished {
+		<-state.req.done
+		r.joinedCloses += state.req.closes.Load()
+		if state.panic != nil {
+			r.setPrimary(state.panic, state.req)
+		}
+	}
+	for _, state := range finished {
+		if r.primary != nil && state.req != r.cause {
+			state.req.terminalErr = errInKernelQwenCohortAborted
+		}
+		r.publish(state)
+	}
+	return len(finished) != 0
+}
+
+func (r *qwenCohortRunner) stepRound() bool {
+	if r.iteration == nil {
+		lanes := make([]*decodeLane, len(r.active))
+		for index, state := range r.active {
+			lanes[index] = state.lane
+			state.req.receipt.CohortSize = max(state.req.receipt.CohortSize, len(r.active))
+		}
+		r.peak = max(r.peak, len(r.active))
+		r.iteration = newInKernelDecodeIteration(lanes, r.p.m, r.p.quant)
+	}
+	beforePanels, beforeMACs := r.iteration.sharedPanels, r.iteration.sharedMACs
+	stepStart := time.Now()
+	stepCtx := context.Background()
+	if len(r.iteration.lanes) == 1 && r.iteration.lanes[0] != nil && r.iteration.lanes[0].ctx != nil {
+		stepCtx = r.iteration.lanes[0].ctx
+	}
+	switch {
+	case !r.health.enabled():
+		r.iteration.step(stepCtx)
+	case !r.healthCalibrated:
+		r.iteration.stepSerial(stepCtx)
+		r.health.observeSerial(time.Since(stepStart), r.iteration.forwarded)
+		r.healthCalibrated = true
+	case r.health.useSerial():
+		r.iteration.stepSerial(stepCtx)
+		r.health.observeSerial(time.Since(stepStart), r.iteration.forwarded)
+	case r.health.probeDue():
+		r.iteration.stepSerial(stepCtx)
+		r.health.observeSerial(time.Since(stepStart), r.iteration.forwarded)
+		r.health.sinceProbe = 0
+	default:
+		r.iteration.step(stepCtx)
+		if r.iteration.serialSteps == 0 {
+			r.health.observeBatched(time.Since(stepStart), r.iteration.forwarded)
+		}
+	}
+	r.share.rounded(time.Since(stepStart).Nanoseconds())
+	stepPanels := r.iteration.sharedPanels - beforePanels
+	stepMACs := r.iteration.sharedMACs - beforeMACs
+	r.panels, r.macs = r.panels+stepPanels, r.macs+stepMACs
+	for index, state := range r.active {
+		if r.iteration.active[index] {
+			state.req.receipt.SharedPanels += stepPanels
+			state.req.receipt.SharedMACs += stepMACs
+		}
+	}
+	changed := r.retire(false)
+	if changed {
+		r.iteration = nil
+		r.share.retired(len(r.active) > 0)
+	}
+	return changed
+}
+
+func (r *qwenCohortRunner) cleanupIncomplete() {
+	if r.terminal == nil {
+		r.terminal = errInKernelQwenCohortAborted
+	}
+	if r.preparing != nil {
+		if r.boundaryPending {
+			r.boundary.resume <- errInKernelQwenCohortAborted
+			r.boundaryPending = false
+		}
+		<-r.preparing.req.done
+		r.joinedCloses += r.preparing.req.closes.Load()
+		if r.preparing.panic != nil {
+			r.setPrimary(r.preparing.panic, r.preparing.req)
+		}
+		r.publish(r.preparing)
+	}
+	for _, request := range r.unstarted {
+		request.result <- inKernelCoalesceResult{err: errInKernelQwenCohortAborted}
+		close(request.done)
+		r.publish(&inKernelQwenRequestState{req: request})
+	}
+	r.retire(true)
+	for _, request := range r.final {
+		if r.primary != nil && request == r.cause {
+			request.panicValue = r.primary
+		} else {
+			request.terminalErr = errInKernelQwenCohortAborted
+		}
+	}
+}
+
 func (p *InKernelPlanner) runDecodeCohort(cohort []*inKernelCoalesceRequest) (final []*inKernelCoalesceRequest) {
 	deviceWait := time.Now()
 	cohort = p.devMu.LockCohort(cohort)
@@ -164,10 +430,17 @@ func (p *InKernelPlanner) runDecodeCohort(cohort []*inKernelCoalesceRequest) (fi
 		return nil
 	}
 	completed := false
+	health := newBatchStepHealth(p)
+	r := &qwenCohortRunner{
+		p:                p,
+		cohortID:         p.coalesceCohortID.Add(1),
+		active:           make([]*inKernelQwenRequestState, 0, inKernelDecodeCohortMax),
+		share:            inKernelDecodeShareFromEnv(),
+		health:           health,
+		healthCalibrated: health.calibrated(),
+	}
 	defer func() {
 		if !completed {
-			// Goexit does not return to drainCoalescedGenerates. Its normal
-			// handoff must still happen, after the device gate is released.
 			p.finishCoalescedCohort()
 			for _, request := range final {
 				request.publishReceipt()
@@ -177,343 +450,71 @@ func (p *InKernelPlanner) runDecodeCohort(cohort []*inKernelCoalesceRequest) (fi
 	defer p.devMu.Unlock()
 	enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(deviceWait))
 
-	cohortID := p.coalesceCohortID.Add(1)
-	active := make([]*inKernelQwenRequestState, 0, inKernelDecodeCohortMax)
-	var joinedCloses uint32
-	var panels, peak int
-	var macs int64
-	var terminal error
-	var primary any
-	var cause *inKernelCoalesceRequest
-	var preparing *inKernelQwenRequestState
-	var boundary *inKernelPrefillBoundary
-	var boundaryPending bool
-	var unstarted []*inKernelCoalesceRequest
-	var iteration *inKernelDecodeIteration
-	var stepRound func() bool
-	share := inKernelDecodeShareFromEnv()
-	health := newBatchStepHealth(p)
-	healthCalibrated := health.calibrated()
-	setPrimary := func(value any, request *inKernelCoalesceRequest) {
-		if primary != nil {
-			return
-		}
-		primary, cause, terminal = value, request, errInKernelQwenCohortAborted
-		if cause == nil && len(active) > 0 {
-			cause = active[0].req
-		}
-		if cause == nil && len(final) > 0 {
-			cause = final[0]
-		}
-	}
-	publish := func(state *inKernelQwenRequestState) {
-		request := state.req
-		request.receipt.CohortID = cohortID
-		request.receipt.SessionCloses = joinedCloses
-		// A distinct paused preparation can keep this episode alive after
-		// its last old decoder retires. Publish that joined decoder promptly.
-		ending := len(active) == 0 && (preparing == nil || preparing == state)
-		if ending || primary != nil || terminal != nil {
-			final = append(final, request)
-		} else {
-			request.publishReceipt()
-		}
-	}
-	prepare := func(requests []*inKernelCoalesceRequest, interleave bool) {
-		for index, request := range requests {
-			state := &inKernelQwenRequestState{req: request}
-			unstarted = requests[index+1:]
-			if primary != nil || terminal != nil {
-				request.result <- inKernelCoalesceResult{err: errInKernelQwenCohortAborted}
-				close(request.done)
-				publish(state)
-				continue
-			}
-			preparing = state
-			boundary = nil
-			if interleave {
-				boundary = &inKernelPrefillBoundary{ready: make(chan struct{}), resume: make(chan error)}
-			}
-			requestBoundary := boundary
-			segmentStart, segmentDecoding := time.Now(), len(active) > 0
-			go func() {
-				var out inKernelCoalesceResult
-				returned := false
-				defer func() {
-					if value := recover(); value != nil {
-						if err, known := recoverDevicePanic(value); known {
-							out.err = err
-						} else {
-							state.panic, out.err = value, errInKernelQwenCohortAborted
-						}
-					}
-					if !returned && out.err == nil {
-						// Goexit is not a successful empty generation.
-						out.err = errInKernelQwenCohortAborted
-					}
-					request.result <- out
-					close(request.done)
-					select {
-					case request.prepared <- nil:
-					default:
-					}
-				}()
-				runCtx := context.WithValue(request.ctx, inKernelCoalesceContextKey{}, request)
-				if requestBoundary != nil {
-					runCtx = context.WithValue(runCtx, inKernelPrefillBoundaryKey{}, requestBoundary)
-				}
-				out.result, out.err = request.run(runCtx)
-				returned = true
-			}()
-			var lane *decodeLane
-			if requestBoundary == nil {
-				lane = <-request.prepared
-			} else {
-			waiting:
-				for {
-					select {
-					case lane = <-request.prepared:
-						share.stepped(time.Since(segmentStart).Nanoseconds(), segmentDecoding)
-						break waiting
-					case <-requestBoundary.ready:
-						boundaryPending = true
-						// Debit before the round: rounded deliberately discards
-						// surplus credit, so charging at prepare's end loses it.
-						share.stepped(time.Since(segmentStart).Nanoseconds(), segmentDecoding)
-						func() {
-							defer func() {
-								if value := recover(); value != nil {
-									if err, known := recoverDevicePanic(value); known {
-										terminal = err
-									} else {
-										setPrimary(value, nil)
-									}
-								}
-							}()
-							if len(active) > 0 && primary == nil && terminal == nil {
-								stepRound()
-							}
-						}()
-						var resumeErr error
-						if primary != nil || terminal != nil {
-							// A causal device OOM belongs to its decoder. Passing
-							// it to an unadmitted preparation could restart prefill
-							// through generateReusedWithOOMRetry during our join.
-							resumeErr = errInKernelQwenCohortAborted
-						}
-						segmentStart, segmentDecoding = time.Now(), len(active) > 0
-						requestBoundary.resume <- resumeErr
-						boundaryPending = false
-					}
-				}
-			}
-			if lane != nil {
-				state.lane, lane.ctx = lane, request.ctx
-				active = append(active, state)
-				iteration = nil
-			} else {
-				<-request.done
-				joinedCloses += request.closes.Load()
-				if state.panic != nil {
-					setPrimary(state.panic, request)
-				}
-				publish(state)
-			}
-			preparing, boundary = nil, nil
-		}
-		unstarted = nil
-	}
-	retire := func(all bool) bool {
-		finished := make([]*inKernelQwenRequestState, 0, len(active))
-		kept := active[:0]
-		for _, state := range active {
-			lane := state.lane
-			if all || lane.done || lane.gen >= lane.maxNew {
-				if all && lane.err == nil && !lane.done && lane.gen < lane.maxNew {
-					lane.err, lane.done = terminal, true
-				}
-				finished = append(finished, state)
-			} else {
-				kept = append(kept, state)
-			}
-		}
-		clear(active[len(kept):])
-		active = kept
-		for _, state := range finished {
-			state.req.proceed <- state.lane.err
-		}
-		for _, state := range finished {
-			<-state.req.done // Includes continuation admission and Session.Close.
-			joinedCloses += state.req.closes.Load()
-			if state.panic != nil {
-				setPrimary(state.panic, state.req)
-			}
-		}
-		for _, state := range finished {
-			if primary != nil && state.req != cause {
-				state.req.terminalErr = errInKernelQwenCohortAborted
-			}
-			publish(state)
-		}
-		return len(finished) != 0
-	}
 	defer func() {
 		if completed {
 			return
 		}
-		if terminal == nil {
-			terminal = errInKernelQwenCohortAborted
-		}
-		if preparing != nil {
-			if boundaryPending {
-				boundary.resume <- errInKernelQwenCohortAborted
-				boundaryPending = false
-			}
-			<-preparing.req.done
-			joinedCloses += preparing.req.closes.Load()
-			if preparing.panic != nil {
-				setPrimary(preparing.panic, preparing.req)
-			}
-			publish(preparing)
-		}
-		for _, request := range unstarted {
-			request.result <- inKernelCoalesceResult{err: errInKernelQwenCohortAborted}
-			close(request.done)
-			publish(&inKernelQwenRequestState{req: request})
-		}
-		retire(true)
-		for _, request := range final {
-			if primary != nil && request == cause {
-				request.panicValue = primary
-			} else {
-				request.terminalErr = errInKernelQwenCohortAborted
-			}
-		}
+		r.cleanupIncomplete()
+		final = r.final
 	}()
-	stepRound = func() bool {
-		if iteration == nil {
-			lanes := make([]*decodeLane, len(active))
-			for index, state := range active {
-				lanes[index] = state.lane
-				state.req.receipt.CohortSize = max(state.req.receipt.CohortSize, len(active))
-			}
-			peak = max(peak, len(active))
-			iteration = newInKernelDecodeIteration(lanes, p.m, p.quant)
-		}
-		beforePanels, beforeMACs := iteration.sharedPanels, iteration.sharedMACs
-		stepStart := time.Now()
-		stepCtx := context.Background()
-		if len(iteration.lanes) == 1 && iteration.lanes[0] != nil && iteration.lanes[0].ctx != nil {
-			stepCtx = iteration.lanes[0].ctx
-		}
-		switch {
-		case !health.enabled():
-			// Policy disabled (margin 0): the historical all-batched step loop,
-			// no calibration step, probes or degradation.
-			iteration.step(stepCtx)
-		case !healthCalibrated:
-			// Seed the per-token floor from one real serial step.
-			iteration.stepSerial(stepCtx)
-			health.observeSerial(time.Since(stepStart), iteration.forwarded)
-			healthCalibrated = true
-		case health.useSerial():
-			iteration.stepSerial(stepCtx)
-			health.observeSerial(time.Since(stepStart), iteration.forwarded)
-		case health.probeDue():
-			// Periodic serial probe: refresh the floor so a backlog-inflated
-			// seed cannot permanently excuse a collapsing batched path.
-			iteration.stepSerial(stepCtx)
-			health.observeSerial(time.Since(stepStart), iteration.forwarded)
-			health.sinceProbe = 0
-		default:
-			iteration.step(stepCtx)
-			if iteration.serialSteps == 0 {
-				// Only a truly batched forward is guarded: a scalar fallback
-				// already ran serially, and its timing must neither pollute the
-				// floor nor trip the violation budget - the same invariant HEAD
-				// uses to withhold the PathBatched observation.
-				health.observeBatched(time.Since(stepStart), iteration.forwarded)
-			}
-		}
-		share.rounded(time.Since(stepStart).Nanoseconds())
-		stepPanels := iteration.sharedPanels - beforePanels
-		stepMACs := iteration.sharedMACs - beforeMACs
-		panels, macs = panels+stepPanels, macs+stepMACs
-		for index, state := range active {
-			if iteration.active[index] {
-				state.req.receipt.SharedPanels += stepPanels
-				state.req.receipt.SharedMACs += stepMACs
-			}
-		}
-		changed := retire(false)
-		if changed {
-			iteration = nil
-			share.retired(len(active) > 0)
-		}
-		return changed
-	}
 
 	func() {
 		defer func() {
 			if value := recover(); value != nil {
 				if err, known := recoverDevicePanic(value); known {
-					terminal = err
+					r.terminal = err
 				} else {
-					setPrimary(value, nil)
+					r.setPrimary(value, nil)
 				}
 			}
 		}()
-		prepare(cohort, false)
+		r.prepare(cohort, false)
 		if p.coalesceBatchHook != nil {
-			p.coalesceBatchHook(len(active))
+			p.coalesceBatchHook(len(r.active))
 		}
-		for len(active) > 0 && primary == nil && terminal == nil {
-			changed := stepRound()
-			if primary != nil || terminal != nil || len(active) == 0 {
-				break // An empty episode yields to the ordinary next-cohort handoff.
+		for len(r.active) > 0 && r.primary == nil && r.terminal == nil {
+			changed := r.stepRound()
+			if r.primary != nil || r.terminal != nil || len(r.active) == 0 {
+				break
 			}
-			// Owed decode time outranks new prompt steps this visit; the
-			// still-running decode lanes keep stepping until the debt clears.
-			if !share.due(len(active) > 0) {
+			if !r.share.due(len(r.active) > 0) {
 				continue
 			}
-			// One bounded queue selection per completed step prevents repeated
-			// failed preparations from starving the still-running decode lanes.
-			limit := share.visitLimit(inKernelDecodeCohortMax - len(active))
+			limit := r.share.visitLimit(inKernelDecodeCohortMax - len(r.active))
 			requests := p.dequeueCoalescedRequests(inKernelCoalesceQwen, limit)
 			if len(requests) > 0 {
 				prepStart := time.Now()
-				interleave := share.promptShare < 1
-				prepare(requests, interleave)
+				interleave := r.share.promptShare < 1
+				r.prepare(requests, interleave)
 				if !interleave {
-					share.stepped(time.Since(prepStart).Nanoseconds(), len(active) > 0)
+					r.share.stepped(time.Since(prepStart).Nanoseconds(), len(r.active) > 0)
 				}
 				changed = true
 			}
 			if changed {
-				iteration = nil
+				r.iteration = nil
 			}
 		}
 		if p.coalesceSharedHook != nil {
-			p.coalesceSharedHook(panels, macs)
+			p.coalesceSharedHook(r.panels, r.macs)
 		}
 	}()
-	enginestep.Default.ObserveCohort(peak)
-	if len(active) > 0 {
-		if terminal == nil {
-			terminal = errInKernelQwenCohortAborted
+	enginestep.Default.ObserveCohort(r.peak)
+	if len(r.active) > 0 {
+		if r.terminal == nil {
+			r.terminal = errInKernelQwenCohortAborted
 		}
-		retire(true)
+		r.retire(true)
 	}
-	for _, request := range final {
-		if primary != nil {
-			if request == cause {
-				request.panicValue = primary
+	for _, request := range r.final {
+		if r.primary != nil {
+			if request == r.cause {
+				request.panicValue = r.primary
 			} else {
 				request.terminalErr = errInKernelQwenCohortAborted
 			}
 		}
 	}
 	completed = true
-	return final
+	return r.final
 }

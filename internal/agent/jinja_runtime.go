@@ -611,83 +611,7 @@ func (s *jinjaState) eval(e *jinjaExpr, scope *jinjaScope) *jinjaValue {
 	case "index":
 		return s.at(s.eval(e.args[0], scope), s.eval(e.args[1], scope), e.pos)
 	case "slice":
-		v := s.eval(e.args[0], scope)
-		if v.kind != "string" && v.kind != "array" {
-			s.fail("slice-type", e.pos)
-		}
-		n := s.length(v, e.pos)
-		step := int64(1)
-		if e.args[3] != nil {
-			x := s.eval(e.args[3], scope)
-			if x.kind != "int" {
-				s.fail("slice-step", e.pos)
-			}
-			step = x.i
-		}
-		if step == 0 {
-			s.fail("slice-step", e.pos)
-		}
-		bound := func(x *jinjaExpr, def int64) int64 {
-			if x == nil {
-				return def
-			}
-			v := s.eval(x, scope)
-			if v.kind != "int" {
-				s.fail("slice-bound", e.pos)
-			}
-			i := v.i
-			if i < 0 {
-				i += int64(n)
-			}
-			if step > 0 {
-				if i < 0 {
-					i = 0
-				}
-				if i > int64(n) {
-					i = int64(n)
-				}
-			} else {
-				if i < 0 {
-					i = -1
-				}
-				if i >= int64(n) {
-					i = int64(n) - 1
-				}
-			}
-			return i
-		}
-		start, end := int64(0), int64(n)
-		if step < 0 {
-			start = int64(n) - 1
-			end = -1
-		}
-		start = bound(e.args[1], start)
-		end = bound(e.args[2], end)
-		if v.kind == "string" && step == 1 {
-			if end < start {
-				end = start
-			}
-			return s.sliceText(v, int(start), int(end), e.pos)
-		}
-		out := s.value(v.kind)
-		out.tainted = v.tainted
-		for i := start; (step > 0 && i < end) || (step < 0 && i > end); {
-			s.step(e.pos)
-			if v.kind == "array" {
-				s.charge(0, 1, e.pos)
-				out.array = append(out.array, v.array[i])
-			} else if v.kind == "string" {
-				part := s.sliceText(v, int(i), int(i)+1, e.pos)
-				out.parts = s.appendParts(out.parts, part.parts, e.pos)
-			} else {
-				s.fail("slice-type", e.pos)
-			}
-			if (step > 0 && i > math.MaxInt64-step) || (step < 0 && i < math.MinInt64-step) {
-				break
-			}
-			i += step
-		}
-		return out
+		return s.evalSlice(e, scope)
 	case "unary":
 		if e.text == "-" && e.args[0].kind == "number" && e.args[0].text == "9223372036854775808" {
 			return s.integer(math.MinInt64, false)
@@ -741,35 +665,119 @@ func (s *jinjaState) eval(e *jinjaExpr, scope *jinjaScope) *jinjaValue {
 		}
 		return s.builtin(e.text, args, append([]string{""}, e.names...), e.pos)
 	case "call":
-		callee := e.args[0]
-		var args []*jinjaValue
-		names := append([]string(nil), e.names...)
-		name := ""
-		if callee.kind == "id" {
-			name = callee.text
-		} else if callee.kind == "attr" {
-			name = callee.text
-			args = append(args, s.eval(callee.args[0], scope))
-			names = append([]string{""}, names...)
-		} else {
-			s.fail("call-target", e.pos)
-		}
-		for _, x := range e.args[1:] {
-			args = append(args, s.eval(x, scope))
-		}
-		if callee.kind == "id" {
-			v := scope.get(name)
-			if v.kind == "macro" {
-				return s.callMacro(v, args, names, e.pos)
-			}
-			if v.kind != "undefined" {
-				s.fail("not-callable", e.pos)
-			}
-		}
-		return s.builtin(name, args, names, e.pos)
+		return s.evalCall(e, scope)
 	}
 	s.fail("expression-kind", e.pos)
 	return nil
+}
+
+func (s *jinjaState) evalSlice(e *jinjaExpr, scope *jinjaScope) *jinjaValue {
+	v := s.eval(e.args[0], scope)
+	if v.kind != "string" && v.kind != "array" {
+		s.fail("slice-type", e.pos)
+	}
+	n := s.length(v, e.pos)
+	step := int64(1)
+	if e.args[3] != nil {
+		x := s.eval(e.args[3], scope)
+		if x.kind != "int" {
+			s.fail("slice-step", e.pos)
+		}
+		step = x.i
+	}
+	if step == 0 {
+		s.fail("slice-step", e.pos)
+	}
+	bound := func(x *jinjaExpr, def int64) int64 {
+		if x == nil {
+			return def
+		}
+		bv := s.eval(x, scope)
+		if bv.kind != "int" {
+			s.fail("slice-bound", e.pos)
+		}
+		i := bv.i
+		if i < 0 {
+			i += int64(n)
+		}
+		if step > 0 {
+			if i < 0 {
+				i = 0
+			}
+			if i > int64(n) {
+				i = int64(n)
+			}
+		} else {
+			if i < 0 {
+				i = -1
+			}
+			if i >= int64(n) {
+				i = int64(n) - 1
+			}
+		}
+		return i
+	}
+	start, end := int64(0), int64(n)
+	if step < 0 {
+		start = int64(n) - 1
+		end = -1
+	}
+	start = bound(e.args[1], start)
+	end = bound(e.args[2], end)
+	if v.kind == "string" && step == 1 {
+		if end < start {
+			end = start
+		}
+		return s.sliceText(v, int(start), int(end), e.pos)
+	}
+	out := s.value(v.kind)
+	out.tainted = v.tainted
+	for i := start; (step > 0 && i < end) || (step < 0 && i > end); {
+		s.step(e.pos)
+		if v.kind == "array" {
+			s.charge(0, 1, e.pos)
+			out.array = append(out.array, v.array[i])
+		} else if v.kind == "string" {
+			part := s.sliceText(v, int(i), int(i)+1, e.pos)
+			out.parts = s.appendParts(out.parts, part.parts, e.pos)
+		} else {
+			s.fail("slice-type", e.pos)
+		}
+		if (step > 0 && i > math.MaxInt64-step) || (step < 0 && i < math.MinInt64-step) {
+			break
+		}
+		i += step
+	}
+	return out
+}
+
+func (s *jinjaState) evalCall(e *jinjaExpr, scope *jinjaScope) *jinjaValue {
+	callee := e.args[0]
+	var args []*jinjaValue
+	names := append([]string(nil), e.names...)
+	name := ""
+	if callee.kind == "id" {
+		name = callee.text
+	} else if callee.kind == "attr" {
+		name = callee.text
+		args = append(args, s.eval(callee.args[0], scope))
+		names = append([]string{""}, names...)
+	} else {
+		s.fail("call-target", e.pos)
+	}
+	for _, x := range e.args[1:] {
+		args = append(args, s.eval(x, scope))
+	}
+	if callee.kind == "id" {
+		v := scope.get(name)
+		if v.kind == "macro" {
+			return s.callMacro(v, args, names, e.pos)
+		}
+		if v.kind != "undefined" {
+			s.fail("not-callable", e.pos)
+		}
+	}
+	return s.builtin(name, args, names, e.pos)
 }
 
 func (s *jinjaState) callMacro(v *jinjaValue, args []*jinjaValue, names []string, pos int) *jinjaValue {

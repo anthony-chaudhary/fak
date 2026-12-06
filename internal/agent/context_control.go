@@ -438,394 +438,23 @@ func (s *ContextControlState) Execute(ctx context.Context, req ContextControlReq
 
 	switch action {
 	case ActionInspect, "status":
-		pins := make([]string, 0, len(s.pinned))
-		for id := range s.pinned {
-			pins = append(pins, id)
-		}
-		sort.Strings(pins)
-
-		releases := make([]string, 0, len(s.released))
-		for id := range s.released {
-			releases = append(releases, id)
-		}
-		sort.Strings(releases)
-
-		restored := make([]string, 0, len(s.restored))
-		for id := range s.restored {
-			restored = append(restored, id)
-		}
-		sort.Strings(restored)
-
-		receipt = ContextControlReceipt{
-			Status: StatusAccepted,
-			Action: ActionInspect,
-			Details: map[string]any{
-				"active_pins":        pins,
-				"active_releases":    releases,
-				"restored_spans":     restored,
-				"advisory_settings":  s.advisory,
-				"mandatory_policy":   s.policy,
-				"estimated_tokens":   s.estimatedTokens,
-				"retrieval_scope":    s.advisory.RetrievalScope,
-				"total_pinned_count": len(s.pinned),
-			},
-		}
-
+		receipt = s.executeInspectLocked()
 	case ActionQuery:
-		if req.Budget != nil && *req.Budget < 0 {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionQuery,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "query budget cannot be negative"},
-			}
-			break
-		}
-
-		matchedSpans := make([]string, 0)
-		qLower := strings.ToLower(strings.TrimSpace(req.Query))
-		for id, pin := range s.pinned {
-			if qLower == "" || strings.Contains(strings.ToLower(id), qLower) || strings.Contains(strings.ToLower(pin.Provenance), qLower) {
-				matchedSpans = append(matchedSpans, id)
-			}
-		}
-		sort.Strings(matchedSpans)
-
-		suggested := len(matchedSpans) * DefaultSpanTokens
-		if suggested < s.policy.MinBudgetTokens {
-			suggested = s.policy.MinBudgetTokens
-		}
-		if suggested > s.policy.MaxBudgetTokens {
-			suggested = s.policy.MaxBudgetTokens
-		}
-
-		receipt = ContextControlReceipt{
-			Status: StatusAccepted,
-			Action: ActionQuery,
-			Details: map[string]any{
-				"query":            req.Query,
-				"matched_spans":    matchedSpans,
-				"matched_count":    len(matchedSpans),
-				"suggested_budget": suggested,
-				"retrieval_scope":  s.advisory.RetrievalScope,
-			},
-		}
-
+		receipt = s.executeQueryLocked(req)
 	case ActionPin:
-		if len(req.SpanIDs) == 0 {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionPin,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "span_ids parameter is required and cannot be empty for pin operation"},
-			}
-			break
-		}
-
-		if req.Digest != "" {
-			cleanDigest := strings.TrimSpace(req.Digest)
-			if len(cleanDigest) < 8 || strings.ContainsAny(cleanDigest, " \t\r\n") {
-				receipt = ContextControlReceipt{
-					Status:  StatusRefused,
-					Action:  ActionPin,
-					Reason:  abi.ReasonName(abi.ReasonMalformed),
-					Details: map[string]any{"error": "invalid digest format: must be at least 8 non-whitespace characters"},
-				}
-				break
-			}
-		}
-
-		if req.TTLSeconds < 0 {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionPin,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "ttl_seconds cannot be negative"},
-			}
-			break
-		}
-		if req.TTLSeconds > s.policy.MaxTTLSeconds {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionPin,
-				Reason:  abi.ReasonName(abi.ReasonOversize),
-				Details: map[string]any{"error": fmt.Sprintf("ttl_seconds %d exceeds maximum policy limit %d", req.TTLSeconds, s.policy.MaxTTLSeconds)},
-			}
-			break
-		}
-
-		if req.Horizon < 0 {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionPin,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "horizon cannot be negative"},
-			}
-			break
-		}
-		if req.Horizon > s.policy.MaxHorizonTurns {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionPin,
-				Reason:  abi.ReasonName(abi.ReasonOversize),
-				Details: map[string]any{"error": fmt.Sprintf("horizon %d exceeds maximum policy limit %d", req.Horizon, s.policy.MaxHorizonTurns)},
-			}
-			break
-		}
-
-		// Check budget ceiling
-		currentTokens := s.estimatedTokens
-		newTokens := currentTokens + len(req.SpanIDs)*DefaultSpanTokens
-		if newTokens > s.policy.MaxBudgetTokens {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionPin,
-				Reason:  abi.ReasonName(abi.ReasonOversize),
-				Details: map[string]any{"error": fmt.Sprintf("pinning %d spans exceeds max budget ceiling (%d > %d)", len(req.SpanIDs), newTokens, s.policy.MaxBudgetTokens)},
-			}
-			break
-		}
-
-		pinnedIDs := make([]string, 0, len(req.SpanIDs))
-		for _, id := range req.SpanIDs {
-			trimmed := strings.TrimSpace(id)
-			if trimmed == "" {
-				continue
-			}
-			delete(s.released, trimmed)
-			var expiresAt time.Time
-			if req.TTLSeconds > 0 {
-				expiresAt = time.Now().Add(time.Duration(req.TTLSeconds) * time.Second)
-			}
-			s.pinned[trimmed] = PinnedSpan{
-				SpanID:     trimmed,
-				Digest:     req.Digest,
-				Provenance: req.Provenance,
-				PinnedAt:   time.Now(),
-				ExpiresAt:  expiresAt,
-				Horizon:    req.Horizon,
-				Tokens:     DefaultSpanTokens,
-			}
-			if req.Digest != "" {
-				s.knownDigests[req.Digest] = trimmed
-			}
-			pinnedIDs = append(pinnedIDs, trimmed)
-		}
-		s.recalculateTokensLocked()
-
-		receipt = ContextControlReceipt{
-			Status: StatusAccepted,
-			Action: ActionPin,
-			Details: map[string]any{
-				"pinned_spans":     pinnedIDs,
-				"total_pinned":     len(s.pinned),
-				"estimated_tokens": s.estimatedTokens,
-			},
-		}
-
+		receipt = s.executePinLocked(req)
 	case ActionRelease:
-		if len(req.SpanIDs) == 0 {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionRelease,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "span_ids parameter is required and cannot be empty for release operation"},
-			}
-			break
+		if r, refused := s.executeReleaseLocked(req); refused {
+			return s.recordReceiptLocked(req.IdempotencyKey, reqHash, r)
+		} else {
+			receipt = r
 		}
-
-		// Enforce mandatory safety/capability policy: protected spans cannot be released.
-		for _, id := range req.SpanIDs {
-			trimmed := strings.TrimSpace(id)
-			if s.isProtectedSpanLocked(trimmed) {
-				receipt = ContextControlReceipt{
-					Status:  StatusRefused,
-					Action:  ActionRelease,
-					Reason:  abi.ReasonName(abi.ReasonPolicyBlock),
-					Details: map[string]any{"error": fmt.Sprintf("cannot release mandatory safety/capability protected span: %q", trimmed)},
-				}
-				return s.recordReceiptLocked(req.IdempotencyKey, reqHash, receipt)
-			}
-		}
-
-		releasedIDs := make([]string, 0, len(req.SpanIDs))
-		for _, id := range req.SpanIDs {
-			trimmed := strings.TrimSpace(id)
-			if trimmed == "" {
-				continue
-			}
-			delete(s.pinned, trimmed)
-			s.released[trimmed] = ReleasedSpan{
-				SpanID:     trimmed,
-				ReleasedAt: time.Now(),
-			}
-			releasedIDs = append(releasedIDs, trimmed)
-		}
-		s.recalculateTokensLocked()
-
-		receipt = ContextControlReceipt{
-			Status: StatusAccepted,
-			Action: ActionRelease,
-			Details: map[string]any{
-				"released_spans":   releasedIDs,
-				"total_released":   len(s.released),
-				"total_pinned":     len(s.pinned),
-				"estimated_tokens": s.estimatedTokens,
-			},
-		}
-
 	case ActionRetrievalScope, "scope":
-		scope := strings.ToLower(strings.TrimSpace(req.Scope))
-		if scope == "" {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionRetrievalScope,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "scope parameter cannot be empty"},
-			}
-			break
-		}
-
-		if !s.isAllowedScopeLocked(scope) {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionRetrievalScope,
-				Reason:  abi.ReasonName(abi.ReasonPolicyBlock),
-				Details: map[string]any{"error": fmt.Sprintf("retrieval scope %q is not permitted by mandatory policy", scope)},
-			}
-			break
-		}
-
-		s.advisory.RetrievalScope = scope
-		receipt = ContextControlReceipt{
-			Status: StatusAccepted,
-			Action: ActionRetrievalScope,
-			Details: map[string]any{
-				"retrieval_scope": scope,
-			},
-		}
-
+		receipt = s.executeScopeLocked(req)
 	case ActionBudgetPreference, "budget":
-		if req.Budget == nil {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionBudgetPreference,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "budget parameter must be provided"},
-			}
-			break
-		}
-		if *req.Budget < 0 {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionBudgetPreference,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "budget cannot be negative"},
-			}
-			break
-		}
-		if *req.Budget < s.policy.MinBudgetTokens {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionBudgetPreference,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": fmt.Sprintf("budget %d is below mandatory minimum floor %d", *req.Budget, s.policy.MinBudgetTokens)},
-			}
-			break
-		}
-		if *req.Budget > s.policy.MaxBudgetTokens {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionBudgetPreference,
-				Reason:  abi.ReasonName(abi.ReasonOversize),
-				Details: map[string]any{"error": fmt.Sprintf("budget %d exceeds mandatory maximum ceiling %d", *req.Budget, s.policy.MaxBudgetTokens)},
-			}
-			break
-		}
-
-		bVal := *req.Budget
-		s.advisory.PreferredBudget = &bVal
-		receipt = ContextControlReceipt{
-			Status: StatusAccepted,
-			Action: ActionBudgetPreference,
-			Details: map[string]any{
-				"preferred_budget": bVal,
-			},
-		}
-
+		receipt = s.executeBudgetLocked(req)
 	case ActionRestore, "restore_request":
-		if len(req.SpanIDs) == 0 && req.Digest == "" {
-			receipt = ContextControlReceipt{
-				Status:  StatusRefused,
-				Action:  ActionRestore,
-				Reason:  abi.ReasonName(abi.ReasonMalformed),
-				Details: map[string]any{"error": "restore requires either span_ids or digest"},
-			}
-			break
-		}
-
-		if req.Digest != "" {
-			cleanDigest := strings.TrimSpace(req.Digest)
-			if len(cleanDigest) < 8 || strings.ContainsAny(cleanDigest, " \t\r\n") {
-				receipt = ContextControlReceipt{
-					Status:  StatusRefused,
-					Action:  ActionRestore,
-					Reason:  abi.ReasonName(abi.ReasonMalformed),
-					Details: map[string]any{"error": "invalid digest format for restore: must be at least 8 non-whitespace characters"},
-				}
-				break
-			}
-			if _, ok := s.knownDigests[cleanDigest]; !ok {
-				receipt = ContextControlReceipt{
-					Status:  StatusRefused,
-					Action:  ActionRestore,
-					Reason:  abi.ReasonName(abi.ReasonUnwitnessed),
-					Details: map[string]any{"error": fmt.Sprintf("unknown or unprovenanced digest %q for restore", cleanDigest)},
-				}
-				break
-			}
-		}
-
-		restoredIDs := make([]string, 0, len(req.SpanIDs)+1)
-		for _, id := range req.SpanIDs {
-			trimmed := strings.TrimSpace(id)
-			if trimmed == "" {
-				continue
-			}
-			delete(s.released, trimmed)
-			s.restored[trimmed] = time.Now()
-			s.pinned[trimmed] = PinnedSpan{
-				SpanID:   trimmed,
-				PinnedAt: time.Now(),
-				Tokens:   DefaultSpanTokens,
-			}
-			restoredIDs = append(restoredIDs, trimmed)
-		}
-
-		if req.Digest != "" {
-			if id, ok := s.knownDigests[req.Digest]; ok {
-				delete(s.released, id)
-				s.restored[id] = time.Now()
-				s.pinned[id] = PinnedSpan{
-					SpanID:   id,
-					Digest:   req.Digest,
-					PinnedAt: time.Now(),
-					Tokens:   DefaultSpanTokens,
-				}
-				restoredIDs = append(restoredIDs, id)
-			}
-		}
-		s.recalculateTokensLocked()
-
-		receipt = ContextControlReceipt{
-			Status: StatusAccepted,
-			Action: ActionRestore,
-			Details: map[string]any{
-				"restored_spans": restoredIDs,
-				"total_pinned":   len(s.pinned),
-			},
-		}
-
+		receipt = s.executeRestoreLocked(req)
 	default:
 		receipt = ContextControlReceipt{
 			Status:  StatusRefused,
@@ -836,6 +465,351 @@ func (s *ContextControlState) Execute(ctx context.Context, req ContextControlReq
 	}
 
 	return s.recordReceiptLocked(req.IdempotencyKey, reqHash, receipt)
+}
+
+func (s *ContextControlState) executeInspectLocked() ContextControlReceipt {
+	pins := sortedMapKeys(s.pinned)
+	releases := sortedMapKeys(s.released)
+	restored := sortedMapKeys(s.restored)
+	return ContextControlReceipt{
+		Status: StatusAccepted,
+		Action: ActionInspect,
+		Details: map[string]any{
+			"active_pins":        pins,
+			"active_releases":    releases,
+			"restored_spans":     restored,
+			"advisory_settings":  s.advisory,
+			"mandatory_policy":   s.policy,
+			"estimated_tokens":   s.estimatedTokens,
+			"retrieval_scope":    s.advisory.RetrievalScope,
+			"total_pinned_count": len(s.pinned),
+		},
+	}
+}
+
+func sortedMapKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
+}
+
+func (s *ContextControlState) executeQueryLocked(req ContextControlRequest) ContextControlReceipt {
+	if req.Budget != nil && *req.Budget < 0 {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionQuery,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "query budget cannot be negative"},
+		}
+	}
+	matchedSpans := make([]string, 0)
+	qLower := strings.ToLower(strings.TrimSpace(req.Query))
+	for id, pin := range s.pinned {
+		if qLower == "" || strings.Contains(strings.ToLower(id), qLower) || strings.Contains(strings.ToLower(pin.Provenance), qLower) {
+			matchedSpans = append(matchedSpans, id)
+		}
+	}
+	sort.Strings(matchedSpans)
+	suggested := len(matchedSpans) * DefaultSpanTokens
+	if suggested < s.policy.MinBudgetTokens {
+		suggested = s.policy.MinBudgetTokens
+	}
+	if suggested > s.policy.MaxBudgetTokens {
+		suggested = s.policy.MaxBudgetTokens
+	}
+	return ContextControlReceipt{
+		Status: StatusAccepted,
+		Action: ActionQuery,
+		Details: map[string]any{
+			"query":            req.Query,
+			"matched_spans":    matchedSpans,
+			"matched_count":    len(matchedSpans),
+			"suggested_budget": suggested,
+			"retrieval_scope":  s.advisory.RetrievalScope,
+		},
+	}
+}
+
+func (s *ContextControlState) executePinLocked(req ContextControlRequest) ContextControlReceipt {
+	if len(req.SpanIDs) == 0 {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionPin,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "span_ids parameter is required and cannot be empty for pin operation"},
+		}
+	}
+	if req.Digest != "" {
+		cleanDigest := strings.TrimSpace(req.Digest)
+		if len(cleanDigest) < 8 || strings.ContainsAny(cleanDigest, " \t\r\n") {
+			return ContextControlReceipt{
+				Status:  StatusRefused,
+				Action:  ActionPin,
+				Reason:  abi.ReasonName(abi.ReasonMalformed),
+				Details: map[string]any{"error": "invalid digest format: must be at least 8 non-whitespace characters"},
+			}
+		}
+	}
+	if req.TTLSeconds < 0 {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionPin,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "ttl_seconds cannot be negative"},
+		}
+	}
+	if req.TTLSeconds > s.policy.MaxTTLSeconds {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionPin,
+			Reason:  abi.ReasonName(abi.ReasonOversize),
+			Details: map[string]any{"error": fmt.Sprintf("ttl_seconds %d exceeds maximum policy limit %d", req.TTLSeconds, s.policy.MaxTTLSeconds)},
+		}
+	}
+	if req.Horizon < 0 {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionPin,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "horizon cannot be negative"},
+		}
+	}
+	if req.Horizon > s.policy.MaxHorizonTurns {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionPin,
+			Reason:  abi.ReasonName(abi.ReasonOversize),
+			Details: map[string]any{"error": fmt.Sprintf("horizon %d exceeds maximum policy limit %d", req.Horizon, s.policy.MaxHorizonTurns)},
+		}
+	}
+	newTokens := s.estimatedTokens + len(req.SpanIDs)*DefaultSpanTokens
+	if newTokens > s.policy.MaxBudgetTokens {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionPin,
+			Reason:  abi.ReasonName(abi.ReasonOversize),
+			Details: map[string]any{"error": fmt.Sprintf("pinning %d spans exceeds max budget ceiling (%d > %d)", len(req.SpanIDs), newTokens, s.policy.MaxBudgetTokens)},
+		}
+	}
+	pinnedIDs := make([]string, 0, len(req.SpanIDs))
+	for _, id := range req.SpanIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		delete(s.released, trimmed)
+		var expiresAt time.Time
+		if req.TTLSeconds > 0 {
+			expiresAt = time.Now().Add(time.Duration(req.TTLSeconds) * time.Second)
+		}
+		s.pinned[trimmed] = PinnedSpan{
+			SpanID:     trimmed,
+			Digest:     req.Digest,
+			Provenance: req.Provenance,
+			PinnedAt:   time.Now(),
+			ExpiresAt:  expiresAt,
+			Horizon:    req.Horizon,
+			Tokens:     DefaultSpanTokens,
+		}
+		if req.Digest != "" {
+			s.knownDigests[req.Digest] = trimmed
+		}
+		pinnedIDs = append(pinnedIDs, trimmed)
+	}
+	s.recalculateTokensLocked()
+	return ContextControlReceipt{
+		Status: StatusAccepted,
+		Action: ActionPin,
+		Details: map[string]any{
+			"pinned_spans":     pinnedIDs,
+			"total_pinned":     len(s.pinned),
+			"estimated_tokens": s.estimatedTokens,
+		},
+	}
+}
+
+func (s *ContextControlState) executeReleaseLocked(req ContextControlRequest) (ContextControlReceipt, bool) {
+	if len(req.SpanIDs) == 0 {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionRelease,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "span_ids parameter is required and cannot be empty for release operation"},
+		}, false
+	}
+	for _, id := range req.SpanIDs {
+		trimmed := strings.TrimSpace(id)
+		if s.isProtectedSpanLocked(trimmed) {
+			return ContextControlReceipt{
+				Status:  StatusRefused,
+				Action:  ActionRelease,
+				Reason:  abi.ReasonName(abi.ReasonPolicyBlock),
+				Details: map[string]any{"error": fmt.Sprintf("cannot release mandatory safety/capability protected span: %q", trimmed)},
+			}, true
+		}
+	}
+	releasedIDs := make([]string, 0, len(req.SpanIDs))
+	for _, id := range req.SpanIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		delete(s.pinned, trimmed)
+		s.released[trimmed] = ReleasedSpan{
+			SpanID:     trimmed,
+			ReleasedAt: time.Now(),
+		}
+		releasedIDs = append(releasedIDs, trimmed)
+	}
+	s.recalculateTokensLocked()
+	return ContextControlReceipt{
+		Status: StatusAccepted,
+		Action: ActionRelease,
+		Details: map[string]any{
+			"released_spans":   releasedIDs,
+			"total_released":   len(s.released),
+			"total_pinned":     len(s.pinned),
+			"estimated_tokens": s.estimatedTokens,
+		},
+	}, false
+}
+
+func (s *ContextControlState) executeScopeLocked(req ContextControlRequest) ContextControlReceipt {
+	scope := strings.ToLower(strings.TrimSpace(req.Scope))
+	if scope == "" {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionRetrievalScope,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "scope parameter cannot be empty"},
+		}
+	}
+	if !s.isAllowedScopeLocked(scope) {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionRetrievalScope,
+			Reason:  abi.ReasonName(abi.ReasonPolicyBlock),
+			Details: map[string]any{"error": fmt.Sprintf("retrieval scope %q is not permitted by mandatory policy", scope)},
+		}
+	}
+	s.advisory.RetrievalScope = scope
+	return ContextControlReceipt{
+		Status:  StatusAccepted,
+		Action:  ActionRetrievalScope,
+		Details: map[string]any{"retrieval_scope": scope},
+	}
+}
+
+func (s *ContextControlState) executeBudgetLocked(req ContextControlRequest) ContextControlReceipt {
+	if req.Budget == nil {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionBudgetPreference,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "budget parameter must be provided"},
+		}
+	}
+	if *req.Budget < 0 {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionBudgetPreference,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "budget cannot be negative"},
+		}
+	}
+	if *req.Budget < s.policy.MinBudgetTokens {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionBudgetPreference,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": fmt.Sprintf("budget %d is below mandatory minimum floor %d", *req.Budget, s.policy.MinBudgetTokens)},
+		}
+	}
+	if *req.Budget > s.policy.MaxBudgetTokens {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionBudgetPreference,
+			Reason:  abi.ReasonName(abi.ReasonOversize),
+			Details: map[string]any{"error": fmt.Sprintf("budget %d exceeds mandatory maximum ceiling %d", *req.Budget, s.policy.MaxBudgetTokens)},
+		}
+	}
+	bVal := *req.Budget
+	s.advisory.PreferredBudget = &bVal
+	return ContextControlReceipt{
+		Status:  StatusAccepted,
+		Action:  ActionBudgetPreference,
+		Details: map[string]any{"preferred_budget": bVal},
+	}
+}
+
+func (s *ContextControlState) executeRestoreLocked(req ContextControlRequest) ContextControlReceipt {
+	if len(req.SpanIDs) == 0 && req.Digest == "" {
+		return ContextControlReceipt{
+			Status:  StatusRefused,
+			Action:  ActionRestore,
+			Reason:  abi.ReasonName(abi.ReasonMalformed),
+			Details: map[string]any{"error": "restore requires either span_ids or digest"},
+		}
+	}
+	if req.Digest != "" {
+		cleanDigest := strings.TrimSpace(req.Digest)
+		if len(cleanDigest) < 8 || strings.ContainsAny(cleanDigest, " \t\r\n") {
+			return ContextControlReceipt{
+				Status:  StatusRefused,
+				Action:  ActionRestore,
+				Reason:  abi.ReasonName(abi.ReasonMalformed),
+				Details: map[string]any{"error": "invalid digest format for restore: must be at least 8 non-whitespace characters"},
+			}
+		}
+		if _, ok := s.knownDigests[cleanDigest]; !ok {
+			return ContextControlReceipt{
+				Status:  StatusRefused,
+				Action:  ActionRestore,
+				Reason:  abi.ReasonName(abi.ReasonUnwitnessed),
+				Details: map[string]any{"error": fmt.Sprintf("unknown or unprovenanced digest %q for restore", cleanDigest)},
+			}
+		}
+	}
+	restoredIDs := make([]string, 0, len(req.SpanIDs)+1)
+	for _, id := range req.SpanIDs {
+		trimmed := strings.TrimSpace(id)
+		if trimmed == "" {
+			continue
+		}
+		delete(s.released, trimmed)
+		s.restored[trimmed] = time.Now()
+		s.pinned[trimmed] = PinnedSpan{
+			SpanID:   trimmed,
+			PinnedAt: time.Now(),
+			Tokens:   DefaultSpanTokens,
+		}
+		restoredIDs = append(restoredIDs, trimmed)
+	}
+	if req.Digest != "" {
+		if id, ok := s.knownDigests[req.Digest]; ok {
+			delete(s.released, id)
+			s.restored[id] = time.Now()
+			s.pinned[id] = PinnedSpan{
+				SpanID:   id,
+				Digest:   req.Digest,
+				PinnedAt: time.Now(),
+				Tokens:   DefaultSpanTokens,
+			}
+			restoredIDs = append(restoredIDs, id)
+		}
+	}
+	s.recalculateTokensLocked()
+	return ContextControlReceipt{
+		Status: StatusAccepted,
+		Action: ActionRestore,
+		Details: map[string]any{
+			"restored_spans": restoredIDs,
+			"total_pinned":   len(s.pinned),
+		},
+	}
 }
 
 func (s *ContextControlState) recordReceiptLocked(idempKey, reqHash string, receipt ContextControlReceipt) ContextControlReceipt {

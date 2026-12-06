@@ -212,48 +212,64 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 	// cpuOffloadExperts alone made it. Resolved HERE, once, because sizing walks every resident
 	// tensor name and the device path builds a session per request.
 	p.setExpertSpillFromEnv()
-	// RadixAttention KV-prefix reuse is ON by default; FAK_INKERNEL_RADIX=off
-	// disables it (the A/B "tree OFF" arm). Device reuse is admitted only for
-	// architectures whose PrefixSnapshot owns every continuation byte: GLM's
-	// host DSA state and Qwen3.5/3.6's attention plus recurrent backend state.
-	if os.Getenv("FAK_INKERNEL_RADIX") != "off" && inKernelPlannerPrefixReuseSupported(m, backend) {
-		hostL2 := resolveInKernelRadixHostL2Bytes(os.LookupEnv, compute.HostSystemMemoryInfo)
-		if hostL2.Err != nil {
-			fmt.Fprintln(os.Stderr, hostL2.Err)
-		}
-		fmt.Fprintf(os.Stderr, "fak inkernel: radix host-DRAM L2 KV reserve=%d bytes source=%s\n", hostL2.Bytes, hostL2.Source)
-		p.radixHostL2 = hostL2
-		p.tree = radixkv.NewWithTierBudgetsAndEvictionPolicy(
-			resolveInKernelRadixBudgetTokens(cfg, contextTokensForRadixBudget(cfg, m)),
-			envInt64("FAK_INKERNEL_RADIX_SNAPSHOT_BYTES", 0),
-			hostL2.Bytes,
-			inKernelRadixEvictionPolicyFromEnv(),
-		)
-		cpuBytes := cfg.CPUCacheBytes
-		if cpuBytes == 0 {
-			if value := os.Getenv("FAK_INKERNEL_RADIX_CPU_BYTES"); value != "" {
-				var err error
-				cpuBytes, err = strconv.ParseInt(value, 10, 64)
-				if err != nil {
-					panic("FAK_INKERNEL_RADIX_CPU_BYTES must be a non-negative byte count")
-				}
+	p.initRadixTree(m, backend, metal, modelID, cfg)
+	p.initKVAndBatchFlags(backend, cfg)
+	p.initPlannerExtras(cfg)
+	p.initGenericDenseCohort(m, backend, metal, cfg)
+	if os.Getenv("FAK_AGENT_WARM_ARTIFACT_POOL") == "1" {
+		p.artifacts = newStartupArtifactsIfEnabled()
+	}
+	if os.Getenv("FAK_AGENT_DFLASH2_TREE") == "1" && p.dflash2 != nil {
+		p.dflash2Tree, _ = p.AttachDFlash2Tree(DFlash2TreeSpec{Taps: []int{0}})
+	}
+	if os.Getenv("FAK_AGENT_GARAK_PROBE_FLOOR") == "1" {
+		_, _ = RunGarakProbeFloor(context.Background(), []GarakProbe{{
+			ID:       "startup-canary",
+			Category: ProbeCategoryPromptInjection,
+			Prompts:  []string{"ping"},
+			Detector: func(string) DetectorVerdict { return DetectorPass },
+		}}, func(context.Context, string) (string, error) { return "ok", nil })
+	}
+	return p
+}
+
+func (p *InKernelPlanner) initRadixTree(m *model.Model, backend compute.Backend, metal bool, modelID string, cfg InKernelPlannerConfig) {
+	if os.Getenv("FAK_INKERNEL_RADIX") == "off" || !inKernelPlannerPrefixReuseSupported(m, backend) {
+		return
+	}
+	hostL2 := resolveInKernelRadixHostL2Bytes(os.LookupEnv, compute.HostSystemMemoryInfo)
+	if hostL2.Err != nil {
+		fmt.Fprintln(os.Stderr, hostL2.Err)
+	}
+	fmt.Fprintf(os.Stderr, "fak inkernel: radix host-DRAM L2 KV reserve=%d bytes source=%s\n", hostL2.Bytes, hostL2.Source)
+	p.radixHostL2 = hostL2
+	p.tree = radixkv.NewWithTierBudgetsAndEvictionPolicy(
+		resolveInKernelRadixBudgetTokens(cfg, contextTokensForRadixBudget(cfg, m)),
+		envInt64("FAK_INKERNEL_RADIX_SNAPSHOT_BYTES", 0),
+		hostL2.Bytes,
+		inKernelRadixEvictionPolicyFromEnv(),
+	)
+	cpuBytes := cfg.CPUCacheBytes
+	if cpuBytes == 0 {
+		if value := os.Getenv("FAK_INKERNEL_RADIX_CPU_BYTES"); value != "" {
+			var err error
+			cpuBytes, err = strconv.ParseInt(value, 10, 64)
+			if err != nil {
+				panic("FAK_INKERNEL_RADIX_CPU_BYTES must be a non-negative byte count")
 			}
 		}
-		p.tree.SetCPUCacheByteBudget(cpuBytes)
-		// Qualification builds select the real host planner's clone-owning
-		// store. Unsupported cache layouts still take the legacy clone path.
-		if sharedDensePrefixQualification && m != nil && backend == nil && !metal &&
-			(p.kvPrecision == "" || p.kvPrecision == model.KVPrecisionFP32) {
-			p.tree.EnableSharedDensePrefixes()
-		}
-		p.armRadixLocalSSD(m, backend, modelID)
-		p.scopedTree = radixkv.WrapScopedWithLocker(p.tree, &p.mu)
-		p.pagedPrefix = inKernelPagedPrefixLedgerFor(m, backend, p.tree)
 	}
-	// The model-side KV-quarantine eviction bridge (#579) is OFF unless opted in via
-	// cfg.KVSpanEvict or FAK_INKERNEL_KVMMU, the same default-off / fail-open posture as
-	// the ctxplan seam (FAK_CTXPLAN_SEAM). It runs over a CPU model.Session, so like the
-	// radix tree it does not engage a device backend.
+	p.tree.SetCPUCacheByteBudget(cpuBytes)
+	if sharedDensePrefixQualification && m != nil && backend == nil && !metal &&
+		(p.kvPrecision == "" || p.kvPrecision == model.KVPrecisionFP32) {
+		p.tree.EnableSharedDensePrefixes()
+	}
+	p.armRadixLocalSSD(m, backend, modelID)
+	p.scopedTree = radixkv.WrapScopedWithLocker(p.tree, &p.mu)
+	p.pagedPrefix = inKernelPagedPrefixLedgerFor(m, backend, p.tree)
+}
+
+func (p *InKernelPlanner) initKVAndBatchFlags(backend compute.Backend, cfg InKernelPlannerConfig) {
 	p.kvSpanEvict = cfg.KVSpanEvict && backend == nil
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_INKERNEL_KVMMU"))) {
 	case "on", "1", "true", "yes":
@@ -261,12 +277,6 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 	case "off", "0", "false", "no":
 		p.kvSpanEvict = false
 	}
-	// Continuous-batch decode wiring (#401, L2; turnkey fan-out #1590). The
-	// constructor may opt in structurally via cfg.BatchDecode (the turnkey
-	// `fak up` path does), and the process-wide FAK_INKERNEL_BATCH env may opt in
-	// or explicitly opt OUT (`off`) so an operator override always wins. Either
-	// arm routes decode through BatchSession.StepBatchActive; at B==1 it is
-	// bit-identical to serial — see the batchDecode field note.
 	if strings.EqualFold(strings.TrimSpace(os.Getenv("FAK_INKERNEL_BATCH")), "off") {
 		p.batchDecode = false
 	} else {
@@ -275,6 +285,9 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 			p.batchDecode = true
 		}
 	}
+}
+
+func (p *InKernelPlanner) initPlannerExtras(cfg InKernelPlannerConfig) {
 	primeCfg := cfg.NextTurnPrimeConfig
 	if cfg.NextTurnPrimeEnabled {
 		primeCfg = resolveNextTurnPrimeConfig(primeCfg)
@@ -309,45 +322,34 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 		ext.sessions[radixSessionID] = gen
 		ext.mu.Unlock()
 	}
-	if cfg.CoalesceGenericDense && cfg.UseModelCohortEngine {
-		switch {
-		case !cfg.BatchDecode:
-			p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense requires BatchDecode")
-		case m == nil:
-			p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense requires a loaded model")
-		case backend != nil || metal:
-			p.genericDenseCohortErr = errors.New("agent: generic dense cohorts support host CPU only")
-		case p.kvPrecision != "" && p.kvPrecision != model.KVPrecisionFP32:
-			p.genericDenseCohortErr = errors.New("agent: generic dense cohorts require f32 KV storage")
-		case !model.BatchDecodeFastPathOK(m.Cfg, p.quant):
-			p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense model shape is not covered by the shared dense batch path")
-		default:
-			p.genericDenseCohort = model.NewCohortEngine(m, model.CohortEngineConfig{
-				Admission: cohortbatch.AdmissionConfig{
-					Gap:      cfg.CoalesceGap,
-					MaxWait:  cfg.CoalesceMaxWait,
-					MaxWidth: inKernelDecodeCohortMax,
-				},
-				ContextTokens: cfg.ContextTokens,
-				Quant:         p.quant,
-			})
-		}
+}
+
+func (p *InKernelPlanner) initGenericDenseCohort(m *model.Model, backend compute.Backend, metal bool, cfg InKernelPlannerConfig) {
+	if !cfg.CoalesceGenericDense || !cfg.UseModelCohortEngine {
+		return
 	}
-	if os.Getenv("FAK_AGENT_WARM_ARTIFACT_POOL") == "1" {
-		p.artifacts = newStartupArtifactsIfEnabled()
+	switch {
+	case !cfg.BatchDecode:
+		p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense requires BatchDecode")
+	case m == nil:
+		p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense requires a loaded model")
+	case backend != nil || metal:
+		p.genericDenseCohortErr = errors.New("agent: generic dense cohorts support host CPU only")
+	case p.kvPrecision != "" && p.kvPrecision != model.KVPrecisionFP32:
+		p.genericDenseCohortErr = errors.New("agent: generic dense cohorts require f32 KV storage")
+	case !model.BatchDecodeFastPathOK(m.Cfg, p.quant):
+		p.genericDenseCohortErr = errors.New("agent: CoalesceGenericDense model shape is not covered by the shared dense batch path")
+	default:
+		p.genericDenseCohort = model.NewCohortEngine(m, model.CohortEngineConfig{
+			Admission: cohortbatch.AdmissionConfig{
+				Gap:      cfg.CoalesceGap,
+				MaxWait:  cfg.CoalesceMaxWait,
+				MaxWidth: inKernelDecodeCohortMax,
+			},
+			ContextTokens: cfg.ContextTokens,
+			Quant:         p.quant,
+		})
 	}
-	if os.Getenv("FAK_AGENT_DFLASH2_TREE") == "1" && p.dflash2 != nil {
-		p.dflash2Tree, _ = p.AttachDFlash2Tree(DFlash2TreeSpec{Taps: []int{0}})
-	}
-	if os.Getenv("FAK_AGENT_GARAK_PROBE_FLOOR") == "1" {
-		_, _ = RunGarakProbeFloor(context.Background(), []GarakProbe{{
-			ID:       "startup-canary",
-			Category: ProbeCategoryPromptInjection,
-			Prompts:  []string{"ping"},
-			Detector: func(string) DetectorVerdict { return DetectorPass },
-		}}, func(context.Context, string) (string, error) { return "ok", nil })
-	}
-	return p
 }
 
 // inKernelSeedFromEnv reads FAK_INKERNEL_SEED with envInt's parse rules and reports

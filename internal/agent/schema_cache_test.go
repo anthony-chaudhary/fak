@@ -107,6 +107,9 @@ func TestNormalizedSchemaCacheBounded(t *testing.T) {
 		c.store(normalizedSchemaKey(schemaCacheKeyOpenAI, true, raw), []byte(`{}`))
 	}
 	leakcheck.BoundedSize(t, 1000, cap, step, c.len)
+	if got := c.len(); got != cap {
+		t.Fatalf("cache len after 1000 inserts = %d, want %d", got, cap)
+	}
 }
 
 // schemaCacheObservableRun numbers each invocation of TestNormalizedSchemaCacheLenObservable

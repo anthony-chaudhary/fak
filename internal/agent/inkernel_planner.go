@@ -22,7 +22,6 @@ import (
 	"log"
 	"math/rand"
 	randv2 "math/rand/v2"
-	"sort"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -620,44 +619,10 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 	if sp.NativeBeamSearch != nil {
 		return p.completeNativeBeamSearch(ctx, messages, tools, sp, opts...)
 	}
-	if err := p.ValidateSamplingSeed(sp.Seed); err != nil {
-		return nil, err
-	}
-	if err := refuseNativeGuidedCarriers(sp.GuidedDecode); err != nil {
-		return nil, err
-	}
-	if err := validateNativeSamplingParams(sp); err != nil {
-		return nil, err
-	}
-	ctx = withNativeTargetSampleSeed(ctx, sp.Seed)
-	ctx = withNativeMinP(ctx, sp.MinP)
-	structured, err := p.newNativeRequestConstraint(sp, nil)
+	ctx, structured, err := p.resolveNativeConstraints(ctx, sp, tools)
 	if err != nil {
 		return nil, err
 	}
-	if structured == nil {
-		structured = p.newNativeForcedToolConstraint(sp, tools)
-	}
-	if structured != nil {
-		if sp.NativeInferenceReceipt {
-			return nil, fmt.Errorf("%w: %w", ErrNativeStructuredUnsupported, &model.NativeInferenceReceiptUnsupportedError{Reason: "structured output masks model logits"})
-		}
-		if len(tools) > 0 && !structured.forcedTool {
-			return nil, fmt.Errorf("%w: structured output with tools", ErrNativeStructuredUnsupported)
-		}
-		if p.dflash2 != nil {
-			return nil, fmt.Errorf("%w: dflash2 decode", ErrNativeStructuredUnsupported)
-		}
-		ctx = context.WithValue(ctx, nativeStructuredConstraintContextKey{}, structured)
-	}
-	// An in-kernel device-allocation failure (e.g. OOM on a small GPU under a large Claude
-	// Code system prompt) panics deep below a CGO boundary with no error channel. Recover it
-	// HERE ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the narrowest Go frame that wraps the whole device decode (generateReused's
-	// Prefill/Step + NewBackendSession's NewKV) AND returns the error the gateway already maps
-	// to a client response ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â converting it into a typed error instead of crashing the serving
-	// goroutine. The same seam recovers the two declared Flash attention-admission
-	// refusals from direct Prefill/Step calls. Everything else re-panics, preserving
-	// today's crash/stack behavior for bugs.
 	return recoverDeviceCall(func() (comp *Completion, err error) {
 		defer enginestep.Default.RequestStart()()
 		releaseDFlash2Domain, domainErr := p.acquireDFlash2Domain(ctx)
@@ -665,29 +630,16 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 			return nil, domainErr
 		}
 		defer releaseDFlash2Domain()
-		if p.kvPrecisionErr != nil {
-			return nil, p.kvPrecisionErr
-		}
-		if p.qwenQ4KPrefillChunkTarget() && p.qwenQ4KPrefillChunkConfigErr != nil {
-			return nil, p.qwenQ4KPrefillChunkConfigErr
-		}
-		if p.qwenQ4KPrefillChunkExplicit && p.qwenQ4KPrefillChunkTarget() {
-			if _, capacityErr := p.deviceBoundedQwenQ4KPrefillChunkTokens(); capacityErr != nil {
-				return nil, capacityErr
-			}
+		if err := p.validateNativeRuntimePreconditions(sp); err != nil {
+			return nil, err
 		}
 		if observer := sp.DecodeTokenObserver; observer != nil {
 			delivered := &atomic.Bool{}
 			ctx = context.WithValue(ctx, inKernelObserverDeliveryContextKey{}, delivered)
 			sp.DecodeTokenObserver = func(piece, raw string) {
-				// Mark before calling out: an observer can mutate a stream projector,
-				// deliver output, or fail itself. None of those effects are rewindable.
 				delivered.Store(true)
 				observer(piece, raw)
 			}
-		}
-		if sp.NativeDecodeTokenIDs && !sp.DecodeTrace {
-			return nil, fmt.Errorf("native decode token IDs require a decode trace")
 		}
 		var requestStarted time.Time
 		if sp.NativeInferenceReceipt {
@@ -696,40 +648,11 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 			}
 			requestStarted = time.Now()
 		}
-		temp := resolveInKernelTemperature(p.temp, sp)
-		// An omitted top_p keeps the full softmax draw; an explicit 0 keeps only the
-		// most probable token instead of meaning "no nucleus".
-		topP := nativeTopP(sp.TopP)
-		if sp.Temperature == nil && sp.InheritUpstreamTemperature && p.temp == 0 && p.m.Cfg.IsInkling2Loop() && sp.TopP == nil {
-			topP = Inkling2DefaultTopP
-		}
-		// Per-request top-k; 0 (the zero value, and any value <=0) disables truncation so
-		// an omitted top_k keeps the full distribution, identical to the pre-seam path.
-		topK := 0
-		if sp.TopK != nil {
-			topK = *sp.TopK
-		}
-		var logitBias model.LogitBias
-		if len(sp.LogitBias) > 0 {
-			logitBias = model.LogitBias(sp.LogitBias)
-		}
-		// Per-request OpenAI repetition penalties; nil/omitted stays 0, which
-		// sampleLogitsWithPenalty treats as a byte-for-byte no-op (the pre-#1705 path).
-		var freqPenalty, presPenalty float64
-		if sp.FrequencyPenalty != nil {
-			freqPenalty = *sp.FrequencyPenalty
-		}
-		if sp.PresencePenalty != nil {
-			presPenalty = *sp.PresencePenalty
-		}
-		if sp.NativeInferenceReceipt && (temp != 0 || (sp.TopP != nil && *sp.TopP != 0) || topK > 0 || (sp.MinP != nil && *sp.MinP != 0) || len(logitBias) > 0 || freqPenalty != 0 || presPenalty != 0) {
-			return nil, &model.NativeInferenceReceiptUnsupportedError{Reason: "requires greedy sampling over unmodified logits"}
-		}
-		if err := p.validateDFlash2Request(sp, temp, freqPenalty, presPenalty); err != nil {
+		sampling, err := p.resolveNativeSamplingConfig(sp)
+		if err != nil {
 			return nil, err
 		}
-		if sp.Seed == nil && temp > 0 {
-			// Resolved once per request so an OOM retry replays the same stream.
+		if sp.Seed == nil && sampling.temp > 0 {
 			ctx = withNativeSeedlessSampleSeed(ctx, p.nextSeedlessSampleSeed())
 		}
 		prepared, err := p.preparePrompt(ctx, messages, tools, sp, opts...)
@@ -755,90 +678,11 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 		if p.dflash2 != nil {
 			stops = dflash2StopIDs(p.tok, p.m.Cfg)
 		}
-		var turnContext []TurnAssessment
-		if ta, ok := AssessTranscriptTurn(messages); ok {
-			turnContext = append(turnContext, ta)
+		ctx, thinking, startInSpan, err := p.armNativeThinking(ctx, sp, messages, chat, maxNew, requestedMaxNew, stops, &structured)
+		if err != nil {
+			return nil, err
 		}
-		effectiveBudget := ResolveEffortBudget(sp.ReasoningEffort, sp.ThinkingBudget, turnContext...)
-		if maxNew < requestedMaxNew {
-			// The output budget was clamped to the window, so thinking must leave the
-			// answer its floor; decode stops at maxNew and would otherwise truncate.
-			effectiveBudget = clampThinkingBudgetToOutput(effectiveBudget, maxNew)
-		}
-		// The grammar budget was armed against the requested ceiling; decode never
-		// exceeds maxNew, so the mask must plan within it.
-		structured.capGrammarBudgetCeiling(maxNew)
-		startInSpan := strings.HasSuffix(chat, qwenThinkAssistantSeed)
-		if structured != nil && (effectiveBudget > 0 || startInSpan) {
-			if err := structured.armReasoning(p, startInSpan, stops); err != nil {
-				if !structured.forcedTool {
-					return nil, err
-				}
-				structured = nil
-				ctx = context.WithValue(ctx, nativeStructuredConstraintContextKey{}, structured)
-			}
-		}
-		var thinking *nativeThinkingConstraint
-		if p.dflash2 != nil && effectiveBudget > 0 {
-			return nil, errors.New("dflash2: thinking constraints are not supported")
-		}
-		if effectiveBudget > 0 {
-			if sp.NativeInferenceReceipt {
-				return nil, &model.NativeInferenceReceiptUnsupportedError{Reason: "thinking budget constrains token selection"}
-			}
-			thinking, err = p.newNativeThinkingConstraint(effectiveBudget, startInSpan, stops)
-			if err != nil {
-				return nil, err
-			}
-			thinking.spanByToken = structured.reasoningArmed()
-			ctx = context.WithValue(ctx, nativeThinkingConstraintContextKey{}, thinking)
-		}
-		var sb strings.Builder
-		maxStop := 0
-		for _, s := range sp.Stop {
-			if s != "" && len(s) > maxStop {
-				maxStop = len(s)
-			}
-		}
-		scanner := newIncrementalStopScanner(maxStop, sp.Stop)
-		var cycle tokenCycleBreaker
-		// structuredContentStart is the byte offset just past a structured
-		// response's close trigger; reasoning before it never reaches the stream.
-		structuredContentStart := -1
-		emit := func(next int) bool {
-			if piece, derr := p.tok.Decode([]int{next}); derr == nil {
-				sb.WriteString(piece)
-				visible := true
-				if structured.takeReasoningClosed() {
-					structuredContentStart, visible = sb.Len(), false
-				} else if structured.reasoningActive() {
-					visible = false
-				}
-				if sp.DecodeTokenObserver != nil && visible {
-					sp.DecodeTokenObserver(piece, "")
-				}
-				if !visible {
-					// Stop strings apply to the response, never to hidden reasoning.
-					return false
-				}
-				if scanner.appendPiece(piece) {
-					kept := sb.String()[:sb.Len()-scanner.trim]
-					sb.Reset()
-					sb.WriteString(kept)
-					return true
-				}
-				if !sp.NativeInferenceReceipt && structured == nil && cycle.push(next) {
-					return true
-				}
-			} else if !sp.NativeInferenceReceipt && structured == nil && cycle.push(next) {
-				return true
-			}
-			return false
-		}
-
-		// Resolve one request-local mode before dropping the ordinary planner gate.
-		// Flash is target-only and opt-in; unsupported exact layouts retain the
-		// lease through ordinary fallback, and never silently suppress speculation.
+		em := newNativeTokenEmitter(p.tok, sp, structured)
 		complete := false
 		coalesced := prepared.multimodal == nil && p.dflash2 == nil && (p.coalescesQwenDecode() || p.genericDenseCohort == nil && p.coalescesGenericDenseDecode())
 		coalesceKind := inKernelCoalesceQwen
@@ -854,365 +698,551 @@ func (p *InKernelPlanner) completeResolvedNative(ctx context.Context, messages [
 			}
 		}
 
-		comp, err = func() (*Completion, error) {
-			// Serialize the entire device forward pass: a single-stream accelerator cannot run two
-			// forwards at once without the concurrent op-streams corrupting shared device buffers
-			// (see devMu). The plain CPU path owns a per-turn session and guards the shared radix tree
-			// with p.mu itself, so it remains concurrent. Held across Prefill + decode.
-			if p.requiresDeviceSerialization() && !coalesced {
-				// #1589 phase-timeline probe: record the fan-out boundary and the
-				// serialized critical section. Both calls are nil-safe no-ops unless a
-				// caller opted into a concurrency profile.
-				phase := p.concurrencyProfile.admit()
-				deviceWait := time.Now()
-				var releaseDevice func()
-				var lockErr error
-				ctx, releaseDevice, lockErr = p.acquireDeviceForwardTurn(ctx)
-				if lockErr != nil {
-					enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(deviceWait))
-					return nil, lockErr
-				}
-				enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(deviceWait))
-				p.concurrencyProfile.forwardEnter(phase, true)
-				defer func() {
-					p.concurrencyProfile.forwardExit(phase)
-					releaseDevice()
-				}()
-				if err := p.refuseOversizeRequest(promptTokens, maxNew); err != nil {
-					return nil, err
-				}
-				ctx = withPromptPanelHeadroom(ctx, p.promptPanelHeadroomGrantBytes(promptTokens, maxNew))
-			} else if p.concurrencyProfile != nil {
-				// Concurrent-unfused path (coalescing or CPU): still record the boundary
-				// so the timeline can distinguish "no mutex serialized us" from "no
-				// overlap happened at all".
-				phase := p.concurrencyProfile.admit()
-				p.concurrencyProfile.forwardEnter(phase, false)
-				defer p.concurrencyProfile.forwardExit(phase)
-			}
-			if coalesced {
-				releaseDeviceMemory, err := p.admitCoalescedDeviceMemory(promptTokens, maxNew)
-				if err != nil {
-					return nil, err
-				}
-				defer releaseDeviceMemory()
-			}
-			// #13267: the host-session (Metal) seam has no compute.Backend for refuseOversizeRequest
-			// to ask, so an armed host ceiling prices it here, before any session or clone exists.
-			var releaseHostMemory func()
-			var hostErr error
-			ctx, releaseHostMemory, hostErr = p.admitHostMemory(ctx, promptTokens, maxNew)
-			if hostErr != nil {
-				return nil, hostErr
-			}
-			defer releaseHostMemory()
-			var measurement *nativeInferenceMeasurement
-			if sp.NativeInferenceReceipt || (sp.DecodeTrace && sp.DecodeTokenObserver == nil) || sp.NativeDecodeTokenIDs || sp.NativeDecodeTopLogprobs > 0 {
-				measurement = &nativeInferenceMeasurement{
-					startedAt:             requestStarted,
-					inferenceDisabled:     !sp.NativeInferenceReceipt,
-					decodeTokenIDsEnabled: sp.NativeDecodeTokenIDs,
-					topLogprobsK:          sp.NativeDecodeTopLogprobs,
-				}
-				if sp.NativeDecodeTokenIDs {
-					measurement.decodeTokenIDs = make([]int, 0, maxNew)
-				}
-				if sp.NativeInferenceReceipt {
-					measurement.cudaImmutableWeightUploadsBefore, measurement.cudaImmutableWeightUploadsAvailable = cudaImmutableWeightUploadSnapshot(p.backend)
-				}
-				if sp.DecodeTrace {
-					measurement.traceNow = p.decodeTraceNow
-					if measurement.traceNow == nil {
-						measurement.traceNow = time.Now
-					}
-				}
-			}
-			generate := func(runCtx context.Context) (inKernelGenerateResult, error) {
-				if p.genericDenseCohort != nil && measurement == nil && prepared.multimodal == nil &&
-					structured == nil && thinking == nil && p.dflash2 == nil && p.speculativeEngine == nil &&
-					!p.vulkanMTP && p.vulkanMTPDraftFactory == nil && p.MetalMTPCoordinator() == nil {
-					sample := p.genericDenseCohortSampler(runCtx, len(ids), temp, topP, topK, logitBias, freqPenalty, presPenalty)
-					// The cohort callback reports whether to continue. The planner emitter reports when to stop.
-					generation, err := p.genericDenseCohort.Generate(runCtx, model.CohortRequest{
-						Prompt:    ids,
-						MaxTokens: maxNew,
-						Stops:     stops,
-						Sample:    sample,
-					}, func(next int) bool { return !emit(next) })
-					return inKernelGenerateResult{
-						gen:       generation.Generated,
-						promptTok: len(ids),
-						prefillS:  generation.PrefillSeconds,
-						decodeS:   generation.DecodeSeconds,
-						stopped:   generation.Stopped,
-					}, err
-				}
-				if p.dflash2 != nil {
-					return p.generateDFlash2(runCtx, ids, maxNew, func(tokens []int) (dflash2StopPreview, error) {
-						return previewDFlash2Stop(tokens, stops, scanner, p.tok.Decode)
-					}, func(plan dflash2StopPreview) error {
-						// Every piece and the exact stop prefix were decided before Commit.
-						// The existing stream projector owns cross-block suffix withholding.
-						for _, piece := range plan.pieces {
-							if err := runCtx.Err(); err != nil {
-								return err
-							}
-							sb.WriteString(piece)
-							if sp.DecodeTokenObserver != nil {
-								sp.DecodeTokenObserver(piece, "")
-							}
-						}
-						if plan.trim > 0 {
-							text := sb.String()
-							if plan.trim > len(text) {
-								return errors.New("dflash2: invalid committed stop trim")
-							}
-							text = text[:len(text)-plan.trim]
-							sb.Reset()
-							sb.WriteString(text)
-						}
-						scanner = plan.scanner
-						return runCtx.Err()
-					})
-				}
-				return p.generateReusedWithOOMRetry(runCtx, ids, maxNew, temp, topP, topK, logitBias, freqPenalty, presPenalty, stops, emit, func() {
-					sb.Reset()
-					structuredContentStart = -1
-					scanner.reset()
-					cycle.reset()
-					if thinking != nil {
-						thinking.reset()
-					}
-					if structured != nil {
-						structured.reset()
-					}
-					if measurement != nil {
-						measurement.reset()
-					}
-				}, measurement)
-			}
-			var genRes inKernelGenerateResult
-			p.hostStages.begin()
-			if coalesced {
-				genRes, err = p.runCoalescedGenerateKind(ctx, generate, coalesceKind)
-			} else {
-				genRes, err = generate(ctx)
-			}
-			if err != nil {
-				// A generate path that bailed before its decode boundary (prefix-snapshot, admission,
-				// context cancel) never reached the in-loop terminal emit, so the request still gets a
-				// terminal observation here ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â bound to the same trace id (#13120).
-				p.recordNativePhase(nativePhaseTraceID(ctx), NativePhaseTerminal, time.Now(), 0, false)
-				if genRes.vulkanMTP != nil || genRes.specCost != nil {
-					return &Completion{Model: p.modelID, VulkanMTP: genRes.vulkanMTP, NativeDecode: newNativeDecodeSummary(genRes)}, err
-				}
-				return nil, err
-			}
-			gen, promptTok, matched, prefillS, decodeS, stopped := genRes.gen, genRes.promptTok, genRes.matched, genRes.prefillS, genRes.decodeS, genRes.stopped
-			observeNativeCompaction(ctx, prepared.nativeCompaction)
-			// finishReason is honest about WHY decode ended: "stop" when a token-ID stop or a
-			// per-request Stop sequence fired, "length" when maxNew was the only limit hit.
-			finishReason := "length"
-			if stopped || cycle.broken {
-				finishReason = "stop"
-			}
-			if cycle.broken {
-				log.Printf("inkernel planner: intra-turn token cycle broken (model=%s, period=%d, repeats=%d, generated=%d)", p.modelID, cycle.period, tokenCycleMinRepeats, gen)
-			}
-
-			// Witness line (mirrors cmd/fakchat): real per-turn prefill/decode tok/s through the
-			// in-kernel model, now also reporting the RadixAttention prefix reuse (reused vs
-			// prompt) so a served chat turn self-reports the candidate-#13 win. prefill tok/s is
-			// over the COMPUTED suffix (prompt minus the reused prefix) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the work actually done.
-			computed := promptTok - matched
-			prefTPS, decTPS := 0.0, 0.0
-			if prefillS > 0 {
-				prefTPS = float64(computed) / prefillS
-			}
-			// Decode throughput is reported over COMPLETED post-prefill intervals only.
-			// The first generated token is produced by the prefill block, so a one-token
-			// turn has no decode interval to report; the historical gen/decodeS form
-			// serialized that case as a near-arbitrary finite "success" rate (#13298).
-			decTPS, _ = nativeDecodeRate(gen, decodeS)
-			// #3176 Q1/Q2 decode witness: report the resolved Q8 SIMD kernel tier (+ whether the fused
-			// fast decode GEMV engaged) and the effective decode-worker count, so an operator can SEE ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â
-			// without wall-clock guessing ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â that the AVX2/AVX-512 lane fired (not the reference path) and
-			// that decode parallelizes across a modest, capped stream count rather than either 1 core or
-			// an oversubscribed all-core dispatch (the pathology 40e0afd fixed on many-core amd64).
-			q8kern, q8fused := model.Q8DecodeKernel()
-			q8fusedMark := ""
-			if q8fused {
-				q8fusedMark = "+fused"
-			}
-			if p.dflash2 == nil {
-				p.logExecutionSummary(q8kern, q8fusedMark, promptTok, genRes.cacheable, matched, computed, prefillS, prefTPS, gen, decodeS, decTPS, inKernelCohortReceiptClause(genRes.batchReceipt))
-			}
-			// Feed the process-global KV-prefix reuse tap so this turn's split hit-rate reaches
-			// /metrics, not just this log line ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the live measurement of the frozen-trajectory
-			// cache cliff (docs/explainers/frozen-trajectory-cache-cliff.md). #3390: BOTH halves ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â
-			// the lookup-side index match (cacheability) and the realized serve (matched/prompt) ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â
-			// so the gap lost to eviction/admission is observable, not folded into "miss".
-			// #3391 adds (a) the eligibility-filtered denominator ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â sampled BEFORE this turn is
-			// latched as admitted, so the always-cold first prefill books zero eligible tokens
-			// instead of depressing the fair hit-rate ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â and (b) the (model, tenant) attribution,
-			// with the tenant drawn from the SAME authenticated prefix-cache identity the scoped
-			// tree isolates on (unscoped traffic normalizes to "unknown" inside the tap).
-			eligibleTok := p.kvPrefixEligiblePromptTokens(promptTok)
-			p.noteKVPrefixAdmitted()
-			tenant := ""
-			if owner, scoped := prefixCacheIdentityFromContext(ctx); scoped {
-				tenant = owner.Tenant
-			}
-			// A boot probe (readiness warmup, coherence probe) is not a served turn; booking it
-			// would put kv_prefix turns ahead of the latency histograms and the perf ledger.
-			if !IsBootProbe(ctx) {
-				cacheobs.Default.ObserveLabeled(cacheobs.Labels{Model: p.modelID, Tenant: tenant},
-					promptTok, genRes.cacheable, matched, eligibleTok)
-				// #3896 provenance axis: remote L3 matches are external transfers; L1/L2
-				// matches stay local, and the unmatched suffix is local compute.
-				localHit, externalHit := matched, 0
-				if genRes.sourceTier == radixkv.SnapshotTierRemoteL3 {
-					localHit, externalHit = 0, matched
-				}
-				cacheobs.Default.ObserveBySource(cacheobs.SourceLocalHit, localHit)
-				cacheobs.Default.ObserveBySource(cacheobs.SourceExternalTransfer, externalHit)
-				cacheobs.Default.ObserveBySource(cacheobs.SourceLocalCompute, promptTok-matched)
-			}
-			compReuseEntry := cachemeta.FromProviderCache(cachemeta.ProviderCache{Provider: "fak-inkernel", ModelID: p.modelID, PromptTokens: int64(promptTok), CachedTokens: int64(matched)})
-
-			// Split a Qwen3.5 reasoning block off the decoded text BEFORE it becomes Content
-			// (and before the tool-call lift below reads it). A reasoning model (Ornith) opens
-			// the turn with the open reasoning tag, then its final answer; renderChatMLTools does
-			// NOT pre-seed the open tag, so the model emits both. splitReasoning is the in-kernel
-			// equivalent of vLLM's --reasoning-parser qwen3: the reasoning lands in
-			// ReasoningContent and only the post-reasoning answer flows into Content (and thus
-			// into Claude Code's context). It is gated ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â a non-reasoning turn (no reasoning tags)
-			// returns the decoded text untouched, so this is byte-identical to today for any
-			// model that does not open a reasoning span.
-			//
-			// Raw-observer junction: the raw-text callback (rawText) carries the byte-identical
-			// buffer the post-decode pipeline is about to consume, issued BEFORE splitReasoning
-			// reads it. It is not called at all when no observer was requested.
-			if sp.DecodeTokenObserver != nil {
-				sp.DecodeTokenObserver("", sb.String())
-			}
-			var reasoning, content string
-			if structured != nil {
-				reasoning, content = structured.splitOutput(sb.String(), structuredContentStart)
-			} else if p.m.Cfg.IsInkling2Loop() {
-				reasoning, content = SplitInkling2Output(sb.String())
-			} else {
-				raw := sb.String()
-				reasoning, content = splitNativeBudgetReasoningWith(p.reasoningParserFor(), raw, thinking != nil && startInSpan)
-				if startInSpan && thinking == nil && !sp.RawPrompt && p.reasoningParserQwenTag && content == raw {
-					reasoning, content = strings.TrimSpace(raw), ""
-				}
-				for strings.Contains(content, thinkClose) {
-					idx := strings.Index(content, thinkClose)
-					residual := strings.TrimSpace(content[:idx])
-					if strings.HasPrefix(strings.ToLower(residual), thinkOpen) {
-						residual = residual[len(thinkOpen):]
-					}
-					residual = strings.TrimSpace(residual)
-					if residual != "" {
-						if reasoning != "" {
-							reasoning = strings.TrimSpace(reasoning + "\n" + residual)
-						} else {
-							reasoning = residual
-						}
-					}
-					content = strings.TrimSpace(content[idx+len(thinkClose):])
-				}
-				if thinking != nil && thinking.forced {
-					content = StripReasoning(content)
-				}
-			}
-			// Model reports the artifact this planner actually decoded, so the gateway
-			// echoes the served model rather than whatever name the client sent.
-			comp = &Completion{
-				Model:         p.modelID,
-				Message:       Message{Role: "assistant", Content: content, ReasoningContent: reasoning},
-				FinishReason:  finishReason,
-				ProviderCache: &compReuseEntry,
-				Usage: Usage{
-					PromptTokens:            promptTok,
-					CompletionTokens:        gen,
-					TotalTokens:             promptTok + gen,
-					PromptTokensDetails:     &UsageTokenDetails{CachedTokens: matched},
-					CompletionTokensDetails: nativeReasoningTokenDetails(p.tok, reasoning, gen),
-				},
-				VulkanMTP:    genRes.vulkanMTP,
-				Timings:      NewTimings(promptTok, matched, gen, prefillS, decodeS),
-				NativeDecode: newNativeDecodeSummary(genRes),
-			}
-			populateReasoningTokensUsage(comp, p.tok)
-			if p.dflash2 != nil {
-				// This diagnostic host draft path has no qualified performance counter
-				// mapping. Do not publish ordinary serial TPS or invented proposal counts.
-				comp.Timings = nil
-				comp.NativeDecode = &NativeDecodeSummary{Path: NativeDecodePathSpeculative}
-			}
-			if sp.NativeInferenceReceipt {
-				accounting := p.nativeCacheAccountingFor(nativeCacheAccountingFacts{
-					promptTokens:    promptTok,
-					cacheableTokens: genRes.cacheable,
-					matchedTokens:   matched,
-					sourceTier:      genRes.sourceTier,
-					prefillSecs:     prefillS,
-					generated:       gen,
-				})
-				receipt := p.buildNativeInferenceReceipt(measurement, prefillS, decodeS, accounting)
-				if err := validateNativeInferenceReceiptForwardCoverage(p.m.Cfg, receipt); err != nil {
-					return nil, err
-				}
-				renderedSum := sha256.Sum256([]byte(prepared.rendered))
-				receipt.PromptTokenIDs = append([]int(nil), prepared.ids...)
-				receipt.TokenizerID = p.tok.Identity()
-				receipt.RendererID = p.promptRendererID(sp)
-				receipt.RenderedSHA256 = hex.EncodeToString(renderedSum[:])
-				comp.NativeInference = receipt
-			}
-			if genRes.batchReceipt.CohortID != 0 {
-				receipt := genRes.batchReceipt
-				comp.InKernelBatch = &receipt
-			}
-			if sp.DecodeTrace && measurement != nil {
-				events := make([]NativeDecodeTraceEvent, len(measurement.traceEvents))
-				copy(events, measurement.traceEvents)
-				comp.DecodeTrace = &NativeDecodeTrace{
-					Schema: NativeDecodeTraceSchema,
-					Engine: NativeDecodeTraceEngine,
-					Events: events,
-				}
-			}
-			if sp.NativeDecodeTokenIDs && measurement != nil {
-				comp.NativeDecodeTokenIDs = &NativeDecodeTokenIDs{
-					Schema:   NativeDecodeTokenIDsSchema,
-					Engine:   NativeDecodeTokenIDsEngine,
-					TokenIDs: append([]int(nil), measurement.decodeTokenIDs...),
-				}
-			}
-			if sp.NativeDecodeTopLogprobs > 0 && measurement != nil {
-				var decode func([]int) (string, error)
-				if p.tok != nil {
-					decode = p.tok.Decode
-				}
-				comp.NativeDecodeTopLogprobs = buildNativeDecodeTopLogprobs(measurement, decode)
-			}
-			// Lift the model's text-form <tool_call> emissions into structured Message.ToolCalls
-			// (Hermes dialect == Qwen2.5 native), set FinishReason="tool_calls", and flag a
-			// claimed-but-unparseable call ÃƒÂ¢Ã¢â€šÂ¬Ã¢â‚¬Â the SAME normalization every proxy adapter runs, so
-			// the in-kernel forward becomes a first-class tool-calling planner. Without this the
-			// gateway adjudicates nothing (it reads Message.ToolCalls) and the Anthropic wire never
-			// emits a tool_use block, so Claude Code's agent loop has nothing to execute.
-			if structured == nil || structured.forcedTool {
-				comp = normalizeInKernelToolCalls(comp, offered, sp.ToolChoice, tools, messages)
-			}
-			return comp, nil
-		}()
+		comp, err = p.runAndBuildNativeCompletion(
+			ctx, sp, prepared, messages, tools, offered, ids, maxNew, promptTokens,
+			sampling, stops, structured, thinking, startInSpan, em,
+			coalesced, coalesceKind, requestStarted,
+		)
 		complete = true
 		return comp, err
 	})
+}
+
+type nativeSamplingConfig struct {
+	temp        float64
+	topP        float64
+	topK        int
+	logitBias   model.LogitBias
+	freqPenalty float64
+	presPenalty float64
+}
+
+func (p *InKernelPlanner) resolveNativeConstraints(ctx context.Context, sp SampleParams, tools []ToolDef) (context.Context, *nativeStructuredConstraint, error) {
+	if err := p.ValidateSamplingSeed(sp.Seed); err != nil {
+		return ctx, nil, err
+	}
+	if err := refuseNativeGuidedCarriers(sp.GuidedDecode); err != nil {
+		return ctx, nil, err
+	}
+	if err := validateNativeSamplingParams(sp); err != nil {
+		return ctx, nil, err
+	}
+	ctx = withNativeTargetSampleSeed(ctx, sp.Seed)
+	ctx = withNativeMinP(ctx, sp.MinP)
+	structured, err := p.newNativeRequestConstraint(sp, nil)
+	if err != nil {
+		return ctx, nil, err
+	}
+	if structured == nil {
+		structured = p.newNativeForcedToolConstraint(sp, tools)
+	}
+	if structured != nil {
+		if sp.NativeInferenceReceipt {
+			return ctx, nil, fmt.Errorf("%w: %w", ErrNativeStructuredUnsupported, &model.NativeInferenceReceiptUnsupportedError{Reason: "structured output masks model logits"})
+		}
+		if len(tools) > 0 && !structured.forcedTool {
+			return ctx, nil, fmt.Errorf("%w: structured output with tools", ErrNativeStructuredUnsupported)
+		}
+		if p.dflash2 != nil {
+			return ctx, nil, fmt.Errorf("%w: dflash2 decode", ErrNativeStructuredUnsupported)
+		}
+		ctx = context.WithValue(ctx, nativeStructuredConstraintContextKey{}, structured)
+	}
+	return ctx, structured, nil
+}
+
+func (p *InKernelPlanner) validateNativeRuntimePreconditions(sp SampleParams) error {
+	if p.kvPrecisionErr != nil {
+		return p.kvPrecisionErr
+	}
+	if p.qwenQ4KPrefillChunkTarget() && p.qwenQ4KPrefillChunkConfigErr != nil {
+		return p.qwenQ4KPrefillChunkConfigErr
+	}
+	if p.qwenQ4KPrefillChunkExplicit && p.qwenQ4KPrefillChunkTarget() {
+		if _, capacityErr := p.deviceBoundedQwenQ4KPrefillChunkTokens(); capacityErr != nil {
+			return capacityErr
+		}
+	}
+	if sp.NativeDecodeTokenIDs && !sp.DecodeTrace {
+		return fmt.Errorf("native decode token IDs require a decode trace")
+	}
+	return nil
+}
+
+func (p *InKernelPlanner) resolveNativeSamplingConfig(sp SampleParams) (nativeSamplingConfig, error) {
+	temp := resolveInKernelTemperature(p.temp, sp)
+	topP := nativeTopP(sp.TopP)
+	if sp.Temperature == nil && sp.InheritUpstreamTemperature && p.temp == 0 && p.m.Cfg.IsInkling2Loop() && sp.TopP == nil {
+		topP = Inkling2DefaultTopP
+	}
+	topK := 0
+	if sp.TopK != nil {
+		topK = *sp.TopK
+	}
+	var logitBias model.LogitBias
+	if len(sp.LogitBias) > 0 {
+		logitBias = model.LogitBias(sp.LogitBias)
+	}
+	var freqPenalty, presPenalty float64
+	if sp.FrequencyPenalty != nil {
+		freqPenalty = *sp.FrequencyPenalty
+	}
+	if sp.PresencePenalty != nil {
+		presPenalty = *sp.PresencePenalty
+	}
+	if sp.NativeInferenceReceipt && (temp != 0 || (sp.TopP != nil && *sp.TopP != 0) || topK > 0 || (sp.MinP != nil && *sp.MinP != 0) || len(logitBias) > 0 || freqPenalty != 0 || presPenalty != 0) {
+		return nativeSamplingConfig{}, &model.NativeInferenceReceiptUnsupportedError{Reason: "requires greedy sampling over unmodified logits"}
+	}
+	if err := p.validateDFlash2Request(sp, temp, freqPenalty, presPenalty); err != nil {
+		return nativeSamplingConfig{}, err
+	}
+	return nativeSamplingConfig{
+		temp:        temp,
+		topP:        topP,
+		topK:        topK,
+		logitBias:   logitBias,
+		freqPenalty: freqPenalty,
+		presPenalty: presPenalty,
+	}, nil
+}
+
+func (p *InKernelPlanner) armNativeThinking(
+	ctx context.Context,
+	sp SampleParams,
+	messages []Message,
+	chat string,
+	maxNew, requestedMaxNew int,
+	stops map[int]bool,
+	structured **nativeStructuredConstraint,
+) (context.Context, *nativeThinkingConstraint, bool, error) {
+	var turnContext []TurnAssessment
+	if ta, ok := AssessTranscriptTurn(messages); ok {
+		turnContext = append(turnContext, ta)
+	}
+	effectiveBudget := ResolveEffortBudget(sp.ReasoningEffort, sp.ThinkingBudget, turnContext...)
+	if maxNew < requestedMaxNew {
+		effectiveBudget = clampThinkingBudgetToOutput(effectiveBudget, maxNew)
+	}
+	(*structured).capGrammarBudgetCeiling(maxNew)
+	startInSpan := strings.HasSuffix(chat, qwenThinkAssistantSeed)
+	if *structured != nil && (effectiveBudget > 0 || startInSpan) {
+		if err := (*structured).armReasoning(p, startInSpan, stops); err != nil {
+			if !(*structured).forcedTool {
+				return ctx, nil, startInSpan, err
+			}
+			*structured = nil
+			ctx = context.WithValue(ctx, nativeStructuredConstraintContextKey{}, *structured)
+		}
+	}
+	if p.dflash2 != nil && effectiveBudget > 0 {
+		return ctx, nil, startInSpan, errors.New("dflash2: thinking constraints are not supported")
+	}
+	if effectiveBudget <= 0 {
+		return ctx, nil, startInSpan, nil
+	}
+	if sp.NativeInferenceReceipt {
+		return ctx, nil, startInSpan, &model.NativeInferenceReceiptUnsupportedError{Reason: "thinking budget constrains token selection"}
+	}
+	thinking, err := p.newNativeThinkingConstraint(effectiveBudget, startInSpan, stops)
+	if err != nil {
+		return ctx, nil, startInSpan, err
+	}
+	thinking.spanByToken = (*structured).reasoningArmed()
+	ctx = context.WithValue(ctx, nativeThinkingConstraintContextKey{}, thinking)
+	return ctx, thinking, startInSpan, nil
+}
+
+type nativeTokenEmitter struct {
+	tok                    *tokenizer.Tokenizer
+	sp                     SampleParams
+	structured             *nativeStructuredConstraint
+	sb                     strings.Builder
+	scanner                *incrementalStopScanner
+	cycle                  tokenCycleBreaker
+	structuredContentStart int
+}
+
+func newNativeTokenEmitter(tok *tokenizer.Tokenizer, sp SampleParams, structured *nativeStructuredConstraint) *nativeTokenEmitter {
+	maxStop := 0
+	for _, s := range sp.Stop {
+		if s != "" && len(s) > maxStop {
+			maxStop = len(s)
+		}
+	}
+	return &nativeTokenEmitter{
+		tok:                    tok,
+		sp:                     sp,
+		structured:             structured,
+		scanner:                newIncrementalStopScanner(maxStop, sp.Stop),
+		structuredContentStart: -1,
+	}
+}
+
+func (e *nativeTokenEmitter) emit(next int) bool {
+	if piece, derr := e.tok.Decode([]int{next}); derr == nil {
+		e.sb.WriteString(piece)
+		visible := true
+		if e.structured.takeReasoningClosed() {
+			e.structuredContentStart, visible = e.sb.Len(), false
+		} else if e.structured.reasoningActive() {
+			visible = false
+		}
+		if e.sp.DecodeTokenObserver != nil && visible {
+			e.sp.DecodeTokenObserver(piece, "")
+		}
+		if !visible {
+			return false
+		}
+		if e.scanner.appendPiece(piece) {
+			kept := e.sb.String()[:e.sb.Len()-e.scanner.trim]
+			e.sb.Reset()
+			e.sb.WriteString(kept)
+			return true
+		}
+		if !e.sp.NativeInferenceReceipt && e.structured == nil && e.cycle.push(next) {
+			return true
+		}
+	} else if !e.sp.NativeInferenceReceipt && e.structured == nil && e.cycle.push(next) {
+		return true
+	}
+	return false
+}
+
+func (p *InKernelPlanner) runAndBuildNativeCompletion(
+	ctx context.Context,
+	sp SampleParams,
+	prepared preparedPrompt,
+	messages []Message,
+	tools []ToolDef,
+	offered OfferedTools,
+	ids []int,
+	maxNew, promptTokens int,
+	sampling nativeSamplingConfig,
+	stops map[int]bool,
+	structured *nativeStructuredConstraint,
+	thinking *nativeThinkingConstraint,
+	startInSpan bool,
+	em *nativeTokenEmitter,
+	coalesced bool,
+	coalesceKind inKernelCoalesceKind,
+	requestStarted time.Time,
+) (*Completion, error) {
+	if p.requiresDeviceSerialization() && !coalesced {
+		phase := p.concurrencyProfile.admit()
+		deviceWait := time.Now()
+		var releaseDevice func()
+		var lockErr error
+		ctx, releaseDevice, lockErr = p.acquireDeviceForwardTurn(ctx)
+		if lockErr != nil {
+			enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(deviceWait))
+			return nil, lockErr
+		}
+		enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(deviceWait))
+		p.concurrencyProfile.forwardEnter(phase, true)
+		defer func() {
+			p.concurrencyProfile.forwardExit(phase)
+			releaseDevice()
+		}()
+		if err := p.refuseOversizeRequest(promptTokens, maxNew); err != nil {
+			return nil, err
+		}
+		ctx = withPromptPanelHeadroom(ctx, p.promptPanelHeadroomGrantBytes(promptTokens, maxNew))
+	} else if p.concurrencyProfile != nil {
+		phase := p.concurrencyProfile.admit()
+		p.concurrencyProfile.forwardEnter(phase, false)
+		defer p.concurrencyProfile.forwardExit(phase)
+	}
+	if coalesced {
+		releaseDeviceMemory, err := p.admitCoalescedDeviceMemory(promptTokens, maxNew)
+		if err != nil {
+			return nil, err
+		}
+		defer releaseDeviceMemory()
+	}
+	var releaseHostMemory func()
+	var hostErr error
+	ctx, releaseHostMemory, hostErr = p.admitHostMemory(ctx, promptTokens, maxNew)
+	if hostErr != nil {
+		return nil, hostErr
+	}
+	defer releaseHostMemory()
+
+	measurement := p.newNativeInferenceMeasurement(sp, maxNew, requestStarted)
+	generate := func(runCtx context.Context) (inKernelGenerateResult, error) {
+		if p.genericDenseCohort != nil && measurement == nil && prepared.multimodal == nil &&
+			structured == nil && thinking == nil && p.dflash2 == nil && p.speculativeEngine == nil &&
+			!p.vulkanMTP && p.vulkanMTPDraftFactory == nil && p.MetalMTPCoordinator() == nil {
+			sample := p.genericDenseCohortSampler(runCtx, len(ids), sampling.temp, sampling.topP, sampling.topK, sampling.logitBias, sampling.freqPenalty, sampling.presPenalty)
+			generation, err := p.genericDenseCohort.Generate(runCtx, model.CohortRequest{
+				Prompt:    ids,
+				MaxTokens: maxNew,
+				Stops:     stops,
+				Sample:    sample,
+			}, func(next int) bool { return !em.emit(next) })
+			return inKernelGenerateResult{
+				gen:       generation.Generated,
+				promptTok: len(ids),
+				prefillS:  generation.PrefillSeconds,
+				decodeS:   generation.DecodeSeconds,
+				stopped:   generation.Stopped,
+			}, err
+		}
+		if p.dflash2 != nil {
+			return p.generateDFlash2(runCtx, ids, maxNew, func(tokens []int) (dflash2StopPreview, error) {
+				return previewDFlash2Stop(tokens, stops, em.scanner, p.tok.Decode)
+			}, func(plan dflash2StopPreview) error {
+				for _, piece := range plan.pieces {
+					if err := runCtx.Err(); err != nil {
+						return err
+					}
+					em.sb.WriteString(piece)
+					if sp.DecodeTokenObserver != nil {
+						sp.DecodeTokenObserver(piece, "")
+					}
+				}
+				if plan.trim > 0 {
+					text := em.sb.String()
+					if plan.trim > len(text) {
+						return errors.New("dflash2: invalid committed stop trim")
+					}
+					text = text[:len(text)-plan.trim]
+					em.sb.Reset()
+					em.sb.WriteString(text)
+				}
+				em.scanner = plan.scanner
+				return runCtx.Err()
+			})
+		}
+		return p.generateReusedWithOOMRetry(runCtx, ids, maxNew, sampling.temp, sampling.topP, sampling.topK, sampling.logitBias, sampling.freqPenalty, sampling.presPenalty, stops, em.emit, func() {
+			em.sb.Reset()
+			em.structuredContentStart = -1
+			em.scanner.reset()
+			em.cycle.reset()
+			if thinking != nil {
+				thinking.reset()
+			}
+			if structured != nil {
+				structured.reset()
+			}
+			if measurement != nil {
+				measurement.reset()
+			}
+		}, measurement)
+	}
+	var genRes inKernelGenerateResult
+	var err error
+	p.hostStages.begin()
+	if coalesced {
+		genRes, err = p.runCoalescedGenerateKind(ctx, generate, coalesceKind)
+	} else {
+		genRes, err = generate(ctx)
+	}
+	if err != nil {
+		p.recordNativePhase(nativePhaseTraceID(ctx), NativePhaseTerminal, time.Now(), 0, false)
+		if genRes.vulkanMTP != nil || genRes.specCost != nil {
+			return &Completion{Model: p.modelID, VulkanMTP: genRes.vulkanMTP, NativeDecode: newNativeDecodeSummary(genRes)}, err
+		}
+		return nil, err
+	}
+	return p.buildNativeCompletion(ctx, sp, prepared, messages, tools, offered, structured, thinking, startInSpan, em, genRes, measurement)
+}
+
+func (p *InKernelPlanner) newNativeInferenceMeasurement(sp SampleParams, maxNew int, requestStarted time.Time) *nativeInferenceMeasurement {
+	if !(sp.NativeInferenceReceipt || (sp.DecodeTrace && sp.DecodeTokenObserver == nil) || sp.NativeDecodeTokenIDs || sp.NativeDecodeTopLogprobs > 0) {
+		return nil
+	}
+	m := &nativeInferenceMeasurement{
+		startedAt:             requestStarted,
+		inferenceDisabled:     !sp.NativeInferenceReceipt,
+		decodeTokenIDsEnabled: sp.NativeDecodeTokenIDs,
+		topLogprobsK:          sp.NativeDecodeTopLogprobs,
+	}
+	if sp.NativeDecodeTokenIDs {
+		m.decodeTokenIDs = make([]int, 0, maxNew)
+	}
+	if sp.NativeInferenceReceipt {
+		m.cudaImmutableWeightUploadsBefore, m.cudaImmutableWeightUploadsAvailable = cudaImmutableWeightUploadSnapshot(p.backend)
+	}
+	if sp.DecodeTrace {
+		m.traceNow = p.decodeTraceNow
+		if m.traceNow == nil {
+			m.traceNow = time.Now
+		}
+	}
+	return m
+}
+
+func (p *InKernelPlanner) buildNativeCompletion(
+	ctx context.Context,
+	sp SampleParams,
+	prepared preparedPrompt,
+	messages []Message,
+	tools []ToolDef,
+	offered OfferedTools,
+	structured *nativeStructuredConstraint,
+	thinking *nativeThinkingConstraint,
+	startInSpan bool,
+	em *nativeTokenEmitter,
+	genRes inKernelGenerateResult,
+	measurement *nativeInferenceMeasurement,
+) (*Completion, error) {
+	gen, promptTok, matched, prefillS, decodeS, stopped := genRes.gen, genRes.promptTok, genRes.matched, genRes.prefillS, genRes.decodeS, genRes.stopped
+	observeNativeCompaction(ctx, prepared.nativeCompaction)
+	finishReason := "length"
+	if stopped || em.cycle.broken {
+		finishReason = "stop"
+	}
+	if em.cycle.broken {
+		log.Printf("inkernel planner: intra-turn token cycle broken (model=%s, period=%d, repeats=%d, generated=%d)", p.modelID, em.cycle.period, tokenCycleMinRepeats, gen)
+	}
+	computed := promptTok - matched
+	prefTPS := 0.0
+	if prefillS > 0 {
+		prefTPS = float64(computed) / prefillS
+	}
+	decTPS, _ := nativeDecodeRate(gen, decodeS)
+	q8kern, q8fused := model.Q8DecodeKernel()
+	q8fusedMark := ""
+	if q8fused {
+		q8fusedMark = "+fused"
+	}
+	if p.dflash2 == nil {
+		p.logExecutionSummary(q8kern, q8fusedMark, promptTok, genRes.cacheable, matched, computed, prefillS, prefTPS, gen, decodeS, decTPS, inKernelCohortReceiptClause(genRes.batchReceipt))
+	}
+	eligibleTok := p.kvPrefixEligiblePromptTokens(promptTok)
+	p.noteKVPrefixAdmitted()
+	tenant := ""
+	if owner, scoped := prefixCacheIdentityFromContext(ctx); scoped {
+		tenant = owner.Tenant
+	}
+	if !IsBootProbe(ctx) {
+		cacheobs.Default.ObserveLabeled(cacheobs.Labels{Model: p.modelID, Tenant: tenant}, promptTok, genRes.cacheable, matched, eligibleTok)
+		localHit, externalHit := matched, 0
+		if genRes.sourceTier == radixkv.SnapshotTierRemoteL3 {
+			localHit, externalHit = 0, matched
+		}
+		cacheobs.Default.ObserveBySource(cacheobs.SourceLocalHit, localHit)
+		cacheobs.Default.ObserveBySource(cacheobs.SourceExternalTransfer, externalHit)
+		cacheobs.Default.ObserveBySource(cacheobs.SourceLocalCompute, promptTok-matched)
+	}
+	compReuseEntry := cachemeta.FromProviderCache(cachemeta.ProviderCache{Provider: "fak-inkernel", ModelID: p.modelID, PromptTokens: int64(promptTok), CachedTokens: int64(matched)})
+	if sp.DecodeTokenObserver != nil {
+		sp.DecodeTokenObserver("", em.sb.String())
+	}
+	reasoning, content := splitNativeCompletionOutput(p, sp, structured, thinking, startInSpan, em.sb.String(), em.structuredContentStart)
+	comp := &Completion{
+		Model:         p.modelID,
+		Message:       Message{Role: "assistant", Content: content, ReasoningContent: reasoning},
+		FinishReason:  finishReason,
+		ProviderCache: &compReuseEntry,
+		Usage: Usage{
+			PromptTokens:            promptTok,
+			CompletionTokens:        gen,
+			TotalTokens:             promptTok + gen,
+			PromptTokensDetails:     &UsageTokenDetails{CachedTokens: matched},
+			CompletionTokensDetails: nativeReasoningTokenDetails(p.tok, reasoning, gen),
+		},
+		VulkanMTP:    genRes.vulkanMTP,
+		Timings:      NewTimings(promptTok, matched, gen, prefillS, decodeS),
+		NativeDecode: newNativeDecodeSummary(genRes),
+	}
+	populateReasoningTokensUsage(comp, p.tok)
+	if p.dflash2 != nil {
+		comp.Timings = nil
+		comp.NativeDecode = &NativeDecodeSummary{Path: NativeDecodePathSpeculative}
+	}
+	if sp.NativeInferenceReceipt {
+		accounting := p.nativeCacheAccountingFor(nativeCacheAccountingFacts{
+			promptTokens:    promptTok,
+			cacheableTokens: genRes.cacheable,
+			matchedTokens:   matched,
+			sourceTier:      genRes.sourceTier,
+			prefillSecs:     prefillS,
+			generated:       gen,
+		})
+		receipt := p.buildNativeInferenceReceipt(measurement, prefillS, decodeS, accounting)
+		if err := validateNativeInferenceReceiptForwardCoverage(p.m.Cfg, receipt); err != nil {
+			return nil, err
+		}
+		renderedSum := sha256.Sum256([]byte(prepared.rendered))
+		receipt.PromptTokenIDs = append([]int(nil), prepared.ids...)
+		receipt.TokenizerID = p.tok.Identity()
+		receipt.RendererID = p.promptRendererID(sp)
+		receipt.RenderedSHA256 = hex.EncodeToString(renderedSum[:])
+		comp.NativeInference = receipt
+	}
+	if genRes.batchReceipt.CohortID != 0 {
+		receipt := genRes.batchReceipt
+		comp.InKernelBatch = &receipt
+	}
+	if sp.DecodeTrace && measurement != nil {
+		events := make([]NativeDecodeTraceEvent, len(measurement.traceEvents))
+		copy(events, measurement.traceEvents)
+		comp.DecodeTrace = &NativeDecodeTrace{
+			Schema: NativeDecodeTraceSchema,
+			Engine: NativeDecodeTraceEngine,
+			Events: events,
+		}
+	}
+	if sp.NativeDecodeTokenIDs && measurement != nil {
+		comp.NativeDecodeTokenIDs = &NativeDecodeTokenIDs{
+			Schema:   NativeDecodeTokenIDsSchema,
+			Engine:   NativeDecodeTokenIDsEngine,
+			TokenIDs: append([]int(nil), measurement.decodeTokenIDs...),
+		}
+	}
+	if sp.NativeDecodeTopLogprobs > 0 && measurement != nil {
+		var decode func([]int) (string, error)
+		if p.tok != nil {
+			decode = p.tok.Decode
+		}
+		comp.NativeDecodeTopLogprobs = buildNativeDecodeTopLogprobs(measurement, decode)
+	}
+	if structured == nil || structured.forcedTool {
+		comp = normalizeInKernelToolCalls(comp, offered, sp.ToolChoice, tools, messages)
+	}
+	return comp, nil
+}
+
+func splitNativeCompletionOutput(
+	p *InKernelPlanner,
+	sp SampleParams,
+	structured *nativeStructuredConstraint,
+	thinking *nativeThinkingConstraint,
+	startInSpan bool,
+	raw string,
+	structuredContentStart int,
+) (string, string) {
+	if structured != nil {
+		return structured.splitOutput(raw, structuredContentStart)
+	}
+	if p.m.Cfg.IsInkling2Loop() {
+		return SplitInkling2Output(raw)
+	}
+	reasoning, content := splitNativeBudgetReasoningWith(p.reasoningParserFor(), raw, thinking != nil && startInSpan)
+	if startInSpan && thinking == nil && !sp.RawPrompt && p.reasoningParserQwenTag && content == raw {
+		reasoning, content = strings.TrimSpace(raw), ""
+	}
+	for strings.Contains(content, thinkClose) {
+		idx := strings.Index(content, thinkClose)
+		residual := strings.TrimSpace(content[:idx])
+		if strings.HasPrefix(strings.ToLower(residual), thinkOpen) {
+			residual = residual[len(thinkOpen):]
+		}
+		residual = strings.TrimSpace(residual)
+		if residual != "" {
+			if reasoning != "" {
+				reasoning = strings.TrimSpace(reasoning + "\n" + residual)
+			} else {
+				reasoning = residual
+			}
+		}
+		content = strings.TrimSpace(content[idx+len(thinkClose):])
+	}
+	if thinking != nil && thinking.forced {
+		content = StripReasoning(content)
+	}
+	return reasoning, content
 }
 
 func (p *InKernelPlanner) requiresDeviceSerialization() bool {
@@ -1268,357 +1298,4 @@ func (p *InKernelPlanner) acquireDeviceForwardTurn(ctx context.Context) (context
 		p.devMu.Unlock()
 	}
 	return ctx, release, nil
-}
-
-func (p *InKernelPlanner) InKernelOOMRetryStats() InKernelOOMRetryStats {
-	if p == nil {
-		return InKernelOOMRetryStats{}
-	}
-	backend := "unknown"
-	if p.backend != nil {
-		backend = p.backend.Name()
-	}
-	p.oomRetryMu.Lock()
-	defer p.oomRetryMu.Unlock()
-	out := InKernelOOMRetryStats{Backend: backend, Rows: make([]InKernelOOMRetryClassStats, 0, len(p.oomRetry))}
-	for class, st := range p.oomRetry {
-		if st == nil {
-			continue
-		}
-		out.Rows = append(out.Rows, InKernelOOMRetryClassStats{
-			Class:           class,
-			Attempts:        st.attempts,
-			Successes:       st.successes,
-			Failures:        st.failures,
-			LastFailedBytes: st.lastFailedBytes,
-			LastSite:        st.lastSite,
-		})
-	}
-	sort.SliceStable(out.Rows, func(i, j int) bool { return out.Rows[i].Class < out.Rows[j].Class })
-	return out
-}
-
-func (p *InKernelPlanner) InKernelMemoryPressureTrimStats() InKernelMemoryPressureTrimStats {
-	if p == nil {
-		return InKernelMemoryPressureTrimStats{}
-	}
-	backend := "unknown"
-	if p.backend != nil {
-		backend = p.backend.Name()
-	}
-	p.pressureTrimMu.Lock()
-	defer p.pressureTrimMu.Unlock()
-	out := InKernelMemoryPressureTrimStats{Backend: backend, Rows: make([]InKernelMemoryPressureTrimClassStats, 0, len(p.pressureTrim))}
-	for key, st := range p.pressureTrim {
-		if st == nil {
-			continue
-		}
-		out.Rows = append(out.Rows, InKernelMemoryPressureTrimClassStats{
-			Scope:           key.scope,
-			Class:           key.class,
-			Reason:          key.reason,
-			Attempts:        st.attempts,
-			Trimmed:         st.trimmed,
-			NoHooks:         st.noHooks,
-			Resolved:        st.resolved,
-			LastWantBytes:   st.lastWantBytes,
-			LastBudgetBytes: st.lastBudgetBytes,
-			LastMarginBytes: st.lastMarginBytes,
-		})
-	}
-	sort.SliceStable(out.Rows, func(i, j int) bool {
-		a, b := out.Rows[i], out.Rows[j]
-		if a.Scope != b.Scope {
-			return a.Scope < b.Scope
-		}
-		if a.Class != b.Class {
-			return a.Class < b.Class
-		}
-		return a.Reason < b.Reason
-	})
-	return out
-}
-
-func (p *InKernelPlanner) recordInKernelOOMRetry(trigger error, success bool) {
-	if p == nil {
-		return
-	}
-	class, bytes, site := inKernelOOMRetryTrigger(trigger)
-	p.oomRetryMu.Lock()
-	if p.oomRetry == nil {
-		p.oomRetry = map[string]*inKernelOOMRetryClassStats{}
-	}
-	st := p.oomRetry[class]
-	if st == nil {
-		st = &inKernelOOMRetryClassStats{}
-		p.oomRetry[class] = st
-	}
-	st.attempts++
-	if success {
-		st.successes++
-	} else {
-		st.failures++
-	}
-	st.lastFailedBytes = bytes
-	st.lastSite = site
-	p.oomRetryMu.Unlock()
-}
-
-func inKernelOOMRetryTrigger(err error) (class string, bytes uint64, site string) {
-	var oom *InKernelOOMError
-	if errors.As(err, &oom) {
-		if oom.Bytes > 0 {
-			bytes = uint64(oom.Bytes)
-		}
-		class = strings.TrimSpace(string(oom.Class))
-		site = strings.TrimSpace(oom.Site)
-	}
-	if class == "" {
-		class = string(compute.MemoryUnknown)
-	}
-	return class, bytes, site
-}
-
-// InKernelWarmState is the planner-owned startup KV-cache warm lifecycle (CW-27 of the
-// agent-startup cache-warm program). It exists because a helper in another Go file cannot
-// add struct fields to InKernelPlanner, and a package-global planner-pointer map would leak:
-// the bounded, synchronized warm lifecycle must live on the planner itself.
-//
-// It deliberately makes NO cache and runs NO warming. It owns exactly four things:
-//
-//  1. A BOUNDED SINGLE-PROFILE coalescing slot: at most one startup warm profile is active
-//     at a time; a second concurrent Begin for the SAME profile joins the in-flight work
-//     (the coalescing win) while a Begin for a DIFFERENT profile is refused rather than
-//     silently queued or duplicated.
-//  2. Explicit synchronization over that slot (one mutex; no lock-free "just a bool").
-//  3. A cancellation context derived from the caller's, cancelled by Release, so a
-//     shutdown or an admitted demand can stop optional startup work.
-//  4. An abstract RELEASE callback â€” the residency claim handover owned by the later warm
-//     API (fak#13341). This leaf never dereferences a radix claim; it only guarantees the
-//     callback fires at most once, idempotently, on Complete or Release.
-//
-// The zero value is a usable idle state, so every constructor â€” including a bare
-// &InKernelPlanner{} in a test â€” can Begin a startup warm with no initialization step to
-// forget (the same idiom as inKernelTurnTaxState and moeResidencyState).
-type InKernelWarmState struct {
-	mu sync.Mutex
-	// phase is the closed lifecycle vocabulary. It starts at warmStateIdle (the zero
-	// value) and only Release moves it to warmStateReleased, which is terminal: a released
-	// planner never starts another startup warm until an explicit Reset.
-	phase warmPhase
-	// profileID names the single active/coalesced warm profile. Empty while idle.
-	profileID string
-	// slotComplete records that the active profile finished (Complete) and the release
-	// callback has been invoked; the lock is still held by the lifecycle until Release/Reset.
-	slotComplete bool
-	// ctx is the cancellation context handed to every Begin caller joined onto this slot.
-	ctx context.Context
-	// cancel cancels ctx on Release. Nil while idle.
-	cancel context.CancelFunc
-	// release is the abstract residency-release callback (fak#13341), invoked at most once.
-	release func()
-	// coalesced counts Begin callers that joined an already-active profile (the winning
-	// half of the bounded single-profile slot); refused counts Begin callers refused because
-	// a DIFFERENT profile was active. Both are readbacks, never gates.
-	coalesced int
-	refused   int
-}
-
-type warmPhase uint8
-
-const (
-	// warmStateIdle is the zero value: no startup warm active, none released.
-	warmStateIdle warmPhase = iota
-	// warmStateActive: one profile owns the slot until Complete or Release.
-	warmStateActive
-	// warmStateReleased: the planner's startup warm owner shut down; Begin is refused and
-	// the release callback has fired. Terminal until Reset.
-	warmStateReleased
-)
-
-// ErrInKernelWarmReleased is returned by Begin after the planner's startup warm owner has
-// released: a shut-down planner must not start new optional startup work.
-var ErrInKernelWarmReleased = errors.New("agent: in-kernel startup warm already released")
-
-// ErrInKernelWarmProfileBusy is returned by Begin when a DIFFERENT profile already owns the
-// bounded single-profile slot. The caller may retry once the active profile completes or the
-// planner releases; this is a refusal, never a silent queue (the "bounded" in the contract).
-var ErrInKernelWarmProfileBusy = errors.New("agent: in-kernel startup warm slot held by another profile")
-
-// Begin opens (or joins) the single startup warm slot for profileID, deriving a cancellable
-// context from parent. It returns the context the caller must use for the optional startup
-// work, and coalesced=true when this call JOINED an already-active profile with the SAME id
-// (the winner of the coalescing contract) rather than starting new work.
-//
-// A different active profile is refused with ErrInKernelWarmProfileBusy; a released planner
-// is refused with ErrInKernelWarmReleased. A nil parent uses context.Background. The returned
-// context is cancelled by Release.
-func (s *InKernelWarmState) Begin(parent context.Context, profileID string) (ctx context.Context, coalesced bool, err error) {
-	if parent == nil {
-		parent = context.Background()
-	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	switch s.phase {
-	case warmStateReleased:
-		return nil, false, ErrInKernelWarmReleased
-	case warmStateActive:
-		if !s.slotComplete && s.profileID == profileID {
-			s.coalesced++
-			if s.ctx == nil {
-				s.ctx, s.cancel = context.WithCancel(parent)
-			}
-			return s.ctx, true, nil
-		}
-		if s.profileID != profileID || s.slotComplete {
-			s.refused++
-			return nil, false, ErrInKernelWarmProfileBusy
-		}
-	}
-	// Idle, or the same profile after completion: (re)open the slot.
-	s.phase = warmStateActive
-	s.profileID = profileID
-	s.slotComplete = false
-	s.ctx, s.cancel = context.WithCancel(parent)
-	return s.ctx, false, nil
-}
-
-// BindRelease attaches the abstract residency-release callback for the active slot. It is
-// invoked at most once, by Complete or Release, whichever happens first; nil clears it. It
-// is the seam the later warm API (fak#13341) uses to bind the radix claim without this leaf
-// ever dereferencing one.
-func (s *InKernelWarmState) BindRelease(release func()) {
-	s.mu.Lock()
-	s.release = release
-	s.mu.Unlock()
-}
-
-// Complete marks the active profile finished and fires the bound release callback exactly
-// once (idempotently). It is safe to call more than once and safe when no warm is active: a
-// completed slot refuses new Begin calls for the same profile id until Reset, so a stale
-// completion cannot resurrect finished startup work.
-func (s *InKernelWarmState) Complete() {
-	s.mu.Lock()
-	if s.phase != warmStateActive || s.slotComplete {
-		s.mu.Unlock()
-		return
-	}
-	s.slotComplete = true
-	release := s.release
-	s.release = nil
-	s.mu.Unlock()
-	if release != nil {
-		release()
-	}
-}
-
-// Release is the startup-context shutdown owner: it cancels any in-flight warm, fires the
-// bound release callback at most once, and moves the state to terminal released so no further
-// startup warm can begin. It is idempotent â€” the second and later calls are no-ops, and the
-// release callback never runs twice.
-func (s *InKernelWarmState) Release() {
-	s.mu.Lock()
-	if s.phase == warmStateReleased {
-		s.mu.Unlock()
-		return
-	}
-	cancel := s.cancel
-	release := s.release
-	s.release = nil
-	s.cancel = nil
-	s.phase = warmStateReleased
-	s.slotComplete = false
-	s.profileID = ""
-	s.mu.Unlock()
-	if cancel != nil {
-		cancel()
-	}
-	if release != nil {
-		release()
-	}
-}
-
-// Reset returns a released or completed state to a usable idle slot for a new startup warm
-// (the explicit reset the contract requires). It is idempotent and never fires the release
-// callback: a caller that wants release semantics must call Release, not Reset.
-func (s *InKernelWarmState) Reset() {
-	s.mu.Lock()
-	s.phase = warmStateIdle
-	s.profileID = ""
-	s.slotComplete = false
-	s.ctx = nil
-	s.cancel = nil
-	s.release = nil
-	s.coalesced = 0
-	s.refused = 0
-	s.mu.Unlock()
-}
-
-// Active reports whether a startup warm profile currently owns the slot. It is a readback
-// seam for startup callers and receipts; it never mutates the state.
-func (s *InKernelWarmState) Active() bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.phase == warmStateActive && !s.slotComplete
-}
-
-// ProfileID returns the profile currently owning the active slot, or "" when idle/released.
-func (s *InKernelWarmState) ProfileID() string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.phase != warmStateActive || s.slotComplete {
-		return ""
-	}
-	return s.profileID
-}
-
-// CoalescedCount returns how many Begin calls joined an already-active same-profile slot, and
-// RefusedCount how many were refused because a different profile held the bounded slot. Both
-// are cumulative for the slot's lifetime and reset by Reset.
-func (s *InKernelWarmState) CoalescedCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.coalesced
-}
-
-// RefusedCount returns how many Begin calls were refused by the bounded single-profile slot.
-func (s *InKernelWarmState) RefusedCount() int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.refused
-}
-
-// StartupWarmState exposes the planner-owned startup warm lifecycle so startup callers can
-// Begin a bounded, cancellable warm and the shutdown owner can Release it. The returned
-// pointer aliases planner state; callers must not retain it past the planner's lifetime.
-func (p *InKernelPlanner) StartupWarmState() *InKernelWarmState {
-	if p == nil {
-		return nil
-	}
-	return &p.warmState
-}
-
-// ReleaseStartupWarm is the planner's shutdown-owner hook: it delegates to the owned
-// InKernelWarmState, cancelling any in-flight startup warm and firing the bound release
-// callback at most once. A nil planner is a no-op. Startup callers that own the planner's
-// lifetime call this in their shutdown path (there is no InKernelPlanner.Close yet).
-func (p *InKernelPlanner) ReleaseStartupWarm() {
-	if p == nil {
-		return
-	}
-	p.warmState.Release()
-}
-
-// DeviceTransientPool reports the backend's request-transient reuse pool; ok is
-// false when the backend keeps none (CPU, CUDA, or a non-pooling build).
-func (p *InKernelPlanner) DeviceTransientPool() (DeviceTransientPoolStats, bool) {
-	if p == nil || p.backend == nil {
-		return DeviceTransientPoolStats{}, false
-	}
-	pool, ok := p.backend.(TransientPoolBackend)
-	if !ok {
-		return DeviceTransientPoolStats{}, false
-	}
-	buffers, bytes, peak := pool.TransientPoolStats()
-	return DeviceTransientPoolStats{Backend: p.backend.Name(), PooledBuffers: buffers, PooledBytes: bytes, PeakPooledBytes: peak}, true
 }

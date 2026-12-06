@@ -1180,21 +1180,7 @@ func (p *HTTPPlanner) completeOnce(ctx context.Context, messages []Message, tool
 		if stop {
 			break
 		}
-		if err := call.admitSoftResidency(ctx, p); err != nil {
-			return nil, err
-		}
-		req, err := http.NewRequestWithContext(ctx, "POST", call.url, bytes.NewReader(call.body))
-		if err != nil {
-			return nil, err
-		}
-		call.applyHeaders(req)
-		finishProvider := BeginProviderCall(req)
-		if call.responsesStreamed {
-			req.Header.Set("Accept", "text/event-stream")
-		}
-		rs.markAttemptStart()
-		resp, err := p.Client.Do(req)
-		finishProvider(providerResponseStatus(resp), err)
+		resp, err := p.doAttemptRequest(ctx, call, &rs)
 		if err != nil {
 			if ctxErr := ctx.Err(); ctxErr != nil && errors.Is(ctxErr, context.Canceled) {
 				if rs.lastStatusErr != nil {
@@ -1202,9 +1188,6 @@ func (p *HTTPPlanner) completeOnce(ctx context.Context, messages []Message, tool
 				}
 				return nil, ctxErr
 			}
-			// A deterministic dial-time failure (refused / NXDOMAIN / TLS) will not
-			// resolve on retry — retrying only adds ~8s of backoff latency to what is a
-			// configuration error. Fail fast and tag it as unreachable (#346).
 			if uerr := classifyDoError(err, &rs); uerr != nil {
 				return nil, uerr
 			}
@@ -1296,43 +1279,60 @@ func (p *HTTPPlanner) completeOnce(ctx context.Context, messages []Message, tool
 			}
 			raw = decoded
 		}
-		var comp *Completion
-		if fields, ok := call.adapter.(responseFieldsParser); ok {
-			comp, err = fields.parseResponseFields(raw)
-		} else {
-			comp, err = call.adapter.ParseResponse(raw)
-		}
+		comp, err := p.finalizeBufferedCompletion(call, raw, offered)
 		if err != nil {
-			return nil, fmt.Errorf("planner: %s: %w", call.adapter.Provider(), err)
-		}
-		comp = normalizeCompletionToolCalls(comp, offered)
-		attachProviderReportedCost(comp, raw)
-		p.attachProviderCacheTelemetry(comp, call.body, call.adapter.Provider())
-		if call.cacheHint.Requested != nil {
-			hint := call.cacheHint
-			comp.CacheHint = &hint
-		}
-		comp.Raw = raw
-		comp.PreSendQuarantines = call.quarantined
-		comp.PreSendRedactions = call.redacted
-		comp.PreSendRedactionRecords = call.redactions
-		// Write-ahead CLEAR (#4123 — the symmetric other half of #1363's retry checkpoint):
-		// the turn completed, so drop any in-flight checkpoint back to the zero value through
-		// the SAME hook the retry boundary writes (checkpointPending maps (0,0,0) to
-		// SetPendingTurn(trace, PendingTurn{})). This fires on BOTH the retry-recovered path
-		// (429/5xx-then-200, clearing the {attempt,status} the loop just wrote) AND the
-		// first-try 200 — because a RESUMED process re-enters a turn whose RESTORED checkpoint
-		// must be cleared even though THIS process never wrote one, and Complete cannot tell a
-		// fresh first-try from a resumed one, so the clear is unconditional on success. A
-		// restart then reads IsZero() and starts fresh instead of re-attaching a finished turn.
-		// The zero write keeps the wire byte-identical (omitzero); only Rev moves. nil hook =
-		// unchanged (the pre-#1363 path).
-		if p.PendingTurnCheckpoint != nil {
-			p.PendingTurnCheckpoint(0, 0, 0)
+			return nil, err
 		}
 		return comp, nil
 	}
 	return nil, rs.exhausted("planner: failed after retries")
+}
+
+func (p *HTTPPlanner) doAttemptRequest(ctx context.Context, call *upstreamCall, rs *retryState) (*http.Response, error) {
+	if err := call.admitSoftResidency(ctx, p); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, "POST", call.url, bytes.NewReader(call.body))
+	if err != nil {
+		return nil, err
+	}
+	call.applyHeaders(req)
+	finishProvider := BeginProviderCall(req)
+	if call.responsesStreamed {
+		req.Header.Set("Accept", "text/event-stream")
+	}
+	rs.markAttemptStart()
+	resp, err := p.Client.Do(req)
+	finishProvider(providerResponseStatus(resp), err)
+	return resp, err
+}
+
+func (p *HTTPPlanner) finalizeBufferedCompletion(call *upstreamCall, raw []byte, offered OfferedTools) (*Completion, error) {
+	var comp *Completion
+	var err error
+	if fields, ok := call.adapter.(responseFieldsParser); ok {
+		comp, err = fields.parseResponseFields(raw)
+	} else {
+		comp, err = call.adapter.ParseResponse(raw)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("planner: %s: %w", call.adapter.Provider(), err)
+	}
+	comp = normalizeCompletionToolCalls(comp, offered)
+	attachProviderReportedCost(comp, raw)
+	p.attachProviderCacheTelemetry(comp, call.body, call.adapter.Provider())
+	if call.cacheHint.Requested != nil {
+		hint := call.cacheHint
+		comp.CacheHint = &hint
+	}
+	comp.Raw = raw
+	comp.PreSendQuarantines = call.quarantined
+	comp.PreSendRedactions = call.redacted
+	comp.PreSendRedactionRecords = call.redactions
+	if p.PendingTurnCheckpoint != nil {
+		p.PendingTurnCheckpoint(0, 0, 0)
+	}
+	return comp, nil
 }
 
 func (p *HTTPPlanner) transcriptAdapter() (TranscriptAdapter, error) {

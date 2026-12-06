@@ -727,204 +727,19 @@ func (p *jinjaParser) body(stops map[string]bool) ([]*jinjaNode, string, error) 
 		c.text = rest
 		switch word {
 		case "if":
-			v, e := p.expr(c)
-			if e != nil {
-				return nil, "", e
-			}
-			n.exprs = []*jinjaExpr{v}
-			body, stop, e := p.body(map[string]bool{"elif": true, "else": true, "endif": true})
-			if e != nil {
-				return nil, "", e
-			}
-			n.body = body
-			cursor := n
-			for stop == "elif" {
-				c = p.chunks[p.at]
-				p.at++
-				_, c.text = jinjaWord(c.text)
-				v, e = p.expr(c)
-				if e != nil {
-					return nil, "", e
-				}
-				p.count++
-				if p.count > jinjaMaxNodes {
-					return nil, "", jinjaFail("compile", "nodes", c.pos)
-				}
-				next := &jinjaNode{kind: "if", pos: c.pos, exprs: []*jinjaExpr{v}}
-				cursor.other = []*jinjaNode{next}
-				cursor = next
-				cursor.body, stop, e = p.body(map[string]bool{"elif": true, "else": true, "endif": true})
-				if e != nil {
-					return nil, "", e
-				}
-			}
-			if stop == "else" {
-				if e = p.end("else"); e != nil {
-					return nil, "", e
-				}
-				cursor.other, stop, e = p.body(map[string]bool{"endif": true})
-				if e != nil {
-					return nil, "", e
-				}
-			}
-			if stop != "endif" {
-				return nil, "", jinjaFail("compile", "unterminated-if", n.pos)
-			}
-			if e = p.end("endif"); e != nil {
+			if e := p.parseIfStmt(n, c); e != nil {
 				return nil, "", e
 			}
 		case "for":
-			ts, e := jinjaLex(c.text, c.pos)
-			if e != nil {
-				return nil, "", e
-			}
-			q := jinjaExprParser{tokens: ts, count: &p.count}
-			for {
-				t := q.peek()
-				if t.kind != "id" || t.text == "in" {
-					return nil, "", jinjaFail("compile", "loop-target", t.pos)
-				}
-				q.at++
-				n.names = append(n.names, t.text)
-				if !q.take(",") {
-					break
-				}
-			}
-			if e = q.need("in"); e != nil {
-				return nil, "", e
-			}
-			v, e := q.expression()
-			if e != nil {
-				return nil, "", e
-			}
-			if !q.is("eof") {
-				return nil, "", jinjaFail("compile", "loop-syntax", q.peek().pos)
-			}
-			n.exprs = []*jinjaExpr{v}
-			p.loopDepth++
-			n.body, word, e = p.body(map[string]bool{"else": true, "endfor": true})
-			p.loopDepth--
-			if e != nil {
-				return nil, "", e
-			}
-			if word == "else" {
-				if e = p.end("else"); e != nil {
-					return nil, "", e
-				}
-				n.other, word, e = p.body(map[string]bool{"endfor": true})
-				if e != nil {
-					return nil, "", e
-				}
-			}
-			if word != "endfor" {
-				return nil, "", jinjaFail("compile", "unterminated-for", n.pos)
-			}
-			if e = p.end("endfor"); e != nil {
+			if e := p.parseForStmt(n, c); e != nil {
 				return nil, "", e
 			}
 		case "set":
-			ts, e := jinjaLex(c.text, c.pos)
-			if e != nil {
+			if e := p.parseSetStmt(n, c); e != nil {
 				return nil, "", e
-			}
-			q := jinjaExprParser{tokens: ts, count: &p.count}
-			target, e := q.primary()
-			if e != nil {
-				return nil, "", e
-			}
-			if target.kind != "id" {
-				return nil, "", jinjaFail("compile", "set-target", n.pos)
-			}
-			if q.take(".") {
-				t := q.peek()
-				if t.kind != "id" {
-					return nil, "", jinjaFail("compile", "set-target", n.pos)
-				}
-				q.at++
-				target, e = q.node("attr", t.text, t.pos, target)
-				if e != nil {
-					return nil, "", e
-				}
-			}
-			n.exprs = []*jinjaExpr{target}
-			if q.take("=") {
-				v, e := q.expression()
-				if e != nil {
-					return nil, "", e
-				}
-				n.exprs = append(n.exprs, v)
-				if !q.is("eof") {
-					return nil, "", jinjaFail("compile", "set-syntax", q.peek().pos)
-				}
-			} else {
-				if !q.is("eof") {
-					return nil, "", jinjaFail("compile", "set-syntax", q.peek().pos)
-				}
-				n.body, word, e = p.body(map[string]bool{"endset": true})
-				if e != nil {
-					return nil, "", e
-				}
-				if word != "endset" {
-					return nil, "", jinjaFail("compile", "unterminated-set", n.pos)
-				}
-				if e = p.end("endset"); e != nil {
-					return nil, "", e
-				}
 			}
 		case "macro":
-			ts, e := jinjaLex(c.text, c.pos)
-			if e != nil {
-				return nil, "", e
-			}
-			q := jinjaExprParser{tokens: ts, count: &p.count}
-			t := q.peek()
-			if t.kind != "id" {
-				return nil, "", jinjaFail("compile", "macro-name", n.pos)
-			}
-			q.at++
-			n.text = t.text
-			if e = q.need("("); e != nil {
-				return nil, "", e
-			}
-			seen := map[string]bool{}
-			defaultSeen := false
-			for !q.is(")") {
-				t = q.peek()
-				if t.kind != "id" || seen[t.text] {
-					return nil, "", jinjaFail("compile", "macro-parameter", t.pos)
-				}
-				q.at++
-				seen[t.text] = true
-				n.names = append(n.names, t.text)
-				var v *jinjaExpr
-				if q.take("=") {
-					defaultSeen = true
-					v, e = q.expression()
-					if e != nil {
-						return nil, "", e
-					}
-				} else if defaultSeen {
-					return nil, "", jinjaFail("compile", "macro-required-after-default", t.pos)
-				}
-				n.exprs = append(n.exprs, v)
-				if !q.take(",") {
-					break
-				}
-			}
-			if e = q.need(")"); e != nil {
-				return nil, "", e
-			}
-			if !q.is("eof") {
-				return nil, "", jinjaFail("compile", "macro-syntax", q.peek().pos)
-			}
-			n.body, word, e = p.body(map[string]bool{"endmacro": true})
-			if e != nil {
-				return nil, "", e
-			}
-			if word != "endmacro" {
-				return nil, "", jinjaFail("compile", "unterminated-macro", n.pos)
-			}
-			if e = p.end("endmacro"); e != nil {
+			if e := p.parseMacroStmt(n, c); e != nil {
 				return nil, "", e
 			}
 		case "break", "continue":
@@ -952,6 +767,210 @@ func (p *jinjaParser) body(stops map[string]bool) ([]*jinjaNode, string, error) 
 		out = append(out, n)
 	}
 	return out, "", nil
+}
+
+func (p *jinjaParser) parseIfStmt(n *jinjaNode, c jinjaChunk) error {
+	v, e := p.expr(c)
+	if e != nil {
+		return e
+	}
+	n.exprs = []*jinjaExpr{v}
+	body, stop, e := p.body(map[string]bool{"elif": true, "else": true, "endif": true})
+	if e != nil {
+		return e
+	}
+	n.body = body
+	cursor := n
+	for stop == "elif" {
+		c = p.chunks[p.at]
+		p.at++
+		_, c.text = jinjaWord(c.text)
+		v, e = p.expr(c)
+		if e != nil {
+			return e
+		}
+		p.count++
+		if p.count > jinjaMaxNodes {
+			return jinjaFail("compile", "nodes", c.pos)
+		}
+		next := &jinjaNode{kind: "if", pos: c.pos, exprs: []*jinjaExpr{v}}
+		cursor.other = []*jinjaNode{next}
+		cursor = next
+		cursor.body, stop, e = p.body(map[string]bool{"elif": true, "else": true, "endif": true})
+		if e != nil {
+			return e
+		}
+	}
+	if stop == "else" {
+		if e = p.end("else"); e != nil {
+			return e
+		}
+		cursor.other, stop, e = p.body(map[string]bool{"endif": true})
+		if e != nil {
+			return e
+		}
+	}
+	if stop != "endif" {
+		return jinjaFail("compile", "unterminated-if", n.pos)
+	}
+	return p.end("endif")
+}
+
+func (p *jinjaParser) parseForStmt(n *jinjaNode, c jinjaChunk) error {
+	ts, e := jinjaLex(c.text, c.pos)
+	if e != nil {
+		return e
+	}
+	q := jinjaExprParser{tokens: ts, count: &p.count}
+	for {
+		t := q.peek()
+		if t.kind != "id" || t.text == "in" {
+			return jinjaFail("compile", "loop-target", t.pos)
+		}
+		q.at++
+		n.names = append(n.names, t.text)
+		if !q.take(",") {
+			break
+		}
+	}
+	if e = q.need("in"); e != nil {
+		return e
+	}
+	v, e := q.expression()
+	if e != nil {
+		return e
+	}
+	if !q.is("eof") {
+		return jinjaFail("compile", "loop-syntax", q.peek().pos)
+	}
+	n.exprs = []*jinjaExpr{v}
+	p.loopDepth++
+	var word string
+	n.body, word, e = p.body(map[string]bool{"else": true, "endfor": true})
+	p.loopDepth--
+	if e != nil {
+		return e
+	}
+	if word == "else" {
+		if e = p.end("else"); e != nil {
+			return e
+		}
+		n.other, word, e = p.body(map[string]bool{"endfor": true})
+		if e != nil {
+			return e
+		}
+	}
+	if word != "endfor" {
+		return jinjaFail("compile", "unterminated-for", n.pos)
+	}
+	return p.end("endfor")
+}
+
+func (p *jinjaParser) parseSetStmt(n *jinjaNode, c jinjaChunk) error {
+	ts, e := jinjaLex(c.text, c.pos)
+	if e != nil {
+		return e
+	}
+	q := jinjaExprParser{tokens: ts, count: &p.count}
+	target, e := q.primary()
+	if e != nil {
+		return e
+	}
+	if target.kind != "id" {
+		return jinjaFail("compile", "set-target", n.pos)
+	}
+	if q.take(".") {
+		t := q.peek()
+		if t.kind != "id" {
+			return jinjaFail("compile", "set-target", n.pos)
+		}
+		q.at++
+		target, e = q.node("attr", t.text, t.pos, target)
+		if e != nil {
+			return e
+		}
+	}
+	n.exprs = []*jinjaExpr{target}
+	if q.take("=") {
+		v, e := q.expression()
+		if e != nil {
+			return e
+		}
+		n.exprs = append(n.exprs, v)
+		if !q.is("eof") {
+			return jinjaFail("compile", "set-syntax", q.peek().pos)
+		}
+		return nil
+	}
+	if !q.is("eof") {
+		return jinjaFail("compile", "set-syntax", q.peek().pos)
+	}
+	var word string
+	n.body, word, e = p.body(map[string]bool{"endset": true})
+	if e != nil {
+		return e
+	}
+	if word != "endset" {
+		return jinjaFail("compile", "unterminated-set", n.pos)
+	}
+	return p.end("endset")
+}
+
+func (p *jinjaParser) parseMacroStmt(n *jinjaNode, c jinjaChunk) error {
+	ts, e := jinjaLex(c.text, c.pos)
+	if e != nil {
+		return e
+	}
+	q := jinjaExprParser{tokens: ts, count: &p.count}
+	t := q.peek()
+	if t.kind != "id" {
+		return jinjaFail("compile", "macro-name", n.pos)
+	}
+	q.at++
+	n.text = t.text
+	if e = q.need("("); e != nil {
+		return e
+	}
+	seen := map[string]bool{}
+	defaultSeen := false
+	for !q.is(")") {
+		t = q.peek()
+		if t.kind != "id" || seen[t.text] {
+			return jinjaFail("compile", "macro-parameter", t.pos)
+		}
+		q.at++
+		seen[t.text] = true
+		n.names = append(n.names, t.text)
+		var v *jinjaExpr
+		if q.take("=") {
+			defaultSeen = true
+			v, e = q.expression()
+			if e != nil {
+				return e
+			}
+		} else if defaultSeen {
+			return jinjaFail("compile", "macro-required-after-default", t.pos)
+		}
+		n.exprs = append(n.exprs, v)
+		if !q.take(",") {
+			break
+		}
+	}
+	if e = q.need(")"); e != nil {
+		return e
+	}
+	if !q.is("eof") {
+		return jinjaFail("compile", "macro-syntax", q.peek().pos)
+	}
+	var word string
+	n.body, word, e = p.body(map[string]bool{"endmacro": true})
+	if e != nil {
+		return e
+	}
+	if word != "endmacro" {
+		return jinjaFail("compile", "unterminated-macro", n.pos)
+	}
+	return p.end("endmacro")
 }
 func (p *jinjaParser) end(word string) error {
 	if p.at >= len(p.chunks) {

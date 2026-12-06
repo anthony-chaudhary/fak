@@ -193,16 +193,11 @@ func (p *InKernelPlanner) generateReusedContextWithBias(ctx context.Context, ids
 		defer pageLease.release()
 	}
 
-	// 1) Acquire a session, reusing the longest cached KV prefix when enabled. The clone
-	// (SessionFromPrefix) happens under the lock, so once we unlock our session owns an
-	// independent copy and a concurrent tree eviction cannot affect this turn's decode.
 	var s *model.Session
 	closeSession := false
 	var cachedLogits []float32
 	skipExactDeviceL1Readmission := false
 	lookupStart := time.Now()
-	// Per-lookup provenance for the inkernel_prefix_lookup line (#12742): the legacy
-	// KV-tree depth, the snapshot-tier depth, and whether the snapshot tier ran at all.
 	var lookupLegacyM, lookupSnapshotM int
 	lookupSnapshotConsulted := false
 	if reuse {
@@ -214,79 +209,25 @@ func (p *InKernelPlanner) generateReusedContextWithBias(ctx context.Context, ids
 			p.radixAttrRecordTurn(string(sourceTier), time.Since(lookupStart).Nanoseconds(), len(ids), matched)
 		}
 	}
-	if s == nil {
-		matched = 0
-		if be := p.turnCompute(ctx); be != nil {
-			s, err = p.m.NewBackendSessionChecked(be)
-			if err != nil {
-				return
-			}
-			closeSession = true
-		} else {
-			s = p.m.NewSession()
-		}
+	var qwen35MetalStateIdentityEnabled bool
+	s, matched, sourceTier, closeSession, skipExactDeviceL1Readmission, qwen35MetalStateIdentityEnabled, err = p.prepareDecodeSession(
+		ctx, s, ids, maxNew, matched, sourceTier, cachedLogits, closeSession, skipExactDeviceL1Readmission, measurement,
+	)
+	if err != nil {
+		return
 	}
-	// The selected route owns source-read lifetime even on a CPU session.
-	// Vision always owns a fresh session because token-prefix reuse is disabled.
-	if closeSession || p.v41EngramLookAhead || visionPrefill != nil {
+	if closeSession || p.v41EngramLookAhead || visionPrefill != nil || (p.qwen35MetalGDNSequence && p.backend == nil && p.metal && p.q4k && p.m.Cfg.IsQwen35Hybrid() && cachedLogits == nil) {
 		defer finishInKernelCleanup(&err, s.Close)
 	}
 	if measurement != nil {
-		// Reads s at return, so it observes the session that actually ran even
-		// when the opt-in GDN route below replaced a declined restored session.
 		defer func() {
 			measurement.hostFallbackObserved = measurement.hostFallbackObserved || s.HostFallbackObserved()
 			measurement.hostPathBypass = s.HostPathBypass()
 			measurement.hostStages = s.HostStages()
 		}()
 	}
-	qwen35MetalStateIdentityEnabled := false
-	// At most two passes: the second runs only when the opt-in native GDN route
-	// declined a restored prefix and the request falls back to a fresh session.
-	for {
-		p.configureNativeSession(s)
-		applyPromptPanelHeadroom(ctx, s)
-		p.preReservePackedQ4KRequest(s, len(ids), maxNew)
-		qwen35MetalStateIdentityEnabled = false
-		if shouldEnableQwen35MetalStateIdentity(p, measurement, ids, matched, cachedLogits) {
-			if enableErr := s.EnableQwen35MetalStateIdentityReceipt(ids); enableErr != nil {
-				var unavailable *model.Qwen35MetalStateIdentityUnavailableError
-				if !errors.As(enableErr, &unavailable) {
-					err = enableErr
-					return
-				}
-			} else {
-				qwen35MetalStateIdentityEnabled = true
-				defer s.ResetQwen35MetalStateIdentityReceipt()
-			}
-		}
-		if p.qwen35MetalGDNSequence && p.backend == nil && p.metal && p.q4k && p.m.Cfg.IsQwen35Hybrid() && cachedLogits == nil {
-			// A restored prefix (matched > 0) is admitted at base=matched: Enable seeds
-			// the fresh resident owners from the restored host linear-attention state,
-			// or returns a typed UnsupportedGDNPreprojectedSequenceError (owners freed,
-			// host state untouched). The opt-in route never falls back to host
-			// recurrence; a declined restored prefix is instead discarded and the
-			// request retried as a cache miss on a fresh session.
-			if err = s.EnableQwen35MetalGDNPreprojectedSequence(); err != nil {
-				if !qwen35GDNSequenceRetryFresh(err, matched) {
-					return
-				}
-				err = nil
-				// Release the restored session now (Close is idempotent, so a
-				// deferred close already bound to it stays harmless) and start over
-				// at matched=0. cacheable keeps the structural lookup result.
-				s.Close()
-				s = p.m.NewSession()
-				defer finishInKernelCleanup(&err, s.Close)
-				matched, sourceTier = 0, radixkv.SnapshotTierMiss
-				skipExactDeviceL1Readmission = false
-				continue
-			}
-			// The historical CPU-session path otherwise has no close requirement. The
-			// candidate owns native state, so bind cleanup even when prefill panics.
-			defer finishInKernelCleanup(&err, s.Close)
-		}
-		break
+	if qwen35MetalStateIdentityEnabled {
+		defer s.ResetQwen35MetalStateIdentityReceipt()
 	}
 
 	// Deadline credit describes this request's owned state, after exact-hit and
@@ -327,130 +268,15 @@ func (p *InKernelPlanner) generateReusedContextWithBias(ctx context.Context, ids
 		p.recordTurnTax(promptTok, cacheable, matched)
 	}
 
-	// 2) Prefill ONLY the divergent suffix (the whole prompt on a miss). Device hybrid
-	// snapshots cannot be truncated when a radix edge later splits: recurrent GDN state is
-	// position-dependent. Materialize one exact shared-prefix boundary before the leaf so sibling
-	// prompts can restore a complete snapshot rather than merely matching an unusable
-	// mid-edge token run. A cold miss keeps the fixed-block fallback. The checkpoint is
-	// deliberately bounded to one per request; Qwen snapshots own substantial recurrent
-	// state even when the token prefix is short.
 	logits := cachedLogits
 	if logits == nil {
-		tp := time.Now()
-		prefillObserved := false
-		defer func() {
-			if !prefillObserved {
-				enginestep.Default.ObservePartialPhaseContext(ctx, enginestep.PhasePrefill, time.Since(tp))
-			}
-		}()
-		s.ResetQ4KPrefillGEMMObservation()
-		flightPrefilled := false
-		if p.cpuPrefixFlightEligible(reuse, matched) && s.Cache != nil && s.Cache.CanEvict() == nil {
-			var flightKV *model.KVCache
-			var flightMatched int
-			var flightLeader bool
-			flightKV, logits, flightMatched, flightLeader, err = p.prefixFlights.CoalesceSharedPrefixNS(
-				ctx,
-				inKernelPrefixFlightNamespace(ctx),
-				ids,
-				inKernelCPUPrefixFlightMinShared,
-				func(runCtx context.Context) (*model.KVCache, []float32, error) {
-					flightLogits, prefillErr := p.prefillDivergentSuffix(runCtx, s, ids, measurement)
-					return s.Cache, flightLogits, prefillErr
-				},
-			)
-			if err != nil {
-				return
-			}
-			if flightLeader {
-				flightPrefilled = true
-			} else if flightKV != nil && flightMatched > 0 {
-				// The flight helper returned a request-owned clone. Preserve this
-				// session's request-local configuration while replacing its empty KV.
-				s.Cache = flightKV
-				p.preReservePackedQ4KRequest(s, len(ids), maxNew)
-				matched = flightMatched
-				if cacheable < matched {
-					cacheable = matched
-				}
-				// DeviceL1 is the existing enum label for process-local hot reuse;
-				// this handoff is CPU memory and makes no physical-device claim.
-				sourceTier = radixkv.SnapshotTierDeviceL1
-				// An exact handoff without logits needs the same last-token refeed as
-				// an exact persistent-cache hit. If recurrent state cannot truncate,
-				// discard the handoff and follow the ordinary cold path.
-				if matched >= len(ids) && logits == nil {
-					if inKernelRefeedLastTokenForExactHit(s, len(ids)) {
-						matched = len(ids) - 1
-					} else {
-						s.Cache = model.NewKVCache(p.m.Cfg)
-						p.preReservePackedQ4KRequest(s, len(ids), maxNew)
-						matched = 0
-						sourceTier = radixkv.SnapshotTierMiss
-					}
-				}
-			}
+		logits, matched, cacheable, sourceTier, prefillS, err = p.prefillWithPrefixReuse(
+			ctx, s, ids, maxNew, reuse, admit, matched, cacheable,
+			lookupLegacyM, lookupSnapshotM, lookupSnapshotConsulted, sourceTier, visionPrefill, measurement,
+		)
+		if err != nil {
+			return
 		}
-		prefillAt := matched
-		// The native sequence route restores off-grid checkpoints too: Enable seeds
-		// resident owners from the restored host state, and PrefixSnapshot reads the
-		// live owners into the checkpoint clone.
-		checkpointPrefix := cacheable
-		sharedBoundary := inKernelSharedPrefixBoundaryFromContext(ctx)
-		required := inKernelAdaptiveSnapshotCheckpoint(prefillAt, checkpointPrefix, len(ids))
-		snapshotSeam := p.backend != nil || inKernelHostSnapshotReuse(p)
-		if reuse && snapshotSeam {
-			tierLabel := string(sourceTier)
-			if sourceTier == radixkv.SnapshotTierMiss {
-				tierLabel = "miss"
-			}
-			// One line per non-exact snapshot-seam turn, beside inkernel_chat: which tier
-			// served the restored prefix and where this turn's required checkpoint lands.
-			log.Printf("inkernel_prefix_lookup prompt=%dtok cacheable=%dtok reused=%dtok legacy_m=%d snapshot_m=%d snapshot_consulted=%t tier=%s checkpoint=%d checkpoint_planned=%t shared_boundary=%d",
-				len(ids), cacheable, matched, lookupLegacyM, lookupSnapshotM, lookupSnapshotConsulted, tierLabel, required, admit && required > prefillAt, sharedBoundary)
-		}
-		if admit && snapshotSeam {
-			// Shared system/tools boundary first, then the adaptive divergence/grid
-			// checkpoint: each is a complete snapshot of an exact token prefix, so the
-			// first child of a fan-out restores the parent's shared block.
-			for _, checkpoint := range inKernelPrefillCheckpoints(prefillAt, checkpointPrefix, sharedBoundary, len(ids)) {
-				logits, err = p.prefillDivergentSuffix(ctx, s, ids[prefillAt:checkpoint], measurement)
-				if err != nil {
-					return
-				}
-				if err = p.admitPrefillCheckpoint(ctx, s, ids[:checkpoint], logits, checkpoint != required); err != nil {
-					return
-				}
-				prefillAt = checkpoint
-			}
-		}
-		if visionPrefill != nil {
-			if prefillAt != 0 || flightPrefilled {
-				err = fmt.Errorf("%w: multimodal prefill cannot restore token-only prefix state", model.ErrMultimodalDenied)
-				return
-			}
-			var verdict model.MultimodalVerdict
-			logits, verdict, err = s.PrefillMultimodal(*visionPrefill.request, visionPrefill.imageTokenID)
-			if err != nil {
-				return
-			}
-			if verdict.Decision != model.MultimodalAllow {
-				err = fmt.Errorf("%w: multimodal prefill verdict %q", model.ErrMultimodalDenied, verdict.Decision)
-				return
-			}
-		} else if !flightPrefilled && prefillAt < len(ids) {
-			logits, err = p.prefillDivergentSuffix(ctx, s, ids[prefillAt:], measurement)
-			if err != nil {
-				return
-			}
-		}
-		prefillS = time.Since(tp).Seconds()
-		prefillObserved = true
-		enginestep.Default.ObservePhaseContext(ctx, enginestep.PhasePrefill, time.Since(tp))
-		// Snapshot the Q4_K GEMM route this prefill observed before decode (an MTP
-		// verify panel can dispatch the same GEMM) so the summary line attributes it.
-		p.prefillQ4KGEMM.Store(s.Q4KPrefillGEMMObservation())
-		p.observeFirstPrefillPlanLedgerDiff(len(ids), maxNew)
 	}
 	if finishPrefill != nil {
 		finishPrefill(true)
@@ -474,115 +300,327 @@ func (p *InKernelPlanner) generateReusedContextWithBias(ctx context.Context, ids
 		}
 	}
 
-	// 3) Snapshot the full-prompt KV (before decode mutates s.Cache) and cache it under a
-	// fresh Lookup→Insert→Done. The snapshot covers the FULL ids prefix, so it is a valid
-	// leaf kv no matter how much a concurrent turn may have inserted since step 1.
-	admitStart := time.Now()
 	if admit {
-		if p.backend != nil {
-			if !skipExactDeviceL1Readmission {
-				var snap *model.PrefixSnapshot
-				captureAt, captureArmed := p.radixAttrBegin()
-				snap, err = s.PrefixSnapshot()
-				if err != nil {
-					return
-				}
-				var snapBytes int64
-				if captureArmed {
-					snapBytes = snap.ResidentBytes()
-				}
-				evBefore := p.radixEvictions()
-				insertAt, insertArmed := p.radixAttrBegin()
-				if err = p.admitPrefixSnapshot(ctx, ids, snap, logits); err != nil {
-					snap.Close()
-					return
-				}
-				if captureArmed || insertArmed {
-					p.radixAttrRecord("prompt-snapshot", promptTok, matched, string(sourceTier), 0,
-						nsSince(captureAt, captureArmed), nsSince(insertAt, insertArmed),
-						snapBytes, radixLogitsBytes(logits), false, p.radixEvictions()-evBefore)
-				}
-			}
-		} else {
-			// CW-23 (#13331): a V4.1 host route's bare *KVCache is deliberately
-			// incomplete (it omits the committed token history and per-layer temporal
-			// state), so the KV-clone admission below cannot carry a restorable prefix.
-			// Only the COMPLETE PrefixSnapshot is a valid boundary there; capture and
-			// admit it through the snapshot tier exactly as the device path does, so a
-			// later demand turn (and the warm readback) restores the full continuation
-			// state. Every non-V4.1 host route keeps its historical admission unchanged.
-			if p.hostV41CompleteSnapshot() {
-				captureAt, captureArmed := p.radixAttrBegin()
-				snap, snapErr := s.PrefixSnapshot()
-				if snapErr != nil {
-					err = snapErr
-					return
-				}
-				var snapBytes int64
-				if captureArmed {
-					snapBytes = snap.ResidentBytes()
-				}
-				evBefore := p.radixEvictions()
-				insertAt, insertArmed := p.radixAttrBegin()
-				if admitErr := p.admitPrefixSnapshot(ctx, ids, snap, logits); admitErr != nil {
-					snap.Close()
-					err = admitErr
-					return
-				}
-				if captureArmed || insertArmed {
-					p.radixAttrRecord("prompt-v41-host", promptTok, matched, string(sourceTier), 0,
-						nsSince(captureAt, captureArmed), nsSince(insertAt, insertArmed),
-						snapBytes, radixLogitsBytes(logits), false, p.radixEvictions()-evBefore)
-				}
-			} else if owner, scoped := prefixCacheIdentityFromContext(ctx); scoped && p.scopedTree != nil {
-				if cachePopulate {
-					p.captureWarmDiskCandidate(ctx, s, ids, logits)
-				}
-				evBefore := p.radixEvictions()
-				insertAt, insertArmed := p.radixAttrBegin()
-				if admitErr := p.scopedTree.AdmitPrivate(owner, ids, s.Cache, logits); admitErr != nil {
-					err = admitErr
-					return
-				}
-				if insertArmed {
-					p.radixAttrRecord("prompt-scoped", promptTok, matched, string(sourceTier), 0, 0,
-						nsSince(insertAt, insertArmed), int64(0), radixLogitsBytes(logits), false,
-						p.radixEvictions()-evBefore)
-				}
-			} else {
-				if cachePopulate {
-					p.captureWarmDiskCandidate(ctx, s, ids, logits)
-				}
-				p.admitCPUPayload("prompt", ids, s, logits)
-			}
+		admitStart := time.Now()
+		if err = p.admitPromptPrefix(ctx, s, ids, logits, promptTok, matched, sourceTier, skipExactDeviceL1Readmission, cachePopulate); err != nil {
+			return
 		}
 		enginestep.Default.ObservePhase(enginestep.PhasePrefixAdmit, time.Since(admitStart))
 	}
 
-	// 3b) CW-03 (#13351): cache-POPULATE purpose exits HERE — after full-state admission,
-	// before any decode. The production prefill/snapshot/admission path above is exactly
-	// the served path, so the state now resident is the state a later continuation will
-	// restore. No decodeLane is constructed, so no sampler, emitter, tool runner or
-	// demand-usage sink is ever reached; `gen` stays 0 and the turn books prefill-only
-	// work. An admission that produced no reusable state is reported by the caller.
 	if cachePopulate {
 		return
 	}
 
-	// 4) Decode. The per-token step (sample → token-ID stop → penalty count → string-suffix
-	// emit → the maxNew-1 skip-the-unused-final-Step) is factored into decodeLane.decodeOne so
-	// the SAME step drives both the serial forward (Session.Step, the default) and the opt-in
-	// multi-lane batched forward (BatchSession.StepBatchActive). The forward is the ONLY
-	// difference between the two drivers, and model.StepBatchActive is bit-for-bit identical to
-	// serial Session.Step per lane, so an unset FAK_INKERNEL_BATCH decodes byte-identically to
-	// the pre-seam loop (the #401 wiring seam; the batched glm_moe_dsa GEMM is a separate lever).
+	ln := p.buildDecodeLane(ctx, s, pageLease, logits, promptTok, maxNew, temp, topP, topK, logitBias, freqPenalty, presPenalty, stops, emit, admit, traceID, measurement)
+	measurement.startDecodeTrace()
+	nonDecode.End()
+	hostSpan := nativeperf.StartDecodeSpan()
+	defer hostSpan.Abandon()
+	td := time.Now()
+	coalescedErr := p.runDecodeLane(ctx, ln, visionPrefill)
+	if observed := ln.bookkeeping; observed != nil && ln.err == nil {
+		hostSpan.RecordHostResultBookkeeping(observed.driver, observed.steps, observed.wall)
+	}
+	gen, stopped, err = ln.gen, ln.stopped, ln.err
+	if err == nil {
+		err = coalescedErr
+	}
+	decodeS = time.Since(td).Seconds()
+	hostSpan.Finish(ctx, max(gen-1, 0))
+	nonDecode = nativeperf.BeginNonDecodeWork()
+	enginestep.Default.ObservePhaseContext(ctx, enginestep.PhaseDecode, time.Since(td))
+	if err == nil && ctx.Err() == nil && len(ln.forwarded) > 0 {
+		p.admitGeneratedContinuationObserved(ctx, s, ids, ln.forwarded, ln.continuationLogits())
+	}
+	p.noteMoEResidency(s, int64(promptTok-matched+gen))
+	return
+}
+
+func (p *InKernelPlanner) prepareDecodeSession(
+	ctx context.Context,
+	s *model.Session,
+	ids []int,
+	maxNew int,
+	matched int,
+	sourceTier radixkv.SnapshotTier,
+	cachedLogits []float32,
+	closeSession bool,
+	skipExactDeviceL1Readmission bool,
+	measurement *nativeInferenceMeasurement,
+) (*model.Session, int, radixkv.SnapshotTier, bool, bool, bool, error) {
+	if s == nil {
+		matched = 0
+		if be := p.turnCompute(ctx); be != nil {
+			var err error
+			s, err = p.m.NewBackendSessionChecked(be)
+			if err != nil {
+				return nil, 0, sourceTier, closeSession, skipExactDeviceL1Readmission, false, err
+			}
+			closeSession = true
+		} else {
+			s = p.m.NewSession()
+		}
+	}
+	qwen35MetalStateIdentityEnabled := false
+	for {
+		p.configureNativeSession(s)
+		applyPromptPanelHeadroom(ctx, s)
+		p.preReservePackedQ4KRequest(s, len(ids), maxNew)
+		qwen35MetalStateIdentityEnabled = false
+		if shouldEnableQwen35MetalStateIdentity(p, measurement, ids, matched, cachedLogits) {
+			if enableErr := s.EnableQwen35MetalStateIdentityReceipt(ids); enableErr != nil {
+				var unavailable *model.Qwen35MetalStateIdentityUnavailableError
+				if !errors.As(enableErr, &unavailable) {
+					if closeSession {
+						s.Close()
+					}
+					return nil, matched, sourceTier, closeSession, skipExactDeviceL1Readmission, false, enableErr
+				}
+			} else {
+				qwen35MetalStateIdentityEnabled = true
+			}
+		}
+		if p.qwen35MetalGDNSequence && p.backend == nil && p.metal && p.q4k && p.m.Cfg.IsQwen35Hybrid() && cachedLogits == nil {
+			if err := s.EnableQwen35MetalGDNPreprojectedSequence(); err != nil {
+				if !qwen35GDNSequenceRetryFresh(err, matched) {
+					if qwen35MetalStateIdentityEnabled {
+						s.ResetQwen35MetalStateIdentityReceipt()
+					}
+					if closeSession {
+						s.Close()
+					}
+					return nil, matched, sourceTier, closeSession, skipExactDeviceL1Readmission, false, err
+				}
+				if qwen35MetalStateIdentityEnabled {
+					s.ResetQwen35MetalStateIdentityReceipt()
+				}
+				s.Close()
+				s = p.m.NewSession()
+				closeSession = true
+				matched, sourceTier = 0, radixkv.SnapshotTierMiss
+				skipExactDeviceL1Readmission = false
+				continue
+			}
+		}
+		break
+	}
+	return s, matched, sourceTier, closeSession, skipExactDeviceL1Readmission, qwen35MetalStateIdentityEnabled, nil
+}
+
+func (p *InKernelPlanner) prefillWithPrefixReuse(
+	ctx context.Context,
+	s *model.Session,
+	ids []int,
+	maxNew int,
+	reuse, admit bool,
+	matched, cacheable, lookupLegacyM, lookupSnapshotM int,
+	lookupSnapshotConsulted bool,
+	sourceTier radixkv.SnapshotTier,
+	visionPrefill *nativeVisionPrefill,
+	measurement *nativeInferenceMeasurement,
+) (logits []float32, matchedOut, cacheableOut int, sourceTierOut radixkv.SnapshotTier, prefillS float64, err error) {
+	matchedOut, cacheableOut, sourceTierOut = matched, cacheable, sourceTier
+	tp := time.Now()
+	prefillObserved := false
+	defer func() {
+		if !prefillObserved {
+			enginestep.Default.ObservePartialPhaseContext(ctx, enginestep.PhasePrefill, time.Since(tp))
+		}
+	}()
+	s.ResetQ4KPrefillGEMMObservation()
+	flightPrefilled := false
+	if p.cpuPrefixFlightEligible(reuse, matchedOut) && s.Cache != nil && s.Cache.CanEvict() == nil {
+		var flightKV *model.KVCache
+		var flightMatched int
+		var flightLeader bool
+		flightKV, logits, flightMatched, flightLeader, err = p.prefixFlights.CoalesceSharedPrefixNS(
+			ctx,
+			inKernelPrefixFlightNamespace(ctx),
+			ids,
+			inKernelCPUPrefixFlightMinShared,
+			func(runCtx context.Context) (*model.KVCache, []float32, error) {
+				flightLogits, prefillErr := p.prefillDivergentSuffix(runCtx, s, ids, measurement)
+				return s.Cache, flightLogits, prefillErr
+			},
+		)
+		if err != nil {
+			return
+		}
+		if flightLeader {
+			flightPrefilled = true
+		} else if flightKV != nil && flightMatched > 0 {
+			s.Cache = flightKV
+			p.preReservePackedQ4KRequest(s, len(ids), maxNew)
+			matchedOut = flightMatched
+			if cacheableOut < matchedOut {
+				cacheableOut = matchedOut
+			}
+			sourceTierOut = radixkv.SnapshotTierDeviceL1
+			if matchedOut >= len(ids) && logits == nil {
+				if inKernelRefeedLastTokenForExactHit(s, len(ids)) {
+					matchedOut = len(ids) - 1
+				} else {
+					s.Cache = model.NewKVCache(p.m.Cfg)
+					p.preReservePackedQ4KRequest(s, len(ids), maxNew)
+					matchedOut = 0
+					sourceTierOut = radixkv.SnapshotTierMiss
+				}
+			}
+		}
+	}
+	prefillAt := matchedOut
+	checkpointPrefix := cacheableOut
+	sharedBoundary := inKernelSharedPrefixBoundaryFromContext(ctx)
+	required := inKernelAdaptiveSnapshotCheckpoint(prefillAt, checkpointPrefix, len(ids))
+	snapshotSeam := p.backend != nil || inKernelHostSnapshotReuse(p)
+	if reuse && snapshotSeam {
+		tierLabel := string(sourceTierOut)
+		if sourceTierOut == radixkv.SnapshotTierMiss {
+			tierLabel = "miss"
+		}
+		log.Printf("inkernel_prefix_lookup prompt=%dtok cacheable=%dtok reused=%dtok legacy_m=%d snapshot_m=%d snapshot_consulted=%t tier=%s checkpoint=%d checkpoint_planned=%t shared_boundary=%d",
+			len(ids), cacheableOut, matchedOut, lookupLegacyM, lookupSnapshotM, lookupSnapshotConsulted, tierLabel, required, admit && required > prefillAt, sharedBoundary)
+	}
+	if admit && snapshotSeam {
+		for _, checkpoint := range inKernelPrefillCheckpoints(prefillAt, checkpointPrefix, sharedBoundary, len(ids)) {
+			logits, err = p.prefillDivergentSuffix(ctx, s, ids[prefillAt:checkpoint], measurement)
+			if err != nil {
+				return
+			}
+			if err = p.admitPrefillCheckpoint(ctx, s, ids[:checkpoint], logits, checkpoint != required); err != nil {
+				return
+			}
+			prefillAt = checkpoint
+		}
+	}
+	if visionPrefill != nil {
+		if prefillAt != 0 || flightPrefilled {
+			err = fmt.Errorf("%w: multimodal prefill cannot restore token-only prefix state", model.ErrMultimodalDenied)
+			return
+		}
+		var verdict model.MultimodalVerdict
+		logits, verdict, err = s.PrefillMultimodal(*visionPrefill.request, visionPrefill.imageTokenID)
+		if err != nil {
+			return
+		}
+		if verdict.Decision != model.MultimodalAllow {
+			err = fmt.Errorf("%w: multimodal prefill verdict %q", model.ErrMultimodalDenied, verdict.Decision)
+			return
+		}
+	} else if !flightPrefilled && prefillAt < len(ids) {
+		logits, err = p.prefillDivergentSuffix(ctx, s, ids[prefillAt:], measurement)
+		if err != nil {
+			return
+		}
+	}
+	prefillS = time.Since(tp).Seconds()
+	prefillObserved = true
+	enginestep.Default.ObservePhaseContext(ctx, enginestep.PhasePrefill, time.Since(tp))
+	p.prefillQ4KGEMM.Store(s.Q4KPrefillGEMMObservation())
+	p.observeFirstPrefillPlanLedgerDiff(len(ids), maxNew)
+	return
+}
+
+func (p *InKernelPlanner) admitPromptPrefix(
+	ctx context.Context,
+	s *model.Session,
+	ids []int,
+	logits []float32,
+	promptTok, matched int,
+	sourceTier radixkv.SnapshotTier,
+	skipExactDeviceL1Readmission, cachePopulate bool,
+) error {
+	if p.backend != nil {
+		if skipExactDeviceL1Readmission {
+			return nil
+		}
+		captureAt, captureArmed := p.radixAttrBegin()
+		snap, err := s.PrefixSnapshot()
+		if err != nil {
+			return err
+		}
+		var snapBytes int64
+		if captureArmed {
+			snapBytes = snap.ResidentBytes()
+		}
+		evBefore := p.radixEvictions()
+		insertAt, insertArmed := p.radixAttrBegin()
+		if err := p.admitPrefixSnapshot(ctx, ids, snap, logits); err != nil {
+			snap.Close()
+			return err
+		}
+		if captureArmed || insertArmed {
+			p.radixAttrRecord("prompt-snapshot", promptTok, matched, string(sourceTier), 0,
+				nsSince(captureAt, captureArmed), nsSince(insertAt, insertArmed),
+				snapBytes, radixLogitsBytes(logits), false, p.radixEvictions()-evBefore)
+		}
+		return nil
+	}
+	if p.hostV41CompleteSnapshot() {
+		captureAt, captureArmed := p.radixAttrBegin()
+		snap, err := s.PrefixSnapshot()
+		if err != nil {
+			return err
+		}
+		var snapBytes int64
+		if captureArmed {
+			snapBytes = snap.ResidentBytes()
+		}
+		evBefore := p.radixEvictions()
+		insertAt, insertArmed := p.radixAttrBegin()
+		if err := p.admitPrefixSnapshot(ctx, ids, snap, logits); err != nil {
+			snap.Close()
+			return err
+		}
+		if captureArmed || insertArmed {
+			p.radixAttrRecord("prompt-v41-host", promptTok, matched, string(sourceTier), 0,
+				nsSince(captureAt, captureArmed), nsSince(insertAt, insertArmed),
+				snapBytes, radixLogitsBytes(logits), false, p.radixEvictions()-evBefore)
+		}
+		return nil
+	}
+	if owner, scoped := prefixCacheIdentityFromContext(ctx); scoped && p.scopedTree != nil {
+		if cachePopulate {
+			p.captureWarmDiskCandidate(ctx, s, ids, logits)
+		}
+		evBefore := p.radixEvictions()
+		insertAt, insertArmed := p.radixAttrBegin()
+		if err := p.scopedTree.AdmitPrivate(owner, ids, s.Cache, logits); err != nil {
+			return err
+		}
+		if insertArmed {
+			p.radixAttrRecord("prompt-scoped", promptTok, matched, string(sourceTier), 0, 0,
+				nsSince(insertAt, insertArmed), int64(0), radixLogitsBytes(logits), false,
+				p.radixEvictions()-evBefore)
+		}
+		return nil
+	}
+	if cachePopulate {
+		p.captureWarmDiskCandidate(ctx, s, ids, logits)
+	}
+	p.admitCPUPayload("prompt", ids, s, logits)
+	return nil
+}
+
+func (p *InKernelPlanner) buildDecodeLane(
+	ctx context.Context,
+	s *model.Session,
+	pageLease *inKernelPagedPrefixLease,
+	logits []float32,
+	promptTok, maxNew int,
+	temp, topP float64,
+	topK int,
+	logitBias model.LogitBias,
+	freqPenalty, presPenalty float64,
+	stops map[int]bool,
+	emit func(int) bool,
+	admit bool,
+	traceID string,
+	measurement *nativeInferenceMeasurement,
+) *decodeLane {
 	rng := rand.New(rand.NewSource(p.requestSampleSeed(ctx, temp)))
 	targetSampleKey, targetSampleKeyed := nativeTargetSampleSeedFromContext(ctx)
-	// counts is the per-token generation histogram this turn's frequency/presence
-	// penalty is computed from (#1705): counts[t] is how many times token t has
-	// already been generated in THIS response. Only allocated when a penalty is
-	// actually requested, so the zero-penalty path (the overwhelming default) pays
-	// no extra allocation or per-step bookkeeping versus the pre-#1705 code.
 	var counts []int32
 	if freqPenalty != 0 || presPenalty != 0 {
 		counts = make([]int32, len(logits))
@@ -616,60 +654,29 @@ func (p *InKernelPlanner) generateReusedContextWithBias(ctx context.Context, ids
 		emitHook:    p.cachePrimeEmitHook,
 	}
 	if admit {
-		// A continuation is cacheable only after its token has actually crossed the
-		// model forward boundary. Keep this nil when reuse is off so the ordinary
-		// decode path pays no allocation or append cost.
 		ln.forwarded = make([]int, 0, min(max(0, maxNew-1), inKernelSnapshotCheckpointTokens))
 	}
-	measurement.startDecodeTrace()
-	nonDecode.End()
-	hostSpan := nativeperf.StartDecodeSpan()
-	defer hostSpan.Abandon()
-	td := time.Now()
-	var coalescedErr error
+	return ln
+}
+
+func (p *InKernelPlanner) runDecodeLane(ctx context.Context, ln *decodeLane, visionPrefill *nativeVisionPrefill) error {
 	observation := nativeperf.RequestDecodeHostWork(ctx)
 	if coordinated, coordinateErr := coalescedDecode(ctx, ln); coordinated {
-		coalescedErr = coordinateErr
-	} else if p.batchDecode && visionPrefill == nil {
-		// Opt-in: drive this one request through the shared continuous-batch step. For B==1
-		// StepBatchActive is exactly Seqs[0].Step, so the served tokens are unchanged.
+		return coordinateErr
+	}
+	if p.batchDecode && visionPrefill == nil {
 		if observation != nil {
 			ln.bookkeeping = &decodeResultBookkeeping{driver: "one-lane-batch-wrapper"}
 		}
 		inKernelDecodeLanesBatched(ctx, []*decodeLane{ln}, p.m, p.quant)
-	} else {
-		ln.engramAttempt, _ = ctx.Value(inKernelEngramAttemptContextKey{}).(*inKernelEngramAttempt)
-		if observation != nil && ln.engramAttempt == nil {
-			ln.bookkeeping = &decodeResultBookkeeping{driver: "token-serial"}
-		}
-		inKernelDecodeSerial(ctx, ln)
+		return nil
 	}
-	if observed := ln.bookkeeping; observed != nil && ln.err == nil {
-		hostSpan.RecordHostResultBookkeeping(observed.driver, observed.steps, observed.wall)
+	ln.engramAttempt, _ = ctx.Value(inKernelEngramAttemptContextKey{}).(*inKernelEngramAttempt)
+	if observation != nil && ln.engramAttempt == nil {
+		ln.bookkeeping = &decodeResultBookkeeping{driver: "token-serial"}
 	}
-	gen, stopped, err = ln.gen, ln.stopped, ln.err
-	if err == nil {
-		err = coalescedErr
-	}
-	decodeS = time.Since(td).Seconds()
-	hostSpan.Finish(ctx, max(gen-1, 0))
-	nonDecode = nativeperf.BeginNonDecodeWork()
-	enginestep.Default.ObservePhaseContext(ctx, enginestep.PhaseDecode, time.Since(td))
-	if err == nil && ctx.Err() == nil && len(ln.forwarded) > 0 {
-		// Output has already been emitted successfully. Snapshot/admission is a
-		// best-effort acceleration for the next turn and must not turn that response
-		// into a failure. forwarded excludes every sampled token that did not receive
-		// a Step (maxNew, emit-stop, and token-ID stop terminals).
-		p.admitGeneratedContinuationObserved(ctx, s, ids, ln.forwarded, ln.continuationLogits())
-	}
-	// 5) R6/#5617: fold this request's activated-expert residency into the serve-scoped ledger while
-	// the session is still alive — the `defer finishInKernelCleanup(&err, s.Close)` above takes the ring, and with it every
-	// counter the offload ladder built, the moment this function returns. The token count is what
-	// was actually FORWARDED (the prompt suffix the prefix cache could not serve, plus what was
-	// generated), because a token served from cache activated no expert and would make the ring's
-	// bytes-per-token read cheaper than it is. Inert on a session with no ring, which is the default.
-	p.noteMoEResidency(s, int64(promptTok-matched+gen))
-	return
+	inKernelDecodeSerial(ctx, ln)
+	return nil
 }
 
 // NativeThinkingBudgetUnsupportedError refuses a positive native reasoning budget
@@ -997,533 +1004,6 @@ func chosenTokenLogprob(logits []float32, token int) (float64, error) {
 // means the lane is finished this step and must not be stepped again (the caller drops it from
 // the batch's active set). The gen accounting is identical to the old loop: gen counts exactly
 // the tokens that passed the stop check and were emitted.
-func (ln *decodeLane) decodeOne(ctx context.Context) (next int, advance bool) {
-	if err := ctx.Err(); err != nil {
-		ln.err, ln.done = err, true
-		return 0, false
-	}
-	if ln.samplerHook != nil {
-		ln.samplerHook()
-	}
-	sampleStart := time.Now()
-	effectiveLogits := ln.logits
-	if ln.structured != nil {
-		var err error
-		effectiveLogits, err = ln.structured.maskLogits(ln.logits, ln.stops)
-		if err != nil {
-			ln.err, ln.done = err, true
-			return 0, false
-		}
-	}
-	measurementLogits := effectiveLogits
-	forced := false
-	// Once a structured response leaves reasoning, its JSON bytes (which may spell
-	// think tags inside strings) are no longer reasoning and never feed the budget.
-	reasoning := ln.structured == nil || ln.structured.reasoningActive()
-	inSpan := ln.structured.inReasoningSpan()
-	if ln.thinking != nil && ln.thinking.spanByToken {
-		var err error
-		next, forced, err = ln.thinking.closingTokenInSpan(inSpan, ln.vocabSize())
-		if err != nil {
-			ln.err, ln.done = err, true
-			return 0, false
-		}
-	} else if ln.thinking != nil && reasoning {
-		var err error
-		next, forced, err = ln.thinking.closingToken(ln.vocabSize())
-		if err != nil {
-			ln.err, ln.done = err, true
-			return 0, false
-		}
-	}
-	if !forced && ln.greedyReady && ln.structured == nil {
-		next = ln.greedyNext
-	} else if !forced {
-		if ln.sampleKeyed && ln.temp > 0 {
-			coin := model.KeyedUniform64(ln.sampleKey, model.DomainTargetSample, ln.sampleBase+ln.gen)
-			next = sampleLogitsWithPenaltyCoreWS(effectiveLogits, ln.temp, ln.topP, ln.topK, ln.minP, ln.logitBias, ln.freqPenalty, ln.presPenalty, ln.counts, nil, coin, true, &ln.sampling)
-		} else {
-			next = sampleLogitsWithPenaltyCoreWS(effectiveLogits, ln.temp, ln.topP, ln.topK, ln.minP, ln.logitBias, ln.freqPenalty, ln.presPenalty, ln.counts, ln.rng, 0, false, &ln.sampling)
-		}
-		if ln.s != nil {
-			observeHostSampledToken(ln.s.Backend)
-		}
-		if ln.sampling.nonFinite {
-			ln.err, ln.done = ErrNonFiniteLogits, true
-			return 0, false
-		}
-		if ln.measurement != nil && ln.measurement.topLogprobsK > 0 {
-			measurementLogits = ln.sampling.effectiveLogits(effectiveLogits, ln.logitBias, ln.freqPenalty, ln.presPenalty)
-		}
-		if ln.compact.ready {
-			if next < 0 || next >= ln.compact.packet.Count {
-				ln.err, ln.done = fmt.Errorf("native sampler: compact index %d outside candidate row", next), true
-				return 0, false
-			}
-			next = ln.compact.packet.IDs[next]
-		}
-	}
-	enginestep.Default.ObservePhase(enginestep.PhaseSample, time.Since(sampleStart))
-	if ln.structured != nil {
-		if err := ln.structured.accept(next, effectiveLogits); err != nil {
-			ln.err, ln.done = err, true
-			return 0, false
-		}
-	}
-	if ln.firstDraw != nil {
-		ln.firstDraw(next)
-		ln.firstDraw = nil
-	}
-	if next < 0 || ln.stops[next] {
-		ln.stopped, ln.done = true, true
-		return 0, false
-	}
-	if err := ln.measurement.record(measurementLogits, next); err != nil {
-		ln.err, ln.done = err, true
-		return 0, false
-	}
-	coverageSource := ln.forwardCoverageSource
-	if coverageSource == nil {
-		coverageSource = ln.s
-	}
-	if err := ln.measurement.recordForwardCoverage(coverageSource); err != nil {
-		ln.err, ln.done = err, true
-		return 0, false
-	}
-	if ln.thinking != nil && ln.thinking.spanByToken {
-		ln.thinking.acceptTokenInSpan(inSpan, next)
-	} else if ln.thinking != nil && reasoning {
-		if err := ln.thinking.acceptToken(next); err != nil {
-			ln.err, ln.done = err, true
-			return 0, false
-		}
-	}
-	if ln.counts != nil && next < len(ln.counts) {
-		ln.counts[next]++
-	}
-	if ln.emitHook != nil {
-		ln.emitHook()
-	}
-	emitStopped := ln.emit != nil && ln.emit(next)
-	ln.gen++ // this non-stop token was emitted/generated; trace only after this count.
-	ln.pages.grow(ln.gen)
-	if err := ln.measurement.recordDecodeTrace(ln.gen, next); err != nil {
-		ln.err, ln.done = err, true
-		return 0, false
-	}
-	detectCycle := ln.structured == nil && (ln.measurement == nil || ln.measurement.inferenceDisabled)
-	if emitStopped || (detectCycle && ln.cycleBreaker.Observe(next)) {
-		ln.stopped, ln.done = true, true
-		return 0, false
-	}
-	if ln.emit != nil {
-		if err := ctx.Err(); err != nil {
-			ln.err, ln.done = err, true
-			return 0, false
-		}
-	}
-	if ln.gen == ln.maxNew {
-		ln.done = true
-		return 0, false
-	}
-	return next, true
-}
-
-func (ln *decodeLane) vocabSize() int {
-	if ln.compact.ready {
-		return ln.vocab
-	}
-	if ln.logits != nil {
-		return len(ln.logits)
-	}
-	return ln.vocab
-}
-
-// deviceGreedy reports whether the next token is the plain argmax of the next logits, so
-// the forward may select it on the device: temperature 0 with no logit bias, no penalty and
-// no per-token logprob receipt reading the full distribution. top-k, top-p and min_p never
-// drop the most probable token, so they do not bar it. A forced thinking-close token
-// is chosen before sampling and composes unchanged.
-func (ln *decodeLane) deviceGreedy() bool {
-	return ln.structured == nil && ln.temp <= 0 && len(ln.logitBias) == 0 && ln.freqPenalty == 0 && ln.presPenalty == 0 &&
-		(ln.measurement == nil || (ln.measurement.inferenceDisabled && ln.measurement.topLogprobsK == 0))
-}
-
-// step is the serial forward. A greedy lane asks the session for the token only; a
-// session that cannot select on the device returns host logits and the lane samples them
-// exactly as before.
-func (ln *decodeLane) step(ctx context.Context, id int) error {
-	if ln.engramAttempt != nil {
-		return ln.stepWithEngramLookAhead(ctx, id)
-	}
-	if ln.deviceSamplingCandidates() {
-		ln.bookkeeping = nil
-		ln.stepSamplingCandidates(id)
-		return nil
-	}
-	ln.compact.ready = false
-	if !ln.deviceGreedy() {
-		logits := ln.s.Step(id)
-		if ln.bookkeeping != nil {
-			started := time.Now()
-			ln.logits = logits
-			ln.bookkeeping.record(started)
-		} else {
-			ln.logits = logits
-		}
-		return nil
-	}
-	ln.bookkeeping = nil
-	if ln.logits != nil {
-		ln.vocab = len(ln.logits)
-	}
-	ln.retainGreedyLogits()
-	ln.greedyNext, ln.logits = ln.s.StepGreedy(id)
-	ln.greedyReady = ln.logits == nil
-	return nil
-}
-
-// inKernelEngramAttempt is request-local retry state, distinct from observer
-// delivery. Only the serial caller mutates it; the background reader never does.
-type inKernelEngramAttempt struct{ selected bool }
-type inKernelEngramAttemptContextKey struct{}
-
-func (ln *decodeLane) stepWithEngramLookAhead(ctx context.Context, id int) error {
-	returned := false
-	var payload any
-	func() {
-		defer func() { payload = recover() }()
-		if !ln.deviceGreedy() {
-			ln.engramAttempt.selected = true
-			ln.logits = ln.s.StepWithV41EngramLookAhead(ctx, id)
-		} else {
-			if ln.logits != nil {
-				ln.vocab = len(ln.logits)
-			}
-			ln.retainGreedyLogits()
-			ln.engramAttempt.selected = true
-			ln.greedyNext, ln.logits = ln.s.StepGreedyWithV41EngramLookAhead(ctx, id)
-			ln.greedyReady = ln.logits == nil
-		}
-		returned = true
-	}()
-	if !returned {
-		// The model has already joined its retained read before reaching here.
-		// Goexit never reaches this conversion; unknown panics remain panics.
-		if err, ok := payload.(error); ok && ctx.Err() != nil && errors.Is(err, ctx.Err()) {
-			return err
-		}
-		panic(payload)
-	}
-	return nil
-}
-
-// retainGreedyLogits keeps a tracked continuation's latest distribution device-resident:
-// the snapshot admitted after decode replays it on an exact later hit.
-func (ln *decodeLane) retainGreedyLogits() {
-	if ln.forwarded != nil {
-		ln.s.SetRetainGreedyLogits(true)
-	}
-}
-
-// continuationLogits returns the distribution after the last forwarded token, reading a
-// device-selected step's retained logits back once.
-func (ln *decodeLane) continuationLogits() []float32 {
-	if ln.compact.ready || (ln.logits == nil && ln.greedyReady) {
-		return ln.s.TakeGreedyLogits()
-	}
-	return ln.logits
-}
-
-// inKernelDecodeSerial is the DEFAULT per-request decode: one lane advanced by Session.Step,
-// byte-identical to the pre-seam decode loop (the gen<maxNew guard preserves the maxNew<=0
-// no-token contract). It is the path an unset FAK_INKERNEL_BATCH takes.
-func inKernelDecodeSerial(ctx context.Context, ln *decodeLane) {
-	for ln.gen < ln.maxNew {
-		laneCtx := ctx
-		if ln.ctx != nil {
-			laneCtx = ln.ctx
-		}
-		next, advance := ln.decodeOne(laneCtx)
-		if !advance {
-			return
-		}
-		stepStart := time.Now()
-		if ln.measurement == nil || ln.measurement.traceNow == nil {
-			if err := ln.step(laneCtx, next); err != nil {
-				ln.err, ln.done = err, true
-				return
-			}
-			enginestep.Default.ObserveDecodeStep(enginestep.PathSerial, 1, time.Since(stepStart))
-			if ln.forwarded != nil {
-				ln.forwarded = append(ln.forwarded, next)
-			}
-			continue
-		}
-		started := ln.measurement.traceNow()
-		if err := ln.step(laneCtx, next); err != nil {
-			ln.err, ln.done = err, true
-			return
-		}
-		enginestep.Default.ObserveDecodeStep(enginestep.PathSerial, 1, time.Since(stepStart))
-		if ln.forwarded != nil {
-			ln.forwarded = append(ln.forwarded, next)
-		}
-		if err := ln.measurement.recordForwardTiming(ln.gen, NativeForwardSessionStep, 1, ln.measurement.traceNow().Sub(started)); err != nil {
-			ln.err, ln.done = err, true
-			return
-		}
-	}
-}
-
-// inKernelDecodeLanesBatched advances every lane in lockstep through ONE shared
-// BatchSession.StepBatchActive per step: each still-running lane samples its next token via the
-// shared decodeOne, then a single StepBatchActive forwards exactly the active lanes (each over
-// its own Session/KV) and scatters the per-lane logits back. Because StepBatchActive is
-// bit-for-bit identical to serial Session.Step for every active lane, each lane's emitted token
-// sequence is identical to inKernelDecodeSerial on the same prompt/seed/sampler — the
-// continuous-batching WIRING, correctness-equivalent and GPU-free. A lane that finishes (a
-// token-ID stop, a string-suffix stop, or maxNew) simply drops out of the active mask while the
-// others keep batching. Each lane owns its own *Session, so per-lane KV is never shared.
-func inKernelDecodeLanesBatched(ctx context.Context, lanes []*decodeLane, m *model.Model, quant bool) (sharedPanels int, sharedMACs int64) {
-	if len(lanes) == 0 {
-		return
-	}
-	d := newInKernelDecodeIteration(lanes, m, quant)
-	for d.step(ctx) {
-	}
-	return d.sharedPanels, d.sharedMACs
-}
-
-// inKernelDecodeIteration retains one fixed cohort's scratch across iteration
-// boundaries. It neither admits nor retires sessions; its caller owns every lane
-// until draining completes. The full-drain wrapper preserves existing scheduling.
-type inKernelDecodeIteration struct {
-	lanes          []*decodeLane
-	bs             *model.BatchSession
-	ids            []int
-	active, greedy []bool
-	serialSteps    int
-	sharedPanels   int
-	sharedMACs     int64
-	// forwarded counts the lanes the last step or stepSerial actually advanced
-	// through a forward. A round in which every lane only sampled its final
-	// token forwards nothing, so its wall time is not a per-token sample.
-	forwarded int
-	// preReservedLanes records how many lanes' episode KV footprints cohort
-	// formation pre-reserved for this iteration; 0 when no lane advertised the
-	// reserve capability.
-	preReservedLanes int
-}
-
-func newInKernelDecodeIteration(lanes []*decodeLane, m *model.Model, quant bool) *inKernelDecodeIteration {
-	d := &inKernelDecodeIteration{lanes: lanes, ids: make([]int, len(lanes)), active: make([]bool, len(lanes)), greedy: make([]bool, len(lanes))}
-	seqs := make([]*model.Session, len(lanes))
-	for i, ln := range lanes {
-		seqs[i] = ln.s
-	}
-	d.bs = &model.BatchSession{M: m, Seqs: seqs, Quant: quant}
-	d.bs.ObserveSerialStep = func(reason string, duration time.Duration) {
-		d.serialSteps++
-		enginestep.Default.ObserveSerialFallback(reason, duration)
-	}
-	// Cohort formation pre-reserves every lane's episode KV footprint so the
-	// episode's decode steps pay no mid-episode chunk-growth reallocation/copy.
-	// Best effort per lane; step-time reservation remains the backstop.
-	preReserved := 0
-	for i, ln := range lanes {
-		if seqs[i].ReserveHALKVEpisode(ln.maxNew) {
-			preReserved++
-		}
-	}
-	d.preReservedLanes = preReserved
-	return d
-}
-
-// stepSerial advances every active lane through its own Session.Step - the
-// pre-batch serial driver. Per-lane results are bit-for-bit identical to the
-// batched driver (the same contract StepBatchActive pins for StepBatch), so
-// the cohort's adaptive batched->serial degradation changes only wall time.
-// It reports whether any lane advanced.
-func (d *inKernelDecodeIteration) stepSerial(ctx context.Context) bool {
-	anyActive := false
-	d.forwarded = 0
-	var diagLanes int
-	var diagStepSum, diagStepMax time.Duration
-	if batchDiagAgentEnabled {
-		roundStart := time.Now()
-		defer func() {
-			fmt.Fprintf(os.Stderr, "fak_batch_serial_diag lanes=%d step_sum_us=%d step_max_us=%d round_us=%d\n",
-				diagLanes, diagStepSum.Microseconds(), diagStepMax.Microseconds(), time.Since(roundStart).Microseconds())
-		}()
-	}
-	for i, ln := range d.lanes {
-		d.active[i] = false
-		if ln.done || ln.gen >= ln.maxNew {
-			continue // finished lane: dropped from the active set, never re-stepped.
-		}
-		laneCtx := ctx
-		if ln.ctx != nil {
-			laneCtx = ln.ctx
-		}
-		next, advance := ln.decodeOne(laneCtx)
-		if !advance {
-			continue
-		}
-		var traceStart time.Time
-		traceClock := ln.measurement != nil && ln.measurement.traceNow != nil
-		if traceClock {
-			traceStart = ln.measurement.traceNow()
-		}
-		stepStart := time.Now()
-		if err := ln.step(laneCtx, next); err != nil {
-			ln.err, ln.done = err, true
-			continue
-		}
-		stepDur := time.Since(stepStart)
-		enginestep.Default.ObserveDecodeStep(enginestep.PathSerial, 1, stepDur)
-		if traceClock {
-			if err := ln.measurement.recordForwardTiming(ln.gen, NativeForwardSessionStep, 1, ln.measurement.traceNow().Sub(traceStart)); err != nil {
-				ln.err, ln.done = err, true
-				continue
-			}
-		}
-		diagLanes++
-		diagStepSum += stepDur
-		diagStepMax = max(diagStepMax, stepDur)
-		if ln.logits != nil {
-			ln.vocab = len(ln.logits)
-		}
-		if ln.forwarded != nil {
-			ln.forwarded = append(ln.forwarded, next)
-		}
-		d.active[i] = true
-		d.forwarded++
-		anyActive = true
-	}
-	return anyActive
-}
-
-// step completes at most one shared forward. False means all lanes are terminal;
-// sampling the final emitted token may finish a lane without forwarding it.
-func (d *inKernelDecodeIteration) step(ctx context.Context) bool {
-	lanes, bs, ids, active, greedy := d.lanes, d.bs, d.ids, d.active, d.greedy
-	agentDiagT0 := time.Now()
-	anyActive := false
-	for i, ln := range lanes {
-		active[i] = false
-		if ln.done || ln.gen >= ln.maxNew {
-			continue // finished lane: dropped from the active set, never re-stepped.
-		}
-		laneCtx := ctx
-		if ln.ctx != nil {
-			laneCtx = ln.ctx
-		}
-		next, advance := ln.decodeOne(laneCtx)
-		if !advance {
-			continue
-		}
-		ids[i] = next
-		active[i] = true
-		anyActive = true
-	}
-	agentDiagSample := time.Since(agentDiagT0)
-	d.forwarded = 0
-	if !anyActive {
-		return false
-	}
-	activeLanes := 0
-	var forwardNow func() time.Time
-	for i, isActive := range active {
-		if !isActive {
-			continue
-		}
-		activeLanes++
-		if forwardNow == nil && lanes[i].measurement != nil {
-			forwardNow = lanes[i].measurement.traceNow
-		}
-	}
-	var forwardStarted time.Time
-	if forwardNow != nil {
-		forwardStarted = forwardNow()
-	}
-	stepStart := time.Now()
-	d.serialSteps = 0
-	var next []int
-	out, panels, macs, probed := runQwenSharedReceiptProbe(bs, ids, active)
-	anyGreedy := false
-	if !probed {
-		for i, ln := range lanes {
-			greedy[i] = active[i] && ln.deviceGreedy()
-			if greedy[i] {
-				ln.retainGreedyLogits()
-			}
-			anyGreedy = anyGreedy || greedy[i]
-		}
-		if anyGreedy {
-			out, next = bs.StepBatchActiveGreedy(ids, active, greedy)
-		} else {
-			out = bs.StepBatchActive(ids, active)
-		}
-		panels = bs.LastStepSharedPanels()
-		macs = bs.LastStepMACs()
-	}
-	d.forwarded = activeLanes
-	if d.serialSteps == 0 {
-		enginestep.Default.ObserveDecodeStep(enginestep.PathBatched, activeLanes, time.Since(stepStart))
-	}
-	if batchDiagAgentEnabled {
-		fmt.Fprintf(os.Stderr, "fak_batch_agent_diag lanes=%d sample_us=%d step_us=%d total_us=%d\n",
-			activeLanes, agentDiagSample.Microseconds(), time.Since(stepStart).Microseconds(), time.Since(agentDiagT0).Microseconds())
-	}
-	if forwardNow != nil {
-		// This trace preserves outer call provenance and duration even when
-		// the execution recorder above reports individual scalar fallbacks.
-		duration := forwardNow().Sub(forwardStarted)
-		for i, isActive := range active {
-			if !isActive {
-				continue
-			}
-			if err := lanes[i].measurement.recordForwardTiming(lanes[i].gen, NativeForwardStepBatchActive, activeLanes, duration); err != nil {
-				lanes[i].err, lanes[i].done = err, true
-			}
-		}
-	}
-	d.sharedPanels += panels
-	d.sharedMACs += macs
-	for i, ln := range lanes {
-		if active[i] {
-			if len(lanes) != 1 || probed || anyGreedy {
-				ln.bookkeeping = nil
-			}
-			var bookkeepingStarted time.Time
-			if ln.bookkeeping != nil {
-				bookkeepingStarted = time.Now()
-			}
-			if ln.logits != nil {
-				ln.vocab = len(ln.logits)
-			}
-			ln.compact.ready = false
-			ln.logits = out[i]
-			ln.greedyReady = next != nil && greedy[i] && out[i] == nil
-			if ln.greedyReady {
-				ln.greedyNext = next[i]
-			}
-			if ln.bookkeeping != nil {
-				ln.bookkeeping.record(bookkeepingStarted)
-			}
-			if lanes[i].forwarded != nil {
-				lanes[i].forwarded = append(lanes[i].forwarded, ids[i])
-			}
-		}
-	}
-
-	return true
-}
-
-// inKernelPerTokenStreamEnabled reports whether CompleteStream forwards each
-// committed token piece to the sink as it decodes (opt-in), or projects the
-// finished turn as one post-hoc delta (the default, byte-identical to trunk).
 func inKernelPerTokenStreamEnabled() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv("FAK_STREAM_INKERNEL_PER_TOKEN"))) {
 	case "1", "true", "yes", "on":

@@ -175,6 +175,123 @@ func inKernelDecodeV41LanesWithOps(ctx context.Context, lanes []*decodeLane, ops
 	return inKernelDecodeLanesWithOpsAndLimit(ctx, lanes, 4, ops)
 }
 
+type inKernelV41BatchDriver struct {
+	maxCohort int
+	ops       inKernelV41DecodeOps
+	lifecycle *inKernelV41Lifecycle
+	pending   []*inKernelV41Pending
+	seen      map[*model.Session]bool
+	nextID    uint64
+}
+
+func (d *inKernelV41BatchDriver) notifyMembership() {
+	if d.lifecycle == nil || d.lifecycle.membership == nil {
+		return
+	}
+	active := make([]*decodeLane, len(d.pending))
+	for index, item := range d.pending {
+		active[index] = item.lane
+	}
+	d.lifecycle.membership(active)
+}
+
+func (d *inKernelV41BatchDriver) appendLanes(candidates []*decodeLane) error {
+	if len(d.pending)+len(candidates) > d.maxCohort {
+		return fmt.Errorf("agent: invalid V4.1 decode driver admission")
+	}
+	if d.nextID == 0 || uint64(len(candidates)) > ^uint64(0)-d.nextID+1 {
+		return fmt.Errorf("agent: exhausted V4.1 decode lane IDs")
+	}
+	candidateSessions := make(map[*model.Session]bool, len(candidates))
+	for _, lane := range candidates {
+		if lane == nil || lane.s == nil || d.seen[lane.s] || candidateSessions[lane.s] {
+			return fmt.Errorf("agent: nil or aliased V4.1 decode lane")
+		}
+		candidateSessions[lane.s] = true
+	}
+	for _, lane := range candidates {
+		d.seen[lane.s] = true
+		d.pending = append(d.pending, &inKernelV41Pending{lane: lane, id: d.nextID})
+		d.nextID++
+	}
+	d.notifyMembership()
+	return nil
+}
+
+func (d *inKernelV41BatchDriver) failPending(err error) {
+	for _, p := range d.pending {
+		if p.pending {
+			p.lane.err, p.lane.done, p.pending = err, true, false
+		}
+	}
+}
+
+func (d *inKernelV41BatchDriver) retireFinished() error {
+	retired := make([]*decodeLane, 0, len(d.pending))
+	kept := d.pending[:0]
+	for _, item := range d.pending {
+		if item.lane.done {
+			retired = append(retired, item.lane)
+			delete(d.seen, item.lane.s)
+			continue
+		}
+		kept = append(kept, item)
+	}
+	keptLength := len(kept)
+	for index := keptLength; index < len(d.pending); index++ {
+		d.pending[index] = nil
+	}
+	d.pending = d.pending[:keptLength]
+	if len(retired) == 0 || d.lifecycle == nil || d.lifecycle.retire == nil {
+		return nil
+	}
+	return d.lifecycle.retire(retired)
+}
+
+func (d *inKernelV41BatchDriver) advance(ctx context.Context) {
+	for _, item := range d.pending {
+		laneCtx := inKernelV41LaneContext(ctx, item.lane)
+		if err := laneCtx.Err(); err != nil {
+			item.lane.err, item.lane.done, item.pending = err, true, false
+		} else if !item.pending && !item.lane.done && item.lane.gen < item.lane.maxNew {
+			item.token, item.pending = item.lane.decodeOne(laneCtx)
+		}
+	}
+}
+
+func (d *inKernelV41BatchDriver) runSerialFallback(input []model.V41BatchLane, byID map[uint64]*inKernelV41Pending, traceNow func() time.Time) (bool, error) {
+	committed := 0
+	var terminal error
+	for _, lane := range input {
+		p := byID[lane.ID]
+		if err := lane.Context.Err(); err != nil {
+			p.lane.err, p.lane.done, p.pending = err, true, false
+			continue
+		}
+		var traceStart time.Time
+		if traceNow != nil {
+			traceStart = traceNow()
+		}
+		started := time.Now()
+		logits, err := d.ops.serial(p.lane.s, p.token)
+		elapsed := time.Since(started)
+		var traceDuration time.Duration
+		if traceNow != nil {
+			traceDuration = traceNow().Sub(traceStart)
+		}
+		if err != nil {
+			p.lane.err, p.lane.done, p.pending = err, true, false
+			terminal = err
+			continue
+		}
+		row := model.V41BatchLaneResult{ID: p.id, Logits: logits, Committed: true}
+		inKernelV41ApplyRow(p, row, nil, NativeForwardSessionStep, 1, traceDuration)
+		committed++
+		enginestep.Default.ObserveDecodeStep(enginestep.PathSerial, 1, elapsed)
+	}
+	return committed > 0, terminal
+}
+
 func inKernelDecodeLanesWithOpsAndLimit(ctx context.Context, lanes []*decodeLane, maxCohort int, ops inKernelV41DecodeOps) (receipt inKernelV41DecodeReceipt, terminal error) {
 	if len(lanes) == 0 {
 		return receipt, nil
@@ -185,107 +302,42 @@ func inKernelDecodeLanesWithOpsAndLimit(ctx context.Context, lanes []*decodeLane
 	if len(lanes) > maxCohort || ops.batch == nil || ops.serial == nil || ops.wait == nil {
 		return receipt, fmt.Errorf("agent: invalid V4.1 decode driver admission")
 	}
-	pending := make([]*inKernelV41Pending, 0, maxCohort)
-	seen := make(map[*model.Session]bool, maxCohort)
-	nextID := uint64(1)
 	lifecycle, _ := ctx.Value(inKernelV41LifecycleContextKey{}).(*inKernelV41Lifecycle)
-	notifyMembership := func() {
-		if lifecycle == nil || lifecycle.membership == nil {
-			return
-		}
-		active := make([]*decodeLane, len(pending))
-		for index, item := range pending {
-			active[index] = item.lane
-		}
-		lifecycle.membership(active)
+	d := &inKernelV41BatchDriver{
+		maxCohort: maxCohort,
+		ops:       ops,
+		lifecycle: lifecycle,
+		pending:   make([]*inKernelV41Pending, 0, maxCohort),
+		seen:      make(map[*model.Session]bool, maxCohort),
+		nextID:    1,
 	}
-	appendLanes := func(candidates []*decodeLane) error {
-		if len(pending)+len(candidates) > maxCohort {
-			return fmt.Errorf("agent: invalid V4.1 decode driver admission")
-		}
-		if nextID == 0 || uint64(len(candidates)) > ^uint64(0)-nextID+1 {
-			return fmt.Errorf("agent: exhausted V4.1 decode lane IDs")
-		}
-		candidateSessions := make(map[*model.Session]bool, len(candidates))
-		for _, lane := range candidates {
-			if lane == nil || lane.s == nil || seen[lane.s] || candidateSessions[lane.s] {
-				return fmt.Errorf("agent: nil or aliased V4.1 decode lane")
-			}
-			candidateSessions[lane.s] = true
-		}
-		for _, lane := range candidates {
-			seen[lane.s] = true
-			pending = append(pending, &inKernelV41Pending{lane: lane, id: nextID})
-			nextID++
-		}
-		notifyMembership()
-		return nil
-	}
-	if err := appendLanes(lanes); err != nil {
+	if err := d.appendLanes(lanes); err != nil {
 		return receipt, err
-	}
-	failPending := func(err error) {
-		for _, p := range pending {
-			if p.pending {
-				p.lane.err, p.lane.done, p.pending = err, true, false
-			}
-		}
-	}
-	retireFinished := func() error {
-		retired := make([]*decodeLane, 0, len(pending))
-		kept := pending[:0]
-		for _, item := range pending {
-			if item.lane.done {
-				retired = append(retired, item.lane)
-				delete(seen, item.lane.s)
-				continue
-			}
-			kept = append(kept, item)
-		}
-		keptLength := len(kept)
-		for index := keptLength; index < len(pending); index++ {
-			pending[index] = nil
-		}
-		pending = pending[:keptLength]
-		if len(retired) == 0 || lifecycle == nil || lifecycle.retire == nil {
-			return nil
-		}
-		return lifecycle.retire(retired)
 	}
 	admitAtBoundary := false
 	for {
-		advance := func() {
-			for _, item := range pending {
-				laneCtx := inKernelV41LaneContext(ctx, item.lane)
-				if err := laneCtx.Err(); err != nil {
-					item.lane.err, item.lane.done, item.pending = err, true, false
-				} else if !item.pending && !item.lane.done && item.lane.gen < item.lane.maxNew {
-					item.token, item.pending = item.lane.decodeOne(laneCtx)
-				}
-			}
-		}
-		advance()
-		if err := retireFinished(); err != nil {
+		d.advance(ctx)
+		if err := d.retireFinished(); err != nil {
 			return receipt, err
 		}
-		if admitAtBoundary && lifecycle != nil && lifecycle.admit != nil && len(pending) < maxCohort {
+		if admitAtBoundary && lifecycle != nil && lifecycle.admit != nil && len(d.pending) < maxCohort {
 			admitAtBoundary = false
-			admitted, err := lifecycle.admit(maxCohort - len(pending))
+			admitted, err := lifecycle.admit(maxCohort - len(d.pending))
 			if err != nil {
 				return receipt, err
 			}
-			if err := appendLanes(admitted); err != nil {
-				failPending(err)
+			if err := d.appendLanes(admitted); err != nil {
+				d.failPending(err)
 				return receipt, err
 			}
-			advance()
-			if err := retireFinished(); err != nil {
+			d.advance(ctx)
+			if err := d.retireFinished(); err != nil {
 				return receipt, err
 			}
 		}
-		input := make([]model.V41BatchLane, 0, len(pending))
-		byID := make(map[uint64]*inKernelV41Pending, len(pending))
-		for _, item := range pending {
+		input := make([]model.V41BatchLane, 0, len(d.pending))
+		byID := make(map[uint64]*inKernelV41Pending, len(d.pending))
+		for _, item := range d.pending {
 			if item.pending {
 				laneCtx := inKernelV41LaneContext(ctx, item.lane)
 				input = append(input, model.V41BatchLane{ID: item.id, Context: laneCtx, Session: item.lane.s, Token: item.token})
@@ -295,13 +347,7 @@ func inKernelDecodeLanesWithOpsAndLimit(ctx context.Context, lanes []*decodeLane
 		if len(input) == 0 {
 			return receipt, terminal
 		}
-		var traceNow func() time.Time
-		for _, lane := range input {
-			if measurement := byID[lane.ID].lane.measurement; measurement != nil && measurement.traceNow != nil {
-				traceNow = measurement.traceNow
-				break
-			}
-		}
+		traceNow := firstBatchTraceNow(input, byID)
 		var traceStart time.Time
 		if traceNow != nil {
 			traceStart = traceNow()
@@ -314,62 +360,31 @@ func inKernelDecodeLanesWithOpsAndLimit(ctx context.Context, lanes []*decodeLane
 			traceDuration = traceNow().Sub(traceStart)
 		}
 		if err := inKernelV41ValidateResult(input, out); err != nil {
-			failPending(err)
+			d.failPending(err)
 			return receipt, err
 		}
 		if !out.Selected && (errors.Is(batchErr, model.ErrV41BatchBusy) || errors.Is(batchErr, model.ErrV41BatchUnavailable)) {
-			// Refusal is sufficient for fallback only with a completely untouched
-			// result. A contradictory partial result can never authorize replay.
 			for _, row := range out.Lanes {
 				if row.Err != nil {
-					failPending(batchErr)
+					d.failPending(batchErr)
 					return receipt, batchErr
 				}
 			}
 			if errors.Is(batchErr, model.ErrV41BatchBusy) {
-				// Busy waits stay ctx-aware for as long as the owner is held. The serial
-				// Session.Step fallback blocks on the owner without a context, so it could
-				// strand a cancelled lane behind a peer's forward pass.
 				waitStart := time.Now()
 				err := ops.wait(ctx)
 				enginestep.Default.ObservePhase(enginestep.PhaseDeviceWait, time.Since(waitStart))
 				if err != nil {
-					failPending(err)
+					d.failPending(err)
 					return receipt, err
 				}
-				continue // Keep the chosen token, RNG, counts, emit and gen unchanged.
+				continue
 			}
-			// Unavailable falls through to the serial Session.Step below with the same
-			// token. No batch replay occurs.
-			committed := 0
-			for _, lane := range input {
-				p := byID[lane.ID]
-				if err := lane.Context.Err(); err != nil {
-					p.lane.err, p.lane.done, p.pending = err, true, false
-					continue
-				}
-				var traceStart time.Time
-				if traceNow != nil {
-					traceStart = traceNow()
-				}
-				started := time.Now()
-				logits, err := ops.serial(p.lane.s, p.token)
-				elapsed := time.Since(started)
-				var traceDuration time.Duration
-				if traceNow != nil {
-					traceDuration = traceNow().Sub(traceStart)
-				}
-				if err != nil {
-					p.lane.err, p.lane.done, p.pending = err, true, false
-					terminal = err
-					continue
-				}
-				row := model.V41BatchLaneResult{ID: p.id, Logits: logits, Committed: true}
-				inKernelV41ApplyRow(p, row, nil, NativeForwardSessionStep, 1, traceDuration)
-				committed++
-				enginestep.Default.ObserveDecodeStep(enginestep.PathSerial, 1, elapsed)
+			var serialErr error
+			admitAtBoundary, serialErr = d.runSerialFallback(input, byID, traceNow)
+			if serialErr != nil {
+				terminal = serialErr
 			}
-			admitAtBoundary = committed > 0
 			continue
 		}
 		if batchErr != nil {
@@ -390,6 +405,15 @@ func inKernelDecodeLanesWithOpsAndLimit(ctx context.Context, lanes []*decodeLane
 		enginestep.Default.ObserveDecodeStep(enginestep.PathBatched, committed, elapsed)
 		admitAtBoundary = committed > 0
 	}
+}
+
+func firstBatchTraceNow(input []model.V41BatchLane, byID map[uint64]*inKernelV41Pending) func() time.Time {
+	for _, lane := range input {
+		if measurement := byID[lane.ID].lane.measurement; measurement != nil && measurement.traceNow != nil {
+			return measurement.traceNow
+		}
+	}
+	return nil
 }
 
 func inKernelV41ValidateResult(input []model.V41BatchLane, out model.V41BatchResult) error {

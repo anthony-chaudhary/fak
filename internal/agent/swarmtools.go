@@ -556,137 +556,16 @@ func (rt *SwarmRuntime) Execute(ctx context.Context, req swarmToolRequest) (any,
 			return nil, err
 		}
 		return map[string]any{"ok": true, "title": rt.state.Title}, nil
-
 	case "add":
-		added, err := rt.state.Add(orchestration.SwarmAddRequest{
-			Actor:     actor,
-			Name:      req.Name,
-			Brief:     req.Brief,
-			Role:      orchestration.SwarmRole(strings.TrimSpace(req.Role)),
-			Model:     req.Model,
-			N:         req.N,
-			Tasks:     req.Tasks,
-			ForkFrom:  req.Fork,
-			Workspace: orchestration.SwarmWorkspaceMode(strings.TrimSpace(req.Workspace)),
-			Channels:  req.Channels,
-		}, now)
-		if err != nil {
-			return nil, err
-		}
-		for _, m := range added {
-			if err := rt.dispatchMemberLocked(m, m.Brief); err != nil {
-				return nil, err
-			}
-		}
-		if err := rt.persistLocked(); err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"ok":         true,
-			"added":      added,
-			"dispatched": rt.runner != nil,
-		}, nil
-
+		return rt.executeAddLocked(actor, req, now)
 	case "post":
-		var post orchestration.SwarmPost
-		var woken []string
-		var err error
-		if strings.TrimSpace(req.Channel) != "" {
-			post, woken, err = rt.state.PostInChannel(actor, req.Channel, req.Body, now)
-		} else {
-			post, woken, err = rt.state.Post(actor, req.Body, now)
-		}
-		if err != nil {
-			return nil, err
-		}
-		if rt.runner != nil {
-			for _, name := range woken {
-				if name == orchestration.SwarmCoordinatorName {
-					continue
-				}
-				for _, m := range rt.state.Members {
-					if m.Name == name && m.State != orchestration.SwarmStateKilled {
-						followUp := fmt.Sprintf("Board update #%d from @%s:\n%s", post.Seq, post.Author, post.Body)
-						_ = rt.dispatchMemberLocked(m, followUp)
-						break
-					}
-				}
-			}
-		}
-		if err := rt.persistLocked(); err != nil {
-			return nil, err
-		}
-		return map[string]any{
-			"ok":    true,
-			"post":  post,
-			"woken": woken,
-		}, nil
-
+		return rt.executePostLocked(actor, req, now)
 	case "board":
-		posts := rt.state.BoardSince(req.SinceSeq, req.Limit)
-		if ch := strings.TrimSpace(req.Channel); ch != "" {
-			filtered := make([]orchestration.SwarmPost, 0, len(posts))
-			for _, p := range posts {
-				if orchestration.ChannelOf(p) == ch {
-					filtered = append(filtered, p)
-				}
-			}
-			posts = filtered
-		}
-		_, _ = rt.state.MarkRead(actor, rt.state.NextSeq, now)
-		_ = rt.persistLocked()
-		return map[string]any{
-			"posts":    posts,
-			"next_seq": rt.state.NextSeq,
-		}, nil
-
+		return rt.executeBoardLocked(actor, req, now)
 	case "status":
-		st := rt.state.StatusSnapshot()
-		stall := orchestration.EvaluateSwarmStall(rt.state, nil, now)
-		analytics := orchestration.ComputeSwarmAnalytics(rt.state, nil, now)
-		return map[string]any{
-			"status":      st,
-			"stall":       stall,
-			"analytics":   analytics,
-			"wakes":       rt.wakes,
-			"completions": rt.completions,
-		}, nil
-
+		return rt.executeStatusLocked(now)
 	case "channel":
-		op := strings.ToLower(strings.TrimSpace(req.Op))
-		switch op {
-		case "create":
-			ch, post, err := rt.state.CreateChannel(actor, req.Channel, req.Topic, now)
-			if err != nil {
-				return nil, err
-			}
-			_ = rt.persistLocked()
-			return map[string]any{"ok": true, "channel": ch, "post": post}, nil
-		case "archive":
-			ch, post, err := rt.state.ArchiveChannel(actor, req.Channel, now)
-			if err != nil {
-				return nil, err
-			}
-			_ = rt.persistLocked()
-			return map[string]any{"ok": true, "channel": ch, "post": post}, nil
-		case "subscribe":
-			post, err := rt.state.SubscribeChannel(actor, req.Channel, req.Members, now)
-			if err != nil {
-				return nil, err
-			}
-			_ = rt.persistLocked()
-			return map[string]any{"ok": true, "post": post}, nil
-		case "unsubscribe":
-			post, err := rt.state.UnsubscribeChannel(actor, req.Channel, req.Members, now)
-			if err != nil {
-				return nil, err
-			}
-			_ = rt.persistLocked()
-			return map[string]any{"ok": true, "post": post}, nil
-		default:
-			return nil, fmt.Errorf("unknown channel op %q (want create|archive|subscribe|unsubscribe)", req.Op)
-		}
-
+		return rt.executeChannelLocked(actor, req, now)
 	case "model":
 		m, err := rt.state.SwitchModel(actor, req.Name, req.Model, req.Reason, now)
 		if err != nil {
@@ -696,38 +575,178 @@ func (rt *SwarmRuntime) Execute(ctx context.Context, req swarmToolRequest) (any,
 			return nil, err
 		}
 		return map[string]any{"ok": true, "member": m}, nil
-
 	case "overview":
-		if req.Overview == nil {
-			return nil, fmt.Errorf("overview payload is required")
-		}
-		sanitized := orchestration.SanitizeSwarmOverview(*req.Overview, rt.state)
-		if rt.dir != "" {
-			if encoded, err := json.MarshalIndent(sanitized, "", "  "); err == nil {
-				encoded = append(encoded, '\n')
-				if err := atomicWriteFile(filepath.Join(rt.dir, "view.json"), encoded); err != nil {
-					return nil, err
-				}
-			}
-		}
-		return map[string]any{"ok": true, "overview": sanitized}, nil
-
+		return rt.executeOverviewLocked(req)
 	case "kill":
-		if cancel, ok := rt.activeTasks[req.Name]; ok && cancel != nil {
-			cancel()
-		}
-		m, err := rt.state.Kill(actor, req.Name, req.Landed, now)
-		if err != nil {
-			return nil, err
-		}
-		if err := rt.persistLocked(); err != nil {
-			return nil, err
-		}
-		return map[string]any{"ok": true, "member": m}, nil
-
+		return rt.executeKillLocked(actor, req, now)
 	default:
 		return nil, fmt.Errorf("unknown swarm action %q", req.Action)
 	}
+}
+
+func (rt *SwarmRuntime) executeAddLocked(actor string, req swarmToolRequest, now time.Time) (any, error) {
+	added, err := rt.state.Add(orchestration.SwarmAddRequest{
+		Actor:     actor,
+		Name:      req.Name,
+		Brief:     req.Brief,
+		Role:      orchestration.SwarmRole(strings.TrimSpace(req.Role)),
+		Model:     req.Model,
+		N:         req.N,
+		Tasks:     req.Tasks,
+		ForkFrom:  req.Fork,
+		Workspace: orchestration.SwarmWorkspaceMode(strings.TrimSpace(req.Workspace)),
+		Channels:  req.Channels,
+	}, now)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range added {
+		if err := rt.dispatchMemberLocked(m, m.Brief); err != nil {
+			return nil, err
+		}
+	}
+	if err := rt.persistLocked(); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":         true,
+		"added":      added,
+		"dispatched": rt.runner != nil,
+	}, nil
+}
+
+func (rt *SwarmRuntime) executePostLocked(actor string, req swarmToolRequest, now time.Time) (any, error) {
+	var post orchestration.SwarmPost
+	var woken []string
+	var err error
+	if strings.TrimSpace(req.Channel) != "" {
+		post, woken, err = rt.state.PostInChannel(actor, req.Channel, req.Body, now)
+	} else {
+		post, woken, err = rt.state.Post(actor, req.Body, now)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if rt.runner != nil {
+		for _, name := range woken {
+			if name == orchestration.SwarmCoordinatorName {
+				continue
+			}
+			for _, m := range rt.state.Members {
+				if m.Name == name && m.State != orchestration.SwarmStateKilled {
+					followUp := fmt.Sprintf("Board update #%d from @%s:\n%s", post.Seq, post.Author, post.Body)
+					_ = rt.dispatchMemberLocked(m, followUp)
+					break
+				}
+			}
+		}
+	}
+	if err := rt.persistLocked(); err != nil {
+		return nil, err
+	}
+	return map[string]any{
+		"ok":    true,
+		"post":  post,
+		"woken": woken,
+	}, nil
+}
+
+func (rt *SwarmRuntime) executeBoardLocked(actor string, req swarmToolRequest, now time.Time) (any, error) {
+	posts := rt.state.BoardSince(req.SinceSeq, req.Limit)
+	if ch := strings.TrimSpace(req.Channel); ch != "" {
+		filtered := make([]orchestration.SwarmPost, 0, len(posts))
+		for _, p := range posts {
+			if orchestration.ChannelOf(p) == ch {
+				filtered = append(filtered, p)
+			}
+		}
+		posts = filtered
+	}
+	_, _ = rt.state.MarkRead(actor, rt.state.NextSeq, now)
+	_ = rt.persistLocked()
+	return map[string]any{
+		"posts":    posts,
+		"next_seq": rt.state.NextSeq,
+	}, nil
+}
+
+func (rt *SwarmRuntime) executeStatusLocked(now time.Time) (any, error) {
+	st := rt.state.StatusSnapshot()
+	stall := orchestration.EvaluateSwarmStall(rt.state, nil, now)
+	analytics := orchestration.ComputeSwarmAnalytics(rt.state, nil, now)
+	return map[string]any{
+		"status":      st,
+		"stall":       stall,
+		"analytics":   analytics,
+		"wakes":       rt.wakes,
+		"completions": rt.completions,
+	}, nil
+}
+
+func (rt *SwarmRuntime) executeChannelLocked(actor string, req swarmToolRequest, now time.Time) (any, error) {
+	op := strings.ToLower(strings.TrimSpace(req.Op))
+	switch op {
+	case "create":
+		ch, post, err := rt.state.CreateChannel(actor, req.Channel, req.Topic, now)
+		if err != nil {
+			return nil, err
+		}
+		_ = rt.persistLocked()
+		return map[string]any{"ok": true, "channel": ch, "post": post}, nil
+	case "archive":
+		ch, post, err := rt.state.ArchiveChannel(actor, req.Channel, now)
+		if err != nil {
+			return nil, err
+		}
+		_ = rt.persistLocked()
+		return map[string]any{"ok": true, "channel": ch, "post": post}, nil
+	case "subscribe":
+		post, err := rt.state.SubscribeChannel(actor, req.Channel, req.Members, now)
+		if err != nil {
+			return nil, err
+		}
+		_ = rt.persistLocked()
+		return map[string]any{"ok": true, "post": post}, nil
+	case "unsubscribe":
+		post, err := rt.state.UnsubscribeChannel(actor, req.Channel, req.Members, now)
+		if err != nil {
+			return nil, err
+		}
+		_ = rt.persistLocked()
+		return map[string]any{"ok": true, "post": post}, nil
+	default:
+		return nil, fmt.Errorf("unknown channel op %q (want create|archive|subscribe|unsubscribe)", req.Op)
+	}
+}
+
+func (rt *SwarmRuntime) executeOverviewLocked(req swarmToolRequest) (any, error) {
+	if req.Overview == nil {
+		return nil, fmt.Errorf("overview payload is required")
+	}
+	sanitized := orchestration.SanitizeSwarmOverview(*req.Overview, rt.state)
+	if rt.dir != "" {
+		if encoded, err := json.MarshalIndent(sanitized, "", "  "); err == nil {
+			encoded = append(encoded, '\n')
+			if err := atomicWriteFile(filepath.Join(rt.dir, "view.json"), encoded); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return map[string]any{"ok": true, "overview": sanitized}, nil
+}
+
+func (rt *SwarmRuntime) executeKillLocked(actor string, req swarmToolRequest, now time.Time) (any, error) {
+	if cancel, ok := rt.activeTasks[req.Name]; ok && cancel != nil {
+		cancel()
+	}
+	m, err := rt.state.Kill(actor, req.Name, req.Landed, now)
+	if err != nil {
+		return nil, err
+	}
+	if err := rt.persistLocked(); err != nil {
+		return nil, err
+	}
+	return map[string]any{"ok": true, "member": m}, nil
 }
 
 type swarmEngine struct{}

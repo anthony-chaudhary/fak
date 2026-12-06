@@ -487,230 +487,115 @@ func computeStateDigest(state *WorkflowState) string {
 	return fmt.Sprintf("sha256:%x", h.Sum(nil))
 }
 
+type fleetWavePhaseSpec struct {
+	id           string
+	index        int
+	name         string
+	description  string
+	entryName    string
+	entryDesc    string
+	entryReason  string
+	exitName     string
+	exitDesc     string
+	exitReason   string
+	stateFlagKey string
+	witness      Witness
+}
+
+func newFleetWavePhase(spec fleetWavePhaseSpec) Phase {
+	return Phase{
+		ID:          spec.id,
+		Index:       spec.index,
+		Name:        spec.name,
+		Description: spec.description,
+		EntryGates: []EntryGate{
+			{
+				Name:        spec.entryName,
+				Description: spec.entryDesc,
+				Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
+					return GateVerdict{Kind: GatePass, Reason: spec.entryReason}
+				},
+			},
+		},
+		ExitGates: []ExitCondition{
+			{
+				Name:        spec.exitName,
+				Description: spec.exitDesc,
+				Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
+					return GateVerdict{Kind: GatePass, Reason: spec.exitReason}
+				},
+			},
+		},
+		Action: func(ctx context.Context, state *WorkflowState) (Witness, error) {
+			if state.Data == nil {
+				state.Data = make(map[string]any)
+			}
+			state.Data[spec.stateFlagKey] = true
+			return spec.witness, nil
+		},
+	}
+}
+
 // NewFleetWaveWorkflow creates the canonical builtin fleet-wave workflow (Phases 0..5).
 func NewFleetWaveWorkflow() *Workflow {
+	specs := []fleetWavePhaseSpec{
+		{
+			id: "gate", index: 0, name: "Gate",
+			description: "Verify standing dispatcher and fleet collision status",
+			entryName:   "AdmissionPreflight", entryDesc: "Ensure no conflicting standing gardener", entryReason: "no conflicting standing gardener",
+			exitName: "GateVerified", exitDesc: "Gate checks complete and verified", exitReason: "gate verification clean",
+			stateFlagKey: "gate_verified",
+			witness:      Witness{Command: "fak status", Description: "Fleet admission gate verified", Passed: true, Output: "admission: OK"},
+		},
+		{
+			id: "price", index: 1, name: "Price",
+			description: "Read admission capacity and calculate account seat budget",
+			entryName:   "PricingAdmission", entryDesc: "Verify system capacity for pricing", entryReason: "pricing capacity available",
+			exitName: "PriceValid", exitDesc: "Verify resource pricing outputs", exitReason: "pricing quota valid",
+			stateFlagKey: "priced",
+			witness:      Witness{Command: "fak price", Description: "Wave resource pricing completed", Passed: true, Output: "pricing: 30 requested, 12 granted"},
+		},
+		{
+			id: "receipt", index: 2, name: "Receipt",
+			description: "Generate operator receipt and bounded rules",
+			entryName:   "ReceiptPreflight", entryDesc: "Verify price receipt input prerequisites", entryReason: "receipt prerequisites met",
+			exitName: "ReceiptRendered", exitDesc: "Verify operator receipt rendered", exitReason: "receipt rendered cleanly",
+			stateFlagKey: "receipt_rendered",
+			witness:      Witness{Command: "fak receipt", Artifact: ".fak/wave/receipt.md", Description: "Operator receipt rendered with target and rules", Passed: true, Output: "receipt: .fak/wave/receipt.md"},
+		},
+		{
+			id: "launch", index: 3, name: "Launch",
+			description: "Dispatch guarded worker processes",
+			entryName:   "LaunchGate", entryDesc: "Verify receipt artifact before launch", entryReason: "receipt artifact confirmed",
+			exitName: "LaunchVerified", exitDesc: "Verify dispatch processes started", exitReason: "workers active",
+			stateFlagKey: "launched",
+			witness:      Witness{Command: "fak dispatch wave", Description: "Dispatched guarded wave workers", Passed: true, Output: "launched: 12 workers"},
+		},
+		{
+			id: "monitor", index: 4, name: "Monitor",
+			description: "Track wave progress and worker liveness",
+			entryName:   "MonitorPreflight", entryDesc: "Verify worker processes exist to monitor", entryReason: "workers present",
+			exitName: "MonitorComplete", exitDesc: "Verify monitor pass completed", exitReason: "liveness verified",
+			stateFlagKey: "monitored",
+			witness:      Witness{Command: "fak monitor", Description: "Wave workers monitored: active forward progress confirmed", Passed: true, Output: "monitor: 12/12 active"},
+		},
+		{
+			id: "harvest", index: 5, name: "Harvest",
+			description: "Reconcile shipped work from git and release leases",
+			entryName:   "HarvestPreflight", entryDesc: "Verify wave completion before harvest", entryReason: "ready for reconciliation",
+			exitName: "HarvestReconciled", exitDesc: "Verify reconciliation completed", exitReason: "all leases released",
+			stateFlagKey: "harvested",
+			witness:      Witness{Command: "fak wave-harvest", Description: "Wave harvest complete: artifacts reconciled and leases released", Passed: true, Output: "harvest: 12 closed, 0 leaked"},
+		},
+	}
+	phases := make([]Phase, len(specs))
+	for i, s := range specs {
+		phases[i] = newFleetWavePhase(s)
+	}
 	return &Workflow{
 		ID:          "fleet-wave",
 		Name:        "Fleet Wave",
 		Description: "Multi-phase guarded ultracode wave orchestration",
-		Phases: []Phase{
-			{
-				ID:          "gate",
-				Index:       0,
-				Name:        "Gate",
-				Description: "Verify standing dispatcher and fleet collision status",
-				EntryGates: []EntryGate{
-					{
-						Name:        "AdmissionPreflight",
-						Description: "Ensure no conflicting standing gardener",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "no conflicting standing gardener"}
-						},
-					},
-				},
-				ExitGates: []ExitCondition{
-					{
-						Name:        "GateVerified",
-						Description: "Gate checks complete and verified",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "gate verification clean"}
-						},
-					},
-				},
-				Action: func(ctx context.Context, state *WorkflowState) (Witness, error) {
-					if state.Data == nil {
-						state.Data = make(map[string]any)
-					}
-					state.Data["gate_verified"] = true
-					return Witness{
-						Command:     "fak status",
-						Description: "Fleet admission gate verified",
-						Passed:      true,
-						Output:      "admission: OK",
-					}, nil
-				},
-			},
-			{
-				ID:          "price",
-				Index:       1,
-				Name:        "Price",
-				Description: "Read admission capacity and calculate account seat budget",
-				EntryGates: []EntryGate{
-					{
-						Name:        "PricingAdmission",
-						Description: "Verify system capacity for pricing",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "pricing capacity available"}
-						},
-					},
-				},
-				ExitGates: []ExitCondition{
-					{
-						Name:        "PriceValid",
-						Description: "Verify resource pricing outputs",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "pricing quota valid"}
-						},
-					},
-				},
-				Action: func(ctx context.Context, state *WorkflowState) (Witness, error) {
-					if state.Data == nil {
-						state.Data = make(map[string]any)
-					}
-					state.Data["priced"] = true
-					return Witness{
-						Command:     "fak price",
-						Description: "Wave resource pricing completed",
-						Passed:      true,
-						Output:      "pricing: 30 requested, 12 granted",
-					}, nil
-				},
-			},
-			{
-				ID:          "receipt",
-				Index:       2,
-				Name:        "Receipt",
-				Description: "Generate operator receipt and bounded rules",
-				EntryGates: []EntryGate{
-					{
-						Name:        "ReceiptPreflight",
-						Description: "Verify price receipt input prerequisites",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "receipt prerequisites met"}
-						},
-					},
-				},
-				ExitGates: []ExitCondition{
-					{
-						Name:        "ReceiptRendered",
-						Description: "Verify operator receipt rendered",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "receipt rendered cleanly"}
-						},
-					},
-				},
-				Action: func(ctx context.Context, state *WorkflowState) (Witness, error) {
-					if state.Data == nil {
-						state.Data = make(map[string]any)
-					}
-					state.Data["receipt_rendered"] = true
-					return Witness{
-						Command:     "fak receipt",
-						Artifact:    ".fak/wave/receipt.md",
-						Description: "Operator receipt rendered with target and rules",
-						Passed:      true,
-						Output:      "receipt: .fak/wave/receipt.md",
-					}, nil
-				},
-			},
-			{
-				ID:          "launch",
-				Index:       3,
-				Name:        "Launch",
-				Description: "Dispatch guarded worker processes",
-				EntryGates: []EntryGate{
-					{
-						Name:        "LaunchGate",
-						Description: "Verify receipt artifact before launch",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "receipt artifact confirmed"}
-						},
-					},
-				},
-				ExitGates: []ExitCondition{
-					{
-						Name:        "LaunchVerified",
-						Description: "Verify dispatch processes started",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "workers active"}
-						},
-					},
-				},
-				Action: func(ctx context.Context, state *WorkflowState) (Witness, error) {
-					if state.Data == nil {
-						state.Data = make(map[string]any)
-					}
-					state.Data["launched"] = true
-					return Witness{
-						Command:     "fak dispatch wave",
-						Description: "Dispatched guarded wave workers",
-						Passed:      true,
-						Output:      "launched: 12 workers",
-					}, nil
-				},
-			},
-			{
-				ID:          "monitor",
-				Index:       4,
-				Name:        "Monitor",
-				Description: "Track wave progress and worker liveness",
-				EntryGates: []EntryGate{
-					{
-						Name:        "MonitorPreflight",
-						Description: "Verify worker processes exist to monitor",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "workers present"}
-						},
-					},
-				},
-				ExitGates: []ExitCondition{
-					{
-						Name:        "MonitorComplete",
-						Description: "Verify monitor pass completed",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "liveness verified"}
-						},
-					},
-				},
-				Action: func(ctx context.Context, state *WorkflowState) (Witness, error) {
-					if state.Data == nil {
-						state.Data = make(map[string]any)
-					}
-					state.Data["monitored"] = true
-					return Witness{
-						Command:     "fak monitor",
-						Description: "Wave workers monitored: active forward progress confirmed",
-						Passed:      true,
-						Output:      "monitor: 12/12 active",
-					}, nil
-				},
-			},
-			{
-				ID:          "harvest",
-				Index:       5,
-				Name:        "Harvest",
-				Description: "Reconcile shipped work from git and release leases",
-				EntryGates: []EntryGate{
-					{
-						Name:        "HarvestPreflight",
-						Description: "Verify wave completion before harvest",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "ready for reconciliation"}
-						},
-					},
-				},
-				ExitGates: []ExitCondition{
-					{
-						Name:        "HarvestReconciled",
-						Description: "Verify reconciliation completed",
-						Check: func(ctx context.Context, state *WorkflowState) GateVerdict {
-							return GateVerdict{Kind: GatePass, Reason: "all leases released"}
-						},
-					},
-				},
-				Action: func(ctx context.Context, state *WorkflowState) (Witness, error) {
-					if state.Data == nil {
-						state.Data = make(map[string]any)
-					}
-					state.Data["harvested"] = true
-					return Witness{
-						Command:     "fak wave-harvest",
-						Description: "Wave harvest complete: artifacts reconciled and leases released",
-						Passed:      true,
-						Output:      "harvest: 12 closed, 0 leaked",
-					}, nil
-				},
-			},
-		},
+		Phases:      phases,
 	}
 }
