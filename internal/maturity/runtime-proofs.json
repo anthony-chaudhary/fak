@@ -2079,7 +2079,9 @@
         {
             "command": "fak maturity anatomy",
             "output_contains": "maturity",
-            "lane": "maturity"
+            "lane": "maturity",
+            "default_on": true,
+            "default_reason": "fak maturity anatomy runs without opt-in flags and internal/maturity is wired into the default fak CLI"
         },
         {
             "command": "fak version modules",
