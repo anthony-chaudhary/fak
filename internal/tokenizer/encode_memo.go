@@ -77,7 +77,7 @@ func (m *EncodeMemo) encode(t *Tokenizer, text string, publish bool) ([]int, Enc
 		}
 		return ids, EncodeWork{}, err
 	}
-	run := &encodeRunMemo{next: make(map[string]encodedRun), shared: m.Shared, tok: t}
+	run := &encodeRunMemo{next: make(map[string]encodedRun), shared: m.Shared, tok: t, publish: publish}
 	if m.tokenizer == t {
 		run.previous = m.previous
 	}
@@ -97,6 +97,7 @@ type encodeRunMemo struct {
 	work     EncodeWork
 	shared   *SegmentCache
 	tok      *Tokenizer
+	publish  bool
 }
 
 func (m *encodeRunMemo) lookup(text string) ([]int, bool) {
@@ -108,8 +109,8 @@ func (m *encodeRunMemo) lookup(text string) ([]int, bool) {
 		entry, ok = m.previous[text]
 	}
 	if !ok {
-		if ids, hit := m.shared.get(m.tok, text); hit {
-			entry, ok = encodedRun{text: text, ids: ids}, true
+		if cachedText, ids, hit := m.shared.getEntry(m.tok, text); hit {
+			entry, ok = encodedRun{text: cachedText, ids: ids}, true
 		}
 	}
 	if !ok {
@@ -125,7 +126,9 @@ func (m *encodeRunMemo) remember(text string, ids []int) {
 	if m == nil {
 		return
 	}
-	m.shared.put(m.tok, text, ids)
+	if m.publish {
+		m.shared.put(m.tok, text, ids)
+	}
 	if !m.canRetain(text, len(ids)) {
 		return
 	}

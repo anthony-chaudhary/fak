@@ -56,14 +56,22 @@ func byteLevelEncodeFast(s string) string {
 	if len(s) == 0 {
 		return ""
 	}
-	total := 0
-	for i := 0; i < len(s); i++ {
-		total += int(byteLevelEncodeLen[s[i]])
+	i := 0
+	for i < len(s) && s[i] >= '!' && s[i] <= '~' {
+		i++
+	}
+	if i == len(s) {
+		return s
+	}
+	total := i
+	for j := i; j < len(s); j++ {
+		total += int(byteLevelEncodeLen[s[j]])
 	}
 	var b strings.Builder
 	b.Grow(total)
-	for i := 0; i < len(s); i++ {
-		c := s[i]
+	b.WriteString(s[:i])
+	for j := i; j < len(s); j++ {
+		c := s[j]
 		u := byteLevelEncodeUTF8[c]
 		b.WriteByte(u[0])
 		if byteLevelEncodeLen[c] == 2 {
@@ -71,6 +79,19 @@ func byteLevelEncodeFast(s string) string {
 		}
 	}
 	return b.String()
+}
+
+func byteLevelEncodeAppend(dst []byte, in string) []byte {
+	for i := 0; i < len(in); i++ {
+		c := in[i]
+		u := byteLevelEncodeUTF8[c]
+		if byteLevelEncodeLen[c] == 1 {
+			dst = append(dst, u[0])
+		} else {
+			dst = append(dst, u[0], u[1])
+		}
+	}
+	return dst
 }
 
 const (

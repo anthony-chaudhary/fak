@@ -286,28 +286,23 @@ func (t *Tokenizer) EncodeSPM(text string, addSpecial, parseSpecial bool) ([]int
 }
 
 func (t *Tokenizer) spmNextMatch(text string, parseControl bool) (int, specialToken, bool) {
+	var m *addedMatcher
 	if parseControl {
 		if len(t.addedByContent) == 0 {
 			return -1, specialToken{}, false
 		}
-		at, sp := t.getAddedMatcher().find(text)
-		if at == len(text) {
-			return -1, specialToken{}, false
-		}
-		return at, sp, true
+		m = t.getAddedMatcher()
+	} else {
+		m = t.getSPMUserDefinedMatcher()
 	}
-	at := -1
-	var best specialToken
-	for _, sp := range t.addedByContent {
-		if t.spm.types[sp.id] != spmUserDefined {
-			continue
-		}
-		i := strings.Index(text, sp.content)
-		if i >= 0 && (at < 0 || i < at) {
-			at, best = i, sp
-		}
+	if m == nil {
+		return -1, specialToken{}, false
 	}
-	return at, best, at >= 0
+	at, sp := m.find(text)
+	if at == len(text) {
+		return -1, specialToken{}, false
+	}
+	return at, sp, true
 }
 
 // IsSPM identifies the explicitly admitted score-based tokenizer family.

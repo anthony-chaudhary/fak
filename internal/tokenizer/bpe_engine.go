@@ -410,15 +410,25 @@ func (e *bpeEngine) bpeSymbols(t *Tokenizer, encoded string) ([]string, error) {
 	return out, nil
 }
 
+func (e *bpeEngine) lookupIgnoreMerges(t *Tokenizer, piece string, addedCheck func(int) bool) (int, bool) {
+	var id int
+	var ok bool
+	if len(piece) <= 128 {
+		var encBuf [256]byte
+		enc := byteLevelEncodeAppend(encBuf[:0], piece)
+		id, ok = t.tokenToID[string(enc)]
+	} else {
+		id, ok = t.tokenToID[byteLevelEncodeFast(piece)]
+	}
+	if ok && (addedCheck == nil || !addedCheck(id)) {
+		return id, true
+	}
+	return 0, false
+}
+
 func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, addedCheck func(int) bool) ([]int, error) {
 	if len(piece) == 0 {
 		return ids, nil
-	}
-	if t.ignoreMerges {
-		encoded := byteLevelEncode(piece)
-		if id, ok := t.tokenToID[encoded]; ok && (addedCheck == nil || !addedCheck(id)) {
-			return append(ids, id), nil
-		}
 	}
 	if len(piece) == 1 {
 		id := e.byteToID[piece[0]]
@@ -429,7 +439,7 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 	}
 
 	if len(piece) <= bpeSmallCap {
-		if addedCheck == nil && !t.ignoreMerges {
+		if addedCheck == nil {
 			sc := e.getScratch()
 			idx := hashPieceBytes(piece) & bpePieceCacheMask
 			entry := &sc.cache[idx]
@@ -439,6 +449,19 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 				}
 				e.putScratch(sc)
 				return ids, nil
+			}
+			if t.ignoreMerges {
+				if id, ok := e.lookupIgnoreMerges(t, piece, nil); ok {
+					if id >= 0 {
+						copy(entry.key[:], piece)
+						entry.keyLen = uint8(len(piece))
+						entry.ids[0] = uint32(id)
+						entry.idsLen = 1
+						entry.valid = true
+					}
+					e.putScratch(sc)
+					return append(ids, id), nil
+				}
 			}
 			var syms [bpeSmallCap]uint32
 			for i := 0; i < len(piece); i++ {
@@ -470,6 +493,12 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 			return ids, nil
 		}
 
+		if t.ignoreMerges {
+			if id, ok := e.lookupIgnoreMerges(t, piece, addedCheck); ok {
+				return append(ids, id), nil
+			}
+		}
+
 		var syms [bpeSmallCap]uint32
 		for i := 0; i < len(piece); i++ {
 			id := e.byteToID[piece[i]]
@@ -480,6 +509,12 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 		}
 		n := e.mergeSmallIDs(syms[:len(piece)])
 		return e.emitByteLevelIDs(t, ids, piece, syms[:n], addedCheck)
+	}
+
+	if t.ignoreMerges {
+		if id, ok := e.lookupIgnoreMerges(t, piece, addedCheck); ok {
+			return append(ids, id), nil
+		}
 	}
 
 	sc := e.getScratch()

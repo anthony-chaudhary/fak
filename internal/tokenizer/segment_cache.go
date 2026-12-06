@@ -82,24 +82,29 @@ func (c *SegmentCache) bind(t *Tokenizer) bool {
 }
 
 func (c *SegmentCache) get(t *Tokenizer, text string) ([]int, bool) {
+	_, ids, ok := c.getEntry(t, text)
+	return ids, ok
+}
+
+func (c *SegmentCache) getEntry(t *Tokenizer, text string) (string, []int, bool) {
 	if c == nil {
-		return nil, false
+		return "", nil, false
 	}
 	key := sha256.Sum256([]byte(text))
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if !c.bind(t) {
-		return nil, false
+		return "", nil, false
 	}
 	if el, ok := c.entries[key]; ok {
 		if e := el.Value.(*segmentEntry); e.text == text {
 			c.lru.MoveToFront(el)
 			c.hits++
-			return e.ids, true
+			return e.text, e.ids, true
 		}
 	}
 	c.misses++
-	return nil, false
+	return "", nil, false
 }
 
 func (c *SegmentCache) put(t *Tokenizer, text string, ids []int) {

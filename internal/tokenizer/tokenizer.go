@@ -49,20 +49,22 @@ type Tokenizer struct {
 	// use ▁ (U+2581) for a space and store literal UTF-8 rather than the GPT-2 byte-level
 	// alphabet, so encode replaces spaces with ▁ (no byte-level remap) and decode maps ▁
 	// back to a space. false (default) keeps the GPT-2 ByteLevel path.
-	metaspace        bool
-	hfByteLevel      hfByteLevelMode
-	prefixSpace      bool
-	ignoreMerges     bool // prefer complete encoded vocabulary pieces before BPE
-	byteIDsOnce      sync.Once
-	byteIDs          *[256]int
-	identityOnce     sync.Once
-	identity         string
-	addedMatcherOnce sync.Once
-	addedMatcher     *addedMatcher
-	decodedVocabOnce sync.Once
-	decodedVocab     *decodedVocab
-	bpeEngineOnce    sync.Once
-	bpeEngine        *bpeEngine
+	metaspace             bool
+	hfByteLevel           hfByteLevelMode
+	prefixSpace           bool
+	ignoreMerges          bool // prefer complete encoded vocabulary pieces before BPE
+	byteIDsOnce           sync.Once
+	byteIDs               *[256]int
+	identityOnce          sync.Once
+	identity              string
+	addedMatcherOnce      sync.Once
+	addedMatcher          *addedMatcher
+	spmUserDefinedOnce    sync.Once
+	spmUserDefinedMatcher *addedMatcher
+	decodedVocabOnce      sync.Once
+	decodedVocab          *decodedVocab
+	bpeEngineOnce         sync.Once
+	bpeEngine             *bpeEngine
 }
 
 func (t *Tokenizer) getAddedMatcher() *addedMatcher {
@@ -70,6 +72,24 @@ func (t *Tokenizer) getAddedMatcher() *addedMatcher {
 		t.addedMatcher = compileAddedMatcher(t.addedByContent, len(t.idToToken))
 	})
 	return t.addedMatcher
+}
+
+func (t *Tokenizer) getSPMUserDefinedMatcher() *addedMatcher {
+	t.spmUserDefinedOnce.Do(func() {
+		if t.spm == nil || len(t.addedByContent) == 0 {
+			return
+		}
+		var userDefined []specialToken
+		for _, sp := range t.addedByContent {
+			if t.spm.types[sp.id] == spmUserDefined {
+				userDefined = append(userDefined, sp)
+			}
+		}
+		if len(userDefined) > 0 {
+			t.spmUserDefinedMatcher = compileAddedMatcher(userDefined, len(t.idToToken))
+		}
+	})
+	return t.spmUserDefinedMatcher
 }
 
 func (t *Tokenizer) getDecodedVocab() *decodedVocab {

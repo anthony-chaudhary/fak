@@ -39,9 +39,11 @@ func compileAddedMatcher(tokens []specialToken, vocabLen int) *addedMatcher {
 		}
 	}
 
-	m.trans = make([][256]int32, 1)
-	m.stateDepth = make([]int32, 1)
-	m.stateOut = []int32{-1}
+	initCap := 1 + len(m.tokens)
+	m.trans = make([][256]int32, 1, initCap)
+	m.stateDepth = make([]int32, 1, initCap)
+	m.stateOut = make([]int32, 1, initCap)
+	m.stateOut[0] = -1
 
 	for idx, tok := range m.tokens {
 		if len(tok.content) == 0 {
@@ -83,6 +85,22 @@ func compileAddedMatcher(tokens []specialToken, vocabLen int) *addedMatcher {
 		m.stateDepth = nil
 		m.stateOut = nil
 		return m
+	}
+
+	if cap(m.trans) > len(m.trans) {
+		trans := make([][256]int32, len(m.trans))
+		copy(trans, m.trans)
+		m.trans = trans
+	}
+	if cap(m.stateDepth) > len(m.stateDepth) {
+		depth := make([]int32, len(m.stateDepth))
+		copy(depth, m.stateDepth)
+		m.stateDepth = depth
+	}
+	if cap(m.stateOut) > len(m.stateOut) {
+		out := make([]int32, len(m.stateOut))
+		copy(out, m.stateOut)
+		m.stateOut = out
 	}
 
 	fail := make([]int32, len(m.trans))

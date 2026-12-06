@@ -8,10 +8,45 @@ import (
 	"unicode/utf8"
 )
 
+func slowDecode(tok *Tokenizer, ids []int) (string, error) {
+	var b strings.Builder
+	for _, id := range ids {
+		dt, err := tok.decodeToken(id)
+		if err != nil {
+			return "", err
+		}
+		if dt.isSpecial {
+			b.WriteString(dt.special)
+		} else {
+			b.Write(dt.bytes)
+		}
+	}
+	return b.String(), nil
+}
+
+func slowTokenBytes(tok *Tokenizer, id int) []byte {
+	dt, err := tok.decodeToken(id)
+	if err != nil {
+		return nil
+	}
+	if dt.isSpecial {
+		return append([]byte(nil), dt.special...)
+	}
+	return append([]byte(nil), dt.bytes...)
+}
+
+func slowByteLevelEncode(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		b.WriteRune(byteLevelEncodeRune[s[i]])
+	}
+	return b.String()
+}
+
 func assertFastMatchesSlowAll(t *testing.T, tok *Tokenizer, v *decodedVocab, seqs [][]int) {
 	t.Helper()
 	for id := -2; id <= tok.Vocab()+2; id++ {
-		wantBytes := tok.TokenBytes(id)
+		wantBytes := slowTokenBytes(tok, id)
 		gotBytes := v.tokenBytesFast(id)
 		if (wantBytes == nil) != (gotBytes == nil) || !bytes.Equal(wantBytes, gotBytes) {
 			t.Fatalf("id=%d tokenBytesFast=%#v want=%#v", id, gotBytes, wantBytes)
@@ -25,7 +60,7 @@ func assertFastMatchesSlowAll(t *testing.T, tok *Tokenizer, v *decodedVocab, seq
 			}
 		}
 
-		wantText, wantErr := tok.Decode([]int{id})
+		wantText, wantErr := slowDecode(tok, []int{id})
 		gotText, gotErr := v.decodeFast(tok, []int{id})
 		if (wantErr == nil) != (gotErr == nil) {
 			t.Fatalf("id=%d decodeFast err=%v want=%v", id, gotErr, wantErr)
@@ -39,7 +74,7 @@ func assertFastMatchesSlowAll(t *testing.T, tok *Tokenizer, v *decodedVocab, seq
 	}
 
 	for i, seq := range seqs {
-		wantText, wantErr := tok.Decode(seq)
+		wantText, wantErr := slowDecode(tok, seq)
 		gotText, gotErr := v.decodeFast(tok, seq)
 		if (wantErr == nil) != (gotErr == nil) {
 			t.Fatalf("seq[%d] decodeFast err=%v want=%v", i, gotErr, wantErr)
@@ -56,38 +91,50 @@ func assertFastMatchesSlowAll(t *testing.T, tok *Tokenizer, v *decodedVocab, seq
 
 func assertIncrementalParity(t *testing.T, tok *Tokenizer, v *decodedVocab, seq []int) {
 	t.Helper()
-	dec := tok.NewIncrementalDecoder()
+	var slowPending []byte
 	var fastPending []byte
 
-	flushFastReady := func() string {
-		n := readyUTF8PrefixLen(fastPending)
+	flushReady := func(pending *[]byte) string {
+		b := *pending
+		n := readyUTF8PrefixLen(b)
 		if n == 0 {
 			return ""
 		}
-		delta := string(fastPending[:n])
-		copy(fastPending, fastPending[n:])
-		fastPending = fastPending[:len(fastPending)-n]
+		delta := string(b[:n])
+		copy(b, b[n:])
+		*pending = b[:len(b)-n]
 		return delta
 	}
-	flushFastAll := func() string {
-		if len(fastPending) == 0 {
+	flushAll := func(pending *[]byte) string {
+		b := *pending
+		if len(b) == 0 {
 			return ""
 		}
-		delta := string(fastPending)
-		fastPending = fastPending[:0]
+		delta := string(b)
+		*pending = b[:0]
 		return delta
 	}
 
 	for step, id := range seq {
-		wantDelta, wantErr := dec.Push(id)
-		dt, gotErr := v.decodeTokenIntoFast(tok, fastPending, id)
+		slowDT, wantErr := tok.decodeTokenInto(slowPending, id)
+		var wantDelta string
+		if wantErr == nil {
+			if slowDT.isSpecial {
+				wantDelta = flushAll(&slowPending) + slowDT.special
+			} else {
+				slowPending = slowDT.bytes
+				wantDelta = flushReady(&slowPending)
+			}
+		}
+
+		fastDT, gotErr := v.decodeTokenIntoFast(tok, fastPending, id)
 		var gotDelta string
 		if gotErr == nil {
-			if dt.isSpecial {
-				gotDelta = flushFastAll() + dt.special
+			if fastDT.isSpecial {
+				gotDelta = flushAll(&fastPending) + fastDT.special
 			} else {
-				fastPending = dt.bytes
-				gotDelta = flushFastReady()
+				fastPending = fastDT.bytes
+				gotDelta = flushReady(&fastPending)
 			}
 		}
 		if (wantErr == nil) != (gotErr == nil) {
@@ -104,11 +151,8 @@ func assertIncrementalParity(t *testing.T, tok *Tokenizer, v *decodedVocab, seq 
 		}
 	}
 
-	wantTail, err := dec.Finalize()
-	if err != nil {
-		t.Fatalf("Finalize: %v", err)
-	}
-	gotTail := flushFastAll()
+	wantTail := flushAll(&slowPending)
+	gotTail := flushAll(&fastPending)
 	if gotTail != wantTail {
 		t.Fatalf("incremental tail=%q want=%q", gotTail, wantTail)
 	}
@@ -153,14 +197,27 @@ func TestDecodeFastByteLevelTablesAndEncode(t *testing.T) {
 		}
 		inputs := []string{
 			"",
+			"HelloWorld123!~",
 			"hello world\n\t",
 			string(allBytes),
 			"caf\u00e9 \u4e2d\u6587 \U0001f600",
 		}
 		for _, in := range inputs {
-			if got, want := byteLevelEncodeFast(in), byteLevelEncode(in); got != want {
+			want := slowByteLevelEncode(in)
+			if got := byteLevelEncodeFast(in); got != want {
 				t.Fatalf("byteLevelEncodeFast(%q)=%q want=%q", in, got, want)
 			}
+			var buf [512]byte
+			if got := string(byteLevelEncodeAppend(buf[:0], in)); got != want {
+				t.Fatalf("byteLevelEncodeAppend(%q)=%q want=%q", in, got, want)
+			}
+		}
+		asciiSample := "TheQuickBrownFox!~123"
+		asciiAllocs := testing.AllocsPerRun(100, func() {
+			_ = byteLevelEncodeFast(asciiSample)
+		})
+		if asciiAllocs != 0 {
+			t.Fatalf("byteLevelEncodeFast pure ASCII allocs=%v want=0", asciiAllocs)
 		}
 		sample := "The quick brown fox jumps over the lazy dog.\n"
 		allocs := testing.AllocsPerRun(100, func() {
@@ -168,6 +225,13 @@ func TestDecodeFastByteLevelTablesAndEncode(t *testing.T) {
 		})
 		if allocs > 1 {
 			t.Fatalf("byteLevelEncodeFast allocs=%v want<=1", allocs)
+		}
+		var dst [256]byte
+		appendAllocs := testing.AllocsPerRun(100, func() {
+			_ = byteLevelEncodeAppend(dst[:0], sample)
+		})
+		if appendAllocs != 0 {
+			t.Fatalf("byteLevelEncodeAppend allocs=%v want=0", appendAllocs)
 		}
 	})
 }
@@ -186,7 +250,7 @@ func TestDecodeFastByteLevelFixture(t *testing.T) {
 		{504, 999999},
 	}
 	for _, seq := range seqs {
-		wantText, wantErr := tok.Decode(seq)
+		wantText, wantErr := slowDecode(tok, seq)
 		gotText, gotErr := v.decodeFast(tok, seq)
 		if (wantErr == nil) != (gotErr == nil) {
 			t.Fatalf("seq=%v err=%v want=%v", seq, gotErr, wantErr)
@@ -201,7 +265,7 @@ func TestDecodeFastByteLevelFixture(t *testing.T) {
 	}
 
 	for _, id := range []int{-1, 0, 1, 2, 30, 34, 123, 198, 260, 282, 504, 7042, 999999} {
-		want := tok.TokenBytes(id)
+		want := slowTokenBytes(tok, id)
 		got := v.tokenBytesFast(id)
 		if (want == nil) != (got == nil) || !bytes.Equal(want, got) {
 			t.Fatalf("id=%d tokenBytesFast=%#v want=%#v", id, got, want)
@@ -346,7 +410,7 @@ func TestDecodeFastNilVocabFallback(t *testing.T) {
 	if err != nil {
 		t.Fatalf("decodeFast nil vocab: %v", err)
 	}
-	want, err := tok.Decode(ids)
+	want, err := slowDecode(tok, ids)
 	if err != nil {
 		t.Fatalf("Decode: %v", err)
 	}

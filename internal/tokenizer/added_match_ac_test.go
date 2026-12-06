@@ -3,6 +3,7 @@ package tokenizer
 import (
 	"fmt"
 	"math/rand"
+	"strings"
 	"testing"
 )
 
@@ -315,5 +316,132 @@ func TestAddedMatcherZeroAllocs(t *testing.T) {
 				t.Fatalf("isAddedID allocated %v times/call, want 0", idAllocs)
 			}
 		})
+	}
+}
+
+func spmNextMatchLinear(t *Tokenizer, text string, parseControl bool) (int, specialToken, bool) {
+	at := -1
+	var best specialToken
+	for _, sp := range t.addedByContent {
+		if !parseControl && t.spm.types[sp.id] != spmUserDefined {
+			continue
+		}
+		i := strings.Index(text, sp.content)
+		if i >= 0 && (at < 0 || i < at) {
+			at, best = i, sp
+		}
+	}
+	return at, best, at >= 0
+}
+
+func spmParityTokenizer(t *testing.T, extraTokens []string, extraTypes []int32) *Tokenizer {
+	t.Helper()
+	tokens := make([]string, 0, 256+len(extraTokens))
+	scores := make([]float32, 0, 256+len(extraTokens))
+	types := make([]int32, 0, 256+len(extraTokens))
+	for b := 0; b < 256; b++ {
+		tokens = append(tokens, fmt.Sprintf("<0x%02X>", b))
+		scores = append(scores, 0)
+		types = append(types, spmByte)
+	}
+	for i, piece := range extraTokens {
+		tokens = append(tokens, piece)
+		scores = append(scores, -float32(i+1))
+		types = append(types, extraTypes[i])
+	}
+	tok, err := FromGGMLSPM(tokens, scores, types, SPMOptions{BOS: -1, EOS: -1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return tok
+}
+
+func TestSPMNextMatchParity(t *testing.T) {
+	t.Run("mixed_user_control_unknown_overlapping", func(t *testing.T) {
+		extraTokens := []string{
+			"<unk>",
+			"<s>",
+			"</s>",
+			"<|ctrl|>",
+			"<|ctrl|>long",
+			"<user>",
+			"<user>longer",
+			"<u",
+			"user>",
+			"▁special",
+			"▁special_longer",
+		}
+		extraTypes := []int32{
+			spmUnknown,
+			spmControl,
+			spmControl,
+			spmControl,
+			spmControl,
+			spmUserDefined,
+			spmUserDefined,
+			spmUserDefined,
+			spmUserDefined,
+			spmUserDefined,
+			spmUserDefined,
+		}
+		tok := spmParityTokenizer(t, extraTokens, extraTypes)
+		texts := []string{
+			"",
+			"plain ordinary text with no specials",
+			"<s>hello</s>",
+			"<unk> then <user>",
+			"prefix <|ctrl|>long and <user>longer suffix",
+			"prefix <user>longer and <|ctrl|> suffix",
+			"overlap <user> <u user>",
+			"prefix ▁special_longer and ▁special",
+			"prefix ▁special_other",
+			"control first <|ctrl|> then <user>",
+			"user first <user> then <|ctrl|>",
+		}
+		for _, parseControl := range []bool{false, true} {
+			for _, text := range texts {
+				wantAt, wantSp, wantOk := spmNextMatchLinear(tok, text, parseControl)
+				gotAt, gotSp, gotOk := tok.spmNextMatch(text, parseControl)
+				if gotAt != wantAt || gotSp != wantSp || gotOk != wantOk {
+					t.Fatalf("parseControl=%t text=%q: got (%d, %+v, %t), want (%d, %+v, %t)",
+						parseControl, text, gotAt, gotSp, gotOk, wantAt, wantSp, wantOk)
+				}
+			}
+		}
+	})
+
+	t.Run("no_user_defined_tokens", func(t *testing.T) {
+		tok := spmParityTokenizer(t, []string{"<unk>", "<s>", "</s>"}, []int32{spmUnknown, spmControl, spmControl})
+		texts := []string{"", "hello", "<s>hello</s>", "<unk>"}
+		for _, parseControl := range []bool{false, true} {
+			for _, text := range texts {
+				wantAt, wantSp, wantOk := spmNextMatchLinear(tok, text, parseControl)
+				gotAt, gotSp, gotOk := tok.spmNextMatch(text, parseControl)
+				if gotAt != wantAt || gotSp != wantSp || gotOk != wantOk {
+					t.Fatalf("parseControl=%t text=%q: got (%d, %+v, %t), want (%d, %+v, %t)",
+						parseControl, text, gotAt, gotSp, gotOk, wantAt, wantSp, wantOk)
+				}
+			}
+		}
+	})
+}
+
+func TestAddedMatcherCompactSlices(t *testing.T) {
+	tokens := make([]specialToken, 0, 550)
+	for i := 0; i < 550; i++ {
+		tokens = append(tokens, specialToken{
+			content: fmt.Sprintf("<|reserved_special_token_%03d|>", i),
+			id:      1000 + i,
+		})
+	}
+	m := compileAddedMatcher(tokens, 2000)
+	if cap(m.trans) != len(m.trans) {
+		t.Fatalf("trans capacity %d != len %d", cap(m.trans), len(m.trans))
+	}
+	if cap(m.stateDepth) != len(m.stateDepth) {
+		t.Fatalf("stateDepth capacity %d != len %d", cap(m.stateDepth), len(m.stateDepth))
+	}
+	if cap(m.stateOut) != len(m.stateOut) {
+		t.Fatalf("stateOut capacity %d != len %d", cap(m.stateOut), len(m.stateOut))
 	}
 }

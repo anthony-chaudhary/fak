@@ -272,6 +272,150 @@ func TestBPEEngineIgnoreMerges(t *testing.T) {
 	}
 }
 
+func TestBPEEngineIgnoreMergesParityAndZeroAlloc(t *testing.T) {
+	longHit := strings.Repeat("x", 40)
+	veryLongHit := strings.Repeat("y", 140)
+	extra := map[string]int{
+		"ab":                         256,
+		"abc":                        257,
+		byteLevelEncode(" hello"):    258,
+		byteLevelEncode("caf\u00e9"): 259,
+		byteLevelEncode(longHit):     260,
+		byteLevelEncode(veryLongHit): 261,
+		byteLevelEncode(" h"):        262,
+	}
+	merges := []string{
+		"a b",
+		string(byteLevelEncodeRune[' ']) + " h",
+	}
+	tok := buildFullByteLevelTokenizer(t, extra, merges, true, nil)
+	eng := compileBPEEngine(tok)
+
+	reference := func(piece string, addedCheck func(int) bool) ([]int, error) {
+		if len(piece) == 0 {
+			return nil, nil
+		}
+		if id, ok := tok.tokenToID[byteLevelEncode(piece)]; ok && (addedCheck == nil || !addedCheck(id)) {
+			return []int{id}, nil
+		}
+		return eng.appendByteLevelPieceSlow(tok, nil, piece, addedCheck)
+	}
+
+	t.Run("whole-piece hit", func(t *testing.T) {
+		for _, piece := range []string{"abc", " hello", longHit, veryLongHit, "a"} {
+			want, err := reference(piece, nil)
+			if err != nil {
+				t.Fatalf("reference(%q): %v", piece, err)
+			}
+			got1, err := eng.appendByteLevelPiece(tok, nil, piece, nil)
+			if err != nil {
+				t.Fatalf("first appendByteLevelPiece(%q): %v", piece, err)
+			}
+			got2, err := eng.appendByteLevelPiece(tok, nil, piece, nil)
+			if err != nil {
+				t.Fatalf("second appendByteLevelPiece(%q): %v", piece, err)
+			}
+			if !reflect.DeepEqual(got1, want) || !reflect.DeepEqual(got2, want) {
+				t.Fatalf("piece %q: got1=%v got2=%v want=%v", piece, got1, got2, want)
+			}
+		}
+	})
+
+	t.Run("fallback to BPE", func(t *testing.T) {
+		for _, piece := range []string{"abcd", " hez", strings.Repeat("a", 35)} {
+			want, err := eng.appendByteLevelPieceSlow(tok, nil, piece, nil)
+			if err != nil {
+				t.Fatalf("appendByteLevelPieceSlow(%q): %v", piece, err)
+			}
+			got1, err := eng.appendByteLevelPiece(tok, nil, piece, nil)
+			if err != nil {
+				t.Fatalf("first appendByteLevelPiece(%q): %v", piece, err)
+			}
+			got2, err := eng.appendByteLevelPiece(tok, nil, piece, nil)
+			if err != nil {
+				t.Fatalf("second appendByteLevelPiece(%q): %v", piece, err)
+			}
+			if !reflect.DeepEqual(got1, want) || !reflect.DeepEqual(got2, want) {
+				t.Fatalf("piece %q: got1=%v got2=%v want=%v", piece, got1, got2, want)
+			}
+		}
+	})
+
+	t.Run("mixed ASCII and Unicode", func(t *testing.T) {
+		for _, piece := range []string{"caf\u00e9", "caf\u00e9!", " \u4e2d\u6587\U0001f600"} {
+			want, err := reference(piece, nil)
+			if err != nil {
+				t.Fatalf("reference(%q): %v", piece, err)
+			}
+			got1, err := eng.appendByteLevelPiece(tok, nil, piece, nil)
+			if err != nil {
+				t.Fatalf("first appendByteLevelPiece(%q): %v", piece, err)
+			}
+			got2, err := eng.appendByteLevelPiece(tok, nil, piece, nil)
+			if err != nil {
+				t.Fatalf("second appendByteLevelPiece(%q): %v", piece, err)
+			}
+			if !reflect.DeepEqual(got1, want) || !reflect.DeepEqual(got2, want) {
+				t.Fatalf("piece %q: got1=%v got2=%v want=%v", piece, got1, got2, want)
+			}
+		}
+	})
+
+	t.Run("addedCheck rejection", func(t *testing.T) {
+		rejected := func(id int) bool {
+			return id == 257 || id == 259 || id == 260
+		}
+		for _, piece := range []string{"abc", "caf\u00e9", longHit} {
+			want, err := eng.appendByteLevelPieceSlow(tok, nil, piece, rejected)
+			if err != nil {
+				t.Fatalf("appendByteLevelPieceSlow(%q): %v", piece, err)
+			}
+			got, err := eng.appendByteLevelPiece(tok, nil, piece, rejected)
+			if err != nil {
+				t.Fatalf("appendByteLevelPiece(%q): %v", piece, err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("piece %q: got=%v want=%v", piece, got, want)
+			}
+		}
+	})
+
+	t.Run("zero-alloc repeated pieces", func(t *testing.T) {
+		buf := make([]int, 0, 16)
+		for _, piece := range []string{"abc", " hello", "caf\u00e9", "abcd"} {
+			var err error
+			buf, err = eng.appendByteLevelPiece(tok, buf[:0], piece, nil)
+			if err != nil {
+				t.Fatalf("warmup %q: %v", piece, err)
+			}
+			allocs := testing.AllocsPerRun(64, func() {
+				var runErr error
+				buf, runErr = eng.appendByteLevelPiece(tok, buf[:0], piece, nil)
+				if runErr != nil || len(buf) == 0 {
+					t.Fatalf("cached %q: %v %v", piece, buf, runErr)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("repeated piece %q allocs = %v, want 0", piece, allocs)
+			}
+		}
+
+		noReject := func(int) bool { return false }
+		for _, piece := range []string{"abc", " hello", "caf\u00e9", longHit} {
+			allocs := testing.AllocsPerRun(64, func() {
+				var runErr error
+				buf, runErr = eng.appendByteLevelPiece(tok, buf[:0], piece, noReject)
+				if runErr != nil || len(buf) != 1 {
+					t.Fatalf("uncached hit %q: %v %v", piece, buf, runErr)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("uncached ignoreMerges hit %q allocs = %v, want 0", piece, allocs)
+			}
+		}
+	})
+}
+
 func TestBPEEngineAddedTokenGuard(t *testing.T) {
 	extra := map[string]int{
 		"<|":    256,
