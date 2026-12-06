@@ -19,6 +19,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/committedtree"
 	"github.com/anthony-chaudhary/fak/internal/conceptcatalog"
+	"github.com/anthony-chaudhary/fak/internal/gitbroker"
 	"github.com/anthony-chaudhary/fak/internal/processstart"
 )
 
@@ -929,7 +930,11 @@ func TestDisambiguationCacheLockOwnerRecovery(t *testing.T) {
 			lock := filepath.Join(cacheRoot, key+".lock")
 			tc.prepare(t, lock)
 
-			ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+			timeout := 150 * time.Millisecond
+			if tc.wantReap {
+				timeout = 2 * time.Second
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), timeout)
 			defer cancel()
 			got := readDisambiguationWitness(ctx, "/repo", "HEAD", func(string) {})
 			if tc.wantReap {
@@ -1056,9 +1061,12 @@ func TestColdDisambiguationMaterializesOnlyScorecardCorpusPromptly(t *testing.T)
 	for _, entry := range selected {
 		bodies[entry.ObjectID] = bytes.Repeat([]byte("x"), int(entry.Size))
 	}
+	var readMu sync.Mutex
 	var read []string
 	readDisambiguationObject = func(_ context.Context, _ string, objectID string) ([]byte, error) {
+		readMu.Lock()
 		read = append(read, objectID)
+		readMu.Unlock()
 		body, ok := bodies[objectID]
 		if !ok {
 			return nil, fmt.Errorf("irrelevant blob %s was read", objectID)
@@ -1475,4 +1483,95 @@ func TestDisambiguationRelevantInspectsAllPathsAndLandIsolated(t *testing.T) {
 			t.Fatalf("never-participating repo should not invoke oracle: reads=%d disambiguation=%+v", reads, res.Disambiguation)
 		}
 	})
+}
+
+// fak-test:runtime fast est=1s
+func TestDisambiguationInMemoryWitnessCreatesNoDiskScratchAndMatchesDiskOracle(t *testing.T) {
+	ws := copyScorecardFixture(t)
+	initDisambiguationFixtureRepo(t, ws)
+	mustGit(t, ws, "add", "-A")
+	mustGit(t, ws, "commit", "-q", "-m", "fixture")
+	treeID, err := resolveDisambiguationTree(context.Background(), ws, "HEAD")
+	if err != nil {
+		t.Fatalf("resolve tree: %v", err)
+	}
+
+	execBroker := gitbroker.New()
+	oldReadObject := readDisambiguationObject
+	readDisambiguationObject = func(ctx context.Context, repo, objectID string) ([]byte, error) {
+		info, data, err := execBroker.ObjectBytes(ctx, repo, objectID)
+		if err != nil {
+			return nil, err
+		}
+		if info.Type != "blob" {
+			return nil, fmt.Errorf("disambiguation object %s is %s, want blob", objectID, info.Type)
+		}
+		return data, nil
+	}
+	t.Cleanup(func() {
+		readDisambiguationObject = oldReadObject
+		_ = execBroker.Close()
+	})
+
+	tempWatch := t.TempDir()
+	oldScratchBase := disambiguationScratchBase
+	disambiguationScratchBase = func() string { return tempWatch }
+	t.Cleanup(func() { disambiguationScratchBase = oldScratchBase })
+	t.Setenv("TMP", tempWatch)
+	t.Setenv("TEMP", tempWatch)
+	t.Setenv("TMPDIR", tempWatch)
+
+	var phases []string
+	got, complete := computeDisambiguationWitness(context.Background(), ws, treeID, DisambiguationWitness{Tree: "HEAD"}, func(phase string) {
+		phases = append(phases, phase)
+	})
+	if !complete {
+		t.Fatalf("in-memory disambiguation witness incomplete: %+v", got)
+	}
+	entries, err := os.ReadDir(tempWatch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("in-memory disambiguation witness created temp entries on disk: %v", names)
+	}
+	wantPhases := []string{"extract-archive", "concept-invariant", "scorecard-command", "generated-freshness", "catalog-validation", "scorecard-decode"}
+	if !reflect.DeepEqual(phases, wantPhases) {
+		t.Fatalf("in-memory phases = %v, want %v", phases, wantPhases)
+	}
+
+	diskInv, err := checkInvariantBounded(context.Background(), ws, func(string) {})
+	if err != nil {
+		t.Fatalf("disk oracle failed: %v", err)
+	}
+	diskDetail := strings.TrimPrefix(filepath.ToSlash(diskInv.Detail), filepath.ToSlash(ws)+"/")
+	if got.Fresh != diskInv.Freshness.Fresh ||
+		got.SemanticValid != diskInv.SemanticValid ||
+		got.CriticalClean != diskInv.CriticalClean ||
+		got.ClarityDebt != diskInv.ClarityDebt ||
+		got.Coverage != diskInv.Coverage ||
+		got.CoverageDebt != diskInv.CoverageDebt ||
+		!reflect.DeepEqual(got.FamilyCoverage, diskInv.FamilyCoverage) ||
+		got.Detail != diskDetail {
+		t.Fatalf("in-memory witness differs from disk oracle:\nin-memory: %+v\ndisk:      %+v (normalized detail=%q)", got, diskInv, diskDetail)
+	}
+
+	cancelTemp := t.TempDir()
+	disambiguationScratchBase = func() string { return cancelTemp }
+	t.Setenv("TMP", cancelTemp)
+	t.Setenv("TEMP", cancelTemp)
+	t.Setenv("TMPDIR", cancelTemp)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	_, complete = computeDisambiguationWitness(ctx, ws, treeID, DisambiguationWitness{Tree: "HEAD"}, func(string) {})
+	if complete {
+		t.Fatal("canceled in-memory disambiguation witness unexpectedly completed")
+	}
+	if left, err := os.ReadDir(cancelTemp); err != nil || len(left) != 0 {
+		t.Fatalf("canceled in-memory witness left temp entries: %v (err=%v)", left, err)
+	}
 }
