@@ -184,6 +184,8 @@ func run(stdout, stderr io.Writer, argv []string) int {
 		return runLayoutContract(stdout, stderr, argv[1:])
 	case "packing-matrix":
 		return runPackingMatrix(stdout, stderr, argv[1:])
+	case "sass-corpus":
+		return runSassCorpus(stdout, stderr, argv[1:])
 	case "inference-topology":
 		return devcmd.RunInferenceTopology(stdout, stderr, argv[1:])
 	case "regime":
@@ -301,6 +303,7 @@ func writeHelp(w io.Writer) {
 	fmt.Fprintln(w, "  kernel-oracle <shapes|rank> [flags]    rank fak Vulkan kernels against ggml test-backend-ops per op and shape")
 	fmt.Fprintln(w, "  layoutcontract <families|show|check|orphans> [flags] query the tensor-layout contract registry (read-only)")
 	fmt.Fprintln(w, "  packing-matrix show [--root PATH] [--json] [--fail-on MODE] read the loader packing coverage matrix: native ratio, runtime-repack defect cells, known gaps")
+	fmt.Fprintln(w, "  sass-corpus <summary|query|show|check> [flags] query/validate the structured SASS, cubin, lowering, and cross-vendor ISA datasets")
 	fmt.Fprintln(w, "  inference-topology <validate|analyze|inventory|render> [flags] model per-rank decode resource and collective constraints")
 	fmt.Fprintln(w, "  regime [PATH...] [--latest N] [--fail-on R] classify decode-step overhead regime (launch/compute/mem/unknown) from receipt signals")
 	fmt.Fprintln(w, "  hostshare [--receipts DIR] [--latest N]   read host_share from receipts/profile notes; gate launch-bound decode at --threshold")
