@@ -329,6 +329,9 @@ func allSearchableTools() []ToolDef {
 	add(TodoToolCatalog())
 	add(TaskToolCatalog())
 	add(MCPToolCatalog())
+	add(MemoryToolCatalog())
+	add(SessionToolCatalog())
+	add(ProgressiveToolCatalog())
 	return out
 }
 

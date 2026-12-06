@@ -232,20 +232,21 @@ type runConfig struct {
 	// conversation / toolCatalog are the WIRE seam (#6657, loop_wire.go): a served
 	// request's ordered transcript and its request-scoped tool declarations. An omitted
 	// catalog keeps the historical ToolCatalog(); an explicit empty catalog closes tools.
-	conversation   []Message
-	toolCatalog    []ToolDef
-	toolCatalogSet bool
-	todoTools      bool
-	taskTools      bool
-	childTasks     *childTaskRunConfig
-	taskState      *TaskState
-	swarmTools     bool
-	swarmConfig    *SwarmRunConfig
-	swarmRuntime   *SwarmRuntime
-	isolatedPolicy *adjudicator.Policy
-	contextControl bool
-	systemPrompt   string
-	memoryDigest   string
+	conversation       []Message
+	toolCatalog        []ToolDef
+	toolCatalogSet     bool
+	todoTools          bool
+	taskTools          bool
+	childTasks         *childTaskRunConfig
+	taskState          *TaskState
+	swarmTools         bool
+	swarmConfig        *SwarmRunConfig
+	swarmRuntime       *SwarmRuntime
+	isolatedPolicy     *adjudicator.Policy
+	contextControl     bool
+	progressiveSurface *ProgressiveToolSurface
+	systemPrompt       string
+	memoryDigest       string
 	// modelRequestObserver runs synchronously after directive splicing and the
 	// one context-planning pass, immediately before the Planner call.
 	modelRequestObserver    ModelRequestObserver

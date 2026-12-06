@@ -430,3 +430,63 @@ Emit a warm greeting to all engineers.
 		t.Errorf("lastResult missing skill description: %s", lastResult)
 	}
 }
+
+func TestSkillsSearchAndSummaryCard(t *testing.T) {
+	reg := NewSkillRegistry()
+	reg.Register(&Skill{
+		Name:        "deploy-service",
+		Description: "Deploys microservices\nwith zero downtime",
+		Metadata:    map[string]string{"tags": "k8s, release"},
+		Body:        "SECRET_BODY_DO_NOT_INCLUDE",
+	})
+	reg.Register(&Skill{
+		Name:        "audit-code",
+		Description: "Audits Go code for security issues",
+		Metadata:    map[string]string{"tags": "security, go"},
+		Body:        "ANOTHER_BODY_LINE",
+	})
+	reg.Register(&Skill{
+		Name:        "release-notes",
+		Description: "Generates release notes",
+		Metadata:    map[string]string{"tags": "docs"},
+		Body:        "BODY_3",
+	})
+
+	hits := reg.Search("release", 2)
+	if len(hits) != 2 {
+		t.Fatalf("Search(release, 2) len = %d, want 2", len(hits))
+	}
+	if hits[0].Name != "release-notes" {
+		t.Fatalf("Search(release) top hit = %q, want release-notes", hits[0].Name)
+	}
+
+	secHits := reg.Search("security", 5)
+	if len(secHits) != 1 || secHits[0].Name != "audit-code" {
+		t.Fatalf("Search(security) = %+v, want [audit-code]", secHits)
+	}
+
+	allHits := reg.Search("", 2)
+	if len(allHits) != 2 {
+		t.Fatalf("Search('', 2) len = %d, want 2", len(allHits))
+	}
+
+	card := reg.SkillSummaryCard()
+	lines := strings.Split(card, "\n")
+	if len(lines) != 3 {
+		t.Fatalf("SkillSummaryCard lines = %d, want 3:\n%s", len(lines), card)
+	}
+	if strings.Contains(card, "SECRET_BODY_DO_NOT_INCLUDE") || strings.Contains(card, "ANOTHER_BODY_LINE") {
+		t.Fatalf("SkillSummaryCard leaked skill body:\n%s", card)
+	}
+	if !strings.Contains(card, "Deploys microservices with zero downtime") {
+		t.Fatalf("SkillSummaryCard did not normalize multiline description:\n%s", card)
+	}
+	if !strings.Contains(card, "[k8s, release]") {
+		t.Fatalf("SkillSummaryCard missing tags:\n%s", card)
+	}
+
+	emptyCard := NewSkillRegistry().SkillSummaryCard()
+	if emptyCard != "No skills available." {
+		t.Fatalf("empty SkillSummaryCard = %q", emptyCard)
+	}
+}

@@ -158,7 +158,8 @@ type ArmMetrics struct {
 	// is observably "resuming attempt N" rather than a fresh turn-0 that has forgotten the
 	// lost attempt (#4124). Zero (IsZero) on every historical run — no wired session, or no
 	// checkpoint pending — so the field is a pure add that never touches an unresumed run.
-	ResumedPendingTurn session.PendingTurn `json:"resumed_pending_turn,omitempty,omitzero"`
+	ResumedPendingTurn session.PendingTurn   `json:"resumed_pending_turn,omitempty,omitzero"`
+	ProgressiveStats   *ProgressiveToolStats `json:"progressive_stats,omitempty"`
 }
 
 // RunResult is the full A/B outcome.
@@ -287,6 +288,9 @@ func execViaKernelFull(ctx context.Context, k *kernel.Kernel, tool, rawArgs, eng
 		return `{"error":"internal resolver failure"}`, ev, nil, nil, abi.Verdict{}
 	}
 	meta := metaFor(tool)
+	if pm, ok := progressiveToolMeta(tool); ok {
+		meta = pm
+	}
 	if len(principal) != 0 && strings.TrimSpace(principal[0]) != "" {
 		meta[vdso.MetaPrincipal] = strings.TrimSpace(principal[0])
 	}
@@ -372,6 +376,9 @@ func execArmedTool(ctx context.Context, tool, rawArgs string) ([]byte, bool, boo
 	}
 	if c.Engine == "" && armedSysTools.Load() != nil {
 		sysToolGate{}.Adjudicate(ctx, c)
+	}
+	if c.Engine == "" && armedProgressiveTools.Load() {
+		progressiveToolGate{}.Adjudicate(ctx, c)
 	}
 	if c.Engine != "" {
 		eng := abi.Engine(c.Engine)
@@ -574,6 +581,10 @@ func stopTerminatedArm(ctx context.Context, cfg runConfig, terminated func() boo
 	if fak {
 		finalizeFak(k, metrics)
 	}
+	if cfg.progressiveSurface != nil && metrics != nil {
+		st := cfg.progressiveSurface.Stats()
+		metrics.ProgressiveStats = &st
+	}
 	return true
 }
 func watchArmTermination(ctx context.Context, termCh <-chan struct{}) (context.Context, func() bool, func()) {
@@ -620,13 +631,22 @@ func runArm(ctx context.Context, task string, fak bool, maxTurns int, log *[]tra
 	if fak {
 		m.Arm = "fak"
 	}
+	if cfg.progressiveSurface != nil {
+		_, _ = ArmProgressiveTools()
+	}
 	var k *kernel.Kernel
 	if fak {
 		isolated := cfg.taskState != nil || cfg.swarmRuntime != nil || cfg.isolatedPolicy != nil
 		configureRuntime(!isolated)
 		if !isolated {
 			if cfg.policySnapshot != nil {
-				adjudicator.Default.SetPolicy(*cfg.policySnapshot)
+				policy := *cfg.policySnapshot
+				if cfg.progressiveSurface != nil {
+					policy = admitProgressivePolicy(policy)
+				}
+				adjudicator.Default.SetPolicy(policy)
+			} else if cfg.progressiveSurface != nil {
+				adjudicator.Default.SetPolicy(admitProgressivePolicy(configuredAgentPolicy()))
 			}
 			k = kernel.New("localtools")
 		} else {
@@ -655,6 +675,9 @@ func runArm(ctx context.Context, task string, fak bool, maxTurns int, log *[]tra
 					}
 				}
 				policy.Allow = allow
+			}
+			if cfg.progressiveSurface != nil {
+				policy = admitProgressivePolicy(policy)
 			}
 			chain := append([]abi.Adjudicator(nil), abi.Adjudicators()...)
 			for i, rung := range chain {
@@ -710,6 +733,7 @@ func runArm(ctx context.Context, task string, fak bool, maxTurns int, log *[]tra
 		speculation:  sp,
 		messages:     messages,
 		tools:        tools,
+		progressive:  cfg.progressiveSurface,
 		model:        model,
 		stream:       stream,
 		sink:         sink,

@@ -59,6 +59,7 @@ type agentFlags struct {
 	bashCommandTimeoutSet bool
 	sysTools              *bool
 	mcpTools              *bool
+	progressiveTools      *bool
 	subagents             *bool
 	swarm                 *bool
 	swarmDir              *string
@@ -113,6 +114,7 @@ func newAgentFlagSet() (*flag.FlagSet, *agentFlags) {
 	af.bashCommandTimeout = fs.Duration("bash-command-timeout", 2*time.Minute, "hard timeout for each bounded native Bash command (positive, maximum 10m)")
 	af.sysTools = fs.Bool("sys-tools", true, "arm safe read-only system and web utility tools (get_time, fetch_web, web_search); use --sys-tools=false to disable")
 	af.mcpTools = fs.Bool("mcp-tools", true, "arm native fak MCP features (fak_read, fak_tools_search, fak_adjudicate, fak_syscall); use --mcp-tools=false to disable")
+	af.progressiveTools = fs.Bool("progressive-tools", true, "enable progressive tool discovery and on-demand schema loading (hot core at turn 0; cold tools fault in via fak_tools_search/fak_tool_load or direct call)")
 	af.subagents = fs.Bool("subagents", true, "arm kernel-mediated child subagent task tools (task_spawn, task_wait, task_status, task_cancel); enabled by default")
 	af.swarm = fs.Bool("swarm", true, "arm first-class board-coordinated swarm tool (swarm) backed by native subagents; use --swarm=false to disable")
 	af.swarmDir = fs.String("swarm-dir", "", "optional directory to persist swarm-state.json plus Antigravity swarm_board mirrors (board.jsonl, members.json)")
@@ -405,6 +407,9 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 	defer cleanupSubagents()
 	if len(catalog) > 0 {
 		runOpts = append(runOpts, agent.WithToolCatalog(catalog))
+		if *af.progressiveTools {
+			runOpts = append(runOpts, agent.WithProgressiveTools(buildAgentProgressiveSurface(catalog)))
+		}
 	}
 
 	auditJournal := openAgentAuditJournal(af, &runOpts)
@@ -606,7 +611,11 @@ func buildAgentBaseRunOpts(af *agentFlags, exp agentExplicitFlags, preference ag
 	if opt := agentReasoningProfileRunOption(af); opt != nil {
 		runOpts = append(runOpts, opt)
 	}
-	if memOpt, _ := resolveAgentMemoryOption(*af.memory, *af.memoryStore, root); memOpt != nil {
+	if *af.progressiveTools {
+		if memOpt, _ := resolveAgentProgressiveMemoryOption(*af.progressiveTools, *af.memory, *af.memoryStore, root); memOpt != nil {
+			runOpts = append(runOpts, memOpt)
+		}
+	} else if memOpt, _ := resolveAgentMemoryOption(*af.memory, *af.memoryStore, root); memOpt != nil {
 		runOpts = append(runOpts, memOpt)
 	}
 	return runOpts, root
@@ -632,6 +641,24 @@ func armAgentToolCatalog(af *agentFlags, root string) ([]agent.ToolDef, func()) 
 		must(mcpErr)
 		cleanups = append(cleanups, agent.DisarmMCPTools)
 		catalog = append(catalog, mcpCatalog...)
+	}
+	if *af.progressiveTools {
+		if *af.memory {
+			memCatalog, memErr := agent.ArmMemoryTools(root, *af.memoryStore)
+			must(memErr)
+			cleanups = append(cleanups, agent.DisarmMemoryTools)
+			catalog = append(catalog, memCatalog...)
+		}
+		sessCatalog, sessErr := agent.ArmSessionTools()
+		must(sessErr)
+		cleanups = append(cleanups, agent.DisarmSessionTools)
+		catalog = append(catalog, sessCatalog...)
+		if *af.mcpTools {
+			progCatalog, progErr := agent.ArmProgressiveTools()
+			must(progErr)
+			cleanups = append(cleanups, agent.DisarmProgressiveTools)
+			catalog = append(catalog, progCatalog...)
+		}
 	}
 	return catalog, func() {
 		for i := len(cleanups) - 1; i >= 0; i-- {

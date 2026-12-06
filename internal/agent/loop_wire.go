@@ -176,6 +176,15 @@ func WithContextControl(opts ...ContextControlOption) RunOption {
 	}
 }
 
+func WithProgressiveTools(surface *ProgressiveToolSurface) RunOption {
+	return func(c *runConfig) {
+		if surface != nil {
+			_, _ = ArmProgressiveTools()
+		}
+		c.progressiveSurface = surface
+	}
+}
+
 // seedTools resolves this run's tool catalog: the request-scoped one when wired,
 // otherwise the kernel-owned built-in catalog.
 func (c runConfig) seedTools() []ToolDef {

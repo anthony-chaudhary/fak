@@ -157,6 +157,124 @@ func (r *SkillRegistry) Summary() string {
 	return sb.String()
 }
 
+func (r *SkillRegistry) Search(query string, limit int) []*Skill {
+	if r == nil {
+		return nil
+	}
+	skills := r.List()
+	q := strings.TrimSpace(strings.ToLower(query))
+	if q == "" {
+		if limit > 0 && len(skills) > limit {
+			return skills[:limit]
+		}
+		return skills
+	}
+
+	terms := strings.Fields(q)
+	type scoredSkill struct {
+		skill *Skill
+		score int
+	}
+	var hits []scoredSkill
+	for _, s := range skills {
+		sc := scoreSkill(s, q, terms)
+		if sc > 0 {
+			hits = append(hits, scoredSkill{skill: s, score: sc})
+		}
+	}
+
+	sort.Slice(hits, func(i, j int) bool {
+		if hits[i].score != hits[j].score {
+			return hits[i].score > hits[j].score
+		}
+		return hits[i].skill.Name < hits[j].skill.Name
+	})
+
+	if limit > 0 && len(hits) > limit {
+		hits = hits[:limit]
+	}
+	out := make([]*Skill, len(hits))
+	for i, h := range hits {
+		out[i] = h.skill
+	}
+	return out
+}
+
+func scoreSkill(s *Skill, lowerQuery string, terms []string) int {
+	lName := strings.ToLower(s.Name)
+	lDesc := strings.ToLower(s.Description)
+	lTools := strings.ToLower(strings.Join(s.AllowedTools, " "))
+
+	score := 0
+	if lName == lowerQuery {
+		score += 20
+	} else if strings.Contains(lName, lowerQuery) {
+		score += 10
+	}
+	if strings.Contains(lDesc, lowerQuery) {
+		score += 6
+	}
+
+	for _, term := range terms {
+		if strings.Contains(lName, term) {
+			score += 4
+		}
+		if strings.Contains(lDesc, term) {
+			score += 2
+		}
+		if strings.Contains(lTools, term) {
+			score++
+		}
+	}
+
+	for k, v := range s.Metadata {
+		lk := strings.ToLower(k)
+		lv := strings.ToLower(v)
+		isTag := lk == "tags" || lk == "tag"
+		if strings.Contains(lv, lowerQuery) || strings.Contains(lk, lowerQuery) {
+			score += 5
+		}
+		for _, term := range terms {
+			if strings.Contains(lv, term) || strings.Contains(lk, term) {
+				score += 3
+				if isTag {
+					score += 2
+				}
+			}
+		}
+	}
+	return score
+}
+
+func (r *SkillRegistry) SkillSummaryCard() string {
+	if r == nil {
+		return ""
+	}
+	skills := r.List()
+	if len(skills) == 0 {
+		return "No skills available."
+	}
+	var sb strings.Builder
+	for i, s := range skills {
+		if i > 0 {
+			sb.WriteString("\n")
+		}
+		sb.WriteString("- ")
+		sb.WriteString(s.Name)
+		desc := strings.Join(strings.Fields(s.Description), " ")
+		if desc != "" {
+			sb.WriteString(": ")
+			sb.WriteString(desc)
+		}
+		if tags := strings.Join(strings.Fields(s.Metadata["tags"]), " "); tags != "" {
+			sb.WriteString(" [")
+			sb.WriteString(tags)
+			sb.WriteString("]")
+		}
+	}
+	return sb.String()
+}
+
 // SkillToolDef returns the loop ToolDef for the native "skill" tool.
 func SkillToolDef() ToolDef {
 	return ToolDef{

@@ -476,3 +476,62 @@ func progressiveToolMeta(tool string) (map[string]string, bool) {
 	}
 	return nil, false
 }
+
+func (s *ProgressiveToolSurface) SearchCandidates() []ToolSearchCandidate {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]ToolSearchCandidate, 0, len(s.universeOrder))
+	for _, name := range s.universeOrder {
+		entry := s.byName[name]
+		out = append(out, ToolSearchCandidate{
+			Def:         entry.Def,
+			Category:    entry.Category,
+			Tags:        append([]string(nil), entry.Tags...),
+			Summary:     entry.Summary,
+			Active:      s.active[name],
+			ReadOnly:    entry.ReadOnly,
+			SchemaBytes: entry.SchemaBytes,
+		})
+	}
+	return out
+}
+
+func init() {
+	progressiveSearchSurfaceHook = func(ctx context.Context) progressiveSearchSurface {
+		s := ProgressiveSurfaceFromContext(ctx)
+		if s == nil {
+			return nil
+		}
+		return s
+	}
+	sessionInspectToolsHook = func(ctx context.Context) map[string]any {
+		s := ProgressiveSurfaceFromContext(ctx)
+		if s == nil {
+			return nil
+		}
+		stats := s.Stats()
+		catCounts := map[string]int{}
+		for _, entry := range s.Universe() {
+			cat := strings.TrimSpace(entry.Category)
+			if cat == "" {
+				cat = "general"
+			}
+			catCounts[cat]++
+		}
+		return map[string]any{
+			"progressive_enabled":   true,
+			"total_universe":        stats.TotalUniverse,
+			"active_count":          stats.ActiveCount,
+			"deferred_count":        stats.DeferredCount,
+			"promoted_count":        stats.PromotedCount,
+			"auto_faulted_count":    stats.AutoFaultedCount,
+			"universe_schema_bytes": stats.UniverseSchemaBytes,
+			"active_schema_bytes":   stats.ActiveSchemaBytes,
+			"saved_schema_bytes":    stats.SavedSchemaBytes,
+			"categories":            catCounts,
+		}
+	}
+}

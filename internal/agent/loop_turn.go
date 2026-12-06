@@ -85,6 +85,7 @@ type armRunner struct {
 	speculation             *specState
 	messages                []Message
 	tools                   []ToolDef
+	progressive             *ProgressiveToolSurface
 	model                   string
 	stream                  bool
 	sink                    StreamSink
@@ -481,7 +482,7 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		boundary := ModelRequestBoundary{
 			Model: r.model, Turn: turn + 1, Stream: r.stream, MaxTokens: perTurnCap,
 			Messages: append([]Message(nil), planned...),
-			Tools:    append([]ToolDef(nil), r.tools...),
+			Tools:    append([]ToolDef(nil), r.activeTools()...),
 			Injected: injected,
 		}
 		if inputClaim.ID != "" {
@@ -610,7 +611,7 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		if r.finish != nil && comp.ToolCallsDroppedReason == abi.ReasonUnknownTool && len(comp.ToolCallsDroppedNames) > 0 {
 			// The model named a tool outside the catalog. Nothing ran: tell it which name was
 			// refused and what exists, and let the turn budget bound the retries.
-			feedback := unknownToolFeedback(comp.ToolCallsDroppedNames, r.tools)
+			feedback := unknownToolFeedback(comp.ToolCallsDroppedNames, r.activeTools())
 			sessionctl.RecordFinishNudgeNext(r.cfg.trace, "unknown-tool", feedback)
 			r.messages = append(r.messages, Message{Role: RoleUser, Content: feedback})
 			r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Reason: "UNKNOWN_TOOL"})
@@ -765,8 +766,15 @@ func unknownToolFeedback(refused []string, tools []ToolDef) string {
 	return fmt.Sprintf("Tool %s does not exist in this run; no tool was executed. Available tools: %s. Call only these tools, or reply in plain text.", strings.Join(quoted, ", "), list)
 }
 
+func (r *armRunner) activeTools() []ToolDef {
+	if r.progressive != nil {
+		return r.progressive.ActiveTools()
+	}
+	return r.tools
+}
+
 func (r *armRunner) hasTool(name string) bool {
-	for _, t := range r.tools {
+	for _, t := range r.activeTools() {
 		if t.Function.Name == name {
 			return true
 		}
@@ -916,7 +924,7 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 	if r.cfg != nil && r.cfg.explicitEmptyCatalog() {
 		return true, ErrToolCatalogClosed
 	}
-	r.cfg.primeNextTurn(ctx, r.messages, r.tools)
+	r.cfg.primeNextTurn(ctx, r.messages, r.activeTools())
 	// Resolve a suspended speculation against the first authoritative call in this turn.
 	r.speculation.resolve(ctx, authoritativeCall(asst.ToolCalls[0]), r.metrics)
 	if intent := r.toolIntent(); intent != nil {
@@ -942,6 +950,10 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 	}
 
 	execOne := func(tc ToolCall) toolExecResult {
+		execCtx := ctx
+		if r.progressive != nil {
+			execCtx = WithProgressiveSurfaceContext(ctx, r.progressive)
+		}
 		tool := tc.Function.Name
 		rawArgs := tc.Function.Arguments
 		var content string
@@ -1019,24 +1031,55 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 						isErr = true
 					} else {
 						var verdictVal abi.Verdict
-						content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(ctx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
+						content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(execCtx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
 						verdict = &verdictVal
-						content, ev = r.cfg.parkEscalatedDeny(ctx, r.kernel, tool, rawArgs, engine, content, ev)
+						content, ev = r.cfg.parkEscalatedDeny(execCtx, r.kernel, tool, rawArgs, engine, content, ev)
 						isErr = abiRes == nil || abiRes.Status == abi.StatusError || isToolResultFailure(false, ev.Verdict, content)
 					}
 				} else {
 					var naiveM ArmMetrics
-					content, ev = execNaiveContext(ctx, tool, rawArgs, &naiveM, ev)
+					content, ev = execNaiveContext(execCtx, tool, rawArgs, &naiveM, ev)
 					if naiveM.ToolErrors > 0 {
 						isErr = true
 					}
+				}
+			}
+		case r.progressive != nil && !r.hasTool(tool) && func() bool { _, ok := r.progressive.AutoFault(tool); return ok }():
+			if r.fak {
+				engine, routeErr := r.cfg.resolveCallEngine(tool, rawArgs, metaFor(tool))
+				if routeErr != nil {
+					content = ToolReceipt{
+						Status:      ToolResultError,
+						Reason:      "ROUTE_MISROUTE",
+						Disposition: "TERMINAL",
+						Detail:      routeErr.Error(),
+					}.JSON()
+					ev.Verdict = "DENY"
+					ev.By = "route-accounts"
+					ev.Note = "ROUTE REFUSED (fail-loud): " + routeErr.Error()
+					abiCall = &abi.ToolCall{Tool: tool, TraceID: r.cfg.trace, Args: putBytes(execCtx, []byte(rawArgs))}
+					v := abi.Verdict{Kind: abi.VerdictDeny, By: "route-accounts", Reason: abi.ReasonMisroute}
+					verdict = &v
+					isErr = true
+				} else {
+					var verdictVal abi.Verdict
+					content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(execCtx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
+					verdict = &verdictVal
+					content, ev = r.cfg.parkEscalatedDeny(execCtx, r.kernel, tool, rawArgs, engine, content, ev)
+					isErr = abiRes == nil || abiRes.Status == abi.StatusError || isToolResultFailure(false, ev.Verdict, content)
+				}
+			} else {
+				var naiveM ArmMetrics
+				content, ev = execNaiveContext(execCtx, tool, rawArgs, &naiveM, ev)
+				if naiveM.ToolErrors > 0 {
+					isErr = true
 				}
 			}
 		case r.finish != nil && !r.hasTool(tool) && !isBuiltinToolName(tool):
 			// A name that is no known tool is refused with the catalog listed, so the model can
 			// correct itself on the next turn. A built-in tool outside this run's request-scoped
 			// catalog keeps the historical dispatch.
-			content = unknownToolReceipt(tool, r.tools)
+			content = unknownToolReceipt(tool, r.activeTools())
 			ev.Verdict = "DENY"
 			ev.By = "tool-catalog"
 			ev.Note = "UNKNOWN_TOOL: " + tool + " is not in this run's catalog"
@@ -1065,14 +1108,14 @@ func (r *armRunner) dispatchToolCalls(ctx context.Context, turn int, asst Messag
 				isErr = true
 			} else {
 				var verdictVal abi.Verdict
-				content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(ctx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
+				content, ev, abiCall, abiRes, verdictVal = execViaKernelFull(execCtx, r.kernel, tool, rawArgs, engine, r.cfg.trace, ev, r.cfg.principal)
 				verdict = &verdictVal
-				content, ev = r.cfg.parkEscalatedDeny(ctx, r.kernel, tool, rawArgs, engine, content, ev)
+				content, ev = r.cfg.parkEscalatedDeny(execCtx, r.kernel, tool, rawArgs, engine, content, ev)
 				isErr = abiRes == nil || abiRes.Status == abi.StatusError || isToolResultFailure(false, ev.Verdict, content)
 			}
 		default:
 			var naiveM ArmMetrics
-			content, ev = execNaiveContext(ctx, tool, rawArgs, &naiveM, ev)
+			content, ev = execNaiveContext(execCtx, tool, rawArgs, &naiveM, ev)
 			if naiveM.ToolErrors > 0 {
 				isErr = true
 			}
@@ -1547,6 +1590,10 @@ func (r *armRunner) finalizeFak() {
 	if r.fak {
 		finalizeFak(r.kernel, r.metrics)
 	}
+	if r.progressive != nil && r.metrics != nil {
+		st := r.progressive.Stats()
+		r.metrics.ProgressiveStats = &st
+	}
 }
 
 func (r *armRunner) saveCheckpoint(turn int, status string) {
@@ -1771,7 +1818,7 @@ func (r *armRunner) completeObservingContinuation(ctx context.Context, planned [
 	r.cont.setReceipt(nil)
 	owner, scoped := prefixCacheIdentityFromContext(ctx)
 	if !scoped || continuationTreeFromContext(ctx) == nil {
-		return r.complete(ctx, planned, r.tools, sink, opts...)
+		return r.complete(ctx, planned, r.activeTools(), sink, opts...)
 	}
 	var mu sync.Mutex
 	var seen []NativeContinuationReceipt
@@ -1780,7 +1827,7 @@ func (r *armRunner) completeObservingContinuation(ctx context.Context, planned [
 		seen = append(seen, rc)
 		mu.Unlock()
 	})
-	comp, err := r.complete(obsCtx, planned, r.tools, sink, opts...)
+	comp, err := r.complete(obsCtx, planned, r.activeTools(), sink, opts...)
 	mu.Lock()
 	defer mu.Unlock()
 	if err == nil && ctx.Err() == nil && len(seen) == continuationMaxReceipt &&

@@ -238,6 +238,15 @@ func metaFor(tool string) map[string]string {
 	if m, ok := mcpToolMeta(tool); ok {
 		return m
 	}
+	if m, ok := memoryToolMeta(tool); ok {
+		return m
+	}
+	if m, ok := sessionToolMeta(tool); ok {
+		return m
+	}
+	if m, ok := progressiveToolMeta(tool); ok {
+		return m
+	}
 	if readOnlyTools[tool] || vdso.IsClaudeNativeReadTool(tool) {
 		return map[string]string{"readOnlyHint": "true", "idempotentHint": "true"}
 	}
@@ -380,6 +389,15 @@ func configuredAgentPolicy() adjudicator.Policy {
 		allow[name] = true
 	}
 	for _, name := range mcpToolAllow() {
+		allow[name] = true
+	}
+	for _, name := range memoryToolAllow() {
+		allow[name] = true
+	}
+	for _, name := range sessionToolAllow() {
+		allow[name] = true
+	}
+	for _, name := range progressiveToolAllow() {
 		allow[name] = true
 	}
 
