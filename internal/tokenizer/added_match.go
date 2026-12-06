@@ -25,10 +25,31 @@ func (t *Tokenizer) nextAddedMatch(text string, bound, search, end int) (addedMa
 			break
 		}
 		next := at + len(chosen.content)
-		search = next
 		if chosen.singleWord && addedMatchTouchesWord(text, at, next) {
-			continue
+			matched := false
+			rest := text[at:end]
+			for _, tok := range t.addedByContent {
+				if len(tok.content) == 0 || len(tok.content) > len(chosen.content) {
+					continue
+				}
+				if !strings.HasPrefix(rest, tok.content) {
+					continue
+				}
+				candNext := at + len(tok.content)
+				if tok.singleWord && addedMatchTouchesWord(text, at, candNext) {
+					continue
+				}
+				chosen = tok
+				next = candNext
+				matched = true
+				break
+			}
+			if !matched {
+				search = at + 1
+				continue
+			}
 		}
+		search = next
 		// HF may resume ordinary text inside whitespace covered by an earlier rstrip.
 		start, stop := max(at, bound), next
 		if chosen.lstrip {

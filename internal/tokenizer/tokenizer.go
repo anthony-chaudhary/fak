@@ -248,6 +248,7 @@ type addedTokenJSON struct {
 	SingleWord bool   `json:"single_word"`
 	LStrip     bool   `json:"lstrip"`
 	RStrip     bool   `json:"rstrip"`
+	Normalized bool   `json:"normalized"`
 }
 
 type specialToken struct {
@@ -256,6 +257,7 @@ type specialToken struct {
 	singleWord bool
 	lstrip     bool
 	rstrip     bool
+	normalized bool
 }
 
 type tokenPair struct {
@@ -342,7 +344,7 @@ func ParseJSON(b []byte) (*Tokenizer, error) {
 		}
 		idToToken[tok.ID] = tok.Content
 		addedByContent = append(addedByContent, specialToken{
-			content: tok.Content, id: tok.ID, singleWord: tok.SingleWord, lstrip: tok.LStrip, rstrip: tok.RStrip,
+			content: tok.Content, id: tok.ID, singleWord: tok.SingleWord, lstrip: tok.LStrip, rstrip: tok.RStrip, normalized: tok.Normalized,
 		})
 		if tok.Special {
 			special[tok.ID] = tok.Content
@@ -497,9 +499,13 @@ func (t *Tokenizer) encode(text string, memo *encodeRunMemo) ([]int, error) {
 	}
 	for run, search := 0, 0; run < end || search < end; {
 		match, found := t.nextAddedMatch(text, run, search, end)
-		chunk := text[run:end]
+		chunk := ""
 		if found {
-			chunk = text[run:match.start]
+			if run < match.start {
+				chunk = text[run:match.start]
+			}
+		} else if run < end {
+			chunk = text[run:end]
 		}
 		if chunk != "" {
 			if cached, ok := memo.lookup(chunk); ok {
@@ -578,8 +584,10 @@ func (t *Tokenizer) EncodeSegments(segs []Segment) ([]int, error) {
 			if !found {
 				break
 			}
-			if ids, err = t.appendOrdinary(ids, text[run:match.start], addedCheck); err != nil {
-				return nil, err
+			if run < match.start {
+				if ids, err = t.appendOrdinary(ids, text[run:match.start], addedCheck); err != nil {
+					return nil, err
+				}
 			}
 			ids = append(ids, match.id)
 			run, pos = match.end, match.next

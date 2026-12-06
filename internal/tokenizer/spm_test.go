@@ -207,3 +207,81 @@ func TestSPMUserDefinedAndControlPolicy(t *testing.T) {
 		t.Fatalf("%q %v", text, err)
 	}
 }
+
+// fak-test:runtime fast est=100ms lane=default
+func TestSPMFastParityWithReference(t *testing.T) {
+	t.Run("non_vocab_rune_prefix_merges", func(t *testing.T) {
+		pieces := []string{"<unk>", "<s>", "</s>", "xy", "xyz", "éa", "▁", "a", "b", "ab"}
+		scores := []float32{0, 0, 0, 2.0, 3.0, 1.5, 0, 0, 0, 1.0}
+		types := []int32{spmUnknown, spmControl, spmControl, spmNormal, spmNormal, spmNormal, spmNormal, spmNormal, spmNormal, spmNormal}
+		for i := 0; i < 256; i++ {
+			pieces = append(pieces, fmt.Sprintf("<0x%02X>", i))
+			scores = append(scores, -100)
+			types = append(types, spmByte)
+		}
+		tok, err := FromGGMLSPM(pieces, scores, types, SPMOptions{BOS: 1, EOS: 2})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{"", "xy", "xyz", "x", "y", "éa", "é", "abxyéa", "▁xy▁xyz▁éa", string([]byte{0xff, 'x', 'y', 0x80})} {
+			want, err := tok.spmOrdinary(text)
+			if err != nil {
+				t.Fatalf("spmOrdinary(%q): %v", text, err)
+			}
+			got, err := tok.spmOrdinaryFast(text)
+			if err != nil {
+				t.Fatalf("spmOrdinaryFast(%q): %v", text, err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("text %q: got %v, want %v", text, got, want)
+			}
+		}
+	})
+
+	t.Run("zero_normal_tokens", func(t *testing.T) {
+		pieces := make([]string, 0, 257)
+		scores := make([]float32, 0, 257)
+		types := make([]int32, 0, 257)
+		pieces = append(pieces, "<unk>")
+		scores = append(scores, 0)
+		types = append(types, spmUnknown)
+		for i := 0; i < 256; i++ {
+			pieces = append(pieces, fmt.Sprintf("<0x%02X>", i))
+			scores = append(scores, -100)
+			types = append(types, spmByte)
+		}
+		tok, err := FromGGMLSPM(pieces, scores, types, SPMOptions{BOS: -1, EOS: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, text := range []string{"", "hello", "é世界", string([]byte{0x00, 0xff})} {
+			want, err := tok.spmOrdinary(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := tok.spmOrdinaryFast(text)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(got, want) {
+				t.Fatalf("text %q: got %v, want %v", text, got, want)
+			}
+		}
+	})
+
+	t.Run("large_prose_parity", func(t *testing.T) {
+		tok := bigOBenchBuildSPMTokenizer(t)
+		text := metaspaceEncode(" " + bigOBenchGoProseText(4096))
+		want, err := tok.spmOrdinary(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := tok.spmOrdinaryFast(text)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("4KB parity mismatch: len(got)=%d len(want)=%d", len(got), len(want))
+		}
+	})
+}

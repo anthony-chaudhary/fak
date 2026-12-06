@@ -23,6 +23,7 @@ type spmVocabulary struct {
 	types   []int32
 	bytes   [256]int
 	options SPMOptions
+	trie    *spmTrie
 }
 
 const (
@@ -95,6 +96,7 @@ func FromGGMLSPM(tokens []string, scores []float32, types []int32, opts SPMOptio
 		return a.id < b.id
 	})
 	t.specialByContent = append([]specialToken(nil), t.addedByContent...)
+	v.trie = buildSPMTrie(t.idToToken, v.types)
 	return t, nil
 }
 
@@ -184,21 +186,29 @@ func (t *Tokenizer) spmOrdinary(text string) ([]int, error) {
 
 func (t *Tokenizer) spmEncodeSegments(segs []Segment, addSpecial, parseControl bool) ([]int, error) {
 	type interval struct{ start, end int }
-	var text strings.Builder
+	var full string
 	var trusted []interval
-	for _, seg := range segs {
-		start := text.Len()
-		text.WriteString(seg.Text)
-		if seg.Trusted && seg.Text != "" {
-			n := len(trusted)
-			if n > 0 && trusted[n-1].end == start {
-				trusted[n-1].end = text.Len()
-			} else {
-				trusted = append(trusted, interval{start, text.Len()})
+	if len(segs) == 1 {
+		full = segs[0].Text
+		if segs[0].Trusted && full != "" {
+			trusted = []interval{{0, len(full)}}
+		}
+	} else {
+		var text strings.Builder
+		for _, seg := range segs {
+			start := text.Len()
+			text.WriteString(seg.Text)
+			if seg.Trusted && seg.Text != "" {
+				n := len(trusted)
+				if n > 0 && trusted[n-1].end == start {
+					trusted[n-1].end = text.Len()
+				} else {
+					trusted = append(trusted, interval{start, text.Len()})
+				}
 			}
 		}
+		full = text.String()
 	}
-	full := text.String()
 	var ids []int
 	if addSpecial && t.spm.options.AddBOS {
 		ids = append(ids, t.spm.options.BOS)
@@ -208,14 +218,11 @@ func (t *Tokenizer) spmEncodeSegments(segs []Segment, addSpecial, parseControl b
 		if s == "" {
 			return nil
 		}
-		if prevSpecial && t.spm.options.AddSpacePrefix {
-			s = " " + s
-		}
-		part, err := t.spmOrdinaryFast(metaspaceEncode(s))
+		var err error
+		ids, err = t.spmOrdinaryFastMetaspaceAppend(ids, s, prevSpecial && t.spm.options.AddSpacePrefix)
 		if err != nil {
 			return err
 		}
-		ids = append(ids, part...)
 		prevSpecial = false
 		return nil
 	}
