@@ -506,6 +506,12 @@ func parseCodexTaskComplete(payload map[string]any, record map[string]any, line 
 func normalizeTerminalFailureClass(raw string) string {
 	low := strings.ToLower(raw)
 	switch {
+	case strings.Contains(low, "missing environment variable") ||
+		strings.Contains(low, "api key not set") ||
+		strings.Contains(low, "api_key not set") ||
+		((strings.Contains(low, "api_key") || strings.Contains(low, "api key")) &&
+			(strings.Contains(low, "missing") || strings.Contains(low, "unset") || strings.Contains(low, "not set"))):
+		return "missing_auth_env"
 	case strings.Contains(low, "502") || strings.Contains(low, "bad gateway"):
 		return "http_502_upstream"
 	case strings.Contains(low, "504") || strings.Contains(low, "gateway timeout"):
@@ -755,10 +761,54 @@ func auditRecordToolFailure(state *auditParseState, call auditToolCall, output a
 	if name == "" {
 		name = "unknown"
 	}
-	signature := name + "\x00" + call.args + "\x00" + auditNormalizedHead(content, 200)
+	signature := auditToolFailureSignature(name, call.args, content)
 	state.toolErrorEvents = append(state.toolErrorEvents, QwenToolErrorEvent{Content: content, Index: line})
 	state.toolErrorAttributions = append(state.toolErrorAttributions, qwenToolErrorAttribution{failureKey: signature, mutationTarget: call.target})
 	state.failureCounts[signature]++
+}
+
+func auditToolFailureSignature(name, args, content string) string {
+	if schemaKey, ok := auditSchemaValidationFailureKey(name, content); ok {
+		return name + "\x00" + schemaKey
+	}
+	return name + "\x00" + args + "\x00" + auditNormalizedHead(content, 200)
+}
+
+func auditSchemaValidationFailureKey(name, content string) (string, bool) {
+	low := strings.ToLower(content)
+	if key, ok := extractSchemaMissingRequiredProperty(low); ok {
+		return "schema_missing_required:" + key, true
+	}
+	if strings.EqualFold(strings.TrimSpace(name), "StructuredOutput") &&
+		(strings.Contains(low, "does not match required schema") || strings.Contains(low, "schema validation")) {
+		return "schema_validation:" + auditNormalizedHead(content, 200), true
+	}
+	return "", false
+}
+
+func extractSchemaMissingRequiredProperty(low string) (string, bool) {
+	const marker = "must have required property"
+	idx := strings.Index(low, marker)
+	if idx < 0 {
+		return "", false
+	}
+	rest := strings.TrimSpace(low[idx+len(marker):])
+	if len(rest) < 2 {
+		return "", false
+	}
+	quote := rest[0]
+	if quote != '\'' && quote != '"' && quote != '`' {
+		return "", false
+	}
+	end := strings.IndexByte(rest[1:], quote)
+	if end <= 0 {
+		return "", false
+	}
+	prop := strings.TrimSpace(rest[1 : 1+end])
+	if prop == "" {
+		return "", false
+	}
+	return prop, true
 }
 
 func auditRepeatedFailureCount(counts map[string]int) int {

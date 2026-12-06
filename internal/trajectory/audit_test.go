@@ -1757,3 +1757,60 @@ func TestAuditOpenCodeWiringIncompleteCoverage(t *testing.T) {
 		})
 	}
 }
+
+// fak-test:runtime fast est=20ms
+func TestAuditCodexMissingAuthEnvClassification(t *testing.T) {
+	root := t.TempDir()
+	lines := []string{
+		`{"timestamp":"2026-12-06T04:19:09.800Z","type":"session_meta","payload":{"id":"codex-missing-key","cwd":"C:\\work\\fak"}}`,
+		`{"timestamp":"2026-12-06T04:19:13.401Z","type":"event_msg","payload":{"type":"task_complete","turn_id":"t1","last_agent_message":null,"error":{"message":"Missing environment variable: ` + "`OPENAI_API_KEY`" + `.","codex_error_info":"other"}}}`,
+	}
+	if err := os.WriteFile(filepath.Join(root, "rollout-missing-key.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := RunAudit(AuditOptions{Sources: []AuditSource{{
+		Name: AuditSourceCodex, Root: root, RootLabel: "codex/sessions",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Summary.TerminalFailures != 1 {
+		t.Fatalf("terminal_failures = %d, want 1", res.Summary.TerminalFailures)
+	}
+	if got := res.Summary.TerminalFailureClasses["missing_auth_env"]; got != 1 {
+		t.Fatalf("terminal_failure_classes = %+v, want missing_auth_env=1", res.Summary.TerminalFailureClasses)
+	}
+	if got := res.Summary.TerminalFailureClasses["upstream_error"]; got != 0 {
+		t.Fatalf("terminal_failure_classes = %+v, want upstream_error=0", res.Summary.TerminalFailureClasses)
+	}
+}
+
+// fak-test:runtime fast est=20ms
+func TestAuditStructuredOutputSchemaLoopRepeatedFailures(t *testing.T) {
+	root := t.TempDir()
+	lines := []string{
+		`{"sessionId":"so-loop","type":"assistant","message":{"content":[{"type":"tool_use","id":"so-1","name":"StructuredOutput","input":{"status":"committed","files":["a.go"]}}]}}`,
+		`{"sessionId":"so-loop","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"so-1","is_error":true,"content":"Output does not match required schema: root: must have required property 'notes'"}]}}`,
+		`{"sessionId":"so-loop","type":"assistant","message":{"content":[{"type":"tool_use","id":"so-2","name":"StructuredOutput","input":{"status":"committed","witness":"ok"}}]}}`,
+		`{"sessionId":"so-loop","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"so-2","is_error":true,"content":"Output does not match required schema: root: must have required property 'notes'"}]}}`,
+		`{"sessionId":"so-loop","type":"assistant","message":{"content":[{"type":"tool_use","id":"so-3","name":"StructuredOutput","input":{"status":"committed","lane":"traj"}}]}}`,
+		`{"sessionId":"so-loop","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"so-3","is_error":true,"content":"Output does not match required schema: root: must have required property 'notes'"}]}}`,
+		`{"sessionId":"so-loop","type":"assistant","message":{"content":[{"type":"tool_use","id":"so-4","name":"StructuredOutput","input":{"status":"committed","notes":"done"}}]}}`,
+		`{"sessionId":"so-loop","type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"so-4","is_error":true,"content":"Output does not match required schema: root: must have required property 'verify_cmd'"}]}}`,
+	}
+	if err := os.WriteFile(filepath.Join(root, "so-loop.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	res, err := RunAudit(AuditOptions{Sources: []AuditSource{{
+		Name: AuditSourceClaude, Root: root, RootLabel: "claude/projects",
+	}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Summary.ToolErrors != 4 {
+		t.Fatalf("tool_errors = %d, want 4", res.Summary.ToolErrors)
+	}
+	if res.Summary.RepeatedFailures != 2 {
+		t.Fatalf("repeated_failures = %d, want 2 (3x missing 'notes' => 2 repeats, distinct 'verify_cmd' => 0)", res.Summary.RepeatedFailures)
+	}
+}
