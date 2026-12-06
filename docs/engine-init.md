@@ -1,29 +1,27 @@
 ---
-title: "fak engine init: build a composable inference engine"
-description: "Generate a minimal external Go inference engine on pkg/enginekit (v1alpha1), compose across 8 root planes, and run deterministic offline selfchecks."
+title: "fak engine init & fak engine dev: Live-Dev Inference Engine Kit"
+description: "Generate a standalone 8-plane Go inference engine on pkg/enginekit (v1alpha1), run deterministic offline selfchecks, and hot-reload with parity and rollback gates via fak engine dev."
 ---
 
-# fak engine init
+# fak engine init & fak engine dev
 
-`fak engine init` generates a standalone Go inference engine project outside the `fak` checkout. The generated project imports only the public `pkg/enginekit` (`v1alpha1`) contract with zero `fak/internal/*` imports, pins its `fak` module version in `engine.lock.json`, and runs deterministic offline selfchecks with structured NDJSON semantic events.
+`fak engine init` generates a standalone Go inference engine project outside the `fak` checkout. The generated project imports only the public `pkg/enginekit` (`v1alpha1`) contract with zero `fak/internal/*` imports, pins its `fak` module version in `engine.lock.json`, runs deterministic offline selfchecks, and serves an agent-operable live-dev control plane (`fak engine dev`) with fail-closed human policy floors.
 
 ```text
-fak engine init --dir ./my-engine --module example.com/my-engine
+fak engine init --dir ./my-engine --module example.com/my-engine --preset airgapped-cyber-enclave
 cd ./my-engine
-go build -o engine-bin ./cmd/engine
-go run ./cmd/engine --selfcheck
-go run ./cmd/engine --prompt "hello" --json
+go run ./cmd/engine --selfcheck --json
 go run ./cmd/engine --serve --addr 127.0.0.1:8080
 ```
 
-## Core thesis: the composable middle ground
+## Core thesis: Live-Dev Inference Engine Framework
 
 Most local and production inference workflows get stuck at one of two extremes:
 
 1. **Fragile one-shot hero prompts:** ad-hoc scripts or generated one-off files that cannot be version-pinned, diffed, upgraded, or verified against policy floors.
-2. **Rigid config-only classic inference servers:** static YAML/JSON flags that expose a fixed set of knobs and force you to fork the server whenever you need custom scheduling, KV-cache tiering, cybernetic control loops, or admission hooks.
+2. **Rigid config-only classic inference servers:** static YAML/JSON flags that drop warm state on cold restarts and force you to fork the server whenever you need custom scheduling, KV-cache tiering, cybernetic control loops, or admission hooks.
 
-`pkg/enginekit` (`v1alpha1`) targets the middle ground. Developers and AI agents compose real Go code across eight explicit architectural planes, customize `engine/spec.go` and `engine/hooks.go`, and rebuild and selfcheck offline in seconds.
+`pkg/enginekit` (`v1alpha1`) provides a **Live-Dev Inference Engine Framework** where AI agents are the primary developer and operator across eight explicit planes, while human engineers lock fail-closed policy floors (`LockedFloors`, `ControlGuardrails`, `engine.lock.json`) and consume verified receipts.
 
 ## The eight root component planes
 
@@ -80,7 +78,7 @@ Six presets ship out of the box as starting blueprints:
 | Preset ID | Focus | Key characteristics |
 |---|---|---|
 | `consumer-16gb-128k` | Single-user local workstation | Fits a 16 GB memory envelope with 128k context tiering in `kvmmu` and conservative concurrency |
-| `airgapped-cyber-enclave` | Zero-egress secure environment | `fail_closed` cyber posture with locked `zero_egress`, `quarantine`, and `signed_receipts` floors |
+| `airgapped-cyber-enclave` | Zero-egress secure environment | `fail_closed` cyber posture with locked `zero_egress`, `quarantine`, `tenant_isolation`, and `signed_receipts` floors |
 | `cybernetic-autotune-lab` | Closed-loop control experimentation | Active `cybernetics` policy with bounded `ControlGuardrails`, hysteresis, cooldown, and regression rollback |
 | `edge-embedded-robotics` | Tight-latency embedded target | Small memory footprint, strict TTFT/step latency SLO, bounded batch and draft depth |
 | `agentic-tool-native` | Multi-step coding and tool agents | Prefix-preserving `kvmmu`, structured `decoding`, and `surface` hooks for tool-call workloads |
@@ -94,6 +92,7 @@ The generated project uses schema `fak.engine.lock/v1` in `engine.lock.json` to 
 |---|---|---|
 | `engine/spec.go` | `user` | Preserved byte-for-byte |
 | `engine/hooks.go` | `user` | Preserved byte-for-byte |
+| `engine/kernel.go` | `user` | Preserved byte-for-byte |
 | `README.md` | `user` | Preserved byte-for-byte |
 | `go.mod` | `generated` | Regenerated and pinned to `--fak-version` |
 | `engine.lock.json` | `generated` | Regenerated with updated `SpecDigest` and provenance |
@@ -121,44 +120,65 @@ Use `enginekit.New(id, version)` and chain `WithHardware`, `WithModel`, `WithUse
 - `ExecuteTurn(ctx, TurnRequest)` runs admission, scheduling, decoding, and cybernetics control, returning a `TurnReceipt`. If `AdmitCyber` denies the request, execution fails closed.
 - `ControlTick` outputs are always clamped through `ClampAction(action, guardrails)` so a hook cannot exceed `ControlGuardrails`.
 - `Selfcheck(ctx, io.Writer)` runs an offline verification turn and emits NDJSON semantic events: `engine.locked`, `cyber.admitted`, `scheduler.admitted`, `decode.step`, `cybernetics.tick`, and `engine.receipt`.
-- `NewHTTPHandler(r)` exposes an OpenAI-compatible serving surface (`GET /healthz`, `GET /v1/models`, `GET /v1/engine/spec`, `POST /v1/chat/completions`) that enforces `AdmitCyber` fail-closed (`403 Forbidden`), maps scheduler rejections to `429 Too Many Requests`, and attaches `X-Fak-Engine-ID`, `X-Fak-Spec-Digest`, `X-Fak-Cyber-Decision`, and `X-Fak-Receipt-Digest` headers.
+- `NewHTTPHandler(r)` exposes an OpenAI-compatible serving surface (`GET /healthz`, `GET /v1/models`, `GET /v1/engine/schema`, `GET /v1/engine/spec`, `GET /v1/engine/events?stream=1`, `POST /v1/engine/mcp`, `POST /v1/chat/completions`) that enforces `AdmitCyber` fail-closed (`403 Forbidden`), maps scheduler rejections to `429 Too Many Requests`, and attaches `X-Fak-Engine-ID`, `X-Fak-Spec-Digest`, `X-Fak-Cyber-Decision`, and `X-Fak-Receipt-Digest` headers.
 
-## External-agent RSI loop (`fak engine rsi`)
+## Self-describing schema, 9-tool MCP control plane & RSI loop
 
-Even on pre-optimized hardware, real deployments face workload shifts, tenant/SLO tradeoffs, and user goals `x` that cannot be baked into the engine binary or handled by a static internal PID loop. `pkg/enginekit` exposes a fail-closed external-agent RSI surface on `NewHTTPHandler(r)`:
+`NewHTTPHandler(r)` exposes the agent-operable live-dev control plane:
 
+- `GET /v1/engine/schema`: returns `EngineSchema` listing all 15 HTTP endpoints, 8 engine planes, live component states, and all 9 MCP tool definitions.
+- `POST /v1/engine/mcp`: JSON-RPC 2.0 MCP endpoint exposing `engine_components`, `engine_reload`, `engine_reload_batch`, `engine_rollback`, `engine_spec`, `engine_telemetry`, `engine_metrics`, `engine_policy_apply`, and `engine_policy_revert`.
+- `GET /v1/engine/events` (and `?stream=1` for SSE): streams structured `reload`, `rollback`, and `policy_transition` events in real time.
 - `GET /v1/engine/telemetry`: live ring-buffered `TrafficObservation` (`avg`/`p95` TTFT and tau, KV pressure, workload/tenant counts, active `ExternalPolicy`).
-- `GET` / `POST /v1/engine/rsi/policy`: inspect or apply an `ExternalPolicy` (`WorkloadRules` for prefix pinning, batch caps, token caps, KV-pressure shedding, plus `ControlOverrides` and `CustomParams`). Attempts to weaken `Cyber.LockedFloors` fail closed (`403 Forbidden`), and control actions are clamped by `ControlGuardrails`.
-- `POST /v1/engine/rsi/revert`: roll back to the prior incumbent policy and control state.
+- `GET` / `POST /v1/engine/rsi/policy` and `POST /v1/engine/rsi/revert`: inspect, apply, or revert an `ExternalPolicy`. Attempts to weaken `Cyber.LockedFloors` fail closed with HTTP `403` (`policy_violation`), while MCP `engine_policy_apply` returns HTTP `200` with JSON-RPC `isError: true`.
 
-`pkg/enginekit/rsi` drives the closed observe → propose → apply → evaluate → keep/revert loop from outside the engine, supporting any OpenAI-compatible inference endpoint (such as `fak serve` via `--agent-url`) or `fak engine rsi --demo --json` (`[SW-VERIFIED]`).
+`pkg/enginekit/rsi` drives the closed observe → propose → apply → evaluate → keep/revert loop from outside the engine (`fak engine rsi --demo --json` `[SW-VERIFIED]`).
 
-## Live Component & Kernel Hot Reload
+## Live-dev cold-start loop (`fak engine dev`) & CUDA PTX hot-swap
 
-Generated engines support live component and kernel hot reload in-process while serving traffic:
+`fak engine dev` (`4933f17edf`) pairs content-hashed watching (`engine/kernel.go`), SSE event streaming (`/v1/engine/events?stream=1`), parity/regression gates, and telemetry polling into one zero-restart loop:
 
-1. Initialize and launch with watch mode enabled:
+```text
+fak engine init --dir ./my-engine --module example.com/my-engine --preset airgapped-cyber-enclave
+cd ./my-engine
+go run ./cmd/engine --serve --addr 127.0.0.1:8080
+```
 
-   ```text
-   fak engine init --dir ./my-engine --module example.com/my-engine
-   cd ./my-engine
-   go run ./cmd/engine --serve --addr 127.0.0.1:8080 --watch
-   ```
+In a second terminal, launch `fak engine dev` against the running server:
 
-2. Edit `engine/kernel.go` (or `engine/spec.go` / `engine/hooks.go`) and trigger a live reload with parity verification and automatic rollback on regression:
+```text
+fak engine dev --url http://127.0.0.1:8080 --component decode-kernel --plane hardware \
+  --source ./my-engine/engine/kernel.go --interval 250ms --parity --rollback-on-regression --json
+```
 
-   ```text
-   fak engine reload --dir ./my-engine --parity --rollback-on-regression --toolchain c-cc
-   ```
+The cold-start live-dev cycle (`[SW-VERIFIED]`) exercises four guarantees without restarting the server process:
 
-   - `--toolchain c-cc|nvcc-ptx`: selects the native kernel compiler toolchain (`c-cc` for host C/C++ shared objects, `nvcc-ptx` for CUDA PTX kernels).
-   - `--parity`: runs reference-vs-candidate output parity checks before swapping the active slot.
-   - `--rollback-on-regression`: restores the previous active slot automatically if parity or latency checks regress.
-   - `fak engine rollback --dir ./my-engine`: manually reverts to the prior verified slot.
-   - `POST /v1/engine/mcp`: exposes live component, kernel reload, and rollback controls as MCP tool calls on the running serving surface.
+1. **Discover:** `GET /v1/engine/schema` and `POST /v1/engine/mcp` (`tools/list`) return 8 planes, 15 endpoints, and 9 MCP tools.
+2. **Human floor holds:** Weakening locked floors (`zero_egress`, `quarantine`) is rejected fail-closed with HTTP `403` (`policy_violation`) on `POST /v1/engine/rsi/policy` and JSON-RPC `isError: true` on MCP `engine_policy_apply`.
+3. **Bad edits caught:** Parity-breaking edits emit a `reload` event with `status: "rejected"` (`candidate output digest mismatch`); latency-regressing edits emit `status: "rolled_back"` (`auto_rolled_back: true`) and keep the incumbent generation active.
+4. **Clean reload applied:** Valid improvements pass parity, increment generation, and emit `status: "applied"` with a `HotReloadReceipt` — zero server restarts.
+
+Explicit CLI verbs also drive one-shot reloads and rollbacks:
+
+```text
+fak engine reload --url http://127.0.0.1:8080 --component decode-kernel --source ./my-engine/engine/kernel.go --parity --rollback-on-regression --json
+fak engine rollback --url http://127.0.0.1:8080 --json
+```
+
+- `--toolchain go|c-cc|nvcc-ptx`: selects the kernel build toolchain (`go` for Go worker binaries, `c-cc` for host C/C++, `nvcc-ptx` for CUDA PTX kernels).
+- `--parity` and `--rollback-on-regression`: enforce output digest parity and latency non-regression before swapping generations.
+
+### Committed RTX 5080 Live CUDA PTX Hot-Swap Witness (`[HW-WITNESSED]`)
+
+On physical silicon (`fak#14656`, `fak@51d4c3b6c4`), `pkg/enginekit` `Runner` drove an in-process live CUDA PTX hot-swap via `cudaLibraryLoadData` / `cudaLaunchKernel` and MCP `engine_reload` (`--toolchain nvcc-ptx`) on an RTX 5080 (`sm_120`, `SmolLM2-135M-Instruct-Q8_0.gguf`, `max_tokens=64`):
+
+- **Parity & throughput:** `64/64` greedy tokens matched (`426.54 -> 429.41 tok/s`, `63` live PTX launches, `14/14` device probes).
+- **Zero weight re-upload:** `0 bytes` (`0 GiB`) weight re-upload across the swap (`272 -> 272` allocations, `538,060,032 B` resident).
+- **Auto-rollback on broken PTX:** Rejected with `status: "rolled_back"` (`auto_rolled_back: true`, `slot_unload_errors: 0`) and `64/64` post-rollback token match.
+- **Explicit scope caveat:** Covers the single-op `argmax_f32` PTX slot on uncaptured decode; `c-cc` host `dlopen` and larger multi-op CUDA-Graph-captured kernel hot-swaps remain separate scope. See [the RTX 5080 receipt](benchmarks/published/rtx5080-enginekit-live-cuda-hotswap-20261205/RESULTS.md).
 
 ## Epistemic integrity and witness boundaries
 
-All offline selfcheck commands (`fak engine selfcheck --json`, `fak engine gallery selfcheck --json`, and `go run ./cmd/engine --selfcheck`) are `[SW-VERIFIED]` witnesses. They verify contract composition, capability resolution, `engine.lock.json` ownership, fail-closed cyber floor enforcement, guardrail clamping, and deterministic NDJSON event emission without network, API keys, model weights, or GPUs.
+All offline selfcheck and `fak engine dev` stub-kernel runs (`fak engine selfcheck --json`, `fak engine gallery selfcheck --json`, `go run ./cmd/engine --selfcheck`) are `[SW-VERIFIED]` witnesses. They verify contract composition, capability resolution, `engine.lock.json` ownership, fail-closed cyber floor enforcement, guardrail clamping, and hot-reload parity/rollback mechanics without network, API keys, model weights, or GPUs.
 
-Offline selfcheck results are never `[HW-WITNESSED]` throughput, latency, or memory-bandwidth claims. Real hardware performance claims require separate on-device measurements on physical silicon.
+Offline selfcheck results are never `[HW-WITNESSED]` throughput, latency, or memory-bandwidth claims. Real hardware performance claims require separate on-device measurements on physical silicon such as the [RTX 5080 live CUDA PTX hot-swap receipt](benchmarks/published/rtx5080-enginekit-live-cuda-hotswap-20261205/RESULTS.md).
