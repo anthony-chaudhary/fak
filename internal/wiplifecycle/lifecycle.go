@@ -16,10 +16,39 @@ import (
 )
 
 const (
-	Schema      = "fak-wip-lifecycle/1"
-	storeName   = "fak-wip-lifecycle"
-	receiptFile = "receipt.json"
+	Schema               = "fak-wip-lifecycle/1"
+	storeName            = "fak-wip-lifecycle"
+	receiptFile          = "receipt.json"
+	DefaultMaxOperations = 100
+	DefaultMaxAge        = 7 * 24 * time.Hour
+	DefaultMaxTotalBytes = 128 << 20
+	DefaultMinProtectAge = time.Hour
+	DefaultStaleTmpAge   = time.Hour
 )
+
+type RetentionPolicy struct {
+	MaxOperations int
+	MaxAge        time.Duration
+	MaxTotalBytes int64
+	MinProtectAge time.Duration
+	StaleTmpAge   time.Duration
+}
+
+type PruneResult struct {
+	RemovedOperations int
+	RemovedTempDirs   int
+	ReclaimedBytes    int64
+}
+
+func DefaultRetentionPolicy() RetentionPolicy {
+	return RetentionPolicy{
+		MaxOperations: DefaultMaxOperations,
+		MaxAge:        DefaultMaxAge,
+		MaxTotalBytes: DefaultMaxTotalBytes,
+		MinProtectAge: DefaultMinProtectAge,
+		StaleTmpAge:   DefaultStaleTmpAge,
+	}
+}
 
 type Capture struct {
 	Known      bool     `json:"known"`
@@ -117,6 +146,7 @@ func BeginWithRunner(root, kind, id string, now time.Time, runner wipinventory.R
 	if err := os.Rename(staging, dir); err != nil {
 		return receipt, err
 	}
+	_, _ = pruneStore(store, now, id, DefaultRetentionPolicy())
 	return receipt, nil
 }
 
@@ -140,6 +170,7 @@ func FinishWithRunner(root, id string, now time.Time, runner wipinventory.Runner
 	if err := writeReceipt(receipt); err != nil {
 		return receipt, err
 	}
+	_, _ = pruneStore(filepath.Dir(dir), now, id, DefaultRetentionPolicy())
 	return receipt, nil
 }
 
@@ -327,4 +358,150 @@ func storeDir(root string, runner wipinventory.Runner) (string, error) {
 
 func validID(id string) bool {
 	return id != "" && id == filepath.Base(id) && id != "." && id != ".." && !strings.ContainsAny(id, `/\\`)
+}
+
+func Prune(root string, now time.Time, policy RetentionPolicy) (PruneResult, error) {
+	return PruneWithRunner(root, now, policy, wipinventory.GitRunner{})
+}
+
+func PruneWithRunner(root string, now time.Time, policy RetentionPolicy, runner wipinventory.Runner) (PruneResult, error) {
+	store, err := storeDir(root, runner)
+	if err != nil {
+		return PruneResult{}, err
+	}
+	return PruneStore(store, now, policy)
+}
+
+func PruneStore(store string, now time.Time, policy RetentionPolicy) (PruneResult, error) {
+	return pruneStore(store, now, "", policy)
+}
+
+type storedOperation struct {
+	name      string
+	path      string
+	timestamp time.Time
+	bytes     int64
+	protected bool
+}
+
+func pruneStore(store string, now time.Time, protectedID string, policy RetentionPolicy) (PruneResult, error) {
+	if now.IsZero() {
+		now = time.Now()
+	}
+	entries, err := os.ReadDir(store)
+	if errors.Is(err, os.ErrNotExist) {
+		return PruneResult{}, nil
+	}
+	if err != nil {
+		return PruneResult{}, err
+	}
+	var result PruneResult
+	ops := make([]storedOperation, 0, len(entries))
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		path := filepath.Join(store, name)
+		if isStagingTempDir(name) {
+			if policy.StaleTmpAge > 0 {
+				info, infoErr := entry.Info()
+				if infoErr == nil && now.Sub(info.ModTime()) >= policy.StaleTmpAge {
+					size := dirSize(path)
+					if removeErr := os.RemoveAll(path); removeErr == nil {
+						result.RemovedTempDirs++
+						result.ReclaimedBytes += size
+					}
+				}
+			}
+			continue
+		}
+		if strings.HasPrefix(name, ".") || !validID(name) {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil {
+			continue
+		}
+		ts := operationTimestamp(path, name, info)
+		protected := name == protectedID || (policy.MinProtectAge > 0 && now.Sub(ts) < policy.MinProtectAge)
+		ops = append(ops, storedOperation{
+			name:      name,
+			path:      path,
+			timestamp: ts,
+			bytes:     dirSize(path),
+			protected: protected,
+		})
+	}
+	sort.Slice(ops, func(i, j int) bool {
+		if ops[i].timestamp.Equal(ops[j].timestamp) {
+			return ops[i].name > ops[j].name
+		}
+		return ops[i].timestamp.After(ops[j].timestamp)
+	})
+	keptCount := 0
+	var keptBytes int64
+	byteBudgetExceeded := false
+	for _, op := range ops {
+		if op.protected {
+			keptCount++
+			keptBytes += op.bytes
+			continue
+		}
+		expired := policy.MaxAge > 0 && now.Sub(op.timestamp) > policy.MaxAge
+		overCount := policy.MaxOperations > 0 && keptCount >= policy.MaxOperations
+		overBytes := policy.MaxTotalBytes > 0 && (byteBudgetExceeded || keptBytes+op.bytes > policy.MaxTotalBytes)
+		if overBytes {
+			byteBudgetExceeded = true
+		}
+		if expired || overCount || overBytes {
+			if removeErr := os.RemoveAll(op.path); removeErr == nil {
+				result.RemovedOperations++
+				result.ReclaimedBytes += op.bytes
+			}
+			continue
+		}
+		keptCount++
+		keptBytes += op.bytes
+	}
+	return result, nil
+}
+
+func isStagingTempDir(name string) bool {
+	return strings.HasPrefix(name, ".operation-") && strings.HasSuffix(name, ".tmp")
+}
+
+func operationTimestamp(dirPath, name string, info os.FileInfo) time.Time {
+	if receipt, err := Read(filepath.Join(dirPath, receiptFile)); err == nil {
+		if receipt.FinishedAt != "" {
+			if parsed, parseErr := time.Parse(time.RFC3339Nano, receipt.FinishedAt); parseErr == nil {
+				return parsed
+			}
+		}
+		if receipt.StartedAt != "" {
+			if parsed, parseErr := time.Parse(time.RFC3339Nano, receipt.StartedAt); parseErr == nil {
+				return parsed
+			}
+		}
+	}
+	if idx := strings.IndexByte(name, '-'); idx > 0 {
+		if parsed, parseErr := time.Parse("20060102T150405.000000000Z", name[:idx]); parseErr == nil {
+			return parsed
+		}
+	}
+	return info.ModTime()
+}
+
+func dirSize(path string) int64 {
+	var total int64
+	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return nil
+		}
+		if info, infoErr := d.Info(); infoErr == nil {
+			total += info.Size()
+		}
+		return nil
+	})
+	return total
 }

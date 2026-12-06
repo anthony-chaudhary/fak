@@ -254,3 +254,245 @@ func TestBeginCommitsReceiptDirectoryAtomically(t *testing.T) {
 		}
 	}
 }
+
+func seedStoredOperation(t *testing.T, store, id string, ts time.Time, payloadBytes int) {
+	t.Helper()
+	dir := filepath.Join(store, id)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	receipt := Receipt{
+		Schema:      Schema,
+		OperationID: id,
+		Kind:        "worker-reap",
+		Repository:  filepath.ToSlash(store),
+		StartedAt:   ts.UTC().Format(time.RFC3339Nano),
+		FinishedAt:  ts.UTC().Format(time.RFC3339Nano),
+		ReceiptPath: filepath.ToSlash(filepath.Join(dir, receiptFile)),
+	}
+	if err := writeReceiptAt(filepath.Join(dir, receiptFile), receipt); err != nil {
+		t.Fatal(err)
+	}
+	if payloadBytes > 0 {
+		payload := make([]byte, payloadBytes)
+		if err := os.WriteFile(filepath.Join(dir, "before.json"), payload, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestPruneStoreEnforcesTTLCountAndByteBounds(t *testing.T) {
+	now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+
+	t.Run("ttl-expiry", func(t *testing.T) {
+		store := t.TempDir()
+		seedStoredOperation(t, store, "op-expired", now.Add(-8*24*time.Hour), 64)
+		seedStoredOperation(t, store, "op-kept", now.Add(-2*24*time.Hour), 64)
+		keepFile := filepath.Join(store, "unrelated.json")
+		if err := os.WriteFile(keepFile, []byte("{}\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := PruneStore(store, now, RetentionPolicy{
+			MaxOperations: 10,
+			MaxAge:        7 * 24 * time.Hour,
+			MaxTotalBytes: 1 << 20,
+			MinProtectAge: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.RemovedOperations != 1 || res.ReclaimedBytes == 0 {
+			t.Fatalf("unexpected prune result: %+v", res)
+		}
+		if _, err := os.Stat(filepath.Join(store, "op-expired")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expired operation not pruned: err=%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(store, "op-kept")); err != nil {
+			t.Fatalf("valid operation pruned: %v", err)
+		}
+		if _, err := os.Stat(keepFile); err != nil {
+			t.Fatalf("unrelated top-level file pruned: %v", err)
+		}
+	})
+
+	t.Run("max-count", func(t *testing.T) {
+		store := t.TempDir()
+		seedStoredOperation(t, store, "op-1", now.Add(-5*time.Hour), 64)
+		seedStoredOperation(t, store, "op-2", now.Add(-4*time.Hour), 64)
+		seedStoredOperation(t, store, "op-3", now.Add(-3*time.Hour), 64)
+		seedStoredOperation(t, store, "op-4", now.Add(-2*time.Hour), 64)
+
+		res, err := PruneStore(store, now, RetentionPolicy{
+			MaxOperations: 2,
+			MaxAge:        7 * 24 * time.Hour,
+			MaxTotalBytes: 1 << 20,
+			MinProtectAge: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.RemovedOperations != 2 {
+			t.Fatalf("RemovedOperations=%d, want 2", res.RemovedOperations)
+		}
+		for _, kept := range []string{"op-3", "op-4"} {
+			if _, err := os.Stat(filepath.Join(store, kept)); err != nil {
+				t.Fatalf("newest op %s missing: %v", kept, err)
+			}
+		}
+		for _, gone := range []string{"op-1", "op-2"} {
+			if _, err := os.Stat(filepath.Join(store, gone)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("older op %s still present: err=%v", gone, err)
+			}
+		}
+	})
+
+	t.Run("max-bytes", func(t *testing.T) {
+		store := t.TempDir()
+		seedStoredOperation(t, store, "op-old-small", now.Add(-5*time.Hour), 32)
+		seedStoredOperation(t, store, "op-mid-big", now.Add(-4*time.Hour), 4096)
+		seedStoredOperation(t, store, "op-new-fit", now.Add(-2*time.Hour), 2048)
+
+		res, err := PruneStore(store, now, RetentionPolicy{
+			MaxOperations: 10,
+			MaxAge:        7 * 24 * time.Hour,
+			MaxTotalBytes: 3500,
+			MinProtectAge: time.Hour,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if res.RemovedOperations != 2 {
+			t.Fatalf("RemovedOperations=%d, want 2", res.RemovedOperations)
+		}
+		if _, err := os.Stat(filepath.Join(store, "op-new-fit")); err != nil {
+			t.Fatalf("newest op within byte cap missing: %v", err)
+		}
+		for _, gone := range []string{"op-mid-big", "op-old-small"} {
+			if _, err := os.Stat(filepath.Join(store, gone)); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("over-budget op %s still present: err=%v", gone, err)
+			}
+		}
+	})
+}
+
+func TestPruneStoreReapsStaleTempDirsAndPreservesFresh(t *testing.T) {
+	now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+	store := t.TempDir()
+	staleDir := filepath.Join(store, ".operation-111111.tmp")
+	freshDir := filepath.Join(store, ".operation-222222.tmp")
+	for _, dir := range []string{staleDir, freshDir} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "before.json"), []byte("payload"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	staleTime := now.Add(-2 * time.Hour)
+	freshTime := now.Add(-10 * time.Minute)
+	if err := os.Chtimes(staleDir, staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(freshDir, freshTime, freshTime); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := PruneStore(store, now, RetentionPolicy{
+		StaleTmpAge: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RemovedTempDirs != 1 || res.ReclaimedBytes != int64(len("payload")) {
+		t.Fatalf("unexpected temp prune result: %+v", res)
+	}
+	if _, err := os.Stat(staleDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale temp dir not reaped: err=%v", err)
+	}
+	if _, err := os.Stat(freshDir); err != nil {
+		t.Fatalf("fresh temp dir was removed: %v", err)
+	}
+}
+
+func TestPruneStoreProtectsRecentOperationsFromCountAndByteLimits(t *testing.T) {
+	now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+	store := t.TempDir()
+	seedStoredOperation(t, store, "op-recent-1", now.Add(-10*time.Minute), 4096)
+	seedStoredOperation(t, store, "op-recent-2", now.Add(-20*time.Minute), 4096)
+	seedStoredOperation(t, store, "op-recent-3", now.Add(-30*time.Minute), 4096)
+	seedStoredOperation(t, store, "op-old", now.Add(-3*time.Hour), 4096)
+
+	res, err := PruneStore(store, now, RetentionPolicy{
+		MaxOperations: 1,
+		MaxAge:        7 * 24 * time.Hour,
+		MaxTotalBytes: 1,
+		MinProtectAge: time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RemovedOperations != 1 {
+		t.Fatalf("RemovedOperations=%d, want 1", res.RemovedOperations)
+	}
+	for _, kept := range []string{"op-recent-1", "op-recent-2", "op-recent-3"} {
+		if _, err := os.Stat(filepath.Join(store, kept)); err != nil {
+			t.Fatalf("protected recent op %s was pruned: %v", kept, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(store, "op-old")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old op not pruned: err=%v", err)
+	}
+}
+
+func TestBeginAndFinishAutomaticallyPruneExpiredAndStaleEntries(t *testing.T) {
+	repo := initRepo(t)
+	now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+	store := filepath.Join(repo, ".git", storeName)
+	if err := os.MkdirAll(store, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	seedStoredOperation(t, store, "op-expired-begin", now.Add(-10*24*time.Hour), 256)
+	seedStoredOperation(t, store, "op-recent", now.Add(-30*time.Minute), 256)
+	staleTmp := filepath.Join(store, ".operation-stale.tmp")
+	freshTmp := filepath.Join(store, ".operation-fresh.tmp")
+	for _, dir := range []string{staleTmp, freshTmp} {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chtimes(staleTmp, now.Add(-2*time.Hour), now.Add(-2*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(freshTmp, now.Add(-5*time.Minute), now.Add(-5*time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+
+	receipt, err := Begin(repo, "worker-reap", "op-current", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "op-expired-begin")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Begin did not prune expired operation: err=%v", err)
+	}
+	if _, err := os.Stat(staleTmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Begin did not reap stale temp dir: err=%v", err)
+	}
+	if _, err := os.Stat(freshTmp); err != nil {
+		t.Fatalf("Begin removed fresh temp dir: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "op-recent")); err != nil {
+		t.Fatalf("Begin removed recent operation: %v", err)
+	}
+
+	seedStoredOperation(t, store, "op-expired-finish", now.Add(-9*24*time.Hour), 256)
+	if _, err := Finish(repo, receipt.OperationID, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "op-expired-finish")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Finish did not prune expired operation: err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store, receipt.OperationID)); err != nil {
+		t.Fatalf("Finish pruned active operation: %v", err)
+	}
+}
