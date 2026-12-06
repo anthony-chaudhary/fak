@@ -301,40 +301,22 @@ func (a *Adjudicator) Adjudicate(ctx context.Context, c *abi.ToolCall) (verdict 
 		argPreds = state.argByTool[lowerTool]
 	}
 
-	// A name-level deny softens only when the operator declared its cited reason
-	// advisory; POLICY_BLOCK and SECRET_EXFIL are clamped out of that set.
-	// A per-call operator approval may lift a POLICY_BLOCK name deny; the args are
-	// decoded only on that path so the no-deny fast path is unchanged.
-	var args map[string]any
-	var approval *operatorApprovalState
 	if r, ok := p.Deny[lowerTool]; ok {
-		v := p.soften(abi.Verdict{Kind: abi.VerdictDeny, Reason: r, By: "monitor"}, nil)
-		if v.Kind != abi.VerdictDeny {
+		if v := p.soften(abi.Verdict{Kind: abi.VerdictDeny, Reason: r, By: "monitor"}, nil); v.Kind != abi.VerdictDeny {
 			return v
 		}
-		args = decodeArgs(ctx, c)
-		approval = newOperatorApprovalState(p, c.Tool, args)
-		v, lifted := approval.lift(v)
-		if !lifted {
-			return v
-		}
-	} else {
-		args = decodeArgs(ctx, c)
-		approval = newOperatorApprovalState(p, c.Tool, args)
 	}
+
+	args := decodeArgs(ctx, c)
+	approval := newOperatorApprovalState(p, c.Tool, args)
 	defer func() { verdict = approval.finish(verdict) }()
 
-	// The risk class comes from the decoded args, never model-controlled Meta, and
-	// only when a profile is installed: a nil profile runs every rung (#666).
 	pr := p.Profile
 	var cl class
 	if pr != nil {
 		cl = riskClassLower(lowerTool, args)
 	}
 
-	// The host Read/grep/glob rewrite (#11150, #11499) is chosen here but applied
-	// last: every rung still judges the ORIGINAL call and only its Allow is
-	// rewritten, so the rewrite cannot launder a refused call into a dispatch.
 	if rw, ok := transparentRewriteFor(lowerTool, args); ok {
 		if pr.runs(cl, rungArgPredicate) {
 			rw.tool, rw.preds = c.Tool, argPreds
@@ -342,66 +324,15 @@ func (a *Adjudicator) Adjudicate(ctx context.Context, c *abi.ToolCall) (verdict 
 		defer func() { verdict = rw.admit(ctx, p, verdict) }()
 	}
 
-	if v, ok := a.selfModifyPathVerdict(ctx, p, c, lowerTool, args, cl, pr); ok {
-		return v
+	cmdSelfMod := func(globs []string) string {
+		return commandSelfModifyWithSpecs(args, globs, p.InlineEval)
 	}
-
-	// A shell tool carries its write target inside the command string and its
-	// name has no write-word, so the path rung never fires for it (#172 Hole 1).
-	// A read of a guarded file is not a self-modify. The architest wiring gates
-	// pin this call and the synth-tool call below inside Adjudicate's body.
-	if pr.runs(cl, rungCmdSelfModify) {
-		if g := commandSelfModifyWithSpecs(args, p.BlockedPathGlobs, p.InlineEval); g != "" {
-			return credentialBlockVerdict(g)
-		}
-		if g := commandSelfModifyWithSpecs(args, p.SelfModifyGlobs, p.InlineEval); g != "" {
-			return p.soften(selfModifyDeny(g, abi.DenyRuleSelfModifyCommand), nil)
-		}
+	synthSelfMod := func() string {
+		return synthToolSelfModify(args, &a.authored, p.SelfModifyGlobs)
 	}
-
-	// An exec of a script this agent authored earlier in the run (#543) carries no
-	// write verb, so it is bound to the agent's envelope: it can reach no more than
-	// the equivalent direct write. The ledger note follows the deny so a write into
-	// a guarded tree never enters the ledger.
-	if pr.runs(cl, rungSynthTool) {
-		if g := synthToolSelfModify(args, &a.authored, p.SelfModifyGlobs); g != "" {
-			return p.soften(selfModifyDeny(g, abi.DenyRuleSelfModifySynthTool), nil)
-		}
-		noteAuthoredScript(args, c.Tool, &a.authored, p.SelfModifyGlobs)
-	}
-
-	if v, ok := a.testImmunityVerdict(ctx, p, c, lowerTool, args); ok {
-		return v
-	}
-	if v, ok := a.missionWriteSetVerdict(ctx, p, c, lowerTool, args); ok {
-		return v
-	}
-
-	// advisoryNotes are bounded records of violated advisory arg rules; they ride
-	// whatever admit this call resolves to, while a later hard deny stands alone.
 	var advisoryNotes []string
-	if cmd, ok := commandArg(args); ok {
-		if nudge := CheckShellEditNudge(cmd, false); nudge.IsShellEdit {
-			advisoryNotes = append(advisoryNotes, nudge.Suggestion)
-		}
-	}
-	if pr.runs(cl, rungArgPredicate) && len(argPreds) > 0 {
-		v, denied, notes := evalArgPredicates(argPreds, c.Tool, args)
-		advisoryNotes = append(advisoryNotes, notes...)
-		if denied {
-			sv, lifted := approval.lift(p.soften(v, advisoryNotes))
-			if !lifted {
-				return sv
-			}
-		}
-	}
-
-	if v, ok := preAdmitVerdict(p, state.egressList, c, args, advisoryNotes, cl, pr); ok {
-		// Only the dangerous-gotcha floor, the last pre-admit rung, is liftable here.
-		sv, lifted := approval.lift(v)
-		if !lifted {
-			return sv
-		}
+	if v, denied := a.evaluateDenials(ctx, p, state.egressList, c, lowerTool, args, argPreds, cl, pr, approval, &advisoryNotes, cmdSelfMod, synthSelfMod); denied {
+		return v
 	}
 
 	redactedArgs, redacted := applyRedactionTransforms(p, argPreds, args, cl, pr)
@@ -422,6 +353,89 @@ func (a *Adjudicator) Adjudicate(ctx context.Context, c *abi.ToolCall) (verdict 
 		return allowWithNotes("monitor", advisoryNotes)
 	}
 	return v
+}
+
+func (a *Adjudicator) evaluateDenials(
+	ctx context.Context,
+	p Policy,
+	egressList *egresslist.List,
+	c *abi.ToolCall,
+	lowerTool string,
+	args map[string]any,
+	argPreds []ArgPredicate,
+	cl class,
+	pr *RungProfile,
+	approval *operatorApprovalState,
+	advisoryNotes *[]string,
+	cmdSelfMod func([]string) string,
+	synthSelfMod func() string,
+) (abi.Verdict, bool) {
+	if r, ok := p.Deny[lowerTool]; ok {
+		v := p.soften(abi.Verdict{Kind: abi.VerdictDeny, Reason: r, By: "monitor"}, nil)
+		if v.Kind != abi.VerdictDeny {
+			return v, true
+		}
+		if sv, lifted := approval.lift(v); !lifted {
+			return sv, true
+		}
+	}
+
+	if v, ok := a.selfModifyPathVerdict(ctx, p, c, lowerTool, args, cl, pr); ok {
+		return v, true
+	}
+	if pr.runs(cl, rungCmdSelfModify) {
+		if g := cmdSelfMod(p.BlockedPathGlobs); g != "" {
+			return credentialBlockVerdict(g), true
+		}
+		if g := cmdSelfMod(p.SelfModifyGlobs); g != "" {
+			return p.soften(selfModifyDeny(g, abi.DenyRuleSelfModifyCommand), nil), true
+		}
+	}
+	if pr.runs(cl, rungSynthTool) {
+		if g := synthSelfMod(); g != "" {
+			return p.soften(selfModifyDeny(g, abi.DenyRuleSelfModifySynthTool), nil), true
+		}
+		noteAuthoredScript(args, c.Tool, &a.authored, p.SelfModifyGlobs)
+	}
+	if v, ok := a.testImmunityVerdict(ctx, p, c, lowerTool, args); ok {
+		return v, true
+	}
+	if v, ok := a.missionWriteSetVerdict(ctx, p, c, lowerTool, args); ok {
+		return v, true
+	}
+
+	if cmd, ok := commandArg(args); ok {
+		if nudge := CheckShellEditNudge(cmd, false); nudge.IsShellEdit {
+			*advisoryNotes = append(*advisoryNotes, nudge.Suggestion)
+		}
+	}
+	if pr.runs(cl, rungArgPredicate) && len(argPreds) > 0 {
+		v, denied, notes := evalArgPredicates(argPreds, c.Tool, args)
+		*advisoryNotes = append(*advisoryNotes, notes...)
+		if denied {
+			if sv, lifted := approval.lift(p.soften(v, *advisoryNotes)); !lifted {
+				return sv, true
+			}
+		}
+	}
+	if p.Posture == PostureDefaultOpen {
+		if v, ok := EvalDangerousGotchas(c.Tool, args); ok {
+			if sv, lifted := approval.lift(v); !lifted {
+				return sv, true
+			}
+		}
+	}
+
+	if v, ok := egressRungVerdict(p, egressList, c.Tool, args, cl, pr); ok {
+		return v, true
+	}
+	if v, ok := researchEgressVerdict(c.Tool, args, p.ResearchEgressAllowHosts); ok {
+		return v, true
+	}
+	if v, ok := lintWriteRungVerdict(p, c, args, *advisoryNotes, cl, pr); ok {
+		return v, true
+	}
+	return abi.Verdict{}, false
 }
 
 func (a *Adjudicator) evaluateCircuitBreaker(ctx context.Context, c *abi.ToolCall, v *abi.Verdict) {
