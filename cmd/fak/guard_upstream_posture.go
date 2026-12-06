@@ -95,6 +95,7 @@ type guardUpstreamPosture struct {
 	// sees NONE of its model traffic, so the startup report must not claim upstream
 	// adjudication it is not performing.
 	cloudRouteWaived bool
+	modelTiers       map[string]string
 }
 
 // resolveGuardUpstreamPosture resolves the upstream wire + credential posture. Two worlds:

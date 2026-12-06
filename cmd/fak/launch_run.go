@@ -404,7 +404,7 @@ func (r *launchRun) resolveSources() {
 		ru, err := resolveGuardRouterUpstream(guardRouterInputs{
 			provider: routerProvider, baseURL: *gf.baseURL, remoteServe: *gf.remoteServe, apiKeyEnv: *gf.apiKeyEnv,
 			anthropicOAuth: *gf.anthropicOAuth, localAuto: *gf.localAuto, ggufPath: *gf.ggufPath,
-			allowCleartext: *gf.routerAllowCleartext,
+			allowCleartext: *gf.routerAllowCleartext, modelFlag: *gf.model, routerModelMap: *gf.routerModelMap,
 		}, os.Getenv)
 		if err != nil {
 			guardRouterFail(err)
@@ -683,7 +683,7 @@ func (r *launchRun) bindGateway() {
 		failureObserver:  guardUpstreamFailureObserver(r.auditJournal, r.guardTraceID, r.wireErrors, r.gwLogf, debugStatsSink(r.prepared.DebugStatsStderr)),
 		guardTraceID:     r.guardTraceID, wireErrors: r.wireErrors, observeUpstreamResponse: r.observeUpstreamResponse,
 		apiKeyFunc: p.apiKeyFunc, extraHeaders: p.extraHeaders, extraHeadersFunc: p.extraHeadersFunc,
-		pinUpstream: p.pinUpstream, accountFailoverFunc: p.accountFailoverFunc, transientTargetFunc: p.transientTargetFunc,
+		pinUpstream: p.pinUpstream, modelTiers: p.modelTiers, accountFailoverFunc: p.accountFailoverFunc, transientTargetFunc: p.transientTargetFunc,
 		inKernelModel: lk.model, inKernelTok: lk.tok, inKernelQ4K: lk.q4k,
 		inKernelPlanner: r.guardNativeConfig.Planner, localAlias: r.localAlias, chatBackend: lk.chatBackend,
 		useMetal: lk.useMetal, resolvedSpeculative: lk.speculative, requireKey: r.requireKey,

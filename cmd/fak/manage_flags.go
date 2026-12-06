@@ -23,6 +23,7 @@ type manageFlagSet struct {
 	remoteServe                  *string
 	useRouter                    *bool
 	routerAllowCleartext         *bool
+	routerModelMap               *string
 	model                        *string
 	apiKeyEnv                    *string
 	anthropicOAuth               *bool
@@ -132,6 +133,7 @@ func defineManageFlags(fs *flag.FlagSet) *manageFlagSet {
 	gf.remoteServe = fs.String("remote-serve", "", "point the guarded turn's INFERENCE at a remote `fak serve` running on a lab box you chose (HOST or HOST:PORT, default port 8080), or at a public-safe local alias like @lab/glm-5.2 resolved from the user's lab target config. Forces the OpenAI-compatible wire and upstream base http://HOST:PORT/v1 (the /v1 fak serve serves its chat route under), so the dev turn runs on the lab GPU while the kernel still adjudicates locally. Mutually exclusive with --base-url; preflights GET /healthz AND /v1/models and fails loud if the box is not serving the /v1 surface.")
 	gf.useRouter = fs.Bool("router", false, "OPT-IN: use the fak router (the local `fak serve` routing gateway; default http://127.0.0.1:8080, or FAK_AGENT_ROUTER_ORIGIN, or --base-url) as the model provider on Anthropic (claude) or OpenAI (codex, opencode) wires; the router key comes from --api-key-env, FAK_GATEWAY_KEY, or a paired node and is sent as Authorization: Bearer; client subscription/provider tokens are never sent. Preflights GET /healthz. Off by default — without it the upstream is unchanged.")
 	gf.routerAllowCleartext = fs.Bool("router-allow-cleartext", false, "with --router: opt in to a non-loopback http:// router origin (default refuses cleartext remote HTTP; prefer https://; env FAK_ROUTER_ALLOW_CLEARTEXT=1)")
+	gf.routerModelMap = fs.String("router-model-map", "", "with --router: comma-separated Claude tier=model mapping (e.g. main=qwen38:72b,small=qwen38:8b; tiers: main|small|fast|haiku|sonnet|opus; env FAK_ROUTER_MODEL_MAP)")
 	gf.model = fs.String("model", "", "upstream model id override (default: forward the client's own model id)")
 	gf.apiKeyEnv = fs.String("api-key-env", "", "env var holding the UPSTREAM API key. For --provider anthropic this is the explicit opt-IN to API billing (e.g. --api-key-env ANTHROPIC_API_KEY); the default is your Claude Pro/Max subscription via OAuth, even when ANTHROPIC_API_KEY is exported. For other providers the default forwards the client's own key (passthrough).")
 	gf.anthropicOAuth = fs.Bool("anthropic-oauth", false, "force the Claude Pro/Max SUBSCRIPTION OAuth token upstream (sourced, in precedence order, from CLAUDE_CODE_OAUTH_TOKEN, then <claude-config>/.credentials.json, then <claude-config>/.oauth-token) sent as Authorization: Bearer + the oauth beta. This is ALREADY the default for --provider anthropic (even when ANTHROPIC_API_KEY is set); the flag forces it and fails loud if no token is found.")

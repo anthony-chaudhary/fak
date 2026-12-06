@@ -4,11 +4,14 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -38,6 +41,8 @@ const guardRouterPairedKeySource = "paired node"
 
 const guardRouterAllowCleartextEnv = "FAK_ROUTER_ALLOW_CLEARTEXT"
 
+const guardRouterModelMapEnv = "FAK_ROUTER_MODEL_MAP"
+
 // guardRouterUpstream is the resolved --router target.
 type guardRouterUpstream struct {
 	origin         string // router origin, no trailing slash or /v1 (the Anthropic adapter appends /v1/messages)
@@ -46,6 +51,7 @@ type guardRouterUpstream struct {
 	keySource      string // env var or paired node, for the banner ("" when keyless)
 	keyFromFlag    bool
 	allowCleartext bool
+	modelTiers     map[string]string
 }
 
 // guardRouterInputs are the flag values --router composes with.
@@ -58,6 +64,8 @@ type guardRouterInputs struct {
 	localAuto      bool   // --local (conflict)
 	ggufPath       string // --gguf (conflict)
 	allowCleartext bool
+	modelFlag      string
+	routerModelMap string
 }
 
 // resolveGuardRouterUpstream validates the --router flag combination and resolves the
@@ -101,7 +109,18 @@ func resolveGuardRouterUpstream(in guardRouterInputs, getenv func(string) string
 	if err := guardRouterCheckOriginTransport(origin, allowCleartext); err != nil {
 		return guardRouterUpstream{}, err
 	}
-	up := guardRouterUpstream{origin: origin, provider: resolvedProvider, allowCleartext: allowCleartext}
+	rawMap := strings.TrimSpace(in.routerModelMap)
+	if rawMap == "" && getenv != nil {
+		rawMap = strings.TrimSpace(getenv(guardRouterModelMapEnv))
+	}
+	if rawMap != "" && strings.TrimSpace(in.modelFlag) != "" {
+		return guardRouterUpstream{}, errors.New("--router-model-map cannot be combined with --model — pass only one")
+	}
+	modelTiers, err := parseGuardRouterModelMap(rawMap)
+	if err != nil {
+		return guardRouterUpstream{}, err
+	}
+	up := guardRouterUpstream{origin: origin, provider: resolvedProvider, allowCleartext: allowCleartext, modelTiers: modelTiers}
 	if env := strings.TrimSpace(in.apiKeyEnv); env != "" {
 		up.key, up.keySource, up.keyFromFlag = strings.TrimSpace(getenv(env)), env, true
 		if up.key == "" {
@@ -176,12 +195,111 @@ func (u guardRouterUpstream) clientCredPhrase() string {
 	}
 }
 
+func parseGuardRouterModelMap(raw string) (map[string]string, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for _, part := range strings.Split(raw, ",") {
+		part = strings.TrimSpace(part)
+		if part == "" {
+			continue
+		}
+		k, v, ok := strings.Cut(part, "=")
+		if !ok {
+			return nil, fmt.Errorf("--router-model-map entry %q must be tier=model", part)
+		}
+		tier := strings.ToLower(strings.TrimSpace(k))
+		target := strings.TrimSpace(v)
+		if target == "" {
+			return nil, fmt.Errorf("--router-model-map tier %q has an empty target model", tier)
+		}
+		switch tier {
+		case "main", "small", "fast", "haiku", "sonnet", "opus":
+			if tier == "fast" {
+				tier = "small"
+			}
+			out[tier] = target
+		default:
+			return nil, fmt.Errorf("--router-model-map: unsupported tier %q (want main|small|fast|haiku|sonnet|opus)", tier)
+		}
+	}
+	if len(out) == 0 {
+		return nil, nil
+	}
+	return out, nil
+}
+
+func formatGuardRouterModelTiers(tiers map[string]string) string {
+	if len(tiers) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(tiers))
+	for k := range tiers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+tiers[k])
+	}
+	return strings.Join(parts, ", ")
+}
+
+func cloneGuardRouterTiers(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		out[k] = v
+	}
+	return out
+}
+
 func (u guardRouterUpstream) posture(p guardUpstreamPosture) guardUpstreamPosture {
 	p.up = u.effectiveProvider()
 	p.resolvedBase = u.baseURL()
 	p.pinUpstream = true
 	p.extraHeaders = u.headers()
+	p.modelTiers = cloneGuardRouterTiers(u.modelTiers)
 	return p
+}
+
+func guardRouterCatalogModels(origin, key string) ([]string, error) {
+	client := &http.Client{Timeout: 2 * time.Second}
+	req, err := http.NewRequest(http.MethodGet, strings.TrimRight(origin, "/")+"/v1/models", nil)
+	if err != nil {
+		return nil, err
+	}
+	if strings.TrimSpace(key) != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("router /v1/models returned HTTP %d", resp.StatusCode)
+	}
+	var doc struct {
+		Data []struct {
+			ID string `json:"id"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(body, &doc); err != nil {
+		return nil, fmt.Errorf("router /v1/models malformed JSON: %w", err)
+	}
+	ids := make([]string, 0, len(doc.Data))
+	for _, d := range doc.Data {
+		if id := strings.TrimSpace(d.ID); id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids, nil
 }
 
 func guardRouterAllowCleartextFromEnv(getenv func(string) string) bool {
@@ -271,27 +389,55 @@ func guardPreflightRouter(u guardRouterUpstream) error {
 	if err != nil {
 		return fmt.Errorf("--router: the fak router at %s failed key-proof preflight: %v", u.origin, err)
 	}
-	if !holdsKey {
+	if holdsKey {
+		if strings.TrimSpace(u.key) == "" {
+			return fmt.Errorf("--router: the fak router at %s requires a key, but none was supplied — export %s or pass --api-key-env VAR", u.origin, guardRouterKeyEnv)
+		}
+		if verifiedRouterCredential(u.origin, u.key) == "" {
+			return fmt.Errorf("--router: the fak router at %s rejected the key from %s (key-possession proof failed); check %s or --api-key-env", u.origin, u.keySourceLabel(), guardRouterKeyEnv)
+		}
+	}
+	if len(u.modelTiers) == 0 {
 		return nil
 	}
-	if strings.TrimSpace(u.key) == "" {
-		return fmt.Errorf("--router: the fak router at %s requires a key, but none was supplied — export %s or pass --api-key-env VAR", u.origin, guardRouterKeyEnv)
+	catalog, err := guardRouterCatalogModels(u.origin, u.key)
+	if err != nil {
+		return fmt.Errorf("--router: failed to validate tier targets against %s/v1/models: %v", u.origin, err)
 	}
-	if verifiedRouterCredential(u.origin, u.key) == "" {
-		return fmt.Errorf("--router: the fak router at %s rejected the key from %s (key-possession proof failed); check %s or --api-key-env", u.origin, u.keySourceLabel(), guardRouterKeyEnv)
+	have := make(map[string]bool, len(catalog))
+	for _, id := range catalog {
+		have[id] = true
+	}
+	keys := make([]string, 0, len(u.modelTiers))
+	for k := range u.modelTiers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, tier := range keys {
+		target := u.modelTiers[tier]
+		if !have[target] {
+			return fmt.Errorf("--router: mapped tier %s=%q is not in router model catalog at %s/v1/models (available: %s)", tier, target, u.origin, strings.Join(catalog, ", "))
+		}
 	}
 	return nil
 }
 
 // guardRouterBanner is the one-line launch note naming where model traffic goes.
 func guardRouterBanner(u guardRouterUpstream) string {
+	if summary := formatGuardRouterModelTiers(u.modelTiers); summary != "" {
+		return fmt.Sprintf("fak guard: --router: model traffic goes to the fak router at %s (%s; %s; tiers: %s)", u.origin, u.wireRouteLabel(), u.authPhrase(), summary)
+	}
 	return fmt.Sprintf("fak guard: --router: model traffic goes to the fak router at %s (%s; %s)", u.origin, u.wireRouteLabel(), u.authPhrase())
 }
 
 // guardRouterAuthLine is the startup report's upstream-auth line for --router, in place
 // of the subscription line the pinned Anthropic posture would otherwise print.
 func guardRouterAuthLine(u guardRouterUpstream) string {
-	return "fak guard: upstream auth — fak router at " + u.origin + " (" + u.authPhrase() + ")"
+	line := "fak guard: upstream auth — fak router at " + u.origin + " (" + u.authPhrase() + ")"
+	if summary := formatGuardRouterModelTiers(u.modelTiers); summary != "" {
+		line += "\nfak guard: router model tiers — " + summary + " (unknown IDs fail with model_not_found)"
+	}
+	return line
 }
 
 func (u guardRouterUpstream) authPhrase() string {

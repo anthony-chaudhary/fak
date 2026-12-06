@@ -132,6 +132,8 @@ type Config struct {
 	LlamaSoftSlotPolicy      string
 	FirstTokenWatchdog       time.Duration
 	PinUpstreamCredential    bool
+	AnthropicModelTiers      map[string]string
+	StrictAnthropicModelMap  bool
 	UpstreamResponseObserver func(status int, header http.Header)
 	// UpstreamTransportErrorObserver reports only transient dial/read/EOF/reset failures.
 	UpstreamTransportErrorObserver func(error)

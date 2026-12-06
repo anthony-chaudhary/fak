@@ -530,7 +530,9 @@ type Server struct {
 
 	auditLog func(log a2aAuditLog)
 
-	pinUpstreamCredential bool
+	pinUpstreamCredential   bool
+	anthropicModelTiers     map[string]string
+	strictAnthropicModelMap bool
 
 	cacheStream *cachemeta.StreamMetrics
 

@@ -323,6 +323,9 @@ func (s *Server) forwardsRequestModel() bool {
 	if _, dual := s.planner.(*DualPlanner); dual {
 		return true
 	}
+	if len(s.anthropicModelTiers) > 0 {
+		return true
+	}
 	return s.modelPassthrough
 }
 

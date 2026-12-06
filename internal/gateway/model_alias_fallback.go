@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
@@ -90,11 +91,110 @@ func (s *Server) canonicalServedAlias(id string) string {
 	return ""
 }
 
+func cloneAnthropicModelTiers(in map[string]string) map[string]string {
+	if len(in) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(in))
+	for k, v := range in {
+		key := strings.ToLower(strings.TrimSpace(k))
+		val := strings.TrimSpace(v)
+		if key != "" && val != "" {
+			out[key] = val
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+func formatAnthropicModelTiers(tiers map[string]string) string {
+	if len(tiers) == 0 {
+		return "none"
+	}
+	keys := make([]string, 0, len(tiers))
+	for k := range tiers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		parts = append(parts, k+"="+tiers[k])
+	}
+	return strings.Join(parts, ", ")
+}
+
+func ResolveAnthropicModelTier(requested string, tierMap map[string]string) (target, tier string, ok bool) {
+	req := strings.TrimSpace(requested)
+	if req == "" || len(tierMap) == 0 {
+		return "", "", false
+	}
+	base, _ := stripAliasVariantMarkers(strings.ToLower(req))
+	base = strings.TrimSpace(base)
+	if t := strings.TrimSpace(tierMap[base]); t != "" {
+		return t, base, true
+	}
+	for _, mapped := range tierMap {
+		m := strings.TrimSpace(mapped)
+		if m != "" && (strings.EqualFold(req, m) || strings.EqualFold(base, m)) {
+			return m, "direct", true
+		}
+	}
+	lookup := func(keys ...string) string {
+		for _, k := range keys {
+			if t := strings.TrimSpace(tierMap[k]); t != "" {
+				return t
+			}
+		}
+		return ""
+	}
+	switch {
+	case base == "haiku" || base == "small" || base == "fast" || base == "small_fast" ||
+		strings.HasPrefix(base, "claude-haiku-") || strings.HasPrefix(base, "claude-3-5-haiku") || strings.HasPrefix(base, "claude-3-haiku"):
+		if t := lookup("haiku", "small", "fast"); t != "" {
+			return t, "small", true
+		}
+	case base == "sonnet" || strings.HasPrefix(base, "claude-sonnet-") || strings.HasPrefix(base, "claude-3-5-sonnet") || strings.HasPrefix(base, "claude-3-7-sonnet") || strings.HasPrefix(base, "claude-3-sonnet"):
+		if t := lookup("sonnet", "main", "default"); t != "" {
+			return t, "main", true
+		}
+	case base == "opus" || strings.HasPrefix(base, "claude-opus-") || strings.HasPrefix(base, "claude-3-opus"):
+		if t := lookup("opus", "main", "default"); t != "" {
+			return t, "main", true
+		}
+	case base == "main" || base == "default":
+		if t := lookup("main", "default"); t != "" {
+			return t, "main", true
+		}
+	}
+	return "", "", false
+}
+
 func (s *Server) normalizeAnthropicRequestModel(w http.ResponseWriter, req *agent.AnthropicMessagesRequest) bool {
 	if req == nil {
 		return true
 	}
 	requested := strings.TrimSpace(req.Model)
+	if s != nil && (len(s.anthropicModelTiers) > 0 || s.strictAnthropicModelMap) {
+		target, tier, ok := ResolveAnthropicModelTier(requested, s.anthropicModelTiers)
+		if !ok {
+			writeErrCodeFields(w, http.StatusBadRequest, ErrCodeAliasModelNotFound,
+				fmt.Sprintf("unknown or unmapped Claude model %q for router tier map (%s)", requested, formatAnthropicModelTiers(s.anthropicModelTiers)),
+				map[string]any{"requested_model": requested})
+			return false
+		}
+		if target != requested {
+			req.Model = target
+			w.Header().Set(HeaderAliasFallback, requested+" -> "+target+" ("+tier+")")
+			if len(req.Raw) > 0 {
+				if out, spliced := spliceAnthropicModel(req.Raw, target); spliced {
+					req.Raw = out
+				}
+			}
+		}
+		return true
+	}
 	if requested == "" {
 		return true
 	}

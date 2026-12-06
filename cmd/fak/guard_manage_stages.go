@@ -352,6 +352,7 @@ type guardManageGatewayInputs struct {
 	extraHeaders            map[string]string
 	extraHeadersFunc        func() map[string]string
 	pinUpstream             bool
+	modelTiers              map[string]string
 	accountFailoverFunc     func(reason string) (newCred string, ok bool)
 	transientTargetFunc     func(status int) (newCred string, ok bool)
 	inKernelModel           *fakmodel.Model
@@ -463,16 +464,18 @@ func newGuardManageGateway(gf *manageFlagSet, in guardManageGatewayInputs) *gate
 		// --gguf alias as typed, or the literal "local") decode in-kernel and everything
 		// else proxies upstream unchanged. nil/false in the proxy path, so the default
 		// `fak guard -- claude` upstream behavior is unchanged.
-		InKernelModel:         inKernelModel,
-		Tokenizer:             inKernelTok,
-		InKernelQ4K:           inKernelQ4K,
-		InKernelPlanner:       inKernelPlanner,
-		LocalModelID:          localAlias,
-		Backend:               chatBackend,
-		Metal:                 useMetal,
-		SpeculativeMode:       resolvedSpeculative,
-		PinUpstreamCredential: pinUpstream,
-		RequireKey:            requireKey,
+		InKernelModel:           inKernelModel,
+		Tokenizer:               inKernelTok,
+		InKernelQ4K:             inKernelQ4K,
+		InKernelPlanner:         inKernelPlanner,
+		LocalModelID:            localAlias,
+		Backend:                 chatBackend,
+		Metal:                   useMetal,
+		SpeculativeMode:         resolvedSpeculative,
+		PinUpstreamCredential:   pinUpstream,
+		AnthropicModelTiers:     in.modelTiers,
+		StrictAnthropicModelMap: len(in.modelTiers) > 0,
+		RequireKey:              requireKey,
 		// The read-scoped twin of RequireKey (#5400): accepted ONLY on the observability
 		// reads, and published into the guard-session index so `fak session status <handle>`
 		// can fetch this session's /debug/vars from another process with no port or key

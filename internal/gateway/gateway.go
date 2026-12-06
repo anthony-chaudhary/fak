@@ -381,6 +381,8 @@ func buildServerBase(cfg Config, vc *validatedServerConfig, startup *startupProf
 		vdsoProxyFill:                cfg.VDSOProxyFill,
 		maxAgeByTool:                 cfg.ToolMaxAge,
 		pinUpstreamCredential:        cfg.PinUpstreamCredential,
+		anthropicModelTiers:          cloneAnthropicModelTiers(cfg.AnthropicModelTiers),
+		strictAnthropicModelMap:      cfg.StrictAnthropicModelMap,
 	}
 }
 
