@@ -74,18 +74,40 @@ type DemandUsageMapper struct {
 	wakeLatencies []float64
 }
 
+const (
+	defaultDemandRequestsPerGPU   = 4
+	defaultDemandKVUtilTarget     = 0.75
+	defaultDemandMaxClusterGPUs   = 8
+	defaultDemandStandbyCostRatio = 0.05
+
+	idleGapActiveThreshold = 5 * time.Second
+	idleGapShortThreshold  = 60 * time.Second
+	idleGapWarmThreshold   = 5 * time.Minute
+	idleGapNVMeThreshold   = 30 * time.Minute
+)
+
+func DefaultDemandUsageConfig() DemandUsageConfig {
+	return DemandUsageConfig{
+		RequestsPerGPU:   defaultDemandRequestsPerGPU,
+		KVUtilTarget:     defaultDemandKVUtilTarget,
+		MaxClusterGPUs:   defaultDemandMaxClusterGPUs,
+		StandbyCostRatio: defaultDemandStandbyCostRatio,
+	}
+}
+
 func NewDemandUsageMapper(cfg DemandUsageConfig) *DemandUsageMapper {
+	def := DefaultDemandUsageConfig()
 	if cfg.RequestsPerGPU <= 0 {
-		cfg.RequestsPerGPU = 4
+		cfg.RequestsPerGPU = def.RequestsPerGPU
 	}
 	if cfg.KVUtilTarget <= 0 || cfg.KVUtilTarget > 1 {
-		cfg.KVUtilTarget = 0.75
+		cfg.KVUtilTarget = def.KVUtilTarget
 	}
 	if cfg.MaxClusterGPUs <= 0 {
-		cfg.MaxClusterGPUs = 8
+		cfg.MaxClusterGPUs = def.MaxClusterGPUs
 	}
 	if cfg.StandbyCostRatio < 0 || cfg.StandbyCostRatio > 1 {
-		cfg.StandbyCostRatio = 0.05
+		cfg.StandbyCostRatio = def.StandbyCostRatio
 	}
 	return &DemandUsageMapper{
 		cfg:              cfg,
@@ -184,7 +206,7 @@ func (m *DemandUsageMapper) Report(now time.Time) DemandUsageReport {
 	medianGap := medianDuration(gapDurs)
 
 	recMin := 1
-	if zeroShare >= 0.30 && medianGap >= 60*time.Second {
+	if zeroShare >= 0.30 && medianGap >= idleGapShortThreshold {
 		recMin = 0
 	}
 	recMax := roundUpGPULadder(peakNeeded)
@@ -285,13 +307,13 @@ func (m *DemandUsageMapper) recordIdleGap(d time.Duration) {
 
 func bucketIdleGap(b *IdleGapBuckets, d time.Duration) {
 	switch {
-	case d < 5*time.Second:
+	case d < idleGapActiveThreshold:
 		b.Under5s++
-	case d < 60*time.Second:
+	case d < idleGapShortThreshold:
 		b.From5sTo60s++
-	case d < 5*time.Minute:
+	case d < idleGapWarmThreshold:
 		b.From60sTo5m++
-	case d < 30*time.Minute:
+	case d < idleGapNVMeThreshold:
 		b.From5mTo30m++
 	default:
 		b.Over30m++
@@ -338,13 +360,13 @@ func roundUpGPULadder(n int) int {
 }
 
 func chooseDormancyRung(recMin int, medianGap time.Duration) string {
-	if recMin >= 1 || medianGap < 5*time.Second {
+	if recMin >= 1 || medianGap < idleGapActiveThreshold {
 		return "R0_ACTIVE"
 	}
-	if medianGap < 5*time.Minute {
+	if medianGap < idleGapWarmThreshold {
 		return "R1_VMM_STANDBY"
 	}
-	if medianGap < 30*time.Minute {
+	if medianGap < idleGapNVMeThreshold {
 		return "R2_NVME_SNAPSHOT"
 	}
 	return "R3_COLD_PARKED"

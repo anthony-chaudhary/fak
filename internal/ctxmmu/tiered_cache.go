@@ -84,7 +84,7 @@ func NewCacheBuffer(seqLen int, capacity int, bytesPerTok int) *CacheBuffer {
 		capacity = seqLen
 	}
 	if bytesPerTok <= 0 {
-		bytesPerTok = 2 // default fp16
+		bytesPerTok = BytesPerF16
 	}
 	totalBytes := capacity * bytesPerTok
 	data := make([]byte, totalBytes)
@@ -160,7 +160,7 @@ func (e *PromptEntry) ByteSize() int64 {
 	}
 	bpt := e.bytesPerTok
 	if bpt <= 0 {
-		bpt = 2
+		bpt = BytesPerF16
 	}
 	return int64(len(e.Tokens)) * int64(bpt)
 }
@@ -293,7 +293,7 @@ type TieredPromptCache struct {
 // NewTieredPromptCache constructs a new TieredPromptCache with the specified configuration.
 func NewTieredPromptCache(cfg TieredCacheConfig) *TieredPromptCache {
 	if cfg.BytesPerTok <= 0 {
-		cfg.BytesPerTok = 2
+		cfg.BytesPerTok = BytesPerF16
 	}
 	tier, err := ResolveHiCacheTier(cfg.HiCache)
 	hasTier := err == nil
@@ -367,7 +367,7 @@ func (c *TieredPromptCache) SpillStats() TieredCacheSpillStats {
 func NewTieredPromptCacheWithMaxTokens(maxTokens int) *TieredPromptCache {
 	return NewTieredPromptCache(TieredCacheConfig{
 		MaxTokens:   maxTokens,
-		BytesPerTok: 2,
+		BytesPerTok: BytesPerF16,
 	})
 }
 
@@ -375,7 +375,7 @@ func NewTieredPromptCacheWithMaxTokens(maxTokens int) *TieredPromptCache {
 func DefaultTieredPromptCache() *TieredPromptCache {
 	return NewTieredPromptCache(TieredCacheConfig{
 		MaxTokens:   32768,
-		BytesPerTok: 2,
+		BytesPerTok: BytesPerF16,
 	})
 }
 

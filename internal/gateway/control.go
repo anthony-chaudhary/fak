@@ -45,18 +45,27 @@ type ControlConfigResponse struct {
 	Config      ScalarConfig `json:"config"`
 }
 
+const (
+	maxCompletionDeadlineMs       = 3600000
+	minStreamProgressTimeoutMs    = 5000
+	maxStreamProgressTimeoutMs    = 600000
+	maxWaitingSeqsCeiling         = 1000000
+	maxCompactHistoryBudgetTokens = 10000000
+	defaultMaxWaitingSeqs         = 1024
+)
+
 // Validate ensures all fields of ScalarConfig satisfy operational boundaries.
 func (c *ScalarConfig) Validate() error {
-	if c.CompletionDeadlineMs > 3600000 {
+	if c.CompletionDeadlineMs > maxCompletionDeadlineMs {
 		return errors.New("completion_deadline_ms exceeds ceiling of 3600000ms (1h)")
 	}
-	if c.StreamProgressTimeoutMs != 0 && (c.StreamProgressTimeoutMs < 5000 || c.StreamProgressTimeoutMs > 600000) {
+	if c.StreamProgressTimeoutMs != 0 && (c.StreamProgressTimeoutMs < minStreamProgressTimeoutMs || c.StreamProgressTimeoutMs > maxStreamProgressTimeoutMs) {
 		return errors.New("stream_progress_timeout_ms must be 0 (default) or within [5000, 600000]ms (5s-600s)")
 	}
-	if c.MaxWaitingSeqs > 1000000 {
+	if c.MaxWaitingSeqs > maxWaitingSeqsCeiling {
 		return errors.New("max_waiting_seqs exceeds ceiling of 1000000")
 	}
-	if c.CompactHistoryBudget < 0 || c.CompactHistoryBudget > 10000000 {
+	if c.CompactHistoryBudget < 0 || c.CompactHistoryBudget > maxCompactHistoryBudgetTokens {
 		return errors.New("compact_history_budget must be between 0 and 10000000")
 	}
 	if c.CompactAnchorHead < 0 || c.CompactAnchorHead > 1 {
@@ -89,7 +98,7 @@ func (s *Server) VersionedConfig() VersionedScalarConfig {
 		Config: ScalarConfig{
 			CompactHistoryBudget: s.compactHistoryBudget,
 			CompactAnchorHead:    anchor,
-			MaxWaitingSeqs:       1024,
+			MaxWaitingSeqs:       defaultMaxWaitingSeqs,
 			LogLevel:             "info",
 		},
 	}

@@ -184,13 +184,15 @@ type LinkHealthWatchdog struct {
 	onDegraded    func(bdf string, status LinkHealthStatus, reason string)
 }
 
+const defaultWatchdogSLADeadline = 50 * time.Millisecond
+
 // NewLinkHealthWatchdog constructs a new LinkHealthWatchdog.
 func NewLinkHealthWatchdog(cfg WatchdogConfig, hal *AMDGPUDirectHAL) *LinkHealthWatchdog {
 	if cfg.SignalSLADeadline <= 0 {
-		cfg.SignalSLADeadline = 50 * time.Millisecond
+		cfg.SignalSLADeadline = defaultWatchdogSLADeadline
 	}
 	if cfg.CQSLADeadline <= 0 {
-		cfg.CQSLADeadline = 50 * time.Millisecond
+		cfg.CQSLADeadline = defaultWatchdogSLADeadline
 	}
 
 	w := &LinkHealthWatchdog{
@@ -423,20 +425,21 @@ type QPAutoHealer struct {
 
 // NewQPAutoHealer creates a new QPAutoHealer.
 func NewQPAutoHealer(cfg AutoHealerConfig) *QPAutoHealer {
+	def := DefaultAutoHealerConfig()
 	if cfg.InitialBackoff <= 0 {
-		cfg.InitialBackoff = 5 * time.Millisecond
+		cfg.InitialBackoff = def.InitialBackoff
 	}
 	if cfg.MaxBackoff <= 0 {
-		cfg.MaxBackoff = 100 * time.Millisecond
+		cfg.MaxBackoff = def.MaxBackoff
 	}
 	if cfg.BackoffFactor <= 1.0 {
-		cfg.BackoffFactor = 2.0
+		cfg.BackoffFactor = def.BackoffFactor
 	}
 	if cfg.JitterFraction <= 0 {
-		cfg.JitterFraction = 0.2
+		cfg.JitterFraction = def.JitterFraction
 	}
 	if cfg.MaxRetries <= 0 {
-		cfg.MaxRetries = 5
+		cfg.MaxRetries = def.MaxRetries
 	}
 
 	src := rand.NewSource(time.Now().UnixNano())

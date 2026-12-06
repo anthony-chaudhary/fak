@@ -2,7 +2,20 @@ package engine
 
 import (
 	"fmt"
+	"os"
+	"strconv"
+	"strings"
 	"time"
+)
+
+const (
+	defaultKVDemotePressure  = 0.90
+	defaultKVPromotePressure = 0.70
+	defaultKVColdAfter       = 5 * time.Minute
+
+	envEngineKVDemotePressure  = "FAK_ENGINE_KV_DEMOTE_PRESSURE"
+	envEngineKVPromotePressure = "FAK_ENGINE_KV_PROMOTE_PRESSURE"
+	envEngineKVColdAfter       = "FAK_ENGINE_KV_COLD_AFTER"
 )
 
 // KVPrecision is the storage format of a resident key/value span.
@@ -58,12 +71,51 @@ type KVQuantizationTransition struct {
 	Reason string
 }
 
+func DefaultKVQuantizationThresholds() KVQuantizationThresholds {
+	demote := defaultKVDemotePressure
+	if raw := strings.TrimSpace(os.Getenv(envEngineKVDemotePressure)); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 && v <= 1 {
+			demote = v
+		}
+	}
+	promote := defaultKVPromotePressure
+	if raw := strings.TrimSpace(os.Getenv(envEngineKVPromotePressure)); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v >= 0 && v < demote {
+			promote = v
+		}
+	}
+	if promote >= demote {
+		promote = defaultKVPromotePressure
+		if promote >= demote {
+			promote = demote * 0.75
+		}
+	}
+	return KVQuantizationThresholds{
+		DemotePressure:  demote,
+		PromotePressure: promote,
+	}
+}
+
+func defaultKVColdAfterDuration() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv(envEngineKVColdAfter)); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			return d
+		}
+	}
+	return defaultKVColdAfter
+}
+
 func (p KVQuantizationThresholds) normalized() KVQuantizationThresholds {
+	def := DefaultKVQuantizationThresholds()
 	if p.DemotePressure <= 0 || p.DemotePressure > 1 {
-		p.DemotePressure = 0.90
+		p.DemotePressure = def.DemotePressure
 	}
 	if p.PromotePressure < 0 || p.PromotePressure >= p.DemotePressure {
-		p.PromotePressure = 0.70
+		if def.PromotePressure < p.DemotePressure {
+			p.PromotePressure = def.PromotePressure
+		} else {
+			p.PromotePressure = p.DemotePressure * 0.75
+		}
 	}
 	if p.AccuracyBudget < 0 {
 		p.AccuracyBudget = 0
@@ -251,7 +303,7 @@ func ApplyKVQuantization(now time.Time, pressure float64, candidate KVQuantizati
 	}
 	coldAfter := cfg.ColdAfter
 	if coldAfter <= 0 {
-		coldAfter = 5 * time.Minute
+		coldAfter = defaultKVColdAfterDuration()
 	}
 	if out.Candidate.ColdCodec == "" {
 		out.Candidate.ColdCodec = KVColdCodecNone
