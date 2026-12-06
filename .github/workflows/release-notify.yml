@@ -40,7 +40,7 @@ name: Release notify
 on:
   workflow_run:
     workflows: ["Release cadence", "release-artifacts"]
-    types: [completed]
+    types: [completed, requested]
 
 permissions:
   contents: read
@@ -58,7 +58,7 @@ jobs:
     # Mute switch: any value other than '0' (unset included) keeps notify armed.
     # Cadence runs only — release-artifacts runs take the notify-artifacts job
     # below (this job's classify reads cadence step names and would misread them).
-    if: ${{ vars.FAK_RELEASE_NOTIFY != '0' && github.event.workflow_run.name == 'Release cadence' }}
+    if: ${{ vars.FAK_RELEASE_NOTIFY != '0' && github.event.workflow_run.name == 'Release cadence' && github.event.action == 'completed' }}
     env:
       GOTOOLCHAIN: auto
       # Same keys the other feeders read: token is a secret, the channel is a repo var
@@ -203,10 +203,10 @@ jobs:
           go run ./cmd/fak scoreboard post \
             --channel "$FAK_RELEASES_CHANNEL" \
             --kpi auto-release \
-            --value fired \
-            --grade A \
-            --verdict OK \
-            --detail "autonomous release cut+tagged+published — $RUN_URL" \
+            --value page-published-pending \
+            --grade B \
+            --verdict PENDING \
+            --detail "release page published (PENDING release-artifacts verify-release #7326) — $RUN_URL" \
             --source ci || true
 
       # 2. FAILED MID-CHAIN — the execute chain started but a later step died. ACTION
@@ -275,7 +275,7 @@ jobs:
     name: notify on release-artifacts failure
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    if: ${{ vars.FAK_RELEASE_NOTIFY != '0' && github.event.workflow_run.name == 'release-artifacts' && github.event.workflow_run.conclusion == 'failure' }}
+    if: ${{ vars.FAK_RELEASE_NOTIFY != '0' && github.event.workflow_run.name == 'release-artifacts' }}
     env:
       GOTOOLCHAIN: auto
       FAK_SCOREBOARD_TOKEN: ${{ secrets.FAK_SCOREBOARD_TOKEN }}
@@ -318,8 +318,82 @@ jobs:
           echo "job=$failing" >> "$GITHUB_OUTPUT"
           echo "release-artifacts run ${RUN_ID} failed at job: ${failing:-unknown}" >> "$GITHUB_STEP_SUMMARY"
 
+      - name: classify artifact publication state
+        id: pubstate
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_STATUS: ${{ github.event.workflow_run.status }}
+          RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+          RUN_CREATED_AT: ${{ github.event.workflow_run.created_at }}
+          RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+          SLO_SECONDS: ${{ vars.FAK_ARTIFACT_QUEUE_SLO_SECONDS || '900' }}
+        run: |
+          set -euo pipefail
+          state="UNKNOWN"
+          if [ "$RUN_STATUS" = "completed" ] && [ "$RUN_CONCLUSION" = "success" ]; then
+            verify_concl="$(python - <<'PY'
+          import json
+          for job in json.load(open("jobs.json")).get("jobs", []):
+              if "verify-release" in (job.get("name") or "").lower():
+                  print(job.get("conclusion") or "")
+                  break
+          else:
+              print("")
+          PY
+          )"
+            if [ "$verify_concl" = "success" ]; then
+              state="VERIFIED_LATEST"
+            else
+              state="FAILED_QUARANTINED"
+            fi
+          elif [ "$RUN_STATUS" = "completed" ]; then
+            state="FAILED_QUARANTINED"
+          elif [ "$RUN_STATUS" = "queued" ]; then
+            state="$(python - <<'PY'
+          import json, os, datetime
+          slo = int(os.environ.get("SLO_SECONDS", "900") or "900")
+          created = datetime.datetime.fromisoformat(os.environ["RUN_CREATED_AT"].replace("Z", "+00:00"))
+          age = (datetime.datetime.now(datetime.timezone.utc) - created).total_seconds()
+          jobs = json.load(open("jobs.json")).get("jobs", [])
+          assigned = any(j.get("runner_name") or j.get("status") in ("in_progress", "completed") for j in jobs)
+          if not assigned and age > slo:
+              print("ARTIFACT_QUEUE_STALLED")
+          else:
+              print("PUBLISHED_PENDING")
+          PY
+          )"
+          fi
+          echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "alert_key=${state}:run=${RUN_ID}:attempt=${RUN_ATTEMPT:-1}" >> "$GITHUB_OUTPUT"
+
+      - name: notify artifacts verified latest
+        if: ${{ steps.pubstate.outputs.state == 'VERIFIED_LATEST' && env.FAK_SCOREBOARD_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          go run ./cmd/fak scoreboard post \
+            --channel "$FAK_RELEASES_CHANNEL" \
+            --kpi auto-release \
+            --value verified-latest \
+            --grade A \
+            --verdict OK \
+            --detail "release-artifacts verify-release (#7326) passed [${{ steps.pubstate.outputs.alert_key }}] — $RUN_URL" \
+            --source ci || true
+
+      - name: notify artifacts queue stalled
+        if: ${{ steps.pubstate.outputs.state == 'ARTIFACT_QUEUE_STALLED' && env.FAK_SCOREBOARD_TOKEN != '' }}
+        run: |
+          set -euo pipefail
+          go run ./cmd/fak scoreboard post \
+            --channel "$FAK_RELEASES_CHANNEL" \
+            --kpi auto-release \
+            --value artifact-queue-stalled \
+            --grade D \
+            --verdict ACTION \
+            --detail "ARTIFACT_QUEUE_STALLED: release-artifacts queued without runner past SLO [${{ steps.pubstate.outputs.alert_key }}] — $RUN_URL" \
+            --source ci || true
+
       - name: notify artifacts failure
-        if: ${{ env.FAK_SCOREBOARD_TOKEN != '' }}
+        if: ${{ steps.pubstate.outputs.state == 'FAILED_QUARANTINED' && env.FAK_SCOREBOARD_TOKEN != '' }}
         run: |
           set -euo pipefail
           go run ./cmd/fak scoreboard post \
@@ -328,7 +402,7 @@ jobs:
             --value artifacts-failed \
             --grade F \
             --verdict ACTION \
-            --detail "release-artifacts failed at '${{ steps.failing.outputs.job }}' — published release may be quarantined (prerelease/not-latest) or missing verified assets, see $RUN_URL" \
+            --detail "release-artifacts failed at '${{ steps.failing.outputs.job }}' [${{ steps.pubstate.outputs.alert_key }}] — published release may be quarantined (prerelease/not-latest) or missing verified assets, see $RUN_URL" \
             --source ci || true
 
       - name: note when notify was skipped

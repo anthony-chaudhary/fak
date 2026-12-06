@@ -49,6 +49,7 @@ var releaseStatusStableRE = regexp.MustCompile(`^stable/.+`)
 
 var releaseStatusRunJSON = releaseStatusRunPythonJSON
 var releaseStatusNow = func() time.Time { return time.Now().UTC() }
+var releaseStatusExternalJSON = releaseStatusRunExternalJSON
 
 type releaseStatusOptions struct {
 	AsJSON           bool
@@ -149,6 +150,7 @@ func buildReleaseStatus(root string, opts releaseStatusOptions) map[string]any {
 	ciDiag := releaseStatusCIDiagnosis(root, decision, contextPayload)
 	branchRegime := releaseStatusBranchRegimeMap(releaseStatusBranchRegime(root, lastTag))
 	cutPlan := releaseStatusCutPlan(root, opts)
+	ghRelease := releaseStatusGitHubReleaseView(root, lastTag, opts.SkipGH)
 	status := map[string]any{
 		"schema":             releaseStatusSchema,
 		"root":               root,
@@ -177,7 +179,8 @@ func buildReleaseStatus(root string, opts releaseStatusOptions) map[string]any {
 			"decision":                decision,
 			"cut_plan":                cutPlan,
 		},
-		"github_release": releaseStatusGitHubReleaseView(root, lastTag, opts.SkipGH),
+		"github_release": ghRelease,
+		"publication":    releaseStatusPublication(root, lastTag, ghRelease, opts.SkipGH),
 		"stable":         stable,
 		"cadence":        releaseStatusCadence(root),
 		"branch_regime":  branchRegime,
@@ -559,7 +562,7 @@ func releaseStatusGitHubReleaseView(root, tag string, skip bool) map[string]any 
 	if tag == "" {
 		return map[string]any{"status": "none", "tag": nil, "reason": "no rolling tag"}
 	}
-	doc, err := releaseStatusRunExternalJSONObject(root, releaseStatusGHTimeout, "gh", "release", "view", tag, "--json", "tagName,url,publishedAt,isDraft,isPrerelease")
+	doc, err := releaseStatusRunExternalJSONObject(root, releaseStatusGHTimeout, "gh", "release", "view", tag, "--json", "tagName,url,publishedAt,isDraft,isPrerelease,isLatest,assets,targetCommitish")
 	if err == nil {
 		doc["status"] = "present"
 		return doc
@@ -902,6 +905,9 @@ func renderReleaseStatus(status map[string]any) string {
 	if line := releaseStatusRenderContents(releaseStatusMap(rolling["contents"])); line != "" {
 		lines = append(lines, line)
 	}
+	if line := releaseStatusRenderPublication(status["publication"]); line != "" {
+		lines = append(lines, line)
+	}
 	if nextDraft := releaseStatusMap(rolling["next_draft"]); len(nextDraft) > 0 {
 		statusWord := "missing"
 		if releaseStatusBool(nextDraft["exists"]) {
@@ -1018,7 +1024,7 @@ func releaseStatusRunExternalJSON(root string, timeout time.Duration, name strin
 }
 
 func releaseStatusRunExternalJSONObject(root string, timeout time.Duration, name string, args ...string) (map[string]any, error) {
-	doc, err := releaseStatusRunExternalJSON(root, timeout, name, args...)
+	doc, err := releaseStatusExternalJSON(root, timeout, name, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -1285,4 +1291,117 @@ func releaseStatusNextDraft(root string) map[string]any {
 		"path":   "docs/releases/NEXT.md",
 		"exists": err == nil,
 	}
+}
+
+func releaseStatusPublication(root, tag string, ghRelease map[string]any, skipGH bool) releasestatus.PublicationState {
+	slo := releasestatus.DefaultArtifactQueueStalledSLO
+	if raw := strings.TrimSpace(os.Getenv("FAK_ARTIFACT_QUEUE_SLO")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d > 0 {
+			slo = d
+		}
+	}
+	expected := releasestatus.DefaultExpectedReleaseAssets
+	if raw := strings.TrimSpace(os.Getenv("FAK_RELEASE_EXPECTED_ASSETS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			expected = n
+		}
+	}
+	in := releasestatus.PublicationInput{
+		Tag:             tag,
+		Now:             releaseStatusNow(),
+		QueueStalledSLO: slo,
+		ExpectedAssets:  expected,
+	}
+	if skipGH || tag == "" {
+		return releasestatus.EvaluatePublicationState(in)
+	}
+	relStatus := releaseStatusString(ghRelease["status"])
+	if relStatus == "present" {
+		in.ReleaseKnown = true
+		in.ReleasePresent = true
+		in.IsDraft = releaseStatusBool(ghRelease["isDraft"])
+		in.IsPrerelease = releaseStatusBool(ghRelease["isPrerelease"])
+		in.IsLatest = releaseStatusBool(ghRelease["isLatest"])
+		in.TargetSHA = releaseStatusFirstString(releaseStatusTagSHA(root, tag), releaseStatusString(ghRelease["targetCommitish"]))
+		if assets, ok := ghRelease["assets"].([]any); ok {
+			in.PresentAssets = len(assets)
+		}
+	} else if relStatus == "missing" || relStatus == "none" {
+		in.ReleaseKnown = true
+		in.ReleasePresent = false
+		return releasestatus.EvaluatePublicationState(in)
+	} else {
+		return releasestatus.EvaluatePublicationState(in)
+	}
+
+	rawRuns, err := releaseStatusExternalJSON(root, releaseStatusGHTimeout, "gh", "run", "list", "--workflow", "release-artifacts.yml", "--limit", "20", "--json", "databaseId,attempt,status,conclusion,createdAt,headSha,url")
+	if err != nil {
+		return releasestatus.EvaluatePublicationState(in)
+	}
+	runs, _ := rawRuns.([]any)
+	var chosen map[string]any
+	for _, item := range runs {
+		row := releaseStatusMap(item)
+		if len(row) == 0 {
+			continue
+		}
+		headSHA := releaseStatusString(row["headSha"])
+		if in.TargetSHA != "" && releaseStatusSHAMatches(headSHA, in.TargetSHA) {
+			chosen = row
+			break
+		}
+	}
+	if len(chosen) == 0 {
+		return releasestatus.EvaluatePublicationState(in)
+	}
+	in.RunKnown = true
+	if id, ok := chosen["databaseId"].(float64); ok {
+		in.RunID = int64(id)
+	}
+	if att, ok := chosen["attempt"].(float64); ok {
+		in.RunAttempt = int(att)
+	}
+	in.RunStatus = releaseStatusString(chosen["status"])
+	in.RunConclusion = releaseStatusString(chosen["conclusion"])
+	if ts := releaseStatusString(chosen["createdAt"]); ts != "" {
+		if t, perr := time.Parse(time.RFC3339, ts); perr == nil {
+			in.RunCreatedAt = t
+		}
+	}
+	if in.RunID > 0 {
+		if jobsDoc, jerr := releaseStatusRunExternalJSONObject(root, releaseStatusGHTimeout, "gh", "run", "view", strconv.FormatInt(in.RunID, 10), "--json", "jobs"); jerr == nil {
+			if jobs, ok := jobsDoc["jobs"].([]any); ok && len(jobs) > 0 {
+				in.RunnerAssignedKnown = true
+				verifyVerdict := "PENDING"
+				for _, j := range jobs {
+					jm := releaseStatusMap(j)
+					jName := strings.ToLower(releaseStatusString(jm["name"]))
+					jStatus := strings.ToLower(releaseStatusString(jm["status"]))
+					jConcl := strings.ToLower(releaseStatusString(jm["conclusion"]))
+					if releaseStatusString(jm["runnerName"]) != "" || jStatus == "in_progress" || jStatus == "completed" {
+						in.RunnerAssigned = true
+					}
+					if strings.Contains(jName, "verify-release") {
+						switch {
+						case jConcl == "success":
+							verifyVerdict = "PASS"
+						case jConcl == "failure" || jConcl == "cancelled" || jConcl == "timed_out":
+							verifyVerdict = "FAIL"
+						}
+					}
+				}
+				in.VerifyVerdict = verifyVerdict
+			}
+		}
+	}
+	return releasestatus.EvaluatePublicationState(in)
+}
+
+func releaseStatusRenderPublication(raw any) string {
+	pub, ok := raw.(releasestatus.PublicationState)
+	if !ok {
+		return ""
+	}
+	return fmt.Sprintf("  publication: %s (run=%d attempt=%d queue_age=%ds runner=%s assets=%d/%d verify=%s latest=%s)",
+		pub.State, pub.RunID, pub.RunAttempt, pub.QueueAgeSeconds, pub.RunnerAssignment, pub.PresentAssets, pub.ExpectedAssets, pub.VerifyVerdict, pub.LatestState)
 }
