@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -383,130 +382,6 @@ func cudaPTXASVerboseFlags(ctx context.Context, args []string) []string {
 		return args
 	}
 	return PTXASVerboseFlags(args)
-}
-
-var (
-	ptxasEntryRe     = regexp.MustCompile(`Compiling entry function '([^']+)' for '([^']+)'`)
-	ptxasFuncPropRe  = regexp.MustCompile(`Function properties for (\S+)`)
-	ptxasRegistersRe = regexp.MustCompile(`(?i)\bused\s+(\d+)\s+registers?\b`)
-	ptxasStackRe     = regexp.MustCompile(`(?i)\b(\d+)\s+bytes?\s+stack\s+frame\b`)
-	ptxasCumStackRe  = regexp.MustCompile(`(?i)\b(\d+)\s+(?:bytes?\s+)?cumulative\s+stack\s+size\b`)
-	ptxasSpillStRe   = regexp.MustCompile(`(?i)\b(\d+)\s+bytes?\s+spill\s+stores?\b`)
-	ptxasSpillLdRe   = regexp.MustCompile(`(?i)\b(\d+)\s+bytes?\s+spill\s+loads?\b`)
-	ptxasSmemRe      = regexp.MustCompile(`(?i)\b(\d+)\s+bytes?\s+smem\b`)
-	ptxasCmemRe      = regexp.MustCompile(`(?i)\b(\d+)\s+bytes?\s+cmem(?:\[\d+\])?(?:\b|[\s,;]|$)`)
-)
-
-// ParsePTXASOutput parses nvcc/ptxas -v diagnostic output into per-kernel
-// static resource statistics across CUDA toolkit formatting variants.
-// Empty, module-level gmem, and non-ptxas diagnostic lines are ignored safely.
-func ParsePTXASOutput(output string) []PTXASResourceStats {
-	if strings.TrimSpace(output) == "" {
-		return nil
-	}
-	var results []PTXASResourceStats
-	var cur PTXASResourceStats
-	var hasCurrent, hasMetrics, hasRegisters, hasStackFrame, seenEntryProp, skipPropMetrics bool
-
-	flush := func() {
-		if hasCurrent && hasMetrics {
-			results = append(results, cur)
-		}
-		cur = PTXASResourceStats{}
-		hasCurrent = false
-		hasMetrics = false
-		hasRegisters = false
-		hasStackFrame = false
-		seenEntryProp = false
-		skipPropMetrics = false
-	}
-
-	for _, rawLine := range strings.Split(output, "\n") {
-		line := strings.TrimSpace(strings.TrimSuffix(rawLine, "\r"))
-		if line == "" {
-			continue
-		}
-		if m := ptxasEntryRe.FindStringSubmatch(line); len(m) == 3 {
-			flush()
-			cur = PTXASResourceStats{KernelName: m[1], Arch: m[2]}
-			hasCurrent = true
-			continue
-		}
-		if hasCurrent {
-			if m := ptxasFuncPropRe.FindStringSubmatch(line); len(m) == 2 {
-				if m[1] == cur.KernelName {
-					seenEntryProp = true
-					skipPropMetrics = false
-				} else if seenEntryProp || hasRegisters {
-					skipPropMetrics = true
-				} else {
-					skipPropMetrics = false
-				}
-				continue
-			}
-		}
-		if !hasCurrent {
-			if ptxasRegistersRe.MatchString(line) {
-				hasCurrent = true
-			} else {
-				continue
-			}
-		}
-		if m := ptxasRegistersRe.FindStringSubmatch(line); len(m) == 2 {
-			if n, err := strconv.Atoi(m[1]); err == nil {
-				cur.RegistersPerThread = n
-				hasRegisters = true
-				hasMetrics = true
-			}
-		}
-		if !skipPropMetrics {
-			if m := ptxasStackRe.FindStringSubmatch(line); len(m) == 2 {
-				if n, err := strconv.Atoi(m[1]); err == nil {
-					cur.StackFrameBytes = n
-					hasStackFrame = true
-					hasMetrics = true
-				}
-			}
-			if m := ptxasSpillStRe.FindStringSubmatch(line); len(m) == 2 {
-				if n, err := strconv.Atoi(m[1]); err == nil {
-					cur.SpillStoresBytes = n
-					hasMetrics = true
-				}
-			}
-			if m := ptxasSpillLdRe.FindStringSubmatch(line); len(m) == 2 {
-				if n, err := strconv.Atoi(m[1]); err == nil {
-					cur.SpillLoadsBytes = n
-					hasMetrics = true
-				}
-			}
-		}
-		if m := ptxasCumStackRe.FindStringSubmatch(line); len(m) == 2 {
-			if n, err := strconv.Atoi(m[1]); err == nil {
-				if !hasStackFrame {
-					cur.StackFrameBytes = n
-				}
-				hasMetrics = true
-			}
-		}
-		if m := ptxasSmemRe.FindStringSubmatch(line); len(m) == 2 {
-			if n, err := strconv.Atoi(m[1]); err == nil {
-				cur.StaticSmemBytes = n
-				hasMetrics = true
-			}
-		}
-		if !strings.Contains(strings.ToLower(line), "bytes gmem") {
-			for _, m := range ptxasCmemRe.FindAllStringSubmatch(line, -1) {
-				if len(m) == 2 {
-					if n, err := strconv.Atoi(m[1]); err == nil {
-						cur.ConstantMemBytes += n
-						hasMetrics = true
-					}
-				}
-			}
-		}
-	}
-	flush()
-	return results
 }
 
 type syncBuffer struct {

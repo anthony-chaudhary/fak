@@ -63,6 +63,12 @@ func run(stdout, stderr io.Writer, argv []string) int {
 		return devcmd.RunBuildVulkan(stdout, stderr, argv[1:])
 	case "build-cuda", "cuda-build":
 		return devcmd.RunBuildCUDA(stdout, stderr, argv[1:])
+	case "sass-audit":
+		return devcmd.RunSASSAudit(stdout, stderr, argv[1:])
+	case "sass-gen-tables":
+		return devcmd.RunSASSGenTables(stdout, stderr, argv[1:])
+	case "sass-probe":
+		return devcmd.RunSASSProbe(stdout, stderr, argv[1:])
 	case "goal-launch":
 		return devcmd.RunGoalLaunch(stdout, stderr, argv[1:])
 	case "goal-fleet":
@@ -256,6 +262,9 @@ func writeHelp(w io.Writer) {
 	fmt.Fprintln(w, "  allocation-check GGUF --sidecar F     audit a GGUF tensor inventory against its RCO allocation sidecar")
 	fmt.Fprintln(w, "  build-vulkan [subcommand] [flags]     orchestrate Vulkan compute build (shaders|lib|build|binary|test|verify)")
 	fmt.Fprintln(w, "  build-cuda [subcommand] [flags]       orchestrate CUDA compute build (check|build|test|bench|binary)")
+	fmt.Fprintln(w, "  sass-audit [flags]                    audit SASS disassembly and ptxas resource logs")
+	fmt.Fprintln(w, "  sass-gen-tables [flags]               generate SM ISA template tables from ptxas/nvdisasm")
+	fmt.Fprintln(w, "  sass-probe [flags]                    probe CUDA microarch latency and pipe ceilings")
 	fmt.Fprintln(w, "  goal-launch [flags]                   launch a detached goal worker")
 	fmt.Fprintln(w, "  goal-fleet [flags]                    run serialized goal fleet")
 	fmt.Fprintln(w, "  blast estimate PATH [flags]           estimate dependency blast radius")

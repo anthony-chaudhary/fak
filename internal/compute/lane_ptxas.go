@@ -8,18 +8,18 @@ package compute
 // not recognise is kept verbatim and counted; it never fails the parse.
 
 import (
-	"bufio"
 	"errors"
 	"fmt"
 	"io"
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/computebuild"
 )
 
 const (
 	ptxasProvenance         = "registers parsed from caller-supplied ptxas log"
-	ptxasMaxLineBytes       = 16 << 20
 	ptxasBuiltinCodes       = "vwbcahstijlmxynofdegz"
 	ptxasAnonymousNamespace = "_GLOBAL__N_1"
 	ptxasMaxSeqDigits       = 6
@@ -87,290 +87,61 @@ type PtxasReport struct {
 	Counts      PtxasCounts     `json:"counts"`
 }
 
-// ParsePtxasLog reads an `nvcc -Xptxas -v` stream. The only error is a read failure, including a line
-// longer than the reader's limit, so a truncated stream is never silently accepted.
 func ParsePtxasLog(r io.Reader) (PtxasReport, error) {
-	p := ptxasParser{archs: map[string]bool{}}
-	sc := bufio.NewScanner(r)
-	sc.Buffer(make([]byte, 0, 64<<10), ptxasMaxLineBytes)
-	for sc.Scan() {
-		p.lineNo++
-		p.line(strings.TrimRight(sc.Text(), "\r"))
+	raw, err := computebuild.ParsePTXASLog(r)
+	if err != nil {
+		return PtxasReport{}, err
 	}
-	if err := sc.Err(); err != nil {
-		return PtxasReport{}, fmt.Errorf("ptxas log after line %d: %w", p.lineNo, err)
-	}
-	return p.finish(), nil
-}
-
-type ptxasParser struct {
-	report      PtxasReport
-	lineNo      int
-	hasCur      bool
-	cur         int
-	expectFrame bool
-	usedSeen    bool
-	archs       map[string]bool
-}
-
-func (p *ptxasParser) line(text string) {
-	if body, ok := ptxasInfoBody(text); ok {
-		p.info(body, text)
-		return
-	}
-	if rest, ok := strings.CutPrefix(text, "##### UNIT "); ok {
-		p.unit(rest, text)
-		return
-	}
-	if strings.HasPrefix(text, "ptxas ") {
-		p.report.Counts.ToolErrorLines++
-		return
-	}
-	if strings.Contains(text, "bytes stack frame") {
-		p.frame(text)
-	}
-}
-
-// unit reads the "<name> exit=<n>" tail of a unit marker. A marker of another shape is kept verbatim.
-func (p *ptxasParser) unit(rest, raw string) {
-	fields := strings.Fields(rest)
-	if len(fields) != 2 {
-		p.report.Unattached = append(p.report.Unattached, raw)
-		return
-	}
-	code, ok := strings.CutPrefix(fields[1], "exit=")
-	exit, err := strconv.Atoi(code)
-	if !ok || err != nil {
-		p.report.Unattached = append(p.report.Unattached, raw)
-		return
-	}
-	p.report.Counts.Units++
-	if exit != 0 {
-		p.report.FailedUnits = append(p.report.FailedUnits, PtxasUnitExit{Unit: fields[0], Exit: exit})
-		p.report.Counts.FailedUnits++
-	}
-}
-
-// ptxasInfoBody returns the text after "ptxas info ...: " for an info line.
-func ptxasInfoBody(text string) (string, bool) {
-	rest, ok := strings.CutPrefix(text, "ptxas info")
-	if !ok {
-		return "", false
-	}
-	_, body, found := strings.Cut(rest, ": ")
-	if !found {
-		return "", true
-	}
-	return strings.TrimSpace(body), true
-}
-
-func (p *ptxasParser) info(body, raw string) {
-	switch {
-	case strings.HasPrefix(body, "Compiling entry function "):
-		p.compiling(strings.TrimPrefix(body, "Compiling entry function "), raw)
-	case strings.HasPrefix(body, "Function properties for "):
-		p.properties(strings.TrimPrefix(body, "Function properties for "))
-	case strings.HasPrefix(body, "Used "):
-		p.used(strings.TrimPrefix(body, "Used "), raw)
-	case strings.HasPrefix(body, "Compile time = "), strings.HasSuffix(body, " bytes gmem"):
-		// Known lines that describe no entry's registers, shared memory or spills.
-	default:
-		p.unparsed(raw)
-	}
-}
-
-func (p *ptxasParser) compiling(rest, raw string) {
-	mangled, arch, ok := ptxasParseCompiling(rest)
-	if !ok {
-		p.hasCur = false
-		p.unparsed(raw)
-		return
-	}
-	base, args, demangled := ptxasDemangle(mangled)
-	if !demangled {
-		base, args = "", nil
-	}
-	p.report.Entries = append(p.report.Entries, PtxasEntry{
-		Mangled: mangled, BaseName: base, TemplateArgs: args, Arch: arch, Line: p.lineNo,
-	})
-	p.cur, p.hasCur = len(p.report.Entries)-1, true
-	p.expectFrame, p.usedSeen = false, false
-	p.archs[arch] = true
-}
-
-// ptxasParseCompiling reads the body of "Compiling entry function '<name>' for 'sm_N'".
-func ptxasParseCompiling(rest string) (string, string, bool) {
-	rest, ok := strings.CutPrefix(rest, "'")
-	if !ok {
-		return "", "", false
-	}
-	name, after, found := strings.Cut(rest, "' for '")
-	if !found || name == "" {
-		return "", "", false
-	}
-	arch, ok := strings.CutSuffix(after, "'")
-	if !ok || !strings.HasPrefix(arch, "sm_") {
-		return "", "", false
-	}
-	return name, arch, true
-}
-
-// properties marks the next stack-frame line as this entry's only when the block names the current entry.
-// Callee blocks (ptxas-internal helpers printed before an entry) have no Used line and are only counted.
-func (p *ptxasParser) properties(name string) {
-	if p.hasCur && name == p.report.Entries[p.cur].Mangled {
-		p.expectFrame = true
-		return
-	}
-	p.expectFrame = false
-	p.report.Counts.CalleeBlocks++
-}
-
-func (p *ptxasParser) frame(text string) {
-	if !p.expectFrame {
-		return
-	}
-	p.expectFrame = false
-	e := &p.report.Entries[p.cur]
-	f, ok := ptxasParseFrame(strings.TrimSpace(text))
-	if !ok {
-		e.Unparsed = append(e.Unparsed, text)
-		return
-	}
-	e.HasFrame = true
-	e.StackFrameBytes, e.SpillStoreBytes, e.SpillLoadBytes = f.stack, f.store, f.load
-}
-
-type ptxasFrame struct{ stack, store, load int64 }
-
-// ptxasParseFrame reads "<n> bytes stack frame, <n> bytes spill stores, <n> bytes spill loads".
-func ptxasParseFrame(s string) (ptxasFrame, bool) {
-	parts := strings.Split(s, ", ")
-	if len(parts) != 3 {
-		return ptxasFrame{}, false
-	}
-	stack, ok1 := ptxasCountWithUnit(parts[0], " bytes stack frame")
-	store, ok2 := ptxasCountWithUnit(parts[1], " bytes spill stores")
-	load, ok3 := ptxasCountWithUnit(parts[2], " bytes spill loads")
-	return ptxasFrame{stack, store, load}, ok1 && ok2 && ok3
-}
-
-func (p *ptxasParser) used(body, raw string) {
-	if !p.hasCur {
-		p.unparsed(raw)
-		return
-	}
-	e := &p.report.Entries[p.cur]
-	if p.usedSeen {
-		e.Unparsed = append(e.Unparsed, raw)
-		return
-	}
-	p.usedSeen = true
-	seen := map[string]bool{}
-	for _, clause := range strings.Split(body, ", ") {
-		kind, ok := ptxasApplyUsedClause(&PtxasEntry{}, clause)
-		if !ok || seen[kind] {
-			e.Unparsed = append(e.Unparsed, clause)
-			continue
+	entries := make([]PtxasEntry, len(raw.Entries))
+	undemangled := 0
+	for i, e := range raw.Entries {
+		base, args, ok := ptxasDemangle(e.Mangled)
+		if !ok {
+			base, args = "", nil
+			undemangled++
 		}
-		seen[kind] = true
-		ptxasApplyUsedClause(e, clause)
-	}
-}
-
-// ptxasApplyUsedClause writes one clause of a Used line into e and returns the clause kind, so a repeated
-// kind is refused as unparsed. Clause order is not significant: ptxas has printed the stack-size clause
-// before the smem clause, and the grammar does not depend on that order.
-func ptxasApplyUsedClause(e *PtxasEntry, clause string) (string, bool) {
-	if n, ok := ptxasCountWithUnit(clause, " registers"); ok {
-		e.Registers, e.HasRegisters = int(n), true
-		return "registers", true
-	}
-	if rest, ok := strings.CutPrefix(clause, "used "); ok {
-		n, ok := ptxasCountWithUnit(rest, " barriers")
-		e.Barriers = int(n)
-		return "barriers", ok
-	}
-	if n, ok := ptxasCountWithUnit(clause, " bytes smem"); ok {
-		e.SmemBytes = n
-		return "smem", true
-	}
-	if n, ok := ptxasCountWithUnit(clause, " bytes cumulative stack size"); ok {
-		e.CumulativeStackBytes = n
-		return "cumulative_stack", true
-	}
-	return ptxasApplyCmemClause(e, clause)
-}
-
-// ptxasApplyCmemClause reads "<n> bytes cmem[<bank>]".
-func ptxasApplyCmemClause(e *PtxasEntry, clause string) (string, bool) {
-	head, tail, found := strings.Cut(clause, " bytes cmem[")
-	if !found {
-		return "", false
-	}
-	bankText, ok := strings.CutSuffix(tail, "]")
-	if !ok {
-		return "", false
-	}
-	bank, okBank := ptxasParseCount(bankText)
-	n, okNum := ptxasParseCount(head)
-	if !okBank || !okNum {
-		return "", false
-	}
-	if e.CmemBytes == nil {
-		e.CmemBytes = map[int]int64{}
-	}
-	e.CmemBytes[int(bank)] = n
-	return "cmem[" + bankText + "]", true
-}
-
-// ptxasCountWithUnit reads "<digits><unit>" where unit includes its leading space.
-func ptxasCountWithUnit(s, unit string) (int64, bool) {
-	num, ok := strings.CutSuffix(s, unit)
-	if !ok {
-		return 0, false
-	}
-	return ptxasParseCount(num)
-}
-
-func ptxasParseCount(s string) (int64, bool) {
-	if s == "" || strings.Trim(s, "0123456789") != "" {
-		return 0, false
-	}
-	n, err := strconv.ParseInt(s, 10, 64)
-	return n, err == nil
-}
-
-func (p *ptxasParser) unparsed(raw string) {
-	if p.hasCur {
-		e := &p.report.Entries[p.cur]
-		e.Unparsed = append(e.Unparsed, raw)
-		return
-	}
-	p.report.Unattached = append(p.report.Unattached, raw)
-}
-
-func (p *ptxasParser) finish() PtxasReport {
-	r := p.report
-	r.Counts.Entries = len(r.Entries)
-	unparsed := len(r.Unattached)
-	for i := range r.Entries {
-		e := &r.Entries[i]
-		if !e.HasRegisters {
-			r.Counts.Incomplete++
+		entries[i] = PtxasEntry{
+			Mangled:              e.Mangled,
+			BaseName:             base,
+			TemplateArgs:         args,
+			Arch:                 e.Arch,
+			Line:                 e.Line,
+			HasRegisters:         e.HasRegisters,
+			Registers:            e.Registers,
+			Barriers:             e.Barriers,
+			SmemBytes:            e.SmemBytes,
+			CumulativeStackBytes: e.CumulativeStackBytes,
+			CmemBytes:            e.CmemBytes,
+			HasFrame:             e.HasFrame,
+			StackFrameBytes:      e.StackFrameBytes,
+			SpillStoreBytes:      e.SpillStoreBytes,
+			SpillLoadBytes:       e.SpillLoadBytes,
+			Unparsed:             e.Unparsed,
 		}
-		if e.BaseName == "" {
-			r.Counts.Undemangled++
+	}
+	var failed []PtxasUnitExit
+	if len(raw.FailedUnits) > 0 {
+		failed = make([]PtxasUnitExit, len(raw.FailedUnits))
+		for i, u := range raw.FailedUnits {
+			failed[i] = PtxasUnitExit{Unit: u.Unit, Exit: u.Exit}
 		}
-		unparsed += len(e.Unparsed)
 	}
-	r.Counts.UnparsedClauses = unparsed
-	r.ArchsSeen = make([]string, 0, len(p.archs))
-	for a := range p.archs {
-		r.ArchsSeen = append(r.ArchsSeen, a)
-	}
-	sort.Strings(r.ArchsSeen)
-	return r
+	return PtxasReport{
+		Entries:     entries,
+		ArchsSeen:   raw.ArchsSeen,
+		Unattached:  raw.Unattached,
+		FailedUnits: failed,
+		Counts: PtxasCounts{
+			Entries:         raw.Counts.Entries,
+			Incomplete:      raw.Counts.Incomplete,
+			Undemangled:     undemangled,
+			UnparsedClauses: raw.Counts.UnparsedClauses,
+			CalleeBlocks:    raw.Counts.CalleeBlocks,
+			ToolErrorLines:  raw.Counts.ToolErrorLines,
+			Units:           raw.Counts.Units,
+			FailedUnits:     raw.Counts.FailedUnits,
+		},
+	}, nil
 }
 
 // ptxasDemangleBaseName recovers the namespace-qualified name of a function from its Itanium mangling,

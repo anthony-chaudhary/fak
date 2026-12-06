@@ -22,6 +22,7 @@ import (
 var (
 	ErrCUDAImageAuditToolMissing = errors.New("computebuild: selected CUDA toolkit has no cuobjdump")
 	ErrCUDAImageAuditInvalid     = errors.New("computebuild: CUDA archive image audit failed")
+	ErrCUDAToolkitToolMissing    = errors.New("computebuild: selected CUDA toolkit tool missing")
 )
 
 // CUDAArchiveImageAudit proves image coverage of one archive, independently of GPU execution.
@@ -35,7 +36,10 @@ type CUDAArchiveImageAudit struct {
 	PTXImageCount int      `json:"ptx_image_count"`
 }
 
-const cudaImageListingLimit = 1 << 20
+const (
+	cudaImageListingLimit  = 1 << 20
+	cudaToolkitOutputLimit = 16 << 20
+)
 
 var cudaImageListing = regexp.MustCompile(`^(ELF|PTX) file[ \t]+[1-9][0-9]*:[ \t]+(.+)\.(sm_[0-9]+[af]?)\.(cubin|ptx)$`)
 
@@ -183,8 +187,8 @@ func cudaFamilyELFArches(ctx context.Context, tool, archive string, tc *Toolchai
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, "--dump-elf-symbols", archive)
 	cmd.WaitDelay = 2 * time.Second
-	if tc != nil && len(tc.VsDevEnv) > 0 {
-		cmd.Env = MergeEnviron(os.Environ(), tc.VsDevEnv)
+	if env := cudaToolkitEnv(tc); env != nil {
+		cmd.Env = env
 	}
 	headers := &cudaFatbinELFArches{}
 	diagnostic := &cudaImageOutput{limit: 4096}
@@ -242,27 +246,80 @@ func cudaImageArchitectureKey(arch string) (digits, suffix string, ok bool) {
 	return strings.TrimLeft(digits, "0"), suffix, true
 }
 
-func cudaImageAuditTool(tc *Toolchain) (string, error) {
-	name := "cuobjdump"
+func cudaToolkitEnv(tc *Toolchain) []string {
+	if tc != nil && len(tc.VsDevEnv) > 0 {
+		return MergeEnviron(os.Environ(), tc.VsDevEnv)
+	}
+	return nil
+}
+
+func cudaToolkitTool(tc *Toolchain, name string) (string, error) {
+	switch name {
+	case "cuobjdump", "nvdisasm", "ptxas":
+	default:
+		return "", fmt.Errorf("%w: unsupported tool %q", ErrCUDAToolkitToolMissing, name)
+	}
+	binName := name
 	if runtime.GOOS == "windows" {
-		name += ".exe"
+		binName += ".exe"
 	}
 	var directory string
 	if tc != nil && tc.NVCC != "" {
 		compiler, err := exec.LookPath(tc.NVCC)
 		if err != nil {
-			return "", fmt.Errorf("%w: compiler: %v", ErrCUDAImageAuditToolMissing, err)
+			return "", fmt.Errorf("%w: compiler: %v", ErrCUDAToolkitToolMissing, err)
 		}
 		directory = filepath.Dir(compiler)
 	} else if tc != nil && tc.CUDAHome != "" {
 		directory = filepath.Join(tc.CUDAHome, "bin")
 	}
-	tool := filepath.Join(directory, name)
 	if directory == "" {
-		return "", fmt.Errorf("%w: no nvcc or CUDAHome selected", ErrCUDAImageAuditToolMissing)
+		return "", fmt.Errorf("%w: no nvcc or CUDAHome selected", ErrCUDAToolkitToolMissing)
 	}
+	tool := filepath.Join(directory, binName)
 	if !FileExists(tool) {
-		return "", fmt.Errorf("%w: expected %s beside the selected nvcc", ErrCUDAImageAuditToolMissing, tool)
+		return "", fmt.Errorf("%w: expected %s beside the selected nvcc", ErrCUDAToolkitToolMissing, tool)
+	}
+	return tool, nil
+}
+
+func CUDAToolkitTool(tc *Toolchain, name string) (string, error) {
+	return cudaToolkitTool(tc, name)
+}
+
+func RunCUDAToolkitTool(ctx context.Context, tc *Toolchain, name string, args []string, stdoutLimit int) ([]byte, error) {
+	tool, err := cudaToolkitTool(tc, name)
+	if err != nil {
+		return nil, err
+	}
+	if stdoutLimit <= 0 {
+		stdoutLimit = cudaToolkitOutputLimit
+	}
+	cmd := exec.CommandContext(ctx, tool, args...)
+	cmd.WaitDelay = 2 * time.Second
+	if env := cudaToolkitEnv(tc); env != nil {
+		cmd.Env = env
+	}
+	out := &cudaImageOutput{limit: stdoutLimit}
+	diagnostic := &cudaImageOutput{limit: 4096}
+	cmd.Stdout, cmd.Stderr = out, diagnostic
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("computebuild: %s: %w (%s)", name, err, strings.TrimSpace(string(diagnostic.data)))
+	}
+	if out.exceeded || diagnostic.exceeded {
+		return nil, fmt.Errorf("computebuild: %s output exceeds limit", name)
+	}
+	return out.data, nil
+}
+
+func RunNVDISASM(ctx context.Context, tc *Toolchain, args ...string) ([]byte, error) {
+	return RunCUDAToolkitTool(ctx, tc, "nvdisasm", args, cudaToolkitOutputLimit)
+}
+
+func cudaImageAuditTool(tc *Toolchain) (string, error) {
+	tool, err := cudaToolkitTool(tc, "cuobjdump")
+	if err != nil {
+		return "", fmt.Errorf("%w: %w", ErrCUDAImageAuditToolMissing, err)
 	}
 	return tool, nil
 }
@@ -314,8 +371,8 @@ func cudaImageList(ctx context.Context, tool, flag, archive string, tc *Toolchai
 	defer cancel()
 	cmd := exec.CommandContext(ctx, tool, flag, archive)
 	cmd.WaitDelay = 2 * time.Second
-	if tc != nil && len(tc.VsDevEnv) > 0 {
-		cmd.Env = MergeEnviron(os.Environ(), tc.VsDevEnv)
+	if env := cudaToolkitEnv(tc); env != nil {
+		cmd.Env = env
 	}
 	out := &cudaImageOutput{limit: cudaImageListingLimit}
 	diagnostic := &cudaImageOutput{limit: 4096}
