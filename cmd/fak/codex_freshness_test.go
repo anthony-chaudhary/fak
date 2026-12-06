@@ -220,6 +220,99 @@ func TestInspectCodexFreshnessDirtyWithoutResolvableTargetFailsClosed(t *testing
 	}
 }
 
+func TestRunCodexFreshnessAdmissionUnstamped(t *testing.T) {
+	const installed = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	t.Run("with target rebuilds", func(t *testing.T) {
+		restore := stubCodexFreshness(t, codexFreshnessAssessment{
+			Verdict:      codexFreshnessUnknown,
+			TargetCommit: installed,
+			Detail:       versionskew.Unstamped.String(),
+		})
+		defer restore()
+		codexFreshnessRunningCommit = func() string { return "" }
+		updated := false
+		codexFreshnessUpdate = func(_, _ string) (string, error) {
+			updated = true
+			return installed, nil
+		}
+		var gotTarget string
+		codexFreshnessReexec = func(_ string, _ []string, expectedCommit string) error {
+			gotTarget = expectedCommit
+			return nil
+		}
+		_, code, stop := runCodexFreshnessAdmission(nil)
+		if code != 0 || !stop || !updated || gotTarget != installed {
+			t.Fatalf("code=%d stop=%v updated=%v reexec_target=%q, want rebuild at %q", code, stop, updated, gotTarget, installed)
+		}
+	})
+	t.Run("without target refuses", func(t *testing.T) {
+		restore := stubCodexFreshness(t, codexFreshnessAssessment{
+			Verdict: codexFreshnessUnknown,
+			Detail:  versionskew.Unstamped.String(),
+		})
+		defer restore()
+		codexFreshnessRunningCommit = func() string { return "" }
+		updated := false
+		codexFreshnessUpdate = func(_, _ string) (string, error) {
+			updated = true
+			return "", nil
+		}
+		_, code, stop := runCodexFreshnessAdmission(nil)
+		if code == 0 || !stop || updated {
+			t.Fatalf("code=%d stop=%v updated=%v, want unstamped without target refused", code, stop, updated)
+		}
+	})
+	t.Run("cannot use inherited handoff", func(t *testing.T) {
+		restore := stubCodexFreshness(t, codexFreshnessAssessment{
+			Verdict:      codexFreshnessUnknown,
+			TargetCommit: installed,
+			Detail:       versionskew.Unstamped.String(),
+		})
+		defer restore()
+		codexFreshnessRunningCommit = func() string { return "" }
+		codexFreshnessParentPID = func() int { return 4242 }
+		t.Setenv(codexFreshnessReexecEnv, installed+":4242")
+		updated := false
+		codexFreshnessUpdate = func(_, _ string) (string, error) {
+			updated = true
+			return "", nil
+		}
+		args, code, stop := runCodexFreshnessAdmission(nil)
+		if args != nil || code == 0 || !stop || updated {
+			t.Fatalf("args=%q code=%d stop=%v updated=%v, want unstamped refused on reexec marker", args, code, stop, updated)
+		}
+	})
+}
+
+func TestInspectCodexFreshnessUnstampedTargetResolution(t *testing.T) {
+	const target = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	running := binstamp.Stamp{}
+	t.Run("resolves origin/main", func(t *testing.T) {
+		run := func(_ context.Context, dir, name string, args ...string) (string, bool) {
+			if dir != "/repo" || name != "git" {
+				t.Fatalf("runner dir=%q name=%q", dir, name)
+			}
+			return target + "\n", true
+		}
+		got := inspectCodexFreshness("/repo", running, versionskew.Runner(run)).Assessment
+		if got.Detail != versionskew.Unstamped.String() || got.TargetCommit != target {
+			t.Fatalf("assessment=%+v, want unstamped with target %q", got, target)
+		}
+	})
+	t.Run("missing or malformed ref fails closed", func(t *testing.T) {
+		for _, tc := range []struct {
+			out string
+			ok  bool
+		}{{ok: false}, {out: "bad-sha\n", ok: true}} {
+			run := func(context.Context, string, string, ...string) (string, bool) { return tc.out, tc.ok }
+			got := inspectCodexFreshness("/repo", running, versionskew.Runner(run)).Assessment
+			if got.Detail != versionskew.Unstamped.String() || got.TargetCommit != "" {
+				t.Fatalf("assessment=%+v, want unstamped without target", got)
+			}
+		}
+	})
+}
+
 func TestCodexFreshnessSelfUpdateUsesSupportedFlags(t *testing.T) {
 	want := []string{"self-update", "--json", "--root", `C:\work\fak`, "--target", `C:\bin\fak.exe`}
 	if got := codexFreshnessSelfUpdateArgs(`C:\work\fak`, `C:\bin\fak.exe`); !reflect.DeepEqual(got, want) {

@@ -602,7 +602,8 @@ When working in an environment with the companion private repository (`fak-priva
 2. **Fetch remotes and lock refs:** Fetch all remotes and tags across both trees, including runtime coordination lock references (`refs/fak/locks/*`).
 3. **Synchronize both trees:** Run `fak sync check` / `fak sync apply` in `fak` alongside fast-forward synchronization in `fak-private` (or via `fak-sync repo`).
 4. **Reconcile Go workspace:** Run `go work sync` to align Go module graphs across both repositories and ensure interface consistency across public packages (`pkg/*`) and private consumers.
-5. **Zero-leak verification:** Run boundary scrub audits (`tools/scrub_public_copy.py --audit-staged`) before publishing to ensure private tokens, internal hostnames, or proprietary code never leak into the public `fak` repository.
+5. **Stamp `go.work` builds explicitly:** Under a `go.work` workspace, Go's default `-buildvcs=auto` omits VCS revision metadata and produces an `UNSTAMPED` binary. Pass `-buildvcs=true` (with `-ldflags "-X github.com/anthony-chaudhary/fak/internal/appversion.BuildVersion=$(cat VERSION)"` or via `scripts/build.sh`) when building `./cmd/fak` inside `go.work`; inside a checkout with `origin/main`, `fak codex` rebuilds an `UNSTAMPED` binary via `fak self-update`.
+6. **Zero-leak verification:** Run boundary scrub audits (`tools/scrub_public_copy.py --audit-staged`) before publishing to ensure private tokens, internal hostnames, or proprietary code never leak into the public `fak` repository.
 
 Full contributor contract: [`CONTRIBUTING.md`](https://github.com/anthony-chaudhary/fak/blob/main/CONTRIBUTING.md). How a *feature*
 attaches as a leaf behind a `Register*` seam: [`EXTENDING.md`](https://github.com/anthony-chaudhary/fak/blob/main/EXTENDING.md). A

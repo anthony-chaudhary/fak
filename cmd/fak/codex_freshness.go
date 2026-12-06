@@ -113,7 +113,7 @@ var (
 
 func inspectCodexFreshness(root string, running binstamp.Stamp, run versionskew.Runner) codexFreshnessInspection {
 	skew := versionskew.AssessStamp(context.Background(), run, root, "origin/main", running)
-	if skew.Verdict == versionskew.Dirty && skew.TrunkTip == "" {
+	if (skew.Verdict == versionskew.Dirty || skew.Verdict == versionskew.Unstamped) && skew.TrunkTip == "" {
 		skew.TrunkTip = codexFreshnessResolveCommit(root, run)
 	}
 	assessment := codexFreshnessAssessment{
@@ -264,7 +264,7 @@ func runCodexFreshnessAdmission(args []string) ([]string, int, bool) {
 		return nil, 1, true
 	}
 	if inspection.Assessment.Verdict == codexFreshnessUnknown &&
-		inspection.Assessment.Detail == versionskew.Dirty.String() &&
+		(inspection.Assessment.Detail == versionskew.Dirty.String() || inspection.Assessment.Detail == versionskew.Unstamped.String()) &&
 		isFullGitCommit(strings.TrimSpace(inspection.Assessment.TargetCommit)) {
 		inspection.Assessment.Verdict = codexFreshnessRebuild
 	}
