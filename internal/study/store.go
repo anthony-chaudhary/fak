@@ -1,4 +1,3 @@
-// Package study persists immutable source-to-decision receipts.
 package study
 
 import (
