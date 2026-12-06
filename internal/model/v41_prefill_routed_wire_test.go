@@ -122,7 +122,9 @@ func TestV41PrefillWireInstallFailsClosed(t *testing.T) {
 		},
 		"projection not resident": func(t *testing.T) (*Model, *v41WireFake, bool) {
 			m := v41WireModel(L, E, H, I)
-			delete(m.kqw, layerName(1, "ffn.experts.1.w2.weight"))
+			for l := 0; l < L; l++ {
+				delete(m.kqw, layerName(l, "ffn.experts.1.w2.weight"))
+			}
 			return m, &v41WireFake{v41FusedFake: v41FusedFake{qualified: true}}, false
 		},
 	}
@@ -287,5 +289,67 @@ func TestV41PrefillForwardDrainReleasesPrefetch(t *testing.T) {
 	}
 	if err := (*v41ForwardState)(nil).drainPrefillRouted(); err != nil {
 		t.Fatalf("nil state drain: %v", err)
+	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestV41PrefillWireInstallPerLayerMixedDtype(t *testing.T) {
+	const L, E, H, I = 4, 3, 8, 4
+	m := v41WireModel(L, E, H, I)
+	m.kqw[layerName(1, "ffn.experts.0.w2.weight")].kind = kindIQ2XS
+	for e := 0; e < E; e++ {
+		for _, name := range v41PrefillExpertNames(2, e) {
+			m.kqw[name].kind = kindIQ2XS
+		}
+	}
+	be := &v41WireFake{v41FusedFake: v41FusedFake{qualified: true}}
+	s, st := v41WireSession(t, m, be)
+	st.callbackOwner = s
+	src := st.prefillRoutedSource
+	if src == nil {
+		t.Fatal("mixed dtype on layer 1 disabled batched prefill for all layers")
+	}
+	if be.prepCalls != 1 {
+		t.Fatalf("prepare calls = %d, want 1", be.prepCalls)
+	}
+	if len(src.LayerDtype) != 3 {
+		t.Fatalf("admitted layers = %v, want 3 uniform layers (0, 2, 3)", src.LayerDtype)
+	}
+	if src.LayerDtype[0] != compute.IQ2_XXS || src.LayerDtype[2] != compute.IQ2_XS || src.LayerDtype[3] != compute.IQ2_XXS {
+		t.Fatalf("layer dtypes = %v, want {0:IQ2_XXS, 2:IQ2_XS, 3:IQ2_XXS}", src.LayerDtype)
+	}
+	if _, ok := src.LayerDtype[1]; ok {
+		t.Fatal("mixed-dtype layer 1 was admitted")
+	}
+	picks := [][]routePick{
+		{{expert: 0, weight: 0.6}, {expert: 1, weight: 0.4}},
+		{{expert: 1, weight: 0.5}, {expert: 2, weight: 0.5}},
+		{{expert: 0, weight: 0.7}, {expert: 2, weight: 0.3}},
+	}
+	rows := v41HookRows(3, H)
+	wantHandled := [L]bool{true, false, true, true}
+	for l := 0; l < L; l++ {
+		out, handled, err := m.v41PrefillRoutedFused(v41LayerMoEInput{l: l, H: H, st: st}, st, rows, picks)
+		if err != nil {
+			t.Fatalf("layer %d unexpected err: %v", l, err)
+		}
+		if handled != wantHandled[l] {
+			t.Fatalf("layer %d handled=%v, want %v", l, handled, wantHandled[l])
+		}
+		if handled && len(out) != len(rows) {
+			t.Fatalf("layer %d rows=%d, want %d", l, len(out), len(rows))
+		}
+	}
+	if st.prefillRouted.Layers != 3 {
+		t.Fatalf("fused layers = %d, want 3", st.prefillRouted.Layers)
+	}
+	if st.prefillRouted.Fallbacks[v41PrefillReasonDtype] != 1 {
+		t.Fatalf("dtype fallbacks = %d, want 1 (layer 1 only)", st.prefillRouted.Fallbacks[v41PrefillReasonDtype])
+	}
+	if st.prefillRouted.Fallbacks[v41PrefillReasonBlobError] != 0 {
+		t.Fatalf("blob error fallbacks = %d, want 0", st.prefillRouted.Fallbacks[v41PrefillReasonBlobError])
+	}
+	if err := st.drainPrefillRouted(); err != nil {
+		t.Fatalf("drain: %v", err)
 	}
 }

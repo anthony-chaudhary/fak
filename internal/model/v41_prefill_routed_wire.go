@@ -256,23 +256,31 @@ func (s *Session) v41InstallPrefillRouted(st *v41ForwardState) {
 	m := s.M
 	cfg := m.Cfg
 	E, H, I := cfg.NumExperts, cfg.HiddenSize, cfg.MoEIntermediateSize
-	var dt compute.Dtype
+	var firstDtype compute.Dtype
+	layerDtype := make(map[int]compute.Dtype, cfg.NumLayers)
 	maxBlob := 0
+	var firstErr error
+	skipped := 0
 	for l := 0; l < cfg.NumLayers; l++ {
 		d, n, err := v41PrefillLayerBytes(l, E, m.v41PrefillProjectionSize)
 		if err != nil {
-			log.Printf("v41 prefill routed: not installed, fallback to historical path: %v", err)
-			return
+			if firstErr == nil {
+				firstErr = err
+			}
+			skipped++
+			continue
 		}
-		if l == 0 {
-			dt = d
-		} else if d != dt {
-			log.Printf("v41 prefill routed: not installed, layer %d dtype differs from layer 0", l)
-			return
+		if len(layerDtype) == 0 {
+			firstDtype = d
 		}
+		layerDtype[l] = d
 		if n > maxBlob {
 			maxBlob = n
 		}
+	}
+	if len(layerDtype) == 0 {
+		log.Printf("v41 prefill routed: not installed, fallback to historical path: %v", firstErr)
+		return
 	}
 	// Refuse before Prepare reserves the slots, so a too-large model never reaches the kernel stage.
 	if !v41PrefillCheckStagingBudget(st, s.Backend, m.expertCheckpoint.DeviceRingBudget(), int64(maxBlob), int64(H)*int64(I)*2) {
@@ -288,11 +296,18 @@ func (s *Session) v41InstallPrefillRouted(st *v41ForwardState) {
 		_, b, err := v41PrefillBuildLayerBlob(layer, experts, m.v41PrefillRawProjection)
 		return b, err
 	}
-	st.prefillRoutedSource = &v41PrefillRoutedSource{Dtype: dt, Blob: func(layer int, experts []int) ([]byte, error) {
-		if !v41PrefillIsAllExperts(experts, E) {
-			return build(layer, experts)
-		}
-		return cache.get(layer, func() ([]byte, error) { return build(layer, v41PrefillAllExperts(E)) })
-	}}
-	log.Printf("v41 prefill routed: prepared ubatch=%d blob_bytes=%d slots=%d", ubatch, maxBlob, v41PrefillRoutedSlots)
+	st.prefillRoutedSource = &v41PrefillRoutedSource{
+		Dtype:      firstDtype,
+		LayerDtype: layerDtype,
+		Blob: func(layer int, experts []int) ([]byte, error) {
+			if _, ok := layerDtype[layer]; !ok {
+				return nil, fmt.Errorf("layer %d: not eligible for batched routed prefill", layer)
+			}
+			if !v41PrefillIsAllExperts(experts, E) {
+				return build(layer, experts)
+			}
+			return cache.get(layer, func() ([]byte, error) { return build(layer, v41PrefillAllExperts(E)) })
+		},
+	}
+	log.Printf("v41 prefill routed: prepared ubatch=%d blob_bytes=%d slots=%d layers=%d/%d skipped=%d", ubatch, maxBlob, v41PrefillRoutedSlots, len(layerDtype), cfg.NumLayers, skipped)
 }
