@@ -4,6 +4,7 @@ package model
 
 import (
 	"math"
+	"math/rand"
 	"os"
 	"testing"
 
@@ -57,7 +58,12 @@ func TestCUDAExpertSwiGLUKQuantResidentWarmParity(t *testing.T) {
 		put  func(*Model, string, int)
 	}{
 		{name: "Q4_K", put: func(m *Model, name string, seed int) {
-			m.q4kw[name] = &q4kTensor{out: H, in: H, raw: buildRawQ4K(t, H, H, seed), nblk: 1}
+			raw := make([]byte, H*q4kBlockBytes)
+			rng := rand.New(rand.NewSource(int64(seed)))
+			for b := 0; b < H; b++ {
+				randQ4KBlockBounded(rng, raw[b*q4kBlockBytes:(b+1)*q4kBlockBytes], 10, 15)
+			}
+			m.q4kw[name] = &q4kTensor{out: H, in: H, raw: raw, nblk: 1}
 		}},
 		{name: "Q5_K_raw", put: func(m *Model, name string, seed int) {
 			m.kqw[name] = expertHALQ5KTensor(H, H, uint64(seed))
