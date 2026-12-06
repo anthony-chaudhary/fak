@@ -429,6 +429,7 @@ func TestCIProvenanceFullGateRejectsMixedAttempts(t *testing.T) {
 		job      string
 		field    string
 		value    string
+		result   string
 		verified bool
 		release  bool
 	}{
@@ -436,24 +437,33 @@ func TestCIProvenanceFullGateRejectsMixedAttempts(t *testing.T) {
 		{name: "current PR attempt", event: "pull_request", verified: true},
 		{name: "current manual attempt remains diagnostic", event: "workflow_dispatch", verified: true},
 		{name: "stale build attempt", event: "push", job: "build-vet-test", field: "run_attempt", value: "1"},
-		{name: "stale race attempt", event: "push", job: "race-detector", field: "run_attempt", value: "1"},
+		{name: "current nightly attempt runs the heavy tier", event: "schedule", verified: true},
+		{name: "stale race attempt", event: "schedule", job: "race-detector", field: "run_attempt", value: "1"},
+		{name: "stale coverage merge attempt", event: "schedule", job: "coverage-merge", field: "run_attempt", value: "1"},
 		{name: "stale snapshot attempt", event: "push", job: "head-snapshot-build", field: "run_attempt", value: "1"},
 		{name: "missing build attempt", event: "push", job: "build-vet-test", field: "run_attempt"},
-		{name: "different race run", event: "push", job: "race-detector", field: "run_id", value: "99"},
+		{name: "different race run", event: "schedule", job: "race-detector", field: "run_id", value: "99"},
+		{name: "stale gate attempt", event: "push", job: "gates-c", field: "run_attempt", value: "1"},
+		{name: "push must not carry heavy-tier jobs", event: "push", job: "race-detector", result: "success"},
+		{name: "PR must not carry heavy-tier jobs", event: "pull_request", job: "coverage-shard", result: "success"},
 		{name: "missing snapshot run", event: "push", job: "head-snapshot-build", field: "run_id"},
 		{name: "snapshot tested different source", event: "push", job: "head-snapshot-build", field: "sha", value: strings.Repeat("c", 40)},
 		{name: "snapshot tested different tree", event: "push", job: "head-snapshot-build", field: "tree", value: strings.Repeat("d", 40)},
-		{name: "PR retained previous race attempt", event: "pull_request", job: "race-detector", field: "run_attempt", value: "1"},
+		{name: "PR retained previous gate attempt", event: "pull_request", job: "gates-a", field: "run_attempt", value: "1"},
 		{name: "manual retained previous routed attempt", event: "workflow_dispatch", job: "testroute-ci-only", field: "run_attempt", value: "1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			full := []string{"build-vet-test", "coverage-shard", "coverage-merge", "gates-a", "gates-b", "gates-c", "gates-d", "race-detector"}
-			required := append(append([]string{}, full...), "head-snapshot-build")
+			gate := []string{"build-vet-test", "gates-a", "gates-b", "gates-c", "gates-d"}
+			heavy := []string{"coverage-shard", "coverage-merge", "race-detector"}
+			full := append(append([]string{}, gate...), heavy...)
+			required := append(append([]string{}, gate...), "head-snapshot-build")
 			class := "full"
 			ref := "refs/heads/main"
 			if tc.event == "pull_request" {
-				required = full
+				required = gate
 				ref = "refs/pull/17/merge"
+			} else if tc.event == "schedule" {
+				required = full
 			} else if tc.event == "workflow_dispatch" {
 				required = []string{"testroute-ci-only"}
 				class = "diagnostic"
@@ -467,7 +477,11 @@ func TestCIProvenanceFullGateRejectsMixedAttempts(t *testing.T) {
 					"sha": sha, "tree": tree, "run_id": "100", "run_attempt": "2",
 				}}
 			}
-			if tc.job != "" {
+			if tc.result != "" {
+				jobs[tc.job] = map[string]any{"result": tc.result, "outputs": map[string]string{
+					"sha": sha, "tree": tree, "run_id": "100", "run_attempt": "2",
+				}}
+			} else if tc.job != "" {
 				outputs := jobs[tc.job].(map[string]any)["outputs"].(map[string]string)
 				if tc.value == "" {
 					delete(outputs, tc.field)

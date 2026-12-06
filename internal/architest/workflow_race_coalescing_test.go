@@ -948,7 +948,8 @@ func TestRaceConcurrencyCoalescesOrdinaryMainAndIsolatesPRs(t *testing.T) {
 		// compare the whitespace-normalized block, not one line's exact spelling.
 		norm := strings.Join(strings.Fields(block), " ")
 		if !strings.Contains(norm, "if: github.event_name != 'workflow_dispatch'") &&
-			!strings.Contains(norm, "if: >- github.event_name != 'workflow_dispatch'") {
+			!strings.Contains(norm, "if: >- github.event_name != 'workflow_dispatch'") &&
+			!strings.Contains(norm, "if: github.event_name == 'schedule'") {
 			t.Fatalf("race-detector must be guarded to non-dispatch events so release-intent evidence cannot be superseded")
 		}
 	})

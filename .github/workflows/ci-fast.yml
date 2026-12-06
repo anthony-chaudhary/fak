@@ -4,8 +4,8 @@
 #
 # It runs the same correctness-gating steps as ci.yml's build-vet-test job —
 # build + vet + `go test ./...` WITHOUT `-race` — and nothing else. The slow
-# `-race` job stays in ci.yml as a non-blocking post-merge guard: it still runs
-# on every push, it just no longer sits on the release-decide critical path.
+# `-race` job stays in ci.yml as a non-blocking guard: it runs on ci.yml's
+# nightly schedule (not on push), off the release-decide critical path.
 #
 # Contract: release_decide reads this workflow's latest decisive (completed)
 # conclusion on main — the RUN-level conclusion + headSha from `gh run list`
@@ -99,8 +99,8 @@ env:
   # LOC caps, the enum-exhaustiveness floor, lane-tree taxonomy parity, generated
   # verb-page freshness, live commit-subject parsing, the change-detector test
   # ratchet), not shipped behavior. Any unrelated landing can red them, which
-  # held every release for 7+ main runs on 2026-10-12. The decisive shards skip exactly these names; ci.yml's full
-  # `go test ./...` still runs them on every push. Receipts record the -skip argv
+  # held every release for 7+ main runs on 2026-10-12. The decisive shards skip exactly these names; ci.yml's gates-c
+  # runs them advisory on every push; its nightly whole-repo `go test ./...` runs them hard. Receipts record the -skip argv
   # and the verifier refuses any other value. The list is pinned, name by name, by
   # internal/releasereadiness TestFastReleaseGateSkipsOnlyPinnedLiveTreeRatchets.
   CI_FAST_ADVISORY_TESTS: "^(TestLiveTreeUnderCeiling|TestTreeEnumExhaustivenessNotGrowing|TestLiveInternalGoPackagesResolveToExplicitLaneTrees|TestCheckedInPageIsFresh|TestLiveGitGatherIsWellFormed|TestTestSuitePolicy)$"

@@ -26,6 +26,18 @@ on:
       - '.claude-plugin/**'
       - 'plugins/fak/.claude-plugin/**'
   pull_request:
+  # Heavy tier (unit-wall-time doctrine §7 "move heavy work to a tier"): the
+  # coverage-instrumented suite (coverage-shard + coverage-merge, 60 legs) and the
+  # -race suite (race-detector, 75 legs) run nightly here, not on every push/PR.
+  # Push/PR keep build-vet-test, gates-a..d and head-snapshot-build in this
+  # workflow; the push/PR test gate is ci-fast.yml, which runs go test (no -race)
+  # over the changed packages' reverse-dependency closure (cifastshard scope),
+  # not the whole repo. The ci-fast-skipped live-tree ratchets run on push in
+  # gates-c. This is a recorded scope cut (doctrine H3), not a speedup: a data
+  # race, a coverage drop, or a test outside the changed closure that a push
+  # breaks now surfaces in the nightly whole-repo run, not on that push.
+  schedule:
+    - cron: '23 6 * * *'
   workflow_dispatch:
     inputs:
       go_test_args_json:
@@ -358,7 +370,8 @@ jobs:
   # pins the leg count; change both together.
   coverage-shard:
     needs: build-vet-test
-    if: github.event_name != 'workflow_dispatch'
+    # Heavy tier: nightly schedule only (see the schedule trigger above).
+    if: github.event_name == 'schedule'
     name: go test ./... (coverage) · ${{ matrix.id }}
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -561,7 +574,8 @@ jobs:
 
   coverage-merge:
     needs: [build-vet-test, coverage-shard]
-    if: github.event_name != 'workflow_dispatch'
+    # Heavy tier: nightly schedule only (see the schedule trigger above).
+    if: github.event_name == 'schedule'
     name: coverage · merge shard profiles · report + trend
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -1705,6 +1719,19 @@ jobs:
           go test -count=1 ./internal/boundarylint -run '^(TestChangeDetectorRule|TestTestSuitePolicy)$'
           go run ./cmd/fak boundary
 
+      # Live-tree ratchets that ci-fast skips by name (CI_FAST_ADVISORY_TESTS) used
+      # to run on push only inside coverage-shard's whole-repo go test ./..., which
+      # is now nightly. Run exactly those names here, in their own packages, so a
+      # push that stales a generated page or breaks a god-file cap is still
+      # visible on that push. ADVISORY on push (a warning, same class as ci-fast
+      # gives them: any unrelated landing can red a live-tree ratchet); the nightly
+      # whole-repo coverage-shard run keeps them hard. TestTestSuitePolicy is
+      # already covered by the step above.
+      - name: live-tree ratchets skipped by ci-fast (advisory on push; god-file cap · enum floor · lane trees · verb page · git gather)
+        continue-on-error: true
+        run: |
+          go test -count=1 -run '^(TestLiveTreeUnderCeiling|TestTreeEnumExhaustivenessNotGrowing|TestLiveInternalGoPackagesResolveToExplicitLaneTrees|TestCheckedInPageIsFresh|TestLiveGitGatherIsWellFormed)$'             ./internal/godfileceiling ./internal/enumlint ./internal/devindex ./cmd/verbsdoc ./internal/flowmetrics
+
       # Public-copy leak gate: the machine backstop for the redact-needle floor.
       # The local pre-commit hook (tools/githooks/pre-commit) only fires on a clone
       # that ran `install_trunk_guard.py`; an un-armed clone — or any path that
@@ -1847,12 +1874,11 @@ jobs:
           if-no-files-found: error
 
 
-  # E-001 (Go Race Detector Support): the data-race gate. The build-vet-test job
-  # above runs `go test ./...` WITHOUT instrumentation; this job re-runs the SAME
-  # suite under `-race`, which is the only thing that turns a benign-looking
+  # E-001 (Go Race Detector Support): the data-race gate. ci-fast.yml and the
+  # nightly coverage-shard run `go test` WITHOUT instrumentation; this job runs the
+  # whole suite under `-race`, which is the only thing that turns a benign-looking
   # concurrent read/write into a hard CI failure. Kept a SEPARATE job (not a step)
-  # so the race signal is its own required check and its ~2-10x slowdown never
-  # gates the fast build/vet/test feedback.
+  # on the nightly schedule so its ~2-10x slowdown never gates push feedback.
   #
   # WHY THIS DOESN'T RUN LOCALLY ON EVERY BOX: `-race` requires cgo + a C
   # compiler. The canonical Windows dev host has CGO_ENABLED=0 and no gcc/clang,
@@ -1880,22 +1906,20 @@ jobs:
       tree: ${{ steps.source.outputs.tree }}
       run_id: ${{ steps.source.outputs.run_id }}
       run_attempt: ${{ steps.source.outputs.run_attempt }}
-    if: >-
-      github.event_name != 'workflow_dispatch'
-      && !(github.event_name == 'push'
-        && startsWith(github.ref, 'refs/heads/')
-        && (startsWith(github.event.head_commit.message, 'v0.') || startsWith(github.event.head_commit.message, 'v1.') || startsWith(github.event.head_commit.message, 'v2.'))
-        && contains(github.event.head_commit.message, ': '))
+    # Heavy tier: nightly schedule only (see the schedule trigger above). 75 legs
+    # on every push saturated the hosted-runner pool and pushed the push-path
+    # wall time to ~60 min; schedule-only also keeps release-intent dispatches
+    # out of the race concurrency domain.
+    if: github.event_name == 'schedule'
     name: race detector · go test -race (${{ matrix.split && format('{0} bucket {1}/{2}', matrix.split, matrix.bucket, matrix.buckets) || format('shard {0}/{1}', matrix.shard, matrix.shards) }})
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # Race is the most expensive gate and trunk pushes arrive faster than one
-    # run's units can drain, so per-unit concurrency without cancel-in-progress
-    # keeps one running + one pending leg per shard per ref; a newer push replaces
-    # the stale pending leg, so the race verdict rolls up to the trunk tip and a
-    # superseded commit's race-detector reads cancelled (ci-provenance then
-    # refuses it as incomplete, never a false green). max-parallel leaves slots
-    # free for build-vet-test, ci-fast and head-snapshot-build.
+    # Race is the most expensive gate. It now runs only on the nightly schedule;
+    # per-unit concurrency without cancel-in-progress still keeps at most one
+    # running + one pending leg per shard per ref if a run overlaps the next, and
+    # a superseded leg reads cancelled (ci-provenance then refuses it as
+    # incomplete, never a false green). max-parallel leaves slots free for
+    # push-path jobs that land during the nightly run.
     concurrency:
       group: race-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || github.ref }}-${{ matrix.shard || format('{0}-{1}', matrix.split, matrix.bucket) }}
       cancel-in-progress: false
@@ -2085,7 +2109,7 @@ jobs:
         id: race_tests
         shell: bash
         # -count=1 forces a real, uncached run — the honest "fresh read-back" of
-        # the race-free claim on every push/PR, never a cached green from before.
+        # the race-free claim on each nightly run, never a cached green from before.
         # -timeout=12m stays inside the 15m job bound and holds because every
         # predicted unit plus the 120 s tail fits 900 s. It only grants wall-clock;
         # it changes nothing about which tests run.
@@ -2094,25 +2118,25 @@ jobs:
           mapfile -t args < "$RUNNER_TEMP/race-args.txt"
           go test -race -count=1 -timeout=12m "${args[@]}"
 
-      # Only the shard-1 unit saves the race build cache, and only from a trunk
-      # push. The key is the immutable go.mod-hash key, so a push that finds an
+      # Only the shard-1 unit saves the race build cache, and only from the
+      # nightly trunk run (race no longer runs on push). The key is the immutable go.mod-hash key, so a push that finds an
       # entry does not re-upload the ~565 MB archive and churn the repository quota.
-      - name: bound race build cache to the pinned ceiling (shard 1, trunk push only)
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+      - name: bound race build cache to the pinned ceiling (shard 1, nightly trunk run only)
+        if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
         shell: bash
         env:
           GO_BUILD_CACHE_CEILING_BYTES: "5663004024"
         run: go run ./cmd/fak-dev gocache-trim "$HOME/.cache/go-build" "$GO_BUILD_CACHE_CEILING_BYTES"
 
       - name: race build cache size gate (fails above the pinned ceiling)
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+        if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
         shell: bash
         env:
           GO_BUILD_CACHE_CEILING_BYTES: "5663004024"
         run: go run ./cmd/fak-dev gocache-trim --check "$HOME/.cache/go-build" "$GO_BUILD_CACHE_CEILING_BYTES"
 
-      - name: save race build cache (shard 1, trunk push only)
-        if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
+      - name: save race build cache (shard 1, nightly trunk run only)
+        if: ${{ !cancelled() && github.event_name == 'schedule' && github.ref == 'refs/heads/main' && matrix.shard == 1 }}
         uses: actions/cache/save@v4
         with:
           path: ~/.cache/go-build
@@ -2268,15 +2292,17 @@ jobs:
           # Outputs name actual checked-out commits; GitHub success alone is insufficient.
           jq -ne --argjson jobs "$NEEDS_JSON" --arg sha "$GITHUB_SHA" --arg event "$GITHUB_EVENT_NAME" \
             --arg ref "$GITHUB_REF" --arg run "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" '
-            (["build-vet-test","coverage-shard","coverage-merge","gates-a","gates-b","gates-c","gates-d","race-detector"]) as $full |
-            (if $event == "workflow_dispatch" then ["testroute-ci-only"] elif $event == "push" then $full + ["head-snapshot-build"] else $full end) as $required |
+            (["build-vet-test","gates-a","gates-b","gates-c","gates-d"]) as $gate |
+            (["coverage-shard","coverage-merge","race-detector"]) as $heavy |
+            (if $event == "workflow_dispatch" then ["testroute-ci-only"] elif $event == "push" then $gate + ["head-snapshot-build"] elif $event == "schedule" then $gate + $heavy else $gate end) as $required |
             ($jobs[$required[0]].outputs.tree // "") as $tree |
             (($sha | test("^[0-9a-f]{40}$")) and ($tree | test("^[0-9a-f]{40}$")) and
               ($run | test("^[1-9][0-9]*$")) and ($attempt | test("^[1-9][0-9]*$")) and
               all($required[]; $jobs[.].result == "success" and $jobs[.].outputs.sha == $sha and $jobs[.].outputs.tree == $tree and $jobs[.].outputs.run_id == $run and $jobs[.].outputs.run_attempt == $attempt) and
               (if $event == "workflow_dispatch" then all(["build-vet-test","coverage-shard","coverage-merge","gates-a","gates-b","gates-c","gates-d","race-detector","head-snapshot-build"][]; $jobs[.].result == "skipped")
-               elif $event == "push" then $jobs["testroute-ci-only"].result == "skipped" and $jobs["head-snapshot-build"].result == "success"
-               elif $event == "pull_request" then $jobs["testroute-ci-only"].result == "skipped" and $jobs["head-snapshot-build"].result == "skipped"
+               elif $event == "push" then $jobs["testroute-ci-only"].result == "skipped" and $jobs["head-snapshot-build"].result == "success" and all($heavy[]; $jobs[.].result == "skipped")
+               elif $event == "pull_request" then $jobs["testroute-ci-only"].result == "skipped" and $jobs["head-snapshot-build"].result == "skipped" and all($heavy[]; $jobs[.].result == "skipped")
+               elif $event == "schedule" then $jobs["testroute-ci-only"].result == "skipped" and $jobs["head-snapshot-build"].result == "skipped"
                else false end)) as $verified |
             {schema:"fak.ci-provenance.v1",workflow:"ci",ci_class:(if $event == "workflow_dispatch" then "diagnostic" else "full" end),tested_sha:$sha,tested_tree:$tree,represented_sha:$sha,event:$event,ref:$ref,run_id:$run,run_attempt:$attempt,required_jobs:$required,jobs:$jobs,verified:$verified,release_eligible:false,source_scope:"git-commit-tree",effective_inputs_verified:false,release_ineligibility_reason:(if $event == "workflow_dispatch" then "diagnostic-run" elif $verified then "effective-input-identity-not-sealed" else "incomplete-evidence" end)}' \
             > "$RUNNER_TEMP/ci-provenance.json"
