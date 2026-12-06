@@ -3,10 +3,11 @@
 package compute
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 )
 
 const (
@@ -256,27 +257,42 @@ func DFly2TopKFromIndexerLogits(logits []float32, keyLen, topK int) ([]int32, er
 		out[i] = -1
 	}
 
-	type scoredKey struct {
-		idx   int
-		score float32
-	}
-	candidates := make([]scoredKey, 0, keyLen)
 	negInf := float32(math.Inf(-1))
+	if topK < keyLen/2 {
+		heap := make([]dfly2ScoredKey, 0, topK)
+		for qi := 0; qi < queryLen; qi++ {
+			heap = heap[:0]
+			row := logits[qi*keyLen : (qi+1)*keyLen]
+			for ki, v := range row {
+				if v > negInf && !math.IsNaN(float64(v)) {
+					cand := dfly2ScoredKey{idx: ki, score: v}
+					if len(heap) < topK {
+						heap = append(heap, cand)
+						dfly2SiftUp(heap, len(heap)-1)
+					} else if dfly2KeyBetter(cand, heap[0]) {
+						heap[0] = cand
+						dfly2SiftDown(heap, 0)
+					}
+				}
+			}
+			slices.SortFunc(heap, dfly2CompareDesc)
+			for j, c := range heap {
+				out[qi*topK+j] = int32(c.idx)
+			}
+		}
+		return out, nil
+	}
 
+	candidates := make([]dfly2ScoredKey, 0, keyLen)
 	for qi := 0; qi < queryLen; qi++ {
 		candidates = candidates[:0]
 		row := logits[qi*keyLen : (qi+1)*keyLen]
 		for ki, v := range row {
 			if v > negInf && !math.IsNaN(float64(v)) {
-				candidates = append(candidates, scoredKey{idx: ki, score: v})
+				candidates = append(candidates, dfly2ScoredKey{idx: ki, score: v})
 			}
 		}
-		sort.Slice(candidates, func(i, j int) bool {
-			if candidates[i].score != candidates[j].score {
-				return candidates[i].score > candidates[j].score
-			}
-			return candidates[i].idx < candidates[j].idx
-		})
+		slices.SortFunc(candidates, dfly2CompareDesc)
 		limit := min(topK, len(candidates))
 		for j := 0; j < limit; j++ {
 			out[qi*topK+j] = int32(candidates[j].idx)
@@ -284,4 +300,62 @@ func DFly2TopKFromIndexerLogits(logits []float32, keyLen, topK int) ([]int32, er
 	}
 
 	return out, nil
+}
+
+type dfly2ScoredKey struct {
+	idx   int
+	score float32
+}
+
+func dfly2KeyBetter(a, b dfly2ScoredKey) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	return a.idx < b.idx
+}
+
+func dfly2KeyWorse(a, b dfly2ScoredKey) bool {
+	if a.score != b.score {
+		return a.score < b.score
+	}
+	return a.idx > b.idx
+}
+
+func dfly2CompareDesc(a, b dfly2ScoredKey) int {
+	if a.score > b.score {
+		return -1
+	}
+	if a.score < b.score {
+		return 1
+	}
+	return cmp.Compare(a.idx, b.idx)
+}
+
+func dfly2SiftUp(h []dfly2ScoredKey, i int) {
+	for i > 0 {
+		p := (i - 1) / 2
+		if !dfly2KeyWorse(h[i], h[p]) {
+			break
+		}
+		h[i], h[p] = h[p], h[i]
+		i = p
+	}
+}
+
+func dfly2SiftDown(h []dfly2ScoredKey, i int) {
+	n := len(h)
+	for {
+		c := 2*i + 1
+		if c >= n {
+			break
+		}
+		if c+1 < n && dfly2KeyWorse(h[c+1], h[c]) {
+			c++
+		}
+		if !dfly2KeyWorse(h[c], h[i]) {
+			break
+		}
+		h[i], h[c] = h[c], h[i]
+		i = c
+	}
 }

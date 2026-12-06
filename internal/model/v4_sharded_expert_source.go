@@ -6,7 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"sort"
+	"slices"
 	"strings"
 )
 
@@ -126,8 +126,8 @@ func (s *v4ShardedExpertSource) planV4ExpertBatch(layer int, selected []int, byt
 			return v4ExpertBatchPlan{}, fmt.Errorf("%w: expert %d", ErrV4ExpertSelection, expert)
 		}
 		seen[expert] = true
-		names := append([]string(nil), byExpert[expert]...)
-		sort.Strings(names)
+		names := byExpert[expert]
+		slices.Sort(names)
 		if len(names) == 0 {
 			return v4ExpertBatchPlan{}, fmt.Errorf("%w: layer %d expert %d missing", ErrV4ExpertSelection, layer, expert)
 		}

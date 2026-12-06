@@ -1,11 +1,12 @@
 package model
 
 import (
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"math"
-	"sort"
+	"slices"
 )
 
 func dsaIndexScores(indexQ [][][]float64, indexK [][]float64, indexWeights [][]float64, scale float64) ([][]float64, bool) {
@@ -52,44 +53,128 @@ func dsaTopKIndices(scores [][]float64, queryPositions, keyPositions []int, topK
 		return nil, false
 	}
 	out := make([][]int, len(scores))
+	useHeap := topK < len(keyPositions)/2
+	var scratch []dsaCandidate
+	if useHeap {
+		scratch = make([]dsaCandidate, 0, topK)
+	} else {
+		scratch = make([]dsaCandidate, 0, len(keyPositions))
+	}
 	for qi, row := range scores {
 		if len(row) != len(keyPositions) {
 			return nil, false
 		}
-		type candidate struct {
-			keyPos int
-			score  float64
+		scratch = scratch[:0]
+		qPos := queryPositions[qi]
+		if useHeap {
+			for ki, keyPos := range keyPositions {
+				if keyPos > qPos {
+					continue
+				}
+				score := row[ki]
+				if math.IsNaN(score) {
+					continue
+				}
+				cand := dsaCandidate{keyPos: keyPos, score: score}
+				if len(scratch) < topK {
+					scratch = append(scratch, cand)
+					dsaSiftUp(scratch, len(scratch)-1)
+				} else if dsaCandBetter(cand, scratch[0]) {
+					scratch[0] = cand
+					dsaSiftDown(scratch, 0)
+				}
+			}
+			if len(scratch) == 0 {
+				return nil, false
+			}
+			slices.SortFunc(scratch, dsaCandCompareDesc)
+			res := make([]int, len(scratch))
+			for i, c := range scratch {
+				res[i] = c.keyPos
+			}
+			out[qi] = res
+			continue
 		}
-		candidates := make([]candidate, 0, len(keyPositions))
 		for ki, keyPos := range keyPositions {
-			if keyPos > queryPositions[qi] {
+			if keyPos > qPos {
 				continue
 			}
 			score := row[ki]
 			if math.IsNaN(score) {
 				continue
 			}
-			candidates = append(candidates, candidate{keyPos: keyPos, score: score})
+			scratch = append(scratch, dsaCandidate{keyPos: keyPos, score: score})
 		}
-		if len(candidates) == 0 {
+		if len(scratch) == 0 {
 			return nil, false
 		}
-		sort.SliceStable(candidates, func(i, j int) bool {
-			if candidates[i].score == candidates[j].score {
-				return candidates[i].keyPos < candidates[j].keyPos
-			}
-			return candidates[i].score > candidates[j].score
-		})
-		n := topK
-		if n > len(candidates) {
-			n = len(candidates)
-		}
-		out[qi] = make([]int, n)
+		slices.SortFunc(scratch, dsaCandCompareDesc)
+		n := min(topK, len(scratch))
+		res := make([]int, n)
 		for i := 0; i < n; i++ {
-			out[qi][i] = candidates[i].keyPos
+			res[i] = scratch[i].keyPos
 		}
+		out[qi] = res
 	}
 	return out, true
+}
+
+type dsaCandidate struct {
+	keyPos int
+	score  float64
+}
+
+func dsaCandBetter(a, b dsaCandidate) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	return a.keyPos < b.keyPos
+}
+
+func dsaCandWorse(a, b dsaCandidate) bool {
+	if a.score != b.score {
+		return a.score < b.score
+	}
+	return a.keyPos > b.keyPos
+}
+
+func dsaCandCompareDesc(a, b dsaCandidate) int {
+	if a.score > b.score {
+		return -1
+	}
+	if a.score < b.score {
+		return 1
+	}
+	return cmp.Compare(a.keyPos, b.keyPos)
+}
+
+func dsaSiftUp(h []dsaCandidate, i int) {
+	for i > 0 {
+		p := (i - 1) / 2
+		if !dsaCandWorse(h[i], h[p]) {
+			break
+		}
+		h[i], h[p] = h[p], h[i]
+		i = p
+	}
+}
+
+func dsaSiftDown(h []dsaCandidate, i int) {
+	n := len(h)
+	for {
+		c := 2*i + 1
+		if c >= n {
+			break
+		}
+		if c+1 < n && dsaCandWorse(h[c+1], h[c]) {
+			c++
+		}
+		if !dsaCandWorse(h[c], h[i]) {
+			break
+		}
+		h[i], h[c] = h[c], h[i]
+		i = c
+	}
 }
 
 func dsaSparseAttention(query, key, value [][][]float64, queryPositions, keyPositions []int, topK [][]int, scale float64) ([][][]float64, bool) {

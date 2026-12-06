@@ -1,10 +1,12 @@
 package model
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"os"
 	"runtime"
+	"slices"
 	"strconv"
 	"sync"
 )
@@ -784,22 +786,93 @@ func inkling2TopK(v []float32, k int) []int {
 	if k > len(v) {
 		k = len(v)
 	}
-	idx := make([]int, 0, k)
-	used := make([]bool, len(v))
-	for n := 0; n < k; n++ {
-		best := -1
+	if k < len(v)/2 {
+		heap := make([]inkling2IdxScore, 0, k)
 		for i, x := range v {
-			if !used[i] && (best < 0 || x > v[best]) {
-				best = i
+			cand := inkling2IdxScore{idx: i, score: x}
+			if len(heap) < k {
+				heap = append(heap, cand)
+				inkling2SiftUp(heap, len(heap)-1)
+			} else if inkling2ScoreBetter(cand, heap[0]) {
+				heap[0] = cand
+				inkling2SiftDown(heap, 0)
 			}
 		}
-		if best < 0 {
-			break
+		slices.SortFunc(heap, inkling2ScoreCompareDesc)
+		idx := make([]int, len(heap))
+		for i, c := range heap {
+			idx[i] = c.idx
 		}
-		used[best] = true
-		idx = append(idx, best)
+		return idx
+	}
+	all := make([]inkling2IdxScore, len(v))
+	for i, x := range v {
+		all[i] = inkling2IdxScore{idx: i, score: x}
+	}
+	slices.SortFunc(all, inkling2ScoreCompareDesc)
+	idx := make([]int, k)
+	for i := 0; i < k; i++ {
+		idx[i] = all[i].idx
 	}
 	return idx
+}
+
+type inkling2IdxScore struct {
+	idx   int
+	score float32
+}
+
+func inkling2ScoreBetter(a, b inkling2IdxScore) bool {
+	if a.score != b.score {
+		return a.score > b.score
+	}
+	return a.idx < b.idx
+}
+
+func inkling2ScoreWorse(a, b inkling2IdxScore) bool {
+	if a.score != b.score {
+		return a.score < b.score
+	}
+	return a.idx > b.idx
+}
+
+func inkling2ScoreCompareDesc(a, b inkling2IdxScore) int {
+	if a.score > b.score {
+		return -1
+	}
+	if a.score < b.score {
+		return 1
+	}
+	return cmp.Compare(a.idx, b.idx)
+}
+
+func inkling2SiftUp(h []inkling2IdxScore, i int) {
+	for i > 0 {
+		p := (i - 1) / 2
+		if !inkling2ScoreWorse(h[i], h[p]) {
+			break
+		}
+		h[i], h[p] = h[p], h[i]
+		i = p
+	}
+}
+
+func inkling2SiftDown(h []inkling2IdxScore, i int) {
+	n := len(h)
+	for {
+		c := 2*i + 1
+		if c >= n {
+			break
+		}
+		if c+1 < n && inkling2ScoreWorse(h[c+1], h[c]) {
+			c++
+		}
+		if !inkling2ScoreWorse(h[c], h[i]) {
+			break
+		}
+		h[i], h[c] = h[c], h[i]
+		i = c
+	}
 }
 
 type Inkling2LoopDenseMatrix struct {

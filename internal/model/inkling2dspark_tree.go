@@ -1,9 +1,10 @@
 package model
 
 import (
+	"cmp"
 	"fmt"
 	"math"
-	"sort"
+	"slices"
 )
 
 type inkling2DSparkBeam struct {
@@ -29,8 +30,9 @@ func (d *Inkling2DSparkDraft) DraftTree(anchor, pos, width, maxNodes int) ([]Ink
 		beam, rank, token int
 		logp              float64
 	}
+	cands := make([]candidate, 0, width*width)
 	for i := 1; i < hp.Block && len(nodes) < maxNodes; i++ {
-		var cands []candidate
+		cands = cands[:0]
 		next := make([][]float32, len(beams))
 		for b := range beams {
 			state, logits := d.markovStep(beams[b].state, beams[b].prev, hidden[i], fRNN)
@@ -40,7 +42,9 @@ func (d *Inkling2DSparkDraft) DraftTree(anchor, pos, width, maxNodes int) ([]Ink
 				cands = append(cands, candidate{b, rank, tok, beams[b].logp + float64(logits[tok]) - norm})
 			}
 		}
-		sort.SliceStable(cands, func(a, b int) bool { return cands[a].logp > cands[b].logp })
+		slices.SortStableFunc(cands, func(a, b candidate) int {
+			return cmp.Compare(b.logp, a.logp)
+		})
 		keep := min(width, len(cands), maxNodes-len(nodes))
 		live := make([]inkling2DSparkBeam, 0, keep)
 		for _, c := range cands[:keep] {

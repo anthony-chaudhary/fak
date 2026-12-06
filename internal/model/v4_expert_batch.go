@@ -3,7 +3,7 @@ package model
 import (
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -56,11 +56,11 @@ func (s *v4ExpertSource) planV4ExpertBatch(layer int, selected []int, byteCap in
 			return v4ExpertBatchPlan{}, fmt.Errorf("%w: duplicate expert %d", ErrV4ExpertSelection, expert)
 		}
 		seen[expert] = struct{}{}
-		names := append([]string(nil), byExpert[expert]...)
+		names := byExpert[expert]
 		if len(names) == 0 {
 			return v4ExpertBatchPlan{}, fmt.Errorf("%w: layer %d expert %d missing", ErrV4ExpertSelection, layer, expert)
 		}
-		sort.Strings(names)
+		slices.Sort(names)
 		group := v4ExpertGroup{Layer: layer, Expert: expert, TensorNames: names}
 		for _, name := range names {
 			entry := s.entries[name]
@@ -99,15 +99,35 @@ func (s *v4ExpertSource) readV4ExpertBatch(layer int, selected []int, byteCap in
 }
 
 func parseV4ExpertIdentity(name string) (layer, expert int, err error) {
-	parts := strings.Split(name, ".")
-	if len(parts) > 0 && parts[0] == "model" {
-		parts = parts[1:]
-	}
-	if len(parts) < 7 || parts[0] != "layers" || (parts[2] != "ffn" && parts[2] != "mlp") || parts[3] != "experts" {
+	s := strings.TrimPrefix(name, "model.")
+	rest, ok := strings.CutPrefix(s, "layers.")
+	if !ok {
 		return 0, 0, fmt.Errorf("%w: malformed routed-expert name %q", ErrV4ExpertMetadata, name)
 	}
-	layer, layerErr := strconv.Atoi(parts[1])
-	expert, expertErr := strconv.Atoi(parts[4])
+	dot := strings.IndexByte(rest, '.')
+	if dot <= 0 {
+		return 0, 0, fmt.Errorf("%w: malformed routed-expert name %q", ErrV4ExpertMetadata, name)
+	}
+	layerStr := rest[:dot]
+	rest = rest[dot+1:]
+	if s2, ok := strings.CutPrefix(rest, "ffn.experts."); ok {
+		rest = s2
+	} else if s2, ok := strings.CutPrefix(rest, "mlp.experts."); ok {
+		rest = s2
+	} else {
+		return 0, 0, fmt.Errorf("%w: malformed routed-expert name %q", ErrV4ExpertMetadata, name)
+	}
+	dot = strings.IndexByte(rest, '.')
+	if dot <= 0 {
+		return 0, 0, fmt.Errorf("%w: malformed routed-expert name %q", ErrV4ExpertMetadata, name)
+	}
+	expertStr := rest[:dot]
+	rest = rest[dot+1:]
+	if strings.IndexByte(rest, '.') < 0 {
+		return 0, 0, fmt.Errorf("%w: malformed routed-expert name %q", ErrV4ExpertMetadata, name)
+	}
+	layer, layerErr := strconv.Atoi(layerStr)
+	expert, expertErr := strconv.Atoi(expertStr)
 	if layerErr != nil || expertErr != nil || layer < 0 || expert < 0 {
 		return 0, 0, fmt.Errorf("%w: malformed routed-expert identity %q", ErrV4ExpertMetadata, name)
 	}
