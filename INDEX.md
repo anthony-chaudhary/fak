@@ -907,6 +907,7 @@ front page.
 - [OpenCode free models — auto-update design note (2026-10-16)](docs/notes/OPENCODE-FREE-MODELS-AUTO-UPDATE-2026-10-16.md) — design note for the free-models auto-update path.
 - [Operator permissive workspace admission (2026-10-02)](docs/notes/OPERATOR-PERMISSIVE-ADMISSION-2026-10-02.md) — plan: gateway verdict projection and `fak serve`/`fak guard` flags; explicit operator authorization requests a more permissive guard, default stays strict.
 - [Quantized loader conversions in startup diagnostics (2026-11-01)](docs/notes/QUANT-DEQUANT-STARTUP-ALERTS-2026-11-01.md) — surfacing quant/dequant conversions in startup diagnostics.
+- [Structured SASS, cubin, PTX-to-SASS, and cross-vendor ISA datasets](docs/data/sass/README.md) — versioned JSONL/JSON corpus across `fak` CUDA/Metal/AVX-512/NEON kernels, lowering anti-pattern pairs, SM microarch/ELF-64 cubin ABI, and cross-vendor equivalences (`fak-dev sass-corpus`).
 
 ## Extended documentation index
 

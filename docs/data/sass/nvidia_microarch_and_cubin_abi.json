@@ -1,0 +1,1931 @@
+{
+  "control_word_bits_105_127": {
+    "105..108": "delay (0..15 cycles, 4 bits)",
+    "109": "yield (b109 warp switch hint, 1 bit)",
+    "110..112": "out_slot (write barrier 0..5 or 7=none, 3 bits)",
+    "113..115": "in_slot (read barrier 0..5 or 7=none, 3 bits)",
+    "116..121": "wait_mask (sb0..sb5 wait bitmask, 6 bits)",
+    "122..125": "reuse_flags (RF operand collector bits, 4 bits)",
+    "126..127": "control_tail (2 bits)"
+  },
+  "generated_at": "2026-12-06",
+  "minimal_8_section_cubin": [
+    "NULL (0)",
+    ".shstrtab",
+    ".strtab",
+    ".symtab",
+    ".text.<kernel>",
+    ".nv.constant0.<kernel>",
+    ".nv.info",
+    ".nv.info.<kernel>"
+  ],
+  "record_count": 107,
+  "records": [
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:sm:sm_80",
+      "record_type": "sm_arch_spec",
+      "name": "NVIDIA Ampere (A100)",
+      "arch_or_scope": "sm_80",
+      "numeric_fields": {
+        "max_blocks_per_sm": 32,
+        "max_regs_per_thread": 255,
+        "max_threads_per_sm": 2048,
+        "max_warps_per_sm": 64,
+        "reg_alloc_unit": 256,
+        "regs_per_sm": 65536,
+        "smem_alloc_unit": 128,
+        "smem_per_sm_bytes": 167936,
+        "tmem_kib_per_sm": 0,
+        "warp_alloc_granularity": 4,
+        "warp_size": 32
+      },
+      "string_fields": {
+        "architecture_family": "Ampere",
+        "cuda_toolkit_floor": "11.0+",
+        "fp64_throughput_ratio": "1:2 (TC+FP64)",
+        "tensor_core_class": "HMMA.16816 (F16/BF16/TF32/FP64)"
+      },
+      "summary": "NVIDIA Ampere (A100): SM resource limits aligned with NVArch + Tensor Core / FP64 envelope",
+      "provenance_tag": "source",
+      "source_ref": "internal/compute/decode_occupancy.go"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:sm:sm_86",
+      "record_type": "sm_arch_spec",
+      "name": "NVIDIA Ampere Consumer/WS (RTX 3090/A6000)",
+      "arch_or_scope": "sm_86",
+      "numeric_fields": {
+        "max_blocks_per_sm": 16,
+        "max_regs_per_thread": 255,
+        "max_threads_per_sm": 1536,
+        "max_warps_per_sm": 48,
+        "reg_alloc_unit": 256,
+        "regs_per_sm": 65536,
+        "smem_alloc_unit": 128,
+        "smem_per_sm_bytes": 102400,
+        "tmem_kib_per_sm": 0,
+        "warp_alloc_granularity": 4,
+        "warp_size": 32
+      },
+      "string_fields": {
+        "architecture_family": "Ampere",
+        "cuda_toolkit_floor": "11.1+",
+        "fp64_throughput_ratio": "1:64",
+        "tensor_core_class": "HMMA.16816 (F16/BF16/TF32)"
+      },
+      "summary": "NVIDIA Ampere Consumer/WS (RTX 3090/A6000): SM resource limits aligned with NVArch + Tensor Core / FP64 envelope",
+      "provenance_tag": "derived",
+      "source_ref": "CUDA Programming Guide Compute Capabilities"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:sm:sm_89",
+      "record_type": "sm_arch_spec",
+      "name": "NVIDIA Ada Lovelace (L40S/RTX 4090)",
+      "arch_or_scope": "sm_89",
+      "numeric_fields": {
+        "max_blocks_per_sm": 24,
+        "max_regs_per_thread": 255,
+        "max_threads_per_sm": 1536,
+        "max_warps_per_sm": 48,
+        "reg_alloc_unit": 256,
+        "regs_per_sm": 65536,
+        "smem_alloc_unit": 128,
+        "smem_per_sm_bytes": 102400,
+        "tmem_kib_per_sm": 0,
+        "warp_alloc_granularity": 4,
+        "warp_size": 32
+      },
+      "string_fields": {
+        "architecture_family": "Ada",
+        "cuda_toolkit_floor": "11.8+",
+        "fp64_throughput_ratio": "1:64",
+        "tensor_core_class": "HMMA.16816 + QMMA.16832 (FP8)"
+      },
+      "summary": "NVIDIA Ada Lovelace (L40S/RTX 4090): SM resource limits aligned with NVArch + Tensor Core / FP64 envelope",
+      "provenance_tag": "source",
+      "source_ref": "internal/compute/decode_occupancy.go"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:sm:sm_90",
+      "record_type": "sm_arch_spec",
+      "name": "NVIDIA Hopper (H100/H200)",
+      "arch_or_scope": "sm_90",
+      "numeric_fields": {
+        "max_blocks_per_sm": 32,
+        "max_regs_per_thread": 255,
+        "max_threads_per_sm": 2048,
+        "max_warps_per_sm": 64,
+        "reg_alloc_unit": 256,
+        "regs_per_sm": 65536,
+        "smem_alloc_unit": 128,
+        "smem_per_sm_bytes": 233472,
+        "tmem_kib_per_sm": 0,
+        "warp_alloc_granularity": 4,
+        "warp_size": 32
+      },
+      "string_fields": {
+        "architecture_family": "Hopper",
+        "cuda_toolkit_floor": "12.0+",
+        "fp64_throughput_ratio": "1:2",
+        "tensor_core_class": "WGMMA (GMMA) + TMA + Cluster Launch"
+      },
+      "summary": "NVIDIA Hopper (H100/H200): SM resource limits aligned with NVArch + Tensor Core / FP64 envelope",
+      "provenance_tag": "source",
+      "source_ref": "internal/compute/decode_occupancy.go"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:sm:sm_100",
+      "record_type": "sm_arch_spec",
+      "name": "NVIDIA Blackwell Datacenter (B200)",
+      "arch_or_scope": "sm_100",
+      "numeric_fields": {
+        "max_blocks_per_sm": 32,
+        "max_regs_per_thread": 255,
+        "max_threads_per_sm": 2048,
+        "max_warps_per_sm": 64,
+        "reg_alloc_unit": 256,
+        "regs_per_sm": 65536,
+        "smem_alloc_unit": 128,
+        "smem_per_sm_bytes": 233472,
+        "tmem_kib_per_sm": 256,
+        "warp_alloc_granularity": 4,
+        "warp_size": 32
+      },
+      "string_fields": {
+        "architecture_family": "Blackwell-DC",
+        "cuda_toolkit_floor": "12.8+",
+        "fp64_throughput_ratio": "1:2",
+        "tensor_core_class": "tcgen05 (TMEM 256 KiB/SM, OMMA/UTCMMA)"
+      },
+      "summary": "NVIDIA Blackwell Datacenter (B200): SM resource limits aligned with NVArch + Tensor Core / FP64 envelope",
+      "provenance_tag": "source",
+      "source_ref": "internal/compute/decode_occupancy.go; pkg/hwspecs/hwspecs.go"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:sm:sm_103",
+      "record_type": "sm_arch_spec",
+      "name": "NVIDIA Blackwell Ultra (B300)",
+      "arch_or_scope": "sm_103",
+      "numeric_fields": {
+        "max_blocks_per_sm": 32,
+        "max_regs_per_thread": 255,
+        "max_threads_per_sm": 2048,
+        "max_warps_per_sm": 64,
+        "reg_alloc_unit": 256,
+        "regs_per_sm": 65536,
+        "smem_alloc_unit": 128,
+        "smem_per_sm_bytes": 233472,
+        "tmem_kib_per_sm": 256,
+        "warp_alloc_granularity": 4,
+        "warp_size": 32
+      },
+      "string_fields": {
+        "architecture_family": "Blackwell-Ultra",
+        "cuda_toolkit_floor": "13.0+",
+        "fp64_throughput_ratio": "1:2",
+        "tensor_core_class": "tcgen05 + enhanced NVFP4/MXFP4"
+      },
+      "summary": "NVIDIA Blackwell Ultra (B300): SM resource limits aligned with NVArch + Tensor Core / FP64 envelope",
+      "provenance_tag": "derived",
+      "source_ref": "pkg/hwspecs/hwspecs.go; internal/compute/cuda_arch.txt"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:sm:sm_120",
+      "record_type": "sm_arch_spec",
+      "name": "NVIDIA Blackwell Consumer/WS (RTX 5080/5090/PRO 6000)",
+      "arch_or_scope": "sm_120",
+      "numeric_fields": {
+        "max_blocks_per_sm": 24,
+        "max_regs_per_thread": 255,
+        "max_threads_per_sm": 1536,
+        "max_warps_per_sm": 48,
+        "reg_alloc_unit": 256,
+        "regs_per_sm": 65536,
+        "smem_alloc_unit": 128,
+        "smem_per_sm_bytes": 102400,
+        "tmem_kib_per_sm": 0,
+        "warp_alloc_granularity": 4,
+        "warp_size": 32
+      },
+      "string_fields": {
+        "architecture_family": "Blackwell-SM120",
+        "cuda_toolkit_floor": "12.8+",
+        "fp64_throughput_ratio": "1:64",
+        "tensor_core_class": "RF-accum HMMA/QMMA (NO TMEM/tcgen05; OMMA.SF needs sm_120f)"
+      },
+      "summary": "NVIDIA Blackwell Consumer/WS (RTX 5080/5090/PRO 6000): SM resource limits aligned with NVArch + Tensor Core / FP64 envelope",
+      "provenance_tag": "source",
+      "source_ref": "internal/compute/decode_occupancy.go; internal/compute/testdata/lane_device_props/rtx5080.json"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:sm:sm_120f",
+      "record_type": "sm_arch_spec",
+      "name": "NVIDIA Blackwell SM120 Family-Specific Target",
+      "arch_or_scope": "sm_120f",
+      "numeric_fields": {
+        "max_blocks_per_sm": 24,
+        "max_regs_per_thread": 255,
+        "max_threads_per_sm": 1536,
+        "max_warps_per_sm": 48,
+        "reg_alloc_unit": 256,
+        "regs_per_sm": 65536,
+        "smem_alloc_unit": 128,
+        "smem_per_sm_bytes": 102400,
+        "tmem_kib_per_sm": 0,
+        "warp_alloc_granularity": 4,
+        "warp_size": 32
+      },
+      "string_fields": {
+        "architecture_family": "Blackwell-SM120f",
+        "cuda_toolkit_floor": "12.9+ / 13.0+",
+        "fp64_throughput_ratio": "1:64",
+        "tensor_core_class": "OMMA.SF m16n8k64 NVFP4/MXFP4 block-scaled Tensor Core"
+      },
+      "summary": "NVIDIA Blackwell SM120 Family-Specific Target: SM resource limits aligned with NVArch + Tensor Core / FP64 envelope",
+      "provenance_tag": "source",
+      "source_ref": "internal/compute/cuda/v41_fp4_dense_gemm.cuh; internal/compute/cuda_arch_specific.txt"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:instr_payload_low",
+      "record_type": "control_word_field",
+      "name": "Lower Instruction Opcode/Pred/Regs",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 104,
+        "bit_low": 0,
+        "bit_width": 105
+      },
+      "string_fields": {
+        "encoding": "Bits [0..104]"
+      },
+      "summary": "Opcode family, guard predicate (@P0..@P6/PT), destination register, source operands / immediate / constant bank descriptor",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_upper_word",
+      "record_type": "control_word_field",
+      "name": "Upper Scheduling Control Word",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 127,
+        "bit_low": 105,
+        "bit_width": 23
+      },
+      "string_fields": {
+        "encoding": "Bits [105..127]"
+      },
+      "summary": "23-bit hardware scoreboard & stall scheduling metadata packed at bits [105..127] (upper uint64 bits [41..63])",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_delay",
+      "record_type": "control_word_field",
+      "name": "Stall / Delay Cycle Count (bits 105..108)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 108,
+        "bit_low": 105,
+        "bit_width": 4
+      },
+      "string_fields": {
+        "encoding": "4-bit uint (0..15); (hi >> 41) & 0x0f"
+      },
+      "summary": "Minimum SM cycles (0..15) warp scheduler waits before considering the NEXT instruction in this warp eligible",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_yield_b109",
+      "record_type": "control_word_field",
+      "name": "Warp Yield Hint (bit 109)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 109,
+        "bit_low": 109,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "1-bit flag; (hi >> 45) & 0x01"
+      },
+      "summary": "1 instructs scheduler to switch/yield to another eligible warp after delay expires; 0 prefers current warp",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_out_slot",
+      "record_type": "control_word_field",
+      "name": "Write Barrier Output Slot (bits 110..112)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 112,
+        "bit_low": 110,
+        "bit_width": 3
+      },
+      "string_fields": {
+        "encoding": "3-bit slot ID; (hi >> 46) & 0x07"
+      },
+      "summary": "Assigns variable-latency destination completion scoreboard barrier (0..5 => wb0..wb5; 7 => no write barrier)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_in_slot",
+      "record_type": "control_word_field",
+      "name": "Read Barrier Input Slot (bits 113..115)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 115,
+        "bit_low": 113,
+        "bit_width": 3
+      },
+      "string_fields": {
+        "encoding": "3-bit slot ID; (hi >> 49) & 0x07"
+      },
+      "summary": "Assigns source operand consumption barrier preventing premature overwrite (0..5 => rb0..rb5; 7 => none)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_wait_mask",
+      "record_type": "control_word_field",
+      "name": "Scoreboard Barrier Wait Mask (bits 116..121)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 121,
+        "bit_low": 116,
+        "bit_width": 6
+      },
+      "string_fields": {
+        "encoding": "6-bit mask; (hi >> 52) & 0x3f"
+      },
+      "summary": "6-bit mask (bit b => wait on barrier sb_b). Instruction stalls until every masked write/read scoreboard drains",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_reuse_flags",
+      "record_type": "control_word_field",
+      "name": "Register Reuse Collector Flags (bits 122..125)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 125,
+        "bit_low": 122,
+        "bit_width": 4
+      },
+      "string_fields": {
+        "encoding": "4-bit mask; (hi >> 58) & 0x0f"
+      },
+      "summary": "4 bits marking operand sources (A/B/C/pred) retained in SM operand reuse cache to evade RF bank conflicts",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_reserved_tail",
+      "record_type": "control_word_field",
+      "name": "Upper Scheduling Control Tail (bits 126..127)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 127,
+        "bit_low": 126,
+        "bit_width": 2
+      },
+      "string_fields": {
+        "encoding": "2-bit field; (hi >> 62) & 0x03"
+      },
+      "summary": "Top 2 control bits of 128-bit instruction word (instruction group / parity metadata)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_wait_sb0",
+      "record_type": "control_word_field",
+      "name": "Scoreboard Wait Barrier 0 (sb0)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 116,
+        "bit_low": 116,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "mask |= 0x01"
+      },
+      "summary": "wait_mask bit 0 (0x01): blocks until barrier slot 0 completes (often assigned to LDG/LDSM)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_wait_sb1",
+      "record_type": "control_word_field",
+      "name": "Scoreboard Wait Barrier 1 (sb1)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 117,
+        "bit_low": 117,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "mask |= 0x02"
+      },
+      "summary": "wait_mask bit 1 (0x02): blocks until barrier slot 1 completes",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_wait_sb2",
+      "record_type": "control_word_field",
+      "name": "Scoreboard Wait Barrier 2 (sb2)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 118,
+        "bit_low": 118,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "mask |= 0x04"
+      },
+      "summary": "wait_mask bit 2 (0x04): blocks until barrier slot 2 completes",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_wait_sb3",
+      "record_type": "control_word_field",
+      "name": "Scoreboard Wait Barrier 3 (sb3)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 119,
+        "bit_low": 119,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "mask |= 0x08"
+      },
+      "summary": "wait_mask bit 3 (0x08): blocks until barrier slot 3 completes",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_wait_sb4",
+      "record_type": "control_word_field",
+      "name": "Scoreboard Wait Barrier 4 (sb4)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 120,
+        "bit_low": 120,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "mask |= 0x10"
+      },
+      "summary": "wait_mask bit 4 (0x10): blocks until barrier slot 4 completes",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_wait_sb5",
+      "record_type": "control_word_field",
+      "name": "Scoreboard Wait Barrier 5 (sb5)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 121,
+        "bit_low": 121,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "mask |= 0x20"
+      },
+      "summary": "wait_mask bit 5 (0x20): blocks until barrier slot 5 completes",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_reuse_src0",
+      "record_type": "control_word_field",
+      "name": "Reuse Flag Operand Slot 0",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 122,
+        "bit_low": 122,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "(hi >> 58) & 1"
+      },
+      "summary": "Marks operand 0 (Ra) for RF reuse collector retention across consecutive issue cycles",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_reuse_src1",
+      "record_type": "control_word_field",
+      "name": "Reuse Flag Operand Slot 1",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 123,
+        "bit_low": 123,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "(hi >> 59) & 1"
+      },
+      "summary": "Marks operand 1 (Rb) for RF reuse collector retention",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_reuse_src2",
+      "record_type": "control_word_field",
+      "name": "Reuse Flag Operand Slot 2",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 124,
+        "bit_low": 124,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "(hi >> 60) & 1"
+      },
+      "summary": "Marks operand 2 (Rc / accumulator) for RF reuse collector retention",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_reuse_src3",
+      "record_type": "control_word_field",
+      "name": "Reuse Flag Operand Slot 3",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 125,
+        "bit_low": 125,
+        "bit_width": 1
+      },
+      "string_fields": {
+        "encoding": "(hi >> 61) & 1"
+      },
+      "summary": "Marks operand 3 / predicate cache retention",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_slot_none_sentinel",
+      "record_type": "control_word_field",
+      "name": "Scoreboard No-Barrier Sentinel (value 7)",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 115,
+        "bit_low": 110,
+        "bit_width": 3
+      },
+      "string_fields": {
+        "encoding": "slot == 7 => unset"
+      },
+      "summary": "Both out_slot and in_slot use 3-bit value 7 (0b111) to encode '--' (no barrier allocated)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_hi_word_bit_offset",
+      "record_type": "control_word_field",
+      "name": "64-bit Upper Word Shift Offset",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 127,
+        "bit_low": 64,
+        "bit_width": 64
+      },
+      "string_fields": {
+        "encoding": "bit_128 - 64 = bit_hi64"
+      },
+      "summary": "bit N in 128-bit instruction equals bit (N - 64) in upper uint64; bits 105..127 start at hi>>41",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:ctrl:ctrl_schedule_delay_vs_dep",
+      "record_type": "control_word_field",
+      "name": "Fixed-Latency vs Variable-Latency Hazard Rule",
+      "arch_or_scope": "sm_70..sm_120f",
+      "numeric_fields": {
+        "bit_high": 121,
+        "bit_low": 105,
+        "bit_width": 17
+      },
+      "string_fields": {
+        "encoding": "delay for ALU, barrier for mem/TC"
+      },
+      "summary": "Fixed-latency ALU ops (IADD3/FFMA) rely on delay bits [105:108]; variable-latency mem/SFU/MMA MUST allocate out_slot+wait_mask",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_null",
+      "record_type": "cubin_elf_section",
+      "name": "NULL (section index 0)",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "0x0",
+        "role": "minimal_8_section_required",
+        "sh_type": "SHT_NULL (0)"
+      },
+      "summary": "Mandatory ELF64 zeroed initial section header entry",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_shstrtab",
+      "record_type": "cubin_elf_section",
+      "name": ".shstrtab",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "0x0",
+        "role": "minimal_8_section_required",
+        "sh_type": "SHT_STRTAB (3)"
+      },
+      "summary": "Section header name string table",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_strtab",
+      "record_type": "cubin_elf_section",
+      "name": ".strtab",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "0x0",
+        "role": "minimal_8_section_required",
+        "sh_type": "SHT_STRTAB (3)"
+      },
+      "summary": "ELF symbol name string table naming entry kernel functions",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_symtab",
+      "record_type": "cubin_elf_section",
+      "name": ".symtab",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "0x0",
+        "role": "minimal_8_section_required",
+        "sh_type": "SHT_SYMTAB (2)"
+      },
+      "summary": "ELF64 symbol table (STT_FUNC STB_GLOBAL st_other=0x10|STO_CUDA_ENTRY, st_shndx -> .text.<kernel>)",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_text_kernel",
+      "record_type": "cubin_elf_section",
+      "name": ".text.<kernel>",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "AX (0x6) | CUDA_BARRIERS",
+        "role": "minimal_8_section_required",
+        "sh_type": "SHT_PROGBITS (1)"
+      },
+      "summary": "Executable 128-bit SASS machine instructions for <kernel>; sh_info encodes register/barrier bits, sh_link -> .symtab",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_const0_kernel",
+      "record_type": "cubin_elf_section",
+      "name": ".nv.constant0.<kernel>",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "A (0x2)",
+        "role": "minimal_8_section_required",
+        "sh_type": "SHT_PROGBITS (1)"
+      },
+      "summary": "Bank 0 constant space backing system descriptors [0..0x37c] and kernel params starting at c[0x0][0x380]+",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_nv_info_global",
+      "record_type": "cubin_elf_section",
+      "name": ".nv.info",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "0x0",
+        "role": "minimal_8_section_required",
+        "sh_type": "SHT_CUDA_INFO (0x70000000)"
+      },
+      "summary": "Module-wide CUDA ELF attributes (EIATTR_REGCOUNT etc.) with sh_link -> .symtab",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_nv_info_kernel",
+      "record_type": "cubin_elf_section",
+      "name": ".nv.info.<kernel>",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "0x0",
+        "role": "minimal_8_section_required",
+        "sh_type": "SHT_CUDA_INFO (0x70000000)"
+      },
+      "summary": "Per-kernel metadata attributes: mandatory EIATTR_PARAM_CBANK (0x0a), EIATTR_KPARAM_INFO (0x17), maxreg/cta",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_nv_shared_kernel",
+      "record_type": "cubin_elf_section",
+      "name": ".nv.shared.<kernel>",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "WA (0x3)",
+        "role": "optional",
+        "sh_type": "SHT_NOBITS (8)"
+      },
+      "summary": "Required only when static __shared__ variables are allocated",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_nv_constant2",
+      "record_type": "cubin_elf_section",
+      "name": ".nv.constant2",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "A (0x2)",
+        "role": "optional",
+        "sh_type": "SHT_PROGBITS (1)"
+      },
+      "summary": "Compiler-generated float/double lookup constant bank 2 (optional if none used)",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_nv_constant3",
+      "record_type": "cubin_elf_section",
+      "name": ".nv.constant3",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "A (0x2)",
+        "role": "optional",
+        "sh_type": "SHT_PROGBITS (1)"
+      },
+      "summary": "User __constant__ device variables constant bank 3",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_rel_text",
+      "record_type": "cubin_elf_section",
+      "name": ".rel.text.<kernel>",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "I (0x40)",
+        "role": "optional",
+        "sh_type": "SHT_REL (9)"
+      },
+      "summary": "Relocations if external constant/device symbol addresses require patching",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_nv_merc_text",
+      "record_type": "cubin_elf_section",
+      "name": ".nv.merc.text.<kernel>",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "strippable",
+        "role": "strippable_container",
+        "sh_type": "SHT_CUDA_MERC (0x70000006+)"
+      },
+      "summary": "CUDA 12/13 Mercury intermediate binary container embedded for forward JIT; strippable for size pinning",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_nv_capmerc",
+      "record_type": "cubin_elf_section",
+      "name": ".nv.capmerc.<kernel>",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "strippable",
+        "role": "strippable_container",
+        "sh_type": "SHT_CUDA_CAPMERC"
+      },
+      "summary": "Capmerc multi-target intermediate metadata container; strippable when shipping pinned native cubins",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_debug_frame",
+      "record_type": "cubin_elf_section",
+      "name": ".debug_frame / .nv_debug_info_ptx",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "strippable",
+        "role": "strippable_container",
+        "sh_type": "SHT_PROGBITS (1)"
+      },
+      "summary": "DWARF lineinfo & embedded debug PTX source metadata; stripped in minimal runtime cubins",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:elf:sec_note_nv",
+      "record_type": "cubin_elf_section",
+      "name": ".note.ABI-tag / .comment",
+      "arch_or_scope": "ELF64 EM_CUDA (e_machine=190)",
+      "string_fields": {
+        "flags": "strippable",
+        "role": "strippable_container",
+        "sh_type": "SHT_NOTE / PROGBITS"
+      },
+      "summary": "Compiler version comment & note sections safe to drop cleanly",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA ELF64 EM_CUDA Cubin Format; docs/explainers/ptx-and-sass.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_kparam_info",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_KPARAM_INFO",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 23,
+        "payload_bytes": 12
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "index(u32)+ordinal(u16)+offset(u16)+size_shift_align(u32: space[31:28],cbank_id[27:20],align[19:12],size_dwords[11:0])",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_param_cbank",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_PARAM_CBANK",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 10,
+        "payload_bytes": 8
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "sym_idx(u32) pointing to .nv.constant0.<kernel>, param_offset(u16=0x380), param_size(u16)",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_regcount",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_REGCOUNT",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 47,
+        "payload_bytes": 8
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "sym_idx(u32) + num_regs(u32) assigned per thread by ptxas/assembler",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_cbank_param_size",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_CBANK_PARAM_SIZE",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 25,
+        "payload_bytes": 2
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_HVAL (0x03)"
+      },
+      "summary": "2-byte total kernel parameter constant-bank payload byte size",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_maxreg_count",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_MAXREG_COUNT",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 27,
+        "payload_bytes": 2
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_HVAL (0x03)"
+      },
+      "summary": "2-byte __launch_bounds__ max register limit",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_min_stack_size",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_MIN_STACK_SIZE",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 18,
+        "payload_bytes": 8
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "sym_idx(u32) + minimum stack frame byte size",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_frame_size",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_FRAME_SIZE",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 17,
+        "payload_bytes": 8
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "sym_idx(u32) + total local stack frame byte size",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_max_threads",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_MAX_THREADS",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 5,
+        "payload_bytes": 16
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "sym_idx(u32) + max_x(u32) + max_y(u32) + max_z(u32) from __launch_bounds__",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_reqntid",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_REQNTID",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 16,
+        "payload_bytes": 16
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "sym_idx(u32) + req_x(u32) + req_y(u32) + req_z(u32) fixed CTA dims",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_sync_stack",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_SYNC_STACK",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 38,
+        "payload_bytes": 0
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_NVAL (0x01)"
+      },
+      "summary": "Indicates Volta+ BSSY/BSYNC convergence stack allocated in local/register state",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_cuda_api_version",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_CUDA_API_VERSION",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 55,
+        "payload_bytes": 4
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "u32 CUDA toolkit/API version stamped by nvcc/ptxas (e.g. 129, 130)",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_sw_war_membar",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_SW_WAR_MEMBAR",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 42,
+        "payload_bytes": 0
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_NVAL (0x01)"
+      },
+      "summary": "Driver hardware-workaround indicator for memory barrier handling",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_explicit_catchall",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_EXPLICIT_CATCHALL",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 60,
+        "payload_bytes": 0
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_NVAL (0x01)"
+      },
+      "summary": "Explicit barrier/cooperative kernel annotation flag",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_coop_group_instr_offsets",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_COOP_GROUP_INSTR_OFFSETS",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 40,
+        "payload_bytes": 8
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "Offsets requiring cooperative-group driver validation",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_externs",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_EXTERNS",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 15,
+        "payload_bytes": 4
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "External symbol references resolved at module link",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_sw2861232_war",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_SW2861232_WAR",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 53,
+        "payload_bytes": 0
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_NVAL (0x01)"
+      },
+      "summary": "Silicon errata workaround marker emitted in modern ptxas",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_int_warp_wide_instr",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_INT_WARP_WIDE_INSTR_OFFSETS",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 49,
+        "payload_bytes": 8
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "Offsets of warp-wide instructions for SM scheduler checks",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:eiattr:eiattr_mbars",
+      "record_type": "cubin_eiattr_opcode",
+      "name": "EIATTR_MBARRIERS",
+      "arch_or_scope": "ELF .nv.info / .nv.info.<kernel>",
+      "numeric_fields": {
+        "opcode_dec": 69,
+        "payload_bytes": 8
+      },
+      "string_fields": {
+        "eifmt": "EIFMT_SVAL (0x04)"
+      },
+      "summary": "Asynchronous mbarrier allocations on Hopper/Blackwell",
+      "provenance_tag": "source",
+      "source_ref": "NVIDIA CUDA Binary Utilities (cuobjdump .nv.info)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_cta_desc",
+      "record_type": "cbank0_abi_slot",
+      "name": "Grid & Block Dimension Descriptor Region",
+      "arch_or_scope": "sm_80..sm_120f",
+      "numeric_fields": {
+        "offset_bytes": 0,
+        "size_bytes": 896
+      },
+      "summary": "System-reserved constant bank 0 region [0x000..0x37f] holding ntid/nctaid/cluster/stack/printf/telemetry descriptors",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_ntid_x_alias",
+      "record_type": "cbank0_abi_slot",
+      "name": "Legacy Param Base Note (Pre-Blackwell vs Blackwell)",
+      "arch_or_scope": "sm_90 vs sm_100/sm_120",
+      "numeric_fields": {
+        "offset_bytes": 352,
+        "size_bytes": 544
+      },
+      "summary": "Volta..Ada/Hopper placed user params at c[0x0][0x160]+; Blackwell sm_100/sm_120 shifted kernel params to c[0x0][0x380]+",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_param_base_0",
+      "record_type": "cbank0_abi_slot",
+      "name": "Blackwell Param 0 Base (c[0x0][0x380])",
+      "arch_or_scope": "sm_100/sm_120",
+      "numeric_fields": {
+        "offset_bytes": 896,
+        "size_bytes": 8
+      },
+      "summary": "First kernel argument slot (e.g., uint64/ptr Arg0, 8B align-8 or uint32/f32 4B align-4)",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_param_0x384",
+      "record_type": "cbank0_abi_slot",
+      "name": "Blackwell Param Offset +0x384",
+      "arch_or_scope": "sm_100/sm_120",
+      "numeric_fields": {
+        "offset_bytes": 900,
+        "size_bytes": 4
+      },
+      "summary": "Second 4B scalar slot when Param 0 was 4B (padding applied before 8B pointer to 0x388)",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_param_0x388",
+      "record_type": "cbank0_abi_slot",
+      "name": "Blackwell Param Offset +0x388",
+      "arch_or_scope": "sm_100/sm_120",
+      "numeric_fields": {
+        "offset_bytes": 904,
+        "size_bytes": 8
+      },
+      "summary": "Arg1 slot after one 8B pointer at 0x380 (or aligned after 4B arg0 + 4B pad)",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_param_0x390",
+      "record_type": "cbank0_abi_slot",
+      "name": "Blackwell Param Offset +0x390",
+      "arch_or_scope": "sm_100/sm_120",
+      "numeric_fields": {
+        "offset_bytes": 912,
+        "size_bytes": 8
+      },
+      "summary": "Arg2 8-byte aligned pointer/int64 slot",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_param_0x398",
+      "record_type": "cbank0_abi_slot",
+      "name": "Blackwell Param Offset +0x398",
+      "arch_or_scope": "sm_100/sm_120",
+      "numeric_fields": {
+        "offset_bytes": 920,
+        "size_bytes": 8
+      },
+      "summary": "Arg3 8-byte aligned pointer/int64 slot",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_param_0x3a0",
+      "record_type": "cbank0_abi_slot",
+      "name": "Blackwell Param Offset +0x3a0",
+      "arch_or_scope": "sm_100/sm_120",
+      "numeric_fields": {
+        "offset_bytes": 928,
+        "size_bytes": 8
+      },
+      "summary": "Arg4+ continuation slot in .nv.constant0.<kernel>",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_param_align_rule",
+      "record_type": "cbank0_abi_slot",
+      "name": "Natural Alignment Packing Rule",
+      "arch_or_scope": "sm_80..sm_120f",
+      "numeric_fields": {
+        "offset_bytes": 896,
+        "size_bytes": 4096
+      },
+      "summary": "Offset = (cur + align - 1) &^ (align - 1); pointer/i64/f64 align=8 size=8, int32/f32 align=4 size=4, max param bank 4096B",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_elf_e_machine",
+      "record_type": "cbank0_abi_slot",
+      "name": "ELF Header EM_CUDA & Flag Word",
+      "arch_or_scope": "ELF64",
+      "numeric_fields": {
+        "offset_bytes": 18,
+        "size_bytes": 4
+      },
+      "summary": "e_machine=190 (EM_CUDA), EI_OSABI=0x33/0x41, e_flags encodes virtual/physical SM bits (EF_CUDA_SM*)",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_text_align",
+      "record_type": "cbank0_abi_slot",
+      "name": ".text.<kernel> 128-Byte Instruction Alignment",
+      "arch_or_scope": "sm_80..sm_120f",
+      "numeric_fields": {
+        "offset_bytes": 0,
+        "size_bytes": 128
+      },
+      "summary": "Each 128-bit SASS instruction is 16 bytes little-endian (lo uint64, hi uint64); section padded cleanly with EXIT+BRA self",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:cbank0:cb0_uldc_broadcast",
+      "record_type": "cbank0_abi_slot",
+      "name": "ULDC.64 Parameter Prologue Read",
+      "arch_or_scope": "sm_80..sm_120f",
+      "numeric_fields": {
+        "offset_bytes": 896,
+        "size_bytes": 8
+      },
+      "summary": "Preferred uniform read ULDC.64 UR4, c[0x0][0x380] fetches 64-bit pointer once per warp into UR4:UR5",
+      "provenance_tag": "source",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA Binary Utilities (.nv.constant0 ABI)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:fma_f32_sm80",
+      "record_type": "sm_pipe_envelope",
+      "name": "FP32 FFMA Pipe",
+      "arch_or_scope": "sm_80",
+      "string_fields": {
+        "latency_envelope": "~4 cycles (dep latency)",
+        "peak_throughput": "64 ops/SM/cycle",
+        "pipe": "FMA_FP32"
+      },
+      "summary": "FP32 FFMA Pipe on sm_80: 64 ops/SM/cycle (~4 cycles (dep latency))",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Ampere Tuning Guide"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:fma_f32_sm89_120",
+      "record_type": "sm_pipe_envelope",
+      "name": "FP32 FFMA Pipe",
+      "arch_or_scope": "sm_89..sm_120",
+      "string_fields": {
+        "latency_envelope": "~4 cycles (dep latency)",
+        "peak_throughput": "128 ops/SM/cycle (dual-issue FP32)",
+        "pipe": "FMA_FP32"
+      },
+      "summary": "FP32 FFMA Pipe on sm_89..sm_120: 128 ops/SM/cycle (dual-issue FP32) (~4 cycles (dep latency))",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Ada/Blackwell Architecture Whitepaper"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:fma_f16x2_sm120",
+      "record_type": "sm_pipe_envelope",
+      "name": "FP16x2 HFMA2 Pipe",
+      "arch_or_scope": "sm_120",
+      "string_fields": {
+        "latency_envelope": "~4 cycles",
+        "peak_throughput": "128 HFMA2 (=256 F16 FMA)/SM/cycle",
+        "pipe": "FMA_FP16"
+      },
+      "summary": "FP16x2 HFMA2 Pipe on sm_120: 128 HFMA2 (=256 F16 FMA)/SM/cycle (~4 cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Blackwell SM Architecture Whitepaper"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:alu_int32_sm120",
+      "record_type": "sm_pipe_envelope",
+      "name": "INT32 ALU Pipe (IADD3/LOP3/SHF)",
+      "arch_or_scope": "sm_120",
+      "string_fields": {
+        "latency_envelope": "~4 cycles",
+        "peak_throughput": "64 ops/SM/cycle (shares datapath cycle with secondary FP32)",
+        "pipe": "ALU_INT32"
+      },
+      "summary": "INT32 ALU Pipe (IADD3/LOP3/SHF) on sm_120: 64 ops/SM/cycle (shares datapath cycle with secondary FP32) (~4 cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Blackwell SM Architecture Whitepaper"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:dp4a_int8_sm120",
+      "record_type": "sm_pipe_envelope",
+      "name": "IDP.4S (__dp4a) Pipe",
+      "arch_or_scope": "sm_120",
+      "string_fields": {
+        "latency_envelope": "~4 cycles",
+        "peak_throughput": "64 IDP.4S (=256 MAC)/SM/cycle",
+        "pipe": "INT8_DP4A"
+      },
+      "summary": "IDP.4S (__dp4a) Pipe on sm_120: 64 IDP.4S (=256 MAC)/SM/cycle (~4 cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA PTX/SASS ISA Reference"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:fp64_sm80_90_100",
+      "record_type": "sm_pipe_envelope",
+      "name": "FP64 Datacenter Pipe (DADD/DFMA)",
+      "arch_or_scope": "sm_80/sm_90/sm_100",
+      "string_fields": {
+        "latency_envelope": "~8 cycles",
+        "peak_throughput": "32 ops/SM/cycle (1:2 FP32 ratio)",
+        "pipe": "FP64_DC"
+      },
+      "summary": "FP64 Datacenter Pipe (DADD/DFMA) on sm_80/sm_90/sm_100: 32 ops/SM/cycle (1:2 FP32 ratio) (~8 cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Datacenter GPU Whitepapers"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:fp64_sm89_120",
+      "record_type": "sm_pipe_envelope",
+      "name": "FP64 Consumer/WS Throttle Pipe",
+      "arch_or_scope": "sm_89/sm_120/sm_120f",
+      "string_fields": {
+        "latency_envelope": "~16-24+ cycles",
+        "peak_throughput": "2 ops/SM/cycle (1:64 consumer FP32 rate)",
+        "pipe": "FP64_CONSUMER"
+      },
+      "summary": "FP64 Consumer/WS Throttle Pipe on sm_89/sm_120/sm_120f: 2 ops/SM/cycle (1:64 consumer FP32 rate) (~16-24+ cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Consumer GPU Whitepapers; docs/benchmarks/published/aegis2-inkling2-fused-climb/RESULTS.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:i2f_u64_sm120",
+      "record_type": "sm_pipe_envelope",
+      "name": "64-bit Int-to-Float Conversion (I2F.U64)",
+      "arch_or_scope": "sm_89/sm_120",
+      "string_fields": {
+        "latency_envelope": "hw_pending_sweep",
+        "peak_throughput": "Heavily serialized multi-cycle microcode (eliminating emitted 3.5x microbench speedup)",
+        "pipe": "CVT_64_SLOW"
+      },
+      "summary": "64-bit Int-to-Float Conversion (I2F.U64) on sm_89/sm_120: Heavily serialized multi-cycle microcode (eliminating emitted 3.5x microbench speedup) (hw_pending_sweep)",
+      "provenance_tag": "measured",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "docs/explainers/ptx-and-sass.md:102"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:sfu_mufu_sm120",
+      "record_type": "sm_pipe_envelope",
+      "name": "Special Function Unit (MUFU.EX2/RSQ/RCP/TANH)",
+      "arch_or_scope": "sm_120",
+      "string_fields": {
+        "latency_envelope": "~8-12 cycles",
+        "peak_throughput": "16 ops/SM/cycle (1:8 FP32 rate)",
+        "pipe": "XU_SFU"
+      },
+      "summary": "Special Function Unit (MUFU.EX2/RSQ/RCP/TANH) on sm_120: 16 ops/SM/cycle (1:8 FP32 rate) (~8-12 cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA CUDA C++ Tuning Guide"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:tensor_hmma_sm120",
+      "record_type": "sm_pipe_envelope",
+      "name": "HMMA.16816 FP16/BF16 Tensor Core",
+      "arch_or_scope": "sm_120",
+      "string_fields": {
+        "latency_envelope": "variable scoreboard barrier (wb/rb)",
+        "peak_throughput": "4th/5th-gen Warp MMA per sub-core",
+        "pipe": "TC_HMMA"
+      },
+      "summary": "HMMA.16816 FP16/BF16 Tensor Core on sm_120: 4th/5th-gen Warp MMA per sub-core (variable scoreboard barrier (wb/rb))",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Blackwell Architecture"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:tensor_omma_sf_sm120f",
+      "record_type": "sm_pipe_envelope",
+      "name": "OMMA.SF m16n8k64 NVFP4 Block-Scaled Tensor Core",
+      "arch_or_scope": "sm_120f",
+      "string_fields": {
+        "latency_envelope": "variable scoreboard barrier (wb/rb)",
+        "peak_throughput": "4x dense FP16 TOPS envelope on SM120f",
+        "pipe": "TC_OMMA_SF"
+      },
+      "summary": "OMMA.SF m16n8k64 NVFP4 Block-Scaled Tensor Core on sm_120f: 4x dense FP16 TOPS envelope on SM120f (variable scoreboard barrier (wb/rb))",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "internal/compute/cuda/v41_fp4_dense_gemm.cuh; pkg/hwspecs/hwspecs.go"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:tensor_tcgen05_sm100",
+      "record_type": "sm_pipe_envelope",
+      "name": "tcgen05 Async MMA + 256 KiB TMEM",
+      "arch_or_scope": "sm_100/sm_103",
+      "string_fields": {
+        "latency_envelope": "async wgmma/tcgen05 barrier",
+        "peak_throughput": "Datacenter B200/B300 peak NVFP4 9,000-13,500 TFLOPS",
+        "pipe": "TC_TMEM"
+      },
+      "summary": "tcgen05 Async MMA + 256 KiB TMEM on sm_100/sm_103: Datacenter B200/B300 peak NVFP4 9,000-13,500 TFLOPS (async wgmma/tcgen05 barrier)",
+      "provenance_tag": "source",
+      "source_ref": "pkg/hwspecs/hwspecs.go"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:lsu_ldg_hit_l1",
+      "record_type": "sm_pipe_envelope",
+      "name": "LDG.E Global Load (L1 TEX Hit)",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": "~28-35 cycles",
+        "peak_throughput": "128B/cycle per SM TEX/L1 unit",
+        "pipe": "LSU_L1"
+      },
+      "summary": "LDG.E Global Load (L1 TEX Hit) on sm_80..sm_120f: 128B/cycle per SM TEX/L1 unit (~28-35 cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "CUDA C++ Best Practices Guide"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:lsu_ldg_hit_l2",
+      "record_type": "sm_pipe_envelope",
+      "name": "LDG.E Global Load (L2 Hit)",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": "~190-260 cycles",
+        "peak_throughput": "bounded by L2 slice BW",
+        "pipe": "LSU_L2"
+      },
+      "summary": "LDG.E Global Load (L2 Hit) on sm_80..sm_120f: bounded by L2 slice BW (~190-260 cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "CUDA C++ Best Practices Guide"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:lsu_ldg_miss_dram",
+      "record_type": "sm_pipe_envelope",
+      "name": "LDG.E Global Load (GDDR7/HBM Miss Latency Model)",
+      "arch_or_scope": "sm_120 (RTX5080)",
+      "string_fields": {
+        "latency_envelope": "~400-700+ cycles",
+        "peak_throughput": "960 GB/s theoretical peak GDDR7 (internal/compute/testdata/lane_device_props/rtx5080.json)",
+        "pipe": "LSU_DRAM"
+      },
+      "summary": "LDG.E Global Load (GDDR7/HBM Miss Latency Model) on sm_120 (RTX5080): 960 GB/s theoretical peak GDDR7 (internal/compute/testdata/lane_device_props/rtx5080.json) (~400-700+ cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "internal/compute/testdata/lane_device_props/rtx5080.json"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:lsu_ldg_dram_bw_observed",
+      "record_type": "sm_pipe_envelope",
+      "name": "RTX 5080 GDDR7 Streaming GEMV Sustained BW",
+      "arch_or_scope": "sm_120 (RTX5080)",
+      "string_fields": {
+        "latency_envelope": "streaming bandwidth receipt",
+        "peak_throughput": "914 GB/s achieved on k_ink2_expert_nvfp4_v2 (26.1 us gate_up)",
+        "pipe": "LSU_DRAM"
+      },
+      "summary": "RTX 5080 GDDR7 Streaming GEMV Sustained BW on sm_120 (RTX5080): 914 GB/s achieved on k_ink2_expert_nvfp4_v2 (26.1 us gate_up) (streaming bandwidth receipt)",
+      "provenance_tag": "measured",
+      "source_ref": "docs/benchmarks/published/aegis2-inkling2-expert-gemv-climb/RESULTS.md"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:smem_lds_128",
+      "record_type": "sm_pipe_envelope",
+      "name": "LDS.128 Shared Memory Load (Conflict-Free)",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": "~22-30 cycles",
+        "peak_throughput": "32 banks x 4B/cycle = 128B/SM/cycle",
+        "pipe": "SMEM_LDS"
+      },
+      "summary": "LDS.128 Shared Memory Load (Conflict-Free) on sm_80..sm_120f: 32 banks x 4B/cycle = 128B/SM/cycle (~22-30 cycles)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "CUDA C++ Best Practices Guide"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:lsu_stl_ldl_spill",
+      "record_type": "sm_pipe_envelope",
+      "name": "STL / LDL Local Memory Stack Spill",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": ">=L1/L2 latency per spill",
+        "peak_throughput": "Consumes L1/L2 BW + LSU slots on register overflow (observed up to 112B/48B in k_ink2d_mmq)",
+        "pipe": "LSU_LOCAL"
+      },
+      "summary": "STL / LDL Local Memory Stack Spill on sm_80..sm_120f: Consumes L1/L2 BW + LSU slots on register overflow (observed up to 112B/48B in k_ink2d_mmq) (>=L1/L2 latency per spill)",
+      "provenance_tag": "measured",
+      "capture_ticket": "pending-nvdisasm-corpus-capture",
+      "source_ref": "internal/compute/testdata/lane_ptxas/registers_excerpt.json"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:shfl_down_warp",
+      "record_type": "sm_pipe_envelope",
+      "name": "SHFL.DOWN / SHFL.BFLY Warp Shuffle",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": "~6-12 cycles (scoreboard barrier)",
+        "peak_throughput": "1 warp op/SM partition via crossbar",
+        "pipe": "SHFL_PIPE"
+      },
+      "summary": "SHFL.DOWN / SHFL.BFLY Warp Shuffle on sm_80..sm_120f: 1 warp op/SM partition via crossbar (~6-12 cycles (scoreboard barrier))",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA GPU Architecture"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:udp_uldc_c0",
+      "record_type": "sm_pipe_envelope",
+      "name": "UDP Constant Bank 0 Uniform Broadcast (ULDC)",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": "~2-4 cycles cached",
+        "peak_throughput": "1 uniform instruction/cycle independent of vector ALU",
+        "pipe": "UDP_PIPE"
+      },
+      "summary": "UDP Constant Bank 0 Uniform Broadcast (ULDC) on sm_80..sm_120f: 1 uniform instruction/cycle independent of vector ALU (~2-4 cycles cached)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Tuning Guide Uniform Datapath"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:bar_sync_cta",
+      "record_type": "sm_pipe_envelope",
+      "name": "BAR.SYNC CTA Barrier Wait",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": ">=20+ cycles + slowest warp skew",
+        "peak_throughput": "blocks ready warps until entire CTA arrives",
+        "pipe": "BAR_UNIT"
+      },
+      "summary": "BAR.SYNC CTA Barrier Wait on sm_80..sm_120f: blocks ready warps until entire CTA arrives (>=20+ cycles + slowest warp skew)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "internal/compute/cuda/attention_generic.cuh:41"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:s2r_special_reg",
+      "record_type": "sm_pipe_envelope",
+      "name": "S2R Special Register Read (SR_TID/CTAID)",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": "hw_pending_sweep (~6-15 cycles)",
+        "peak_throughput": "variable scoreboard barrier (allocates wb)",
+        "pipe": "S2R_UNIT"
+      },
+      "summary": "S2R Special Register Read (SR_TID/CTAID) on sm_80..sm_120f: variable scoreboard barrier (allocates wb) (hw_pending_sweep (~6-15 cycles))",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA PTX/SASS ISA Reference"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:ldgsts_cp_async",
+      "record_type": "sm_pipe_envelope",
+      "name": "LDGSTS Global->Shared Bypass",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": "mbarrier/DEPBAR tracked",
+        "peak_throughput": "16B/thread async without RF roundtrip",
+        "pipe": "LSU_ASYNC"
+      },
+      "summary": "LDGSTS Global->Shared Bypass on sm_80..sm_120f: 16B/thread async without RF roundtrip (mbarrier/DEPBAR tracked)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Ampere..Blackwell Async Copy"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:utmaldg_tma",
+      "record_type": "sm_pipe_envelope",
+      "name": "UTMALDG Bulk Tensor Async Copy",
+      "arch_or_scope": "sm_90..sm_120f",
+      "string_fields": {
+        "latency_envelope": "mbarrier tracked",
+        "peak_throughput": "1 elected thread transfers full 2D/4D tile",
+        "pipe": "TMA_UNIT"
+      },
+      "summary": "UTMALDG Bulk Tensor Async Copy on sm_90..sm_120f: 1 elected thread transfers full 2D/4D tile (mbarrier tracked)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Hopper/Blackwell TMA"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:pipe:redg_l2_atom",
+      "record_type": "sm_pipe_envelope",
+      "name": "REDG Fire-and-Forget Global Reduction",
+      "arch_or_scope": "sm_80..sm_120f",
+      "string_fields": {
+        "latency_envelope": "fire-and-forget",
+        "peak_throughput": "No RF ACK scoreboard stall",
+        "pipe": "L2_ATOM"
+      },
+      "summary": "REDG Fire-and-Forget Global Reduction on sm_80..sm_120f: No RF ACK scoreboard stall (fire-and-forget)",
+      "provenance_tag": "derived",
+      "capture_ticket": "pending-blackwell-sched-sweep",
+      "source_ref": "NVIDIA Hopper/Blackwell PTX ISA"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:roofline:sm_80",
+      "record_type": "sm_pipe_envelope",
+      "name": "Representative SKU Roofline Ceiling (sm_80)",
+      "arch_or_scope": "sm_80",
+      "numeric_fields": {
+        "fp16_tc_tflops": 312,
+        "fp4_tc_tflops": 0,
+        "fp8_tc_tflops": 0,
+        "mem_bw_gb_s": 1555,
+        "representative_sms": 108,
+        "ridge_ai_flop_per_byte": 12.6
+      },
+      "string_fields": {
+        "pipe": "ROOFLINE_ENVELOPE"
+      },
+      "summary": "internal/compute/decode_occupancy.go:452 (A100 modeled F32 19.5 TF / 1.55 TB/s, TC 312 TF)",
+      "provenance_tag": "derived",
+      "source_ref": "internal/compute/decode_occupancy.go:452 (A100 modeled F32 19.5 TF / 1.55 TB/s, TC 312 TF)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:roofline:sm_89",
+      "record_type": "sm_pipe_envelope",
+      "name": "Representative SKU Roofline Ceiling (sm_89)",
+      "arch_or_scope": "sm_89",
+      "numeric_fields": {
+        "fp16_tc_tflops": 165.2,
+        "fp4_tc_tflops": 0,
+        "fp8_tc_tflops": 330.3,
+        "mem_bw_gb_s": 1008,
+        "representative_sms": 128,
+        "ridge_ai_flop_per_byte": 81.9
+      },
+      "string_fields": {
+        "pipe": "ROOFLINE_ENVELOPE"
+      },
+      "summary": "NVIDIA Ada Lovelace Architecture Whitepaper (modeled RTX 4090 class)",
+      "provenance_tag": "derived",
+      "source_ref": "NVIDIA Ada Lovelace Architecture Whitepaper (modeled RTX 4090 class)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:roofline:sm_90",
+      "record_type": "sm_pipe_envelope",
+      "name": "Representative SKU Roofline Ceiling (sm_90)",
+      "arch_or_scope": "sm_90",
+      "numeric_fields": {
+        "fp16_tc_tflops": 989.4,
+        "fp4_tc_tflops": 0,
+        "fp8_tc_tflops": 1978.9,
+        "mem_bw_gb_s": 3352,
+        "representative_sms": 132,
+        "ridge_ai_flop_per_byte": 295.2
+      },
+      "string_fields": {
+        "pipe": "ROOFLINE_ENVELOPE"
+      },
+      "summary": "pkg/hwspecs/hwspecs.go (H100 SXM datasheet peak)",
+      "provenance_tag": "derived",
+      "source_ref": "pkg/hwspecs/hwspecs.go (H100 SXM datasheet peak)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:roofline:sm_100",
+      "record_type": "sm_pipe_envelope",
+      "name": "Representative SKU Roofline Ceiling (sm_100)",
+      "arch_or_scope": "sm_100",
+      "numeric_fields": {
+        "fp16_tc_tflops": 2250,
+        "fp4_tc_tflops": 9000,
+        "fp8_tc_tflops": 4500,
+        "mem_bw_gb_s": 8000,
+        "representative_sms": 148,
+        "ridge_ai_flop_per_byte": 562.5
+      },
+      "string_fields": {
+        "pipe": "ROOFLINE_ENVELOPE"
+      },
+      "summary": "pkg/hwspecs/hwspecs.go (B200 SXM datasheet peak)",
+      "provenance_tag": "derived",
+      "source_ref": "pkg/hwspecs/hwspecs.go (B200 SXM datasheet peak)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:roofline:sm_120",
+      "record_type": "sm_pipe_envelope",
+      "name": "Representative SKU Roofline Ceiling (sm_120)",
+      "arch_or_scope": "sm_120",
+      "numeric_fields": {
+        "fp16_tc_tflops": 225,
+        "fp4_tc_tflops": 900,
+        "fp8_tc_tflops": 450,
+        "mem_bw_gb_s": 960,
+        "representative_sms": 84,
+        "ridge_ai_flop_per_byte": 234.4
+      },
+      "string_fields": {
+        "pipe": "ROOFLINE_ENVELOPE"
+      },
+      "summary": "internal/compute/testdata/lane_device_props/rtx5080.json (84 SMs, 960 GB/s GDDR7; derived TC peaks)",
+      "provenance_tag": "derived",
+      "source_ref": "internal/compute/testdata/lane_device_props/rtx5080.json (84 SMs, 960 GB/s GDDR7; derived TC peaks)"
+    },
+    {
+      "schema": "fak.gpu-microarch-abi/1",
+      "id": "microarch:roofline:sm_120f",
+      "record_type": "sm_pipe_envelope",
+      "name": "Representative SKU Roofline Ceiling (sm_120f)",
+      "arch_or_scope": "sm_120f",
+      "numeric_fields": {
+        "fp16_tc_tflops": 503.8,
+        "fp4_tc_tflops": 2015.2,
+        "fp8_tc_tflops": 1007.6,
+        "mem_bw_gb_s": 1792,
+        "representative_sms": 188,
+        "ridge_ai_flop_per_byte": 562.3
+      },
+      "string_fields": {
+        "pipe": "ROOFLINE_ENVELOPE"
+      },
+      "summary": "pkg/hwspecs/hwspecs.go (RTX PRO 6000 Blackwell WS OMMA.SF sm_120f)",
+      "provenance_tag": "derived",
+      "source_ref": "pkg/hwspecs/hwspecs.go (RTX PRO 6000 Blackwell WS OMMA.SF sm_120f)"
+    }
+  ],
+  "required_eiattr_opcodes": {
+    "0x0a": "EIATTR_PARAM_CBANK (EIFMT_SVAL, c[0x0][0x380]+ bind)",
+    "0x17": "EIATTR_KPARAM_INFO (EIFMT_SVAL, param ordinal/offset/size)",
+    "0x2f": "EIATTR_REGCOUNT (EIFMT_SVAL, per-thread regs)"
+  },
+  "schema": "fak.gpu-microarch-abi-summary/1"
+}

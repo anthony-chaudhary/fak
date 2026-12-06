@@ -125,3 +125,12 @@ Pair disassembly with cycle-level profiling in [GPU clock cycles](gpu-cycles.md)
 - [Hardware ISA Level 3: PTX, SASS, and tensor cores](hardware-isa/level-3-the-gpu-isa-ptx-sass-and-tensor-cores.md): the deeper five-rung hardware instruction-set lesson.
 - [GPU clock cycles](gpu-cycles.md): how `fak` converts kernel execution time into Streaming Multiprocessor (SM) clock cycles.
 - [Hardware portability via the compute HAL](hardware-portability.md): how `internal/compute` swaps CPU, CUDA, and other backends behind one interface.
+
+## Machine-Queryable SASS, Cubin ABI, and Cross-Vendor Datasets
+
+Versioned structured datasets backing this explainer live in [docs/data/sass/README.md](../data/sass/README.md) (`internal/compute/sasscorpus` Go package; `fak-dev sass-corpus <summary|query|show|check>`):
+
+- `fak_kernel_sass_corpus.jsonl` + `fak_climb_pairs.jsonl` — `fak` CUDA, Metal, AVX-512, NEON, and RDNA 3.5 kernel profiles alongside verified optimization climbs (`I2F.U64` fix, `k_ink2_expert_nvfp4` v1->v2, `LDG.*.128`, `OMMA.SF` on `sm_120f`).
+- `ptx_cuda_to_sass_lowering.jsonl` — PTX/CUDA to SASS lowering pairs and anti-pattern remediation rules.
+- `nvidia_microarch_and_cubin_abi.json` + `.jsonl` — `sm_80..sm_120f` SM tables, bits `105–127` scheduling control fields, 8-section ELF-64 cubin anatomy, `EIATTR_*` opcodes, and `c[0x0][0x380]+` ABI slots.
+- `cross_vendor_baremetal_isa.jsonl` — Apple Silicon Metal, x86-64 AVX-512, ARM64 NEON, and AMDGPU `gfx1151` Rosetta equivalences and roofline envelopes.
