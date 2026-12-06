@@ -98,8 +98,45 @@ const (
 	EvidenceHeartbeatLapsed = "heartbeat-lapsed"
 	// EvidenceHeartbeating: the descriptor is present, un-expired and not STOPPED.
 	// Class: peer-live.
-	EvidenceHeartbeating = "heartbeating"
+	EvidenceHeartbeating     = "heartbeating"
+	EvidenceNoTTLAgeExceeded = "no-ttl-age-exceeded"
 )
+
+const NoTTLStaleAgeS = int64(24 * 60 * 60)
+
+func (r Record) NoTTLAgeExceeded(now time.Time) bool {
+	if r.TTLSeconds > 0 {
+		return false
+	}
+	active := r.AcquiredAt
+	if r.RenewedAt > active {
+		active = r.RenewedAt
+	}
+	if active <= 0 {
+		return false
+	}
+	return now.Unix()-active >= NoTTLStaleAgeS
+}
+
+func indexSessionDescriptors(list []SessionDescriptor) map[string]SessionDescriptor {
+	m := make(map[string]SessionDescriptor, len(list))
+	for _, d := range list {
+		m[d.ID] = d
+	}
+	return m
+}
+
+func (s *Store) isNoTTLAgeStaleReclaimable(ctx context.Context, rec Record, now time.Time) bool {
+	if s == nil || !rec.NoTTLAgeExceeded(now) {
+		return false
+	}
+	list, err := s.ListSessions(ctx)
+	if err != nil {
+		return false
+	}
+	class, kind, _ := ClassifyLiveness(rec, indexSessionDescriptors(list), "", now)
+	return class == LivenessPeerDead && kind == EvidenceNoTTLAgeExceeded
+}
 
 // evidenceKinds is the closed vocabulary in ClassifyLiveness's precedence order — the
 // enumeration SummarizeLiveness zero-fills its histogram from, so `by_evidence_kind`
@@ -112,6 +149,7 @@ var evidenceKinds = []string{
 	EvidenceTerminalStopped,
 	EvidenceHeartbeatLapsed,
 	EvidenceHeartbeating,
+	EvidenceNoTTLAgeExceeded,
 }
 
 // livenessClasses is the closed Liveness* vocabulary, likewise for `by_class`.
@@ -134,7 +172,7 @@ var livenessClasses = []string{
 // derived from a signal that was present.
 func EvidenceIsPositive(kind string) bool {
 	switch kind {
-	case EvidenceSelfSession, EvidenceTerminalStopped, EvidenceHeartbeatLapsed, EvidenceHeartbeating:
+	case EvidenceSelfSession, EvidenceTerminalStopped, EvidenceHeartbeatLapsed, EvidenceHeartbeating, EvidenceNoTTLAgeExceeded:
 		return true
 	case EvidenceNoBinding, EvidenceNoDescriptor:
 		return false
@@ -184,6 +222,11 @@ type ClassifiedLease struct {
 // old values byte for byte; only the arity changed.
 func ClassifyLiveness(rec Record, sessions map[string]SessionDescriptor, selfSession string, now time.Time) (class, kind, evidence string) {
 	if rec.SessionID == "" {
+		if rec.NoTTLAgeExceeded(now) {
+			return LivenessPeerDead, EvidenceNoTTLAgeExceeded, fmt.Sprintf(
+				"no-TTL lease with no session descriptor exceeded stale age floor (age>=%ds) — reclaimable",
+				NoTTLStaleAgeS)
+		}
 		return LivenessPeerUnknown, EvidenceNoBinding,
 			"lease carries no session_id (legacy/unbound record); absence is not proof of death — not reclaimable"
 	}
@@ -192,6 +235,11 @@ func ClassifyLiveness(rec Record, sessions map[string]SessionDescriptor, selfSes
 	}
 	d, ok := sessions[rec.SessionID]
 	if !ok {
+		if rec.NoTTLAgeExceeded(now) {
+			return LivenessPeerDead, EvidenceNoTTLAgeExceeded, fmt.Sprintf(
+				"no-TTL lease with no session descriptor at refs/fak/locks/session-%s exceeded stale age floor (age>=%ds) — reclaimable",
+				rec.SessionID, NoTTLStaleAgeS)
+		}
 		return LivenessPeerUnknown, EvidenceNoDescriptor, fmt.Sprintf(
 			"no session descriptor at refs/fak/locks/session-%s; publishing is best-effort, so absence is not proof of death — not reclaimable",
 			rec.SessionID)

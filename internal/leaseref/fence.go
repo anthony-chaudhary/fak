@@ -260,7 +260,7 @@ func (s *Store) AcquireFenced(ctx context.Context, rec Record, now time.Time) (R
 		out.Generation = startGen
 		out.AcquiredAt = now.Unix()
 		out.RenewedAt = 0
-	case cur.Expired(now):
+	case cur.Expired(now) || s.isNoTTLAgeStaleReclaimable(ctx, cur, now):
 		// TRANSITION: reap a dead holder's lease and take over. The strict bump is the
 		// fence — A's later write, presenting the pre-bump generation, will read STALE.
 		nextGen := cur.Generation + 1

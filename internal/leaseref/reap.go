@@ -55,8 +55,26 @@ func (s *Store) Reap(ctx context.Context, now time.Time) (reaped []string, err e
 	var ids, refs, oids []string
 	var errs []error
 	var batch strings.Builder
+	var sessions map[string]SessionDescriptor
+	sessionsLoaded := false
+	sessionsOK := false
 	for _, row := range observed {
-		if !row.record.Expired(now) {
+		reapable := row.record.Expired(now)
+		if !reapable && row.record.NoTTLAgeExceeded(now) {
+			if !sessionsLoaded {
+				sessionsLoaded = true
+				list, serr := s.ListSessions(ctx)
+				sessionsOK = serr == nil
+				if sessionsOK {
+					sessions = indexSessionDescriptors(list)
+				}
+			}
+			if sessionsOK {
+				class, kind, _ := ClassifyLiveness(row.record, sessions, "", now)
+				reapable = class == LivenessPeerDead && kind == EvidenceNoTTLAgeExceeded
+			}
+		}
+		if !reapable {
 			continue
 		}
 		// The source ref, not the payload's possibly inconsistent ID, owns

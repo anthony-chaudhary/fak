@@ -580,6 +580,10 @@ func runLeaserefAudit(stdout, stderr io.Writer, argv []string) int {
 		fmt.Fprintf(stderr, "fak leaseref audit: %v\n", serr)
 		return 1
 	}
+	liveSessions := make(map[string]leaseref.SessionDescriptor, len(liveDescriptors))
+	for _, d := range liveDescriptors {
+		liveSessions[d.ID] = d
+	}
 	var liveIDs, expiredIDs, ageStaleIDs []string
 	var liveRows, expiredRows, ageStaleRows []map[string]any
 	for _, r := range recs {
@@ -588,16 +592,9 @@ func runLeaserefAudit(stdout, stderr io.Writer, argv []string) int {
 			expiredRows = append(expiredRows, leaserefAuditLeaseRow(r, now, true))
 			continue
 		}
-		row := leaserefAuditLeaseRow(r, now, false)
+		row := leaserefAuditLeaseRowWithSessions(r, now, false, liveSessions)
 		liveIDs = append(liveIDs, r.ID)
 		liveRows = append(liveRows, row)
-		// A TTL-less lease past the age floor is un-expired by the TTL rule and therefore
-		// still counted live — the live/expired partition keeps meaning exactly what it
-		// always meant — but it is now ALSO reported as stale by age. It is deliberately
-		// kept OUT of would_reap: `fak leaseref reap` provably cannot collect it (Reap
-		// deletes only Live's expired partition, which a ttl<=0 record can never enter),
-		// and a dry-run that promised a deletion the reaper will not perform would be a
-		// worse lie than the silence this rung replaces.
 		if s, _ := row["stale"].(bool); s {
 			ageStaleIDs = append(ageStaleIDs, r.ID)
 			ageStaleRows = append(ageStaleRows, row)
@@ -616,9 +613,7 @@ func runLeaserefAudit(stdout, stderr io.Writer, argv []string) int {
 		}
 		reason = strings.Join(parts, ", ") + " under refs/fak/locks/* — run `fak leaseref reap`"
 		if len(ageStaleIDs) > 0 {
-			// Named separately from the reapable set, with the remedy that actually works.
-			// The reaper is not it, and saying so here is the whole point of the rung.
-			reason += fmt.Sprintf("; %d TTL-less lease(s) stale by age >= %ds (%s) — `reap` cannot collect these; release with `fak leaseref release --id ID --holder H --generation N` or operator --force",
+			reason += fmt.Sprintf("; %d TTL-less lease(s) stale by age >= %ds (%s) — reclaimable via `fak leaseref reap` or non-`--force` acquire",
 				len(ageStaleIDs), leaserefNoTTLStaleAgeS, strings.Join(ageStaleIDs, ", "))
 		}
 	}
@@ -674,7 +669,7 @@ func runLeaserefAudit(stdout, stderr io.Writer, argv []string) int {
 // rung at all. A day is ~36x the longest legitimate hold, well under the observed
 // week-plus wedge, and a holder still working after a day without a single renew has
 // nothing left that can distinguish it from a ghost.
-const leaserefNoTTLStaleAgeS = int64(24 * 60 * 60)
+const leaserefNoTTLStaleAgeS = leaseref.NoTTLStaleAgeS
 
 // The closed reason vocabulary of an audit row — the `--json` contract a control pane
 // routes on, in the same shape as leaseref's Reason*/Liveness* families. TTL_* are the
@@ -701,6 +696,10 @@ const (
 // to compare, so it stays not-stale rather than being called abandoned on absent evidence
 // — the same posture ClassifyLiveness takes toward a missing session descriptor.
 func leaserefAuditLeaseRow(r leaseref.Record, now time.Time, expired bool) map[string]any {
+	return leaserefAuditLeaseRowWithSessions(r, now, expired, nil)
+}
+
+func leaserefAuditLeaseRowWithSessions(r leaseref.Record, now time.Time, expired bool, sessions map[string]leaseref.SessionDescriptor) map[string]any {
 	active := r.AcquiredAt
 	if r.RenewedAt > active {
 		active = r.RenewedAt
@@ -736,9 +735,14 @@ func leaserefAuditLeaseRow(r leaseref.Record, now time.Time, expired bool) map[s
 	default:
 		threshold = leaserefNoTTLStaleAgeS
 		if age >= threshold {
+			if class, _, liveEv := leaseref.ClassifyLiveness(r, sessions, "", now); class == leaseref.LivenessPeerLive {
+				reason = leaserefReasonTTLLive
+				evidence = liveEv
+				break
+			}
 			stale = true
 			reason = leaserefReasonNoTTLStale
-			evidence = fmt.Sprintf("ttl_seconds<=0 (no expiry) and age_seconds=%d >= age_threshold_seconds=%d (now_unix=%d, active_unix=%d) — judged by age, never by the holder's pid",
+			evidence = fmt.Sprintf("ttl_seconds<=0 (no expiry) and age_seconds=%d >= age_threshold_seconds=%d (now_unix=%d, active_unix=%d) — no live session descriptor, reclaimable via reap or non---force acquire",
 				age, threshold, now.Unix(), active)
 			break
 		}

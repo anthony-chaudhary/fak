@@ -58,7 +58,8 @@ const (
 	RemovalSessionExpired = "session-expired"
 	// RemovalSessionStopped: the owning session published the terminal PCB state STOPPED —
 	// the worker's own statement that it ended, positive evidence before the TTL lapses.
-	RemovalSessionStopped = "session-stopped"
+	RemovalSessionStopped   = "session-stopped"
+	RemovalNoTTLAgeExceeded = "no-ttl-age-exceeded"
 )
 
 // RemovalEvent is the substrate's "this registration went away, and here is exactly why"
@@ -99,8 +100,11 @@ func CascadeDrop(rec Record, sessions map[string]SessionDescriptor, now time.Tim
 	// through the kind is the same by-construction argument the delegation above makes, one
 	// field deeper. Exactly two kinds yield peer-dead, so this is total.
 	reason := RemovalSessionExpired
-	if kind == EvidenceTerminalStopped {
+	switch kind {
+	case EvidenceTerminalStopped:
 		reason = RemovalSessionStopped
+	case EvidenceNoTTLAgeExceeded:
+		reason = RemovalNoTTLAgeExceeded
 	}
 	return RemovalEvent{
 		LeaseID:   rec.ID,

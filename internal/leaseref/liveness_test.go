@@ -21,6 +21,7 @@ func TestClassifyLiveness(t *testing.T) {
 		name         string
 		rec          Record
 		self         string
+		at           time.Time
 		wantClass    string
 		wantKind     string
 		wantEvidence string // substring the evidence must carry
@@ -81,11 +82,24 @@ func TestClassifyLiveness(t *testing.T) {
 			wantKind:     EvidenceHeartbeating,
 			wantEvidence: "heartbeating",
 		},
+		{
+			name:         "no-TTL age-stale with no descriptor is peer-dead",
+			rec:          Record{ID: "stale-nottl", SessionID: "missing-1", AcquiredAt: 10_000, TTLSeconds: 0},
+			self:         "live-1",
+			at:           time.Unix(10_000+NoTTLStaleAgeS+10, 0),
+			wantClass:    LivenessPeerDead,
+			wantKind:     EvidenceNoTTLAgeExceeded,
+			wantEvidence: "stale age floor",
+		},
 	}
 	seen := map[string]bool{}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			class, kind, ev := ClassifyLiveness(c.rec, sessions, c.self, now)
+			evalNow := now
+			if !c.at.IsZero() {
+				evalNow = c.at
+			}
+			class, kind, ev := ClassifyLiveness(c.rec, sessions, c.self, evalNow)
 			if class != c.wantClass {
 				t.Fatalf("class = %q, want %q (evidence=%q)", class, c.wantClass, ev)
 			}
