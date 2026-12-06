@@ -641,8 +641,8 @@ func TestServeSizingArtifactReportsResolvedNativeContext(t *testing.T) {
 		t.Fatalf("sizing artifact context = requested=%d declared=%d resolved=%d source=%q, want 2048/4096/2048/explicit",
 			artifact.NativeContextTokens, artifact.ModelDeclaredContextTokens, artifact.ResolvedNativeContextTokens, artifact.NativeContextSource)
 	}
-	if artifact.Version != serveSizingVersion || artifact.ContextBudgetTokens != 2048 {
-		t.Fatalf("sizing artifact compatibility = version %q context_budget_tokens %d, want %q deprecated alias 2048", artifact.Version, artifact.ContextBudgetTokens, serveSizingVersion)
+	if artifact.Version != serveSizingVersion {
+		t.Fatalf("sizing artifact version = %q, want %q", artifact.Version, serveSizingVersion)
 	}
 	raw, err := json.Marshal(artifact)
 	if err != nil {
@@ -655,7 +655,6 @@ func TestServeSizingArtifactReportsResolvedNativeContext(t *testing.T) {
 	for key, want := range map[string]any{
 		"version":                        serveSizingVersion,
 		"native_context_tokens":          float64(2048),
-		"context_budget_tokens":          float64(2048),
 		"model_declared_context_tokens":  float64(4096),
 		"resolved_native_context_tokens": float64(2048),
 		"native_context_source":          "explicit",

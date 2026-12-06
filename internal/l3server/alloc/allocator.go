@@ -51,20 +51,14 @@ type Allocator interface {
 // OffsetAllocatorConfig configures the offset allocator.
 type OffsetAllocatorConfig struct {
 	MaxMemoryBytes uint64
-	UseHugePages   bool   // deprecated: use HugePageSizeKB instead (kept for backward compat)
-	HugePageSizeKB int    // 0 = disabled, 2048 = 2MB, 1048576 = 1GB (takes precedence over UseHugePages)
+	HugePageSizeKB int    // 0 = disabled, 2048 = 2MB, 1048576 = 1GB
 	MaxAllocations uint32 // determines node pool size; 0 = auto
 	DevdaxPath     string // if set, back region with this devdax device
 }
 
-// resolvedHugePageSizeKB returns the effective hugepage size for the config.
-// HugePageSizeKB takes precedence; falls back to UseHugePages bool → 2048.
 func (c OffsetAllocatorConfig) resolvedHugePageSizeKB() int {
 	if c.HugePageSizeKB > 0 {
 		return c.HugePageSizeKB
-	}
-	if c.UseHugePages {
-		return 2048
 	}
 	return 0
 }

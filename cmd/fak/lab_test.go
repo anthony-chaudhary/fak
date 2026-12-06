@@ -396,24 +396,6 @@ func TestLabReadinessFromReportsRejectsManualPhase(t *testing.T) {
 	}
 }
 
-// TestLabReadinessStatusAliasCoarsens pins the rollover safety net: the deprecated
-// --status flag still works and coarsens a legacy status onto the new phase+detail,
-// so a caller that has not yet moved to --phase keeps producing valid records.
-func TestLabReadinessStatusAliasCoarsens(t *testing.T) {
-	var out bytes.Buffer
-	rc := runLab(&out, io.Discard, []string{"readiness", "--status", "WAIT_PRIVATE_RECOVERY", "--json"})
-	if rc != 1 {
-		t.Fatalf("deprecated --status WAIT_PRIVATE_RECOVERY should fail closed, got %d: %s", rc, out.String())
-	}
-	var rec fleet.LabReadiness
-	if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
-		t.Fatalf("readiness --status did not emit JSON: %v\n%s", err, out.String())
-	}
-	if rec.Phase != linkstate.Waiting || rec.Detail != linkstate.DetailPrivateRecovery || rec.AdmitDispatch {
-		t.Fatalf("deprecated --status should coarsen to WAITING/private-recovery, got %+v", rec)
-	}
-}
-
 func TestLabReadinessFromSnapshotIgnoresStaleUsefulInference(t *testing.T) {
 	rec := labReadinessFromSnapshot("gpu-server", fleet.Snapshot{
 		Reachable: 1,

@@ -100,7 +100,6 @@ func newTestAllocator(t *testing.T, totalSize uint64, maxAllocs uint32) *OffsetA
 	t.Helper()
 	oa, err := NewOffsetAllocator(OffsetAllocatorConfig{
 		MaxMemoryBytes: totalSize,
-		UseHugePages:   false,
 		MaxAllocations: maxAllocs,
 	})
 	if err != nil {
@@ -427,7 +426,6 @@ func TestAllocatorInterface(t *testing.T) {
 func BenchmarkOffsetAlloc(b *testing.B) {
 	oa, err := NewOffsetAllocator(OffsetAllocatorConfig{
 		MaxMemoryBytes: 1 << 30,
-		UseHugePages:   false,
 		MaxAllocations: 1 << 20,
 	})
 	if err != nil {
@@ -469,7 +467,6 @@ func BenchmarkOffsetAlloc(b *testing.B) {
 func BenchmarkOffsetAllocChurn(b *testing.B) {
 	oa, err := NewOffsetAllocator(OffsetAllocatorConfig{
 		MaxMemoryBytes: 1 << 30,
-		UseHugePages:   false,
 		MaxAllocations: 1 << 20,
 	})
 	if err != nil {

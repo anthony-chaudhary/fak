@@ -34,7 +34,7 @@ func TestServeSizingArtifactCPUArm(t *testing.T) {
 	if art.Version != serveSizingVersion {
 		t.Fatalf("version = %q, want %q", art.Version, serveSizingVersion)
 	}
-	if art.Model != "synthetic.gguf" || art.Arm != "cpu-lean-q8" || art.ContextBudgetTokens != 16 {
+	if art.Model != "synthetic.gguf" || art.Arm != "cpu-lean-q8" || art.NativeContextTokens != 16 {
 		t.Fatalf("header fields wrong: %+v", art)
 	}
 	if len(art.Demands) == 0 {

@@ -73,7 +73,6 @@ type serveSizingArtifact struct {
 	Model                       string                 `json:"model"`
 	Arm                         string                 `json:"arm"`
 	NativeContextTokens         int                    `json:"native_context_tokens"`
-	ContextBudgetTokens         int                    `json:"context_budget_tokens"` // deprecated load-plan alias for NativeContextTokens
 	ModelDeclaredContextTokens  int                    `json:"model_declared_context_tokens"`
 	ResolvedNativeContextTokens int                    `json:"resolved_native_context_tokens"`
 	NativeContextSource         string                 `json:"native_context_source"`
@@ -264,7 +263,6 @@ func buildServeSizingArtifact(ws *ggufload.WeightSource, be compute.Backend, cpu
 		Model:                       model,
 		Arm:                         armLabel,
 		NativeContextTokens:         resolution.RequestedTokens,
-		ContextBudgetTokens:         resolution.RequestedTokens,
 		ModelDeclaredContextTokens:  resolution.ModelDeclaredTokens,
 		ResolvedNativeContextTokens: resolution.ResolvedTokens,
 		NativeContextSource:         resolution.Source,

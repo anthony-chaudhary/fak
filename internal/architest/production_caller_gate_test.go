@@ -285,7 +285,6 @@ var legacyUncalledConstructors = map[string]string{
 	"ctxmmu.NewTieredPromptCacheWithMaxTokens":     "pre-existing ctxmmu export awaiting production wiring",
 	"ctxmmu.NewTokenReconciler":                    "pre-existing ctxmmu export awaiting production wiring",
 	"ctxmmu.NewVirtualContext":                     "pre-existing ctxmmu export awaiting production wiring",
-	"ctxmmu.NewWithHeldLimit":                      "pre-existing ctxmmu export awaiting production wiring",
 	"ctxmmu.ParseHiCacheWritePolicy":               "pre-existing ctxmmu export awaiting production wiring",
 	"ctxmmu.ParseTombstone":                        "pre-existing ctxmmu export awaiting production wiring",
 	"ctxmmu.PlanPromptBoundaryCompressLayout":      "pre-existing ctxmmu export awaiting production wiring",

@@ -53,8 +53,6 @@ func runSidecar(stdout, stderr io.Writer, argv []string) int {
 	from := fs.String("from", "", "read a captured legacy `fleet_sessions.py json` payload (file or '-') instead of the Go census")
 	lanesFrom := fs.String("lanes-from", "", "read a dos-top lane-occupancy JSON reading (file or '-')")
 	postureFrom := fs.String("posture-from", "", "read a gateway /debug/vars posture reading (file or '-')")
-	timeout := fs.Int("timeout", 60, "deprecated compatibility flag; the default census is in-process")
-	python := fs.String("python", "", "deprecated compatibility flag; the default census never starts Python")
 	if !parseFlags(fs, argv) {
 		return 2
 	}
@@ -74,7 +72,7 @@ func runSidecar(stdout, stderr io.Writer, argv []string) int {
 		root = abs
 	}
 
-	in := collectSidecar(stderr, root, *python, *from, *lanesFrom, *postureFrom, *timeout)
+	in := collectSidecar(stderr, root, *from, *lanesFrom, *postureFrom)
 	in.Workspace = root
 	if h, err := os.Hostname(); err == nil {
 		in.Host = h
@@ -103,7 +101,7 @@ func runSidecar(stdout, stderr io.Writer, argv []string) int {
 // collectSidecar measures each plane live, honoring the --*-from overrides. Any
 // collector failure becomes an UNMEASURED plane in the fold, never a panic and
 // never a silent pass.
-func collectSidecar(stderr io.Writer, root, python, from, lanesFrom, postureFrom string, timeoutSec int) sidecar.Inputs {
+func collectSidecar(stderr io.Writer, root, from, lanesFrom, postureFrom string) sidecar.Inputs {
 	var in sidecar.Inputs
 
 	// The default session plane is the in-process cross-harness census joined

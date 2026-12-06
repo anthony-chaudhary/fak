@@ -389,8 +389,6 @@ func (m *MMU) effectiveDiskStore() *blobfs.Store {
 	return blobfs.Active()
 }
 
-func NewWithHeldLimit(limit int) *MMU { return NewWithLimit(limit) }
-
 // Compactor returns an active sliding-window compactor backed by this MMU.
 func (m *MMU) Compactor(cfg ...CompactorConfig) *Compactor {
 	var cCfg CompactorConfig

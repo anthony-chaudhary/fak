@@ -183,7 +183,7 @@ func TestSessionRecoverIsFirstClassAlias(t *testing.T) {
 
 func TestSessionRecoverApplyRequiresExplicitConfirmation(t *testing.T) {
 	var out, er bytes.Buffer
-	if code := runSessionRecover(&out, &er, []string{"--apply", "--journal=false"}); code != 2 {
+	if code := runSessionRecover(&out, &er, []string{"--live", "--journal=false"}); code != 2 {
 		t.Fatalf("code=%d output=%s", code, out.String())
 	}
 	if got := er.String(); !strings.Contains(got, "requires an explicit --thread ID or --all") {
@@ -193,7 +193,7 @@ func TestSessionRecoverApplyRequiresExplicitConfirmation(t *testing.T) {
 
 func TestSessionRecoverAllAndThreadAreMutuallyExclusive(t *testing.T) {
 	var out, er bytes.Buffer
-	if code := runSessionRecover(&out, &er, []string{"--apply", "--all", "--thread", "t1", "--journal=false"}); code != 2 {
+	if code := runSessionRecover(&out, &er, []string{"--live", "--all", "--thread", "t1", "--journal=false"}); code != 2 {
 		t.Fatalf("code=%d output=%s", code, out.String())
 	}
 	if got := er.String(); !strings.Contains(got, "--all cannot be combined with --thread") {
@@ -224,7 +224,7 @@ func TestSessionRecoverPromptAndCWD(t *testing.T) {
 	recoveryLaunch = cap
 	recoverySleep = func(time.Duration) {}
 	var out, er bytes.Buffer
-	code := runSessionRecover(&out, &er, []string{"--apply", "--all", "--cwd", `C:\work\fak`, "--prompt", "continue this exact task", "--receipts", t.TempDir(), "--settle", "0"})
+	code := runSessionRecover(&out, &er, []string{"--live", "--all", "--cwd", `C:\work\fak`, "--prompt", "continue this exact task", "--receipts", t.TempDir(), "--settle", "0"})
 	if code != 0 {
 		t.Fatalf("code=%d err=%s", code, er.String())
 	}
@@ -290,7 +290,7 @@ func TestSessionRecoverAlreadyReceiptedDoesNotStagePrompt(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runSessionRecover(&stdout, &stderr, []string{
-		"--apply", "--all", "--journal=false", "--cwd", `C:\work\fak`,
+		"--live", "--all", "--journal=false", "--cwd", `C:\work\fak`,
 		"--prompt", "continue this exact task", "--receipts", receipts, "--json",
 	})
 	if code != 0 {
@@ -484,7 +484,7 @@ func TestSessionRecoverHostilePromptStaysOutOfLaunchAndReceiptArgv(t *testing.T)
 	recoveryNow = func() time.Time { return time.Date(2026, 8, 31, 12, 1, 0, 0, time.UTC) }
 	receipts := t.TempDir()
 	var out, er bytes.Buffer
-	code := runSessionRecover(&out, &er, []string{"--apply", "--all", "--journal=false", "--prompt", hostile, "--receipts", receipts, "--verify-timeout", "0", "--json"})
+	code := runSessionRecover(&out, &er, []string{"--live", "--all", "--journal=false", "--prompt", hostile, "--receipts", receipts, "--verify-timeout", "0", "--json"})
 	if code != 1 {
 		t.Fatalf("code=%d stderr=%s stdout=%s", code, er.String(), out.String())
 	}
@@ -535,7 +535,7 @@ func TestSessionRecoverPollsUntilProductiveAndPreservesObservedCardinality(t *te
 	}
 	recoveryLaunch = &captureLauncher{}
 	var out, er bytes.Buffer
-	code := runSessionRecover(&out, &er, []string{"--apply", "--all", "--journal=false", "--receipts", t.TempDir(), "--verify-timeout", "5s", "--poll-interval", "100ms", "--json"})
+	code := runSessionRecover(&out, &er, []string{"--live", "--all", "--journal=false", "--receipts", t.TempDir(), "--verify-timeout", "5s", "--poll-interval", "100ms", "--json"})
 	if code != 0 {
 		t.Fatalf("code=%d stderr=%s output=%s", code, er.String(), out.String())
 	}
@@ -574,7 +574,7 @@ func TestSessionRecoverIdleShellIsNotFalseDone(t *testing.T) {
 	recoveryLaunch = &captureLauncher{}
 
 	var stdout, stderr bytes.Buffer
-	code := runSessionRecover(&stdout, &stderr, []string{"--apply", "--thread", "t1", "--json", "--journal=false", "--receipts", t.TempDir(), "--verify-timeout", "2s", "--poll-interval", "1s"})
+	code := runSessionRecover(&stdout, &stderr, []string{"--live", "--thread", "t1", "--json", "--journal=false", "--receipts", t.TempDir(), "--verify-timeout", "2s", "--poll-interval", "1s"})
 	if code != 1 {
 		t.Fatalf("runSessionRecover code=%d, want 1 for unproven idle shell; stderr=%s stdout=%s", code, stderr.String(), stdout.String())
 	}
@@ -607,7 +607,7 @@ func TestSessionRecoverFailsClosedOnDuplicateGuardedTrees(t *testing.T) {
 	recoveryLaunch = &captureLauncher{}
 	recoverySleep = func(time.Duration) {}
 	var out, er bytes.Buffer
-	code := runSessionRecover(&out, &er, []string{"--apply", "--all", "--journal=false", "--receipts", t.TempDir(), "--verify-timeout", "1s", "--json"})
+	code := runSessionRecover(&out, &er, []string{"--live", "--all", "--journal=false", "--receipts", t.TempDir(), "--verify-timeout", "1s", "--json"})
 	if code != 1 {
 		t.Fatalf("code=%d stderr=%s output=%s", code, er.String(), out.String())
 	}

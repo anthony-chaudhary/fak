@@ -267,7 +267,7 @@ func TestServeSizingFitPlanJSONIsAdditive(t *testing.T) {
 	if err := json.Unmarshal(raw, &keys); err != nil {
 		t.Fatal(err)
 	}
-	for _, k := range []string{"version", "model", "arm", "native_context_tokens", "context_budget_tokens",
+	for _, k := range []string{"version", "model", "arm", "native_context_tokens",
 		"model_declared_context_tokens", "resolved_native_context_tokens", "native_context_source",
 		"demands", "tiers", "pools", "warnings", "fit_plan"} {
 		if _, ok := keys[k]; !ok {

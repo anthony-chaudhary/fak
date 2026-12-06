@@ -342,7 +342,6 @@ func labReadiness(stdout, stderr io.Writer, argv []string) int {
 	machineClass := fs.String("class", "gpu-server", "generic machine class")
 	phaseFlag := fs.String("phase", "", "emit this link-state phase (CLEAR|WAITING|WORKING) instead of reading a file")
 	detailFlag := fs.String("detail", "", "link-state detail sub-status for --phase (default: the phase's canonical detail)")
-	statusFlag := fs.String("status", "", "DEPRECATED: legacy readiness status, coarsened onto a --phase during rollover")
 	fromReports := fs.Bool("from-reports", false, "derive the phase from scrubbed lab status/inference reports instead of reading a record")
 	fromStatus := fs.Bool("from-status", false, "DEPRECATED alias for --from-reports")
 	nextAction := fs.String("next-action", "", "generic next action for --phase")
@@ -359,17 +358,8 @@ func labReadiness(stdout, stderr io.Writer, argv []string) int {
 	}
 	deriving := *fromReports || *fromStatus
 
-	// Resolve the requested phase from --phase (primary) or the deprecated --status
-	// alias (coarsened for safe rollover while callers still speak the old vocabulary).
 	reqPhase := linkstate.Phase(*phaseFlag)
 	reqDetail := *detailFlag
-	if *statusFlag != "" {
-		if *phaseFlag != "" {
-			fmt.Fprintln(stderr, "fak lab readiness: use only one of --phase or --status")
-			return 2
-		}
-		reqPhase, reqDetail = linkstate.Coarsen(*statusFlag)
-	}
 	if deriving && reqPhase != "" {
 		fmt.Fprintln(stderr, "fak lab readiness: use only one of --phase or --from-reports")
 		return 2

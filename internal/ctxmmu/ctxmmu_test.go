@@ -48,7 +48,7 @@ func resolveBody(t *testing.T, ctx context.Context, r abi.Ref) []byte {
 
 func TestHeldMapBoundedFIFO(t *testing.T) {
 	ctx := context.Background()
-	m := ctxmmu.NewWithHeldLimit(3)
+	m := ctxmmu.NewWithLimit(3)
 
 	for i := 0; i < 5; i++ {
 		c := call(fmt.Sprintf("tool_%d", i))

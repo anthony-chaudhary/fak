@@ -149,7 +149,7 @@ func TestSidecarDefaultSessionCollectorJoinsCrossHarnessDescriptors(t *testing.T
 	t.Setenv("USERPROFILE", home)
 
 	var stdout, stderr bytes.Buffer
-	rc := runSidecar(&stdout, &stderr, []string{"--json", "--python", "definitely-not-a-python-binary"})
+	rc := runSidecar(&stdout, &stderr, []string{"--json"})
 	if rc != 0 {
 		t.Fatalf("runSidecar rc=%d stderr=%q", rc, stderr.String())
 	}

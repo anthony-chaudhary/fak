@@ -220,7 +220,6 @@ func runSessionRecover(stdout, stderr io.Writer, args []string) int {
 	since := fs.Duration("since", 24*time.Hour, "candidate evidence window")
 	limit := fs.Int("limit", 0, "maximum launches per wave (0 = all actionable candidates)")
 	liveMode := fs.Bool("live", false, "write receipts and launch one visible wrapper window per selected session")
-	apply := fs.Bool("apply", false, "deprecated alias for --live")
 	all := fs.Bool("all", false, "with --live, confirm every selected candidate instead of one explicit --thread")
 	cwd := fs.String("cwd", "", "explicit override for cwd_unknown candidates")
 	prompt := fs.String("prompt", "", "optional resume prompt staged in a private file outside native launch argv")
@@ -249,7 +248,7 @@ func runSessionRecover(stdout, stderr io.Writer, args []string) int {
 		fmt.Fprintln(stderr, "usage: fak session recover [--thread ID] [--since 24h] [--limit N] [--cwd DIR] [--prompt TEXT] [--live (--thread ID | --all)] [--verify-timeout 30s] [--poll-interval 500ms]")
 		return 2
 	}
-	doLive := *liveMode || *apply
+	doLive := *liveMode
 	if doLive && len(threads) == 0 && !*all {
 		fmt.Fprintln(stderr, "fak session recover: --live requires an explicit --thread ID or --all after reviewing the preview")
 		return 2
