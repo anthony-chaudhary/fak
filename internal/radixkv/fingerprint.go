@@ -17,6 +17,24 @@ const fingerprintBase uint64 = 0x100000001b3
 // DefaultFingerprintChunkSize is the chunk width (tokens) used when a caller passes <= 0.
 const DefaultFingerprintChunkSize = 256
 
+type chunkReg struct {
+	first    uint64
+	hasFirst bool
+	rest     []uint64
+}
+
+func (r *chunkReg) add(h uint64) {
+	if !r.hasFirst {
+		r.first = h
+		r.hasFirst = true
+		return
+	}
+	if r.rest == nil {
+		r.rest = make([]uint64, 0, 2)
+	}
+	r.rest = append(r.rest, h)
+}
+
 type fingerprintEntry struct {
 	hash   uint64
 	srcOff int // absolute source offset of the chunk's first token
@@ -33,6 +51,7 @@ type FingerprintIndex struct {
 	lead      uint64 // base^(chunkSize-1)
 	mask      uint64
 	table     [][]fingerprintEntry
+	regs      map[uint64]chunkReg
 	count     int
 }
 
@@ -51,6 +70,7 @@ func NewFingerprintIndex(chunkSize int) *FingerprintIndex {
 		lead:      lead,
 		mask:      initial - 1,
 		table:     make([][]fingerprintEntry, initial),
+		regs:      make(map[uint64]chunkReg),
 	}
 }
 
@@ -81,26 +101,22 @@ func (f *FingerprintIndex) Register(tokens []int32, srcOffset int) (int, error) 
 	if srcOffset < 0 {
 		return 0, fmt.Errorf("radixkv: negative srcOffset %d", srcOffset)
 	}
-	if f.hasReg(srcOffset) {
+	key := uint64(srcOffset)
+	if _, ok := f.regs[key]; ok {
 		return 0, errors.New("radixkv: srcOffset already registered; Evict first")
 	}
+	var reg chunkReg
 	n := 0
 	for i := 0; i+f.chunkSize <= len(tokens); i += f.chunkSize {
-		f.insert(fingerprintEntry{hash: f.hashAt(tokens[i:]), srcOff: srcOffset + i, reg: srcOffset})
+		h := f.hashAt(tokens[i:])
+		reg.add(h)
+		f.insert(fingerprintEntry{hash: h, srcOff: srcOffset + i, reg: srcOffset})
 		n++
 	}
-	return n, nil
-}
-
-func (f *FingerprintIndex) hasReg(reg int) bool {
-	for _, b := range f.table {
-		for _, e := range b {
-			if e.reg == reg {
-				return true
-			}
-		}
+	if n > 0 {
+		f.regs[key] = reg
 	}
-	return false
+	return n, nil
 }
 
 func (f *FingerprintIndex) insert(e fingerprintEntry) {
@@ -125,18 +141,37 @@ func (f *FingerprintIndex) grow() {
 }
 
 // Evict removes every chunk registered under srcOffset and returns how many.
-func (f *FingerprintIndex) Evict(srcOffset int) int {
+func (f *FingerprintIndex) evictBucket(slot uint64, srcOffset int) int {
+	b := f.table[slot]
+	kept := b[:0]
 	removed := 0
-	for s, b := range f.table {
-		kept := b[:0]
-		for _, e := range b {
-			if e.reg == srcOffset {
-				removed++
-				continue
-			}
-			kept = append(kept, e)
+	for _, e := range b {
+		if e.reg == srcOffset {
+			removed++
+			continue
 		}
-		f.table[s] = kept
+		kept = append(kept, e)
+	}
+	f.table[slot] = kept
+	return removed
+}
+
+func (f *FingerprintIndex) Evict(srcOffset int) int {
+	if srcOffset < 0 {
+		return 0
+	}
+	key := uint64(srcOffset)
+	reg, ok := f.regs[key]
+	if !ok {
+		return 0
+	}
+	delete(f.regs, key)
+	removed := 0
+	if reg.hasFirst {
+		removed += f.evictBucket(reg.first&f.mask, srcOffset)
+	}
+	for _, h := range reg.rest {
+		removed += f.evictBucket(h&f.mask, srcOffset)
 	}
 	f.count -= removed
 	return removed

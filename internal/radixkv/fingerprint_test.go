@@ -151,3 +151,33 @@ func BenchmarkFingerprintMatch(b *testing.B) {
 	}
 	b.ReportMetric(float64(b.Elapsed().Nanoseconds())/float64(b.N)/float64(len(prompt)), "ns/token")
 }
+
+func TestFingerprintRegisterSingleChunkInlineHash(t *testing.T) {
+	idx := NewFingerprintIndex(4)
+	toks := []int32{1, 2, 3, 4}
+	n, err := idx.Register(toks, 0)
+	if err != nil || n != 1 {
+		t.Fatalf("Register single chunk: n=%d err=%v", n, err)
+	}
+	reg, ok := idx.regs[0]
+	if !ok || !reg.hasFirst || reg.rest != nil {
+		t.Fatalf("expected inline first hash with nil rest slice, got %+v ok=%v", reg, ok)
+	}
+	if _, err := idx.Register(toks, 0); err == nil {
+		t.Fatalf("expected duplicate srcOffset error")
+	}
+	if removed := idx.Evict(0); removed != 1 {
+		t.Fatalf("Evict(0) = %d, want 1", removed)
+	}
+	if idx.Len() != 0 || len(idx.regs) != 0 {
+		t.Fatalf("expected empty index after Evict, len=%d regs=%d", idx.Len(), len(idx.regs))
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_, _ = idx.Register(toks, 0)
+		idx.Evict(0)
+	})
+	if allocs > 0 {
+		t.Fatalf("single-chunk Register+Evict allocs = %v, want 0", allocs)
+	}
+}
