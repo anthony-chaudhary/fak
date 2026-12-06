@@ -539,7 +539,7 @@ var q8PrefillOProjDstObserver func(layer int, dst []float32)
 
 func (s *Session) prefillBatchedQ(ids []int) []float32 {
 	dispatchWorkers := currentWorkerCount()
-	m, cfg := s.M, s.M.Cfg
+	m, cfg := s.M, &s.M.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
 	nH, nKV := cfg.NumHeads, cfg.NumKVHeads
 	grp := cfg.GroupSize()
@@ -594,14 +594,14 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 		embed := m.embedRows()
 		for t, id := range ids {
 			copy(X[t*H:(t+1)*H], embed[id*H:(id+1)*H])
-			scaleEmbedInPlace(X[t*H:(t+1)*H], cfg) // Gemma; no-op for Llama
+			scaleEmbedInPlace(X[t*H:(t+1)*H], *cfg) // Gemma; no-op for Llama
 		}
 	}
 
 	cosP := make([][]float32, P)
 	sinP := make([][]float32, P)
 	for t := 0; t < P; t++ {
-		cosP[t], sinP[t] = ropeRow(cfg, base+t)
+		cosP[t], sinP[t] = ropeRow(*cfg, base+t)
 	}
 
 	normPanel := make([]float32, P*H)
@@ -632,9 +632,9 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 			for t := lo; t < hi; t++ {
 				switch {
 				case cfg.NormGain1p || cfg.LayerNorm:
-					copy(Xn[t*H:(t+1)*H], normCfg(X[t*H:(t+1)*H], wIn, bIn, eps, cfg))
+					copy(Xn[t*H:(t+1)*H], normCfg(X[t*H:(t+1)*H], wIn, bIn, eps, *cfg))
 				case moe:
-					prefillNormIntoDisjoint(Xn[t*H:(t+1)*H], X[t*H:(t+1)*H], wIn, bIn, eps, cfg)
+					prefillNormIntoDisjoint(Xn[t*H:(t+1)*H], X[t*H:(t+1)*H], wIn, bIn, eps, *cfg)
 				default:
 					rmsnormInto(Xn[t*H:(t+1)*H], X[t*H:(t+1)*H], wIn, eps)
 				}
@@ -681,11 +681,11 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 		})
 
 		if moe {
-			m.prefillRowFFN(l, X, P, H, eps, cfg, q8Kernel{m})
+			m.prefillRowFFN(l, X, P, H, eps, *cfg, q8Kernel{m})
 			continue
 		}
 
-		prefillBatchedQLayerFFN(m, l, P, H, I, dispatchWorkers, eps, cfg, legacy, X, normPanel, G, U, Down, qz, gemmInto, tic, toc, &tGemm)
+		prefillBatchedQLayerFFN(m, l, P, H, I, dispatchWorkers, eps, legacy, X, normPanel, G, U, Down, qz, gemmInto, tic, toc, &tGemm)
 	}
 
 	for t := 0; t < P; t++ {
@@ -706,7 +706,6 @@ func prefillBatchedQLayerFFN(
 	m *Model,
 	l, P, H, I, dispatchWorkers int,
 	eps float32,
-	cfg Config,
 	legacy bool,
 	X, normPanel, G, U, Down []float32,
 	qz func([]float32, int, int) *q8Panel,
@@ -715,15 +714,15 @@ func prefillBatchedQLayerFFN(
 	toc func(*time.Duration, time.Time),
 	tGemm *time.Duration,
 ) {
-	lp := func(str string) string { return layerName(l, str) }
+	cfg := &m.Cfg
 	ql := m.q8Layer(l)
 	Xn2 := normPanel
 	parFor(P, dispatchWorkers, func(lo, hi int) {
-		wPost := m.tensor(lp("post_attention_layernorm.weight"))
-		bPost := m.tensorOptional(lp("post_attention_layernorm.bias"))
+		wPost := m.tensor(layerName(l, "post_attention_layernorm.weight"))
+		bPost := m.tensorOptional(layerName(l, "post_attention_layernorm.bias"))
 		for t := lo; t < hi; t++ {
 			if cfg.NormGain1p || cfg.LayerNorm {
-				copy(Xn2[t*H:(t+1)*H], normCfg(X[t*H:(t+1)*H], wPost, bPost, eps, cfg))
+				copy(Xn2[t*H:(t+1)*H], normCfg(X[t*H:(t+1)*H], wPost, bPost, eps, *cfg))
 			} else {
 				rmsnormInto(Xn2[t*H:(t+1)*H], X[t*H:(t+1)*H], wPost, eps)
 			}
@@ -734,23 +733,23 @@ func prefillBatchedQLayerFFN(
 	qGemm8IntoMany(Xn2q, qgemm8Target{qt: ql.gateProj, Y: G}, qgemm8Target{qt: ql.upProj, Y: U})
 	toc(tGemm, tGroup)
 	for t := 0; t < P; t++ {
-		m.addBiasIfPresent(G[t*I:(t+1)*I], lp("mlp.gate_proj.bias"))
-		m.addBiasIfPresent(U[t*I:(t+1)*I], lp("mlp.up_proj.bias"))
+		m.addBiasIfPresent(G[t*I:(t+1)*I], layerName(l, "mlp.gate_proj.bias"))
+		m.addBiasIfPresent(U[t*I:(t+1)*I], layerName(l, "mlp.up_proj.bias"))
 	}
 	if legacy {
 		for i := range G {
-			G[i] = act(G[i], cfg) * U[i]
+			G[i] = act(G[i], *cfg) * U[i]
 		}
 	} else {
 		parFor(len(G), dispatchWorkers, func(lo, hi int) {
 			for i := lo; i < hi; i++ {
-				G[i] = act(G[i], cfg) * U[i]
+				G[i] = act(G[i], *cfg) * U[i]
 			}
 		})
 	}
 	gemmInto(ql.downProj, qz(G, P, I), Down)
 	for t := 0; t < P; t++ {
-		m.addBiasIfPresent(Down[t*H:(t+1)*H], lp("mlp.down_proj.bias"))
+		m.addBiasIfPresent(Down[t*H:(t+1)*H], layerName(l, "mlp.down_proj.bias"))
 	}
 	parFor(len(X), dispatchWorkers, func(lo, hi int) {
 		for i := lo; i < hi; i++ {

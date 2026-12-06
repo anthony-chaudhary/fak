@@ -6,6 +6,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -90,6 +92,10 @@ func runSandboxedTests(ctx context.Context, trialRoot, oracleRoot string, trialW
 	if err != nil {
 		return finish(), fmt.Errorf("agentbench sandbox: resolve GOROOT: %w", err)
 	}
+	if err := ctx.Err(); err != nil {
+		return finish(), err
+	}
+	seedSandboxCache(cache, goRoot)
 	cmd, err := platformSandboxCommand(ctx, sandboxCommandConfig{
 		Trial: trial, Oracle: oracle, Cache: cache, Temp: temp, GoRoot: goRoot, TrialWritable: trialWritable,
 	})
@@ -199,4 +205,113 @@ func (b *boundedBuffer) String() string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.buf.String()
+}
+
+var (
+	sandboxStdlibSeedOnce sync.Once
+	sandboxStdlibSeedMu   sync.RWMutex
+	sandboxStdlibSeedDir  string
+)
+
+func seedSandboxCache(dst, goRoot string) {
+	sandboxStdlibSeedOnce.Do(func() {
+		dir := buildSandboxStdlibSeed(goRoot)
+		if dir != "" {
+			sandboxStdlibSeedMu.Lock()
+			sandboxStdlibSeedDir = dir
+			sandboxStdlibSeedMu.Unlock()
+		}
+	})
+	sandboxStdlibSeedMu.RLock()
+	src := sandboxStdlibSeedDir
+	sandboxStdlibSeedMu.RUnlock()
+	if src == "" {
+		return
+	}
+	_ = copyDirFiles(src, dst)
+}
+
+func cleanupSandboxStdlibCache() {
+	sandboxStdlibSeedMu.Lock()
+	dir := sandboxStdlibSeedDir
+	sandboxStdlibSeedDir = ""
+	sandboxStdlibSeedMu.Unlock()
+	if dir != "" {
+		_ = os.RemoveAll(dir)
+	}
+}
+
+func buildSandboxStdlibSeed(goRoot string) string {
+	seedCache, err := privateScratch("agentbench-stdlib-gocache-")
+	if err != nil {
+		return ""
+	}
+	trial, err := privateScratch("agentbench-stdlib-trial-")
+	if err != nil {
+		_ = os.RemoveAll(seedCache)
+		return ""
+	}
+	defer os.RemoveAll(trial)
+	oracle, err := privateScratch("agentbench-stdlib-oracle-")
+	if err != nil {
+		_ = os.RemoveAll(seedCache)
+		return ""
+	}
+	defer os.RemoveAll(oracle)
+	temp, err := privateScratch("agentbench-stdlib-tmp-")
+	if err != nil {
+		_ = os.RemoveAll(seedCache)
+		return ""
+	}
+	defer os.RemoveAll(temp)
+	if err := os.WriteFile(filepath.Join(trial, "go.mod"), []byte("module example.com/agentbench-seed\n\ngo 1.26\n"), 0o600); err != nil {
+		_ = os.RemoveAll(seedCache)
+		return ""
+	}
+	seedSrc := "package seed\nimport (\n\t_ \"bytes\"\n\t_ \"errors\"\n\t_ \"fmt\"\n\t_ \"os\"\n\t_ \"path\"\n\t_ \"path/filepath\"\n\t_ \"slices\"\n\t_ \"sort\"\n\t_ \"strconv\"\n\t_ \"strings\"\n\t\"testing\"\n\t_ \"time\"\n)\nfunc TestSeed(t *testing.T) {}\n"
+	if err := os.WriteFile(filepath.Join(trial, "seed_test.go"), []byte(seedSrc), 0o600); err != nil {
+		_ = os.RemoveAll(seedCache)
+		return ""
+	}
+	warmCtx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
+	defer cancel()
+	cmd, err := platformSandboxCommand(warmCtx, sandboxCommandConfig{
+		Trial: trial, Oracle: oracle, Cache: seedCache, Temp: temp, GoRoot: goRoot, TrialWritable: false,
+	})
+	if err != nil {
+		_ = os.RemoveAll(seedCache)
+		return ""
+	}
+	configureChildProcess(cmd)
+	cmd.Stdout = io.Discard
+	cmd.Stderr = io.Discard
+	if err := cmd.Run(); err != nil {
+		_ = os.RemoveAll(seedCache)
+		return ""
+	}
+	return seedCache
+}
+
+func copyDirFiles(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(src, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		target := filepath.Join(dst, rel)
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o700)
+		}
+		if !d.Type().IsRegular() {
+			return nil
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o600)
+	})
 }

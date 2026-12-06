@@ -69,6 +69,10 @@ var inkling2FlagRegistry = map[string]inkling2FlagEntry{
 		status:    inkling2FlagArchDefault,
 		rationale: "Uses sequence-batched state ops on capable backends; =0 falls back to per-sequence loop for A/B.",
 	},
+	"FAK_INKLING2_BATCH_SPEC": {
+		status:    inkling2FlagAutoDefault,
+		rationale: "Sets batched speculative decode draft depth; unset auto-enables for neural or custom drafters, 0 disables, 1/N sets explicit depth.",
+	},
 	"FAK_INKLING2_BATCHED_PREFILL": {
 		status:    inkling2FlagArchDefault,
 		rationale: "Runs prefill as token-axis batches; =0 keeps the per-token decode step.",
