@@ -56,7 +56,11 @@ func (t *Tokenizer) findAddedLiteral(text string) (int, specialToken) {
 	at := len(text)
 	var chosen specialToken
 	for _, tok := range t.addedByContent {
-		if i := strings.Index(text, tok.content); i >= 0 && i < at {
+		window := text
+		if n := len(tok.content); at < len(text) && n > 0 && n-1 < len(text)-at {
+			window = text[:at+n-1]
+		}
+		if i := strings.Index(window, tok.content); i >= 0 && i < at {
 			at, chosen = i, tok
 		}
 	}
