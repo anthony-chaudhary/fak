@@ -320,7 +320,6 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 	}
 	argvOut := buildOpencodeLaunchArgv(fakBin, launch)
 	if !launch.guard {
-		argvOut = buildOpencodeDirectArgv(launch)
 		directBase := launch.baseURL
 		if directBase == "" && launch.remoteServe != "" {
 			resolved, err := resolveGuardRemoteServe(launch.remoteServe)
@@ -330,16 +329,16 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 			}
 			directBase = strings.TrimRight(resolved, "/") + "/v1"
 		}
-		config, err := projectassets.GenerateOpenCodeConfig(directBase, launch.model)
-		if err == nil {
-			// Launch-scoped X-Fak-Session-Id via the provider's options.headers.
-			config, err = openCodeConfigWithSessionHeader(config, "fak", newLaunchSessionID("opencode"))
-		}
+		config, effectiveModel, err := buildOpencodeDirectSessionConfig(directBase, launch.model, os.Getenv)
 		if err != nil {
 			fmt.Fprintf(stderr, "fak opencode: session config: %v\n", err)
 			return 1
 		}
-		launchEnv = append(launchEnv, "OPENCODE_CONFIG_CONTENT="+string(config))
+		if strings.TrimSpace(launch.model) == "" && effectiveModel != "" {
+			launch.model = effectiveModel
+		}
+		argvOut = buildOpencodeDirectArgv(launch)
+		launchEnv = opencodeUpsertEnv(launchEnv, "OPENCODE_CONFIG_CONTENT", string(config))
 	}
 
 	if launch.dryRun {

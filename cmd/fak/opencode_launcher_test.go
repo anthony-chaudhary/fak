@@ -2,13 +2,18 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -36,6 +41,7 @@ func TestOpenCodeLauncherGuardChoice(t *testing.T) {
 			args := append([]string{}, tc.choice...)
 			args = append(args, "--split", "off", "--quiet", "--model", "fixture", "--base-url", "http://127.0.0.1:65531/v1", "--", "run", "status")
 			var stdout, stderr bytes.Buffer
+			defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 			if code := runOpencode(&stdout, &stderr, args); code != 23 {
 				t.Fatalf("runOpencode code = %d, want child code 23; stderr=%s", code, stderr.String())
 			}
@@ -75,6 +81,7 @@ func isolateOpencodeLocalDetection(t *testing.T, ollamaURL string) {
 func TestOpencodeLauncherDryRunBasic(t *testing.T) {
 	t.Run("guard", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
+		defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 		args := []string{"--guard", "--dry-run", "--split", "off"}
 		code := runOpencode(&stdout, &stderr, args)
 		if code != 0 {
@@ -96,6 +103,7 @@ func TestOpencodeLauncherDryRunBasic(t *testing.T) {
 	// direct OpenCode command and says how to opt into kernel adjudication.
 	t.Run("direct default", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
+		defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 		code := runOpencode(&stdout, &stderr, []string{"--dry-run", "--split", "off"})
 		if code != 0 {
 			t.Fatalf("runOpencode returned %d, stderr: %s", code, stderr.String())
@@ -115,6 +123,7 @@ func TestOpencodeLauncherDryRunBasic(t *testing.T) {
 
 func TestOpencodeLauncherProbeWiring(t *testing.T) {
 	var stdout, stderr bytes.Buffer
+	defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 	args := []string{"--guard", "--dry-run", "--probe", "say hello from test", "--split", "off", "--pure"}
 	code := runOpencode(&stdout, &stderr, args)
 	if code != 0 {
@@ -161,6 +170,7 @@ func TestOpencodeLauncherSkipPermissionsFalsePreservesNativePrompts(t *testing.T
 	// --guard: skip-permissions defaults on only under the guard (f856f7b0d2,
 	// #13485), so without it this override would pass vacuously.
 	var stdout, stderr bytes.Buffer
+	defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 	code := runOpencode(&stdout, &stderr, []string{
 		"--guard",
 		"--dry-run",
@@ -364,6 +374,7 @@ func TestOpencodeLauncherDoesNotSynchronizeProjectAssets(t *testing.T) {
 
 	t.Chdir(ws)
 	var stdout, stderr bytes.Buffer
+	defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 	// Project assets are read, never written, on a guarded launch.
 	code := runOpencode(&stdout, &stderr, []string{"--guard", "--quiet"})
 	if code != 0 {
@@ -390,6 +401,7 @@ func TestOpenCodeLauncherProjectAssetsRequireExplicitWrite(t *testing.T) {
 
 	t.Chdir(ws)
 	var stdout, stderr bytes.Buffer
+	defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 	if code := runOpencode(&stdout, &stderr, []string{"--guard", "--quiet"}); code != 0 {
 		t.Fatalf("runOpencode failed with code %d, stderr: %s", code, stderr.String())
 	}
@@ -419,6 +431,7 @@ func TestOpencodeLauncherVerifiesSnapshotWarning(t *testing.T) {
 
 	t.Chdir(ws)
 	var stdout, stderr bytes.Buffer
+	defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 	code := runOpencode(&stdout, &stderr, nil)
 	if code != 0 {
 		t.Fatalf("runOpencode returned %d, stderr: %s", code, stderr.String())
@@ -441,6 +454,7 @@ func TestOpencodeLauncherVerifiesSnapshotWarning(t *testing.T) {
 func TestOpencodeLauncherModelDefault(t *testing.T) {
 	t.Setenv("OPENAI_API_KEY", "")
 	var stdout, stderr bytes.Buffer
+	defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 	args := []string{"--dry-run", "--split", "off", "--probe", "hi"}
 	code := runOpencode(&stdout, &stderr, args)
 	if code != 0 {
@@ -510,6 +524,7 @@ func TestOpencodeLauncherAutoDetectedModelWiring(t *testing.T) {
 			{name: "direct", args: []string{"--probe", "hi"}, wantModel: "opencode run --model fak/qwen2.5-coder:7b"},
 		} {
 			var stdout, stderr bytes.Buffer
+			defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 			args := append(append([]string{}, mode.args...), "--dry-run", "--split", "off")
 			code := runOpencode(&stdout, &stderr, args)
 			if code != 0 {
@@ -548,6 +563,7 @@ func TestOpencodeLauncherAutoDetectedModelWiring(t *testing.T) {
 			{name: "direct", args: []string{"--probe", "hi"}, wantModel: "opencode run --model fak/custom-model:32b"},
 		} {
 			var stdout, stderr bytes.Buffer
+			defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 			args := append(append([]string{}, mode.args...), "--dry-run", "--split", "off", "--model", "custom-model:32b")
 			code := runOpencode(&stdout, &stderr, args)
 			if code != 0 {
@@ -570,6 +586,7 @@ func TestOpencodeLauncherAutoDetectedModelWiring(t *testing.T) {
 func TestOpencodeLaunchSplit(t *testing.T) {
 	t.Run("dry-run forwards split flags", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
+		defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 		code := runOpencode(&stdout, &stderr, []string{
 			"--guard", "--dry-run", "--split", "on", "--split-where", "right", "--split-interval", "3s",
 		})
@@ -586,6 +603,7 @@ func TestOpencodeLaunchSplit(t *testing.T) {
 
 	t.Run("default split mode is auto", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
+		defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 		code := runOpencode(&stdout, &stderr, []string{"--guard", "--dry-run"})
 		if code != 0 {
 			t.Fatalf("runOpencode returned %d, stderr: %s", code, stderr.String())
@@ -601,6 +619,7 @@ func TestOpencodeLaunchSplit(t *testing.T) {
 
 	t.Run("split off is honored", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
+		defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 		code := runOpencode(&stdout, &stderr, []string{"--guard", "--dry-run", "--split", "off"})
 		if code != 0 {
 			t.Fatalf("runOpencode returned %d, stderr: %s", code, stderr.String())
@@ -612,6 +631,7 @@ func TestOpencodeLaunchSplit(t *testing.T) {
 
 	t.Run("rejects bad split mode", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
+		defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 		code := runOpencode(&stdout, &stderr, []string{"--dry-run", "--split", "sideways"})
 		if code != 2 {
 			t.Fatalf("runOpencode returned %d, want 2; stderr: %s", code, stderr.String())
@@ -623,6 +643,7 @@ func TestOpencodeLaunchSplit(t *testing.T) {
 
 	t.Run("rejects bad split where", func(t *testing.T) {
 		var stdout, stderr bytes.Buffer
+		defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 		code := runOpencode(&stdout, &stderr, []string{"--dry-run", "--split-where", "diagonal"})
 		if code != 2 {
 			t.Fatalf("runOpencode returned %d, want 2; stderr: %s", code, stderr.String())
@@ -664,12 +685,14 @@ func TestOpencodeLauncherHaloStrixFlagsRetired(t *testing.T) {
 	for _, flag := range []string{"--halo", "--strix"} {
 		t.Run(flag, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
+			defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 			if code := runOpencode(&stdout, &stderr, []string{"--dry-run", "--split", "off", flag}); code != 2 {
 				t.Fatalf("runOpencode %s = %d, want 2", flag, code)
 			}
 		})
 		t.Run("config "+flag, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
+			defer func() { t.Logf("STDOUT:\n%s\nSTDERR:\n%s", stdout.String(), stderr.String()) }()
 			if code := runOpencode(&stdout, &stderr, []string{"config", flag}); code != 2 {
 				t.Fatalf("runOpencode config %s = %d, want 2", flag, code)
 			}
@@ -736,4 +759,392 @@ func argvHasPair(argv []string, flag, val string) bool {
 		}
 	}
 	return false
+}
+
+func TestOpenCodeDirectSessionConfig(t *testing.T) {
+	t.Run("binds model, small_model, child pins, and advertised limits without mutating disk config", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"local-direct-model","context_length":16384,"max_output_tokens":1024}]}`)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		ws := t.TempDir()
+		diskCfgPath := filepath.Join(ws, "opencode.json")
+		diskCfg := `{"small_model":"external/tiny","agent":{"explore":{"model":"external/explore-model"},"title":{"model":"anthropic/claude-haiku"}}}`
+		if err := os.WriteFile(diskCfgPath, []byte(diskCfg), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(ws)
+		t.Setenv("PWD", ws)
+		t.Setenv("HOME", ws)
+		t.Setenv("USERPROFILE", ws)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(ws, "xdg"))
+		t.Setenv("OPENCODE_CONFIG", "")
+		t.Setenv("OPENCODE_CONFIG_CONTENT", `{"small_model":"outside/small","agent":{"plan":{"model":"outside/plan"}}}`)
+
+		origRun := opencodeLaunchRun
+		t.Cleanup(func() { opencodeLaunchRun = origRun })
+		var gotEnv []string
+		opencodeLaunchRun = func(_, _ io.Writer, _, env []string) int {
+			gotEnv = append([]string(nil), env...)
+			return 0
+		}
+
+		var stdout, stderr bytes.Buffer
+		code := runOpencode(&stdout, &stderr, []string{
+			"--base-url", srv.URL + "/v1",
+			"--model", "local-direct-model",
+			"--split", "off",
+			"--quiet",
+		})
+		if code != 0 {
+			t.Fatalf("runOpencode code=%d stderr=%s", code, stderr.String())
+		}
+		raw := opencodeEnvValue(gotEnv, "OPENCODE_CONFIG_CONTENT")
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(raw), &cfg); err != nil {
+			t.Fatalf("decode OPENCODE_CONFIG_CONTENT: %v (%s)", err, raw)
+		}
+		if cfg["model"] != "fak/local-direct-model" {
+			t.Fatalf("model = %v, want fak/local-direct-model", cfg["model"])
+		}
+		if cfg["small_model"] != "fak/local-direct-model" {
+			t.Fatalf("small_model = %v, want fak/local-direct-model", cfg["small_model"])
+		}
+		providers, _ := cfg["provider"].(map[string]any)
+		fakProv, _ := providers["fak"].(map[string]any)
+		modelsMap, _ := fakProv["models"].(map[string]any)
+		m, _ := modelsMap["local-direct-model"].(map[string]any)
+		lim, _ := m["limit"].(map[string]any)
+		if lim["context"] != float64(16384) || lim["output"] != float64(1024) {
+			t.Fatalf("limit = %#v, want context=16384 output=1024", lim)
+		}
+		agents, _ := cfg["agent"].(map[string]any)
+		for _, agentName := range []string{"explore", "title", "plan"} {
+			a, _ := agents[agentName].(map[string]any)
+			if a["model"] != "fak/local-direct-model" {
+				t.Fatalf("agent.%s.model = %v, want fak/local-direct-model", agentName, a["model"])
+			}
+		}
+		afterDisk, err := os.ReadFile(diskCfgPath)
+		if err != nil || string(afterDisk) != diskCfg {
+			t.Fatalf("disk opencode.json modified: err=%v got=%q", err, string(afterDisk))
+		}
+	})
+
+	t.Run("stricter user limit survives and larger user limit is clamped to advertised cap", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, `{"object":"list","data":[{"id":"local-direct-model","context_length":32768,"max_output_tokens":4096}]}`)
+				return
+			}
+			http.NotFound(w, r)
+		}))
+		defer srv.Close()
+
+		ws := t.TempDir()
+		t.Chdir(ws)
+		t.Setenv("PWD", ws)
+		t.Setenv("HOME", ws)
+		t.Setenv("USERPROFILE", ws)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(ws, "xdg"))
+		t.Setenv("OPENCODE_CONFIG", "")
+		t.Setenv("OPENCODE_CONFIG_CONTENT", `{"provider":{"fak":{"models":{"local-direct-model":{"limit":{"context":8192,"output":512}}}}}}`)
+
+		origRun := opencodeLaunchRun
+		t.Cleanup(func() { opencodeLaunchRun = origRun })
+		var gotEnv []string
+		opencodeLaunchRun = func(_, _ io.Writer, _, env []string) int {
+			gotEnv = append([]string(nil), env...)
+			return 0
+		}
+
+		var stdout, stderr bytes.Buffer
+		if code := runOpencode(&stdout, &stderr, []string{"--base-url", srv.URL + "/v1", "--model", "local-direct-model", "--split", "off", "--quiet"}); code != 0 {
+			t.Fatalf("runOpencode code=%d stderr=%s", code, stderr.String())
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(opencodeEnvValue(gotEnv, "OPENCODE_CONFIG_CONTENT")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		lim, ok := cfg["provider"].(map[string]any)["fak"].(map[string]any)["models"].(map[string]any)["local-direct-model"].(map[string]any)["limit"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing limit in %#v", cfg)
+		}
+		if lim["context"] != float64(8192) || lim["output"] != float64(512) {
+			t.Fatalf("stricter user limit = %#v, want 8192/512", lim)
+		}
+
+		t.Setenv("OPENCODE_CONFIG_CONTENT", `{"provider":{"fak":{"models":{"local-direct-model":{"limit":{"context":131072,"output":16384}}}}}}`)
+		if code := runOpencode(&stdout, &stderr, []string{"--base-url", srv.URL + "/v1", "--model", "local-direct-model", "--split", "off", "--quiet"}); code != 0 {
+			t.Fatalf("runOpencode code=%d stderr=%s", code, stderr.String())
+		}
+		cfg = nil
+		if err := json.Unmarshal([]byte(opencodeEnvValue(gotEnv, "OPENCODE_CONFIG_CONTENT")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		lim, ok = cfg["provider"].(map[string]any)["fak"].(map[string]any)["models"].(map[string]any)["local-direct-model"].(map[string]any)["limit"].(map[string]any)
+		if !ok {
+			t.Fatalf("missing clamped limit in %#v", cfg)
+		}
+		if lim["context"] != float64(32768) || lim["output"] != float64(4096) {
+			t.Fatalf("clamped limit = %#v, want 32768/4096", lim)
+		}
+	})
+
+	t.Run("invalid or unavailable catalog metadata fails conservatively", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusInternalServerError)
+			_, _ = io.WriteString(w, `not-json`)
+		}))
+		defer srv.Close()
+
+		ws := t.TempDir()
+		t.Chdir(ws)
+		t.Setenv("PWD", ws)
+		t.Setenv("HOME", ws)
+		t.Setenv("USERPROFILE", ws)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(ws, "xdg"))
+		t.Setenv("OPENCODE_CONFIG", "")
+		t.Setenv("OPENCODE_CONFIG_CONTENT", "")
+
+		origRun := opencodeLaunchRun
+		t.Cleanup(func() { opencodeLaunchRun = origRun })
+		var gotEnv []string
+		opencodeLaunchRun = func(_, _ io.Writer, _, env []string) int {
+			gotEnv = append([]string(nil), env...)
+			return 0
+		}
+
+		var stdout, stderr bytes.Buffer
+		if code := runOpencode(&stdout, &stderr, []string{"--base-url", srv.URL + "/v1", "--model", "local-direct-model", "--split", "off", "--quiet"}); code != 0 {
+			t.Fatalf("runOpencode code=%d stderr=%s", code, stderr.String())
+		}
+		var cfg map[string]any
+		if err := json.Unmarshal([]byte(opencodeEnvValue(gotEnv, "OPENCODE_CONFIG_CONTENT")), &cfg); err != nil {
+			t.Fatal(err)
+		}
+		m := cfg["provider"].(map[string]any)["fak"].(map[string]any)["models"].(map[string]any)["local-direct-model"].(map[string]any)
+		if _, hasLimit := m["limit"]; hasLimit {
+			t.Fatalf("unexpected invented limit when catalog unavailable: %#v", m["limit"])
+		}
+	})
+
+	t.Run("installed opencode loopback routes main title and child within cap", func(t *testing.T) {
+		opencode, err := exec.LookPath("opencode")
+		if err != nil {
+			t.Skip("installed opencode not on PATH")
+		}
+		if opencodeCrossesWSLInterop(opencode) {
+			native, ok := lookNativeOpencodeOnWSL()
+			if !ok {
+				t.Skip("native opencode required under WSL")
+			}
+			opencode = native
+		}
+
+		const (
+			modelName = "local-direct-model"
+			maxOutCap = 640
+		)
+		type capturedReq struct {
+			Kind      string
+			Model     string
+			MaxTokens int
+			SHA256    string
+		}
+		var (
+			mu       sync.Mutex
+			captured []capturedReq
+			mainCall int
+		)
+		writeSSE := func(w http.ResponseWriter, id string, delta map[string]any, finish string) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			chunk1, _ := json.Marshal(map[string]any{
+				"id": id, "object": "chat.completion.chunk", "created": 1, "model": modelName,
+				"choices": []any{map[string]any{"index": 0, "delta": delta}},
+			})
+			chunk2, _ := json.Marshal(map[string]any{
+				"id": id, "object": "chat.completion.chunk", "created": 1, "model": modelName,
+				"choices": []any{map[string]any{"index": 0, "delta": map[string]any{}, "finish_reason": finish}},
+				"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+			})
+			_, _ = fmt.Fprintf(w, "data: %s\n\ndata: %s\n\ndata: [DONE]\n\n", chunk1, chunk2)
+		}
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/v1/models" || r.URL.Path == "/models" {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = fmt.Fprintf(w, `{"object":"list","data":[{"id":%q,"context_length":16384,"max_output_tokens":%d}]}`, modelName, maxOutCap)
+				return
+			}
+			if r.URL.Path != "/v1/chat/completions" && r.URL.Path != "/chat/completions" {
+				http.NotFound(w, r)
+				return
+			}
+			body, err := io.ReadAll(r.Body)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			var req struct {
+				Model     string `json:"model"`
+				MaxTokens int    `json:"max_tokens"`
+				Stream    bool   `json:"stream"`
+			}
+			if err := json.Unmarshal(body, &req); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			kind := "main"
+			lowerBody := strings.ToLower(string(body))
+			switch {
+			case strings.Contains(lowerBody, "title generator"):
+				kind = "title"
+			case strings.Contains(lowerBody, "child-probe-token"):
+				kind = "child"
+			}
+			sum := sha256.Sum256(body)
+			mu.Lock()
+			captured = append(captured, capturedReq{
+				Kind: kind, Model: req.Model, MaxTokens: req.MaxTokens,
+				SHA256: fmt.Sprintf("%x", sum),
+			})
+			if kind == "main" {
+				mainCall++
+			}
+			curMain := mainCall
+			mu.Unlock()
+
+			if kind == "title" {
+				if req.Stream {
+					writeSSE(w, "cmpl-title", map[string]any{"role": "assistant", "content": "Direct probe"}, "stop")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": "cmpl-title", "object": "chat.completion", "created": 1, "model": modelName,
+					"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": "Direct probe"}, "finish_reason": "stop"}},
+					"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+				})
+				return
+			}
+			if kind == "child" {
+				if req.Stream {
+					writeSSE(w, "cmpl-child", map[string]any{"role": "assistant", "content": "child-done"}, "stop")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": "cmpl-child", "object": "chat.completion", "created": 1, "model": modelName,
+					"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": "child-done"}, "finish_reason": "stop"}},
+					"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+				})
+				return
+			}
+			if curMain == 1 {
+				argsJSON, _ := json.Marshal(map[string]any{
+					"description":   "child probe",
+					"prompt":        "Reply with child-probe-token",
+					"subagent_type": "explore",
+				})
+				if req.Stream {
+					writeSSE(w, "cmpl-main-1", map[string]any{
+						"role": "assistant",
+						"tool_calls": []any{map[string]any{
+							"index": 0, "id": "call_task_1", "type": "function",
+							"function": map[string]any{"name": "task", "arguments": string(argsJSON)},
+						}},
+					}, "tool_calls")
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": "cmpl-main-1", "object": "chat.completion", "created": 1, "model": modelName,
+					"choices": []any{map[string]any{
+						"index": 0,
+						"message": map[string]any{
+							"role": "assistant", "content": nil,
+							"tool_calls": []any{map[string]any{"id": "call_task_1", "type": "function", "function": map[string]any{"name": "task", "arguments": string(argsJSON)}}},
+						},
+						"finish_reason": "tool_calls",
+					}},
+					"usage": map[string]any{"prompt_tokens": 10, "completion_tokens": 4, "total_tokens": 14},
+				})
+				return
+			}
+			if req.Stream {
+				writeSSE(w, "cmpl-main-2", map[string]any{"role": "assistant", "content": "direct-loopback-ok"}, "stop")
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"id": "cmpl-main-2", "object": "chat.completion", "created": 1, "model": modelName,
+				"choices": []any{map[string]any{"index": 0, "message": map[string]any{"role": "assistant", "content": "direct-loopback-ok"}, "finish_reason": "stop"}},
+				"usage":   map[string]any{"prompt_tokens": 12, "completion_tokens": 3, "total_tokens": 15},
+			})
+		}))
+		defer srv.Close()
+
+		ws := t.TempDir()
+		home := filepath.Join(ws, "home")
+		for _, dir := range []string{home, filepath.Join(home, "config"), filepath.Join(home, "data"), filepath.Join(home, "cache")} {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(ws, "opencode.json"), []byte(`{"small_model":"external/bad-small","agent":{"explore":{"model":"external/bad-child"}}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(ws)
+		t.Setenv("PWD", ws)
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
+		t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
+		t.Setenv("XDG_CACHE_HOME", filepath.Join(home, "cache"))
+		t.Setenv("OPENCODE_CONFIG", "")
+		t.Setenv("OPENCODE_CONFIG_CONTENT", "")
+		t.Setenv("OPENAI_API_KEY", "direct-fixture-key")
+		t.Setenv("PATH", filepath.Dir(opencode)+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+		var stdout, stderr bytes.Buffer
+		code := runOpencode(&stdout, &stderr, []string{
+			"--base-url", srv.URL + "/v1",
+			"--model", modelName,
+			"--split", "off",
+			"--quiet",
+			"--probe", "Delegate a read check and summarize.",
+			"--auto", "--skip-permissions=false",
+		})
+		mu.Lock()
+		snapshot := append([]capturedReq(nil), captured...)
+		mu.Unlock()
+		for _, c := range snapshot {
+			t.Logf("captured kind=%s model=%s max_tokens=%d sha256=%s", c.Kind, c.Model, c.MaxTokens, c.SHA256)
+		}
+		if code != 0 {
+			t.Fatalf("direct opencode code=%d stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+		}
+		seenKinds := map[string]bool{}
+		for _, c := range snapshot {
+			seenKinds[c.Kind] = true
+			if c.Model != modelName {
+				t.Fatalf("request %s model=%q, want %q", c.Kind, c.Model, modelName)
+			}
+			if c.MaxTokens <= 0 || c.MaxTokens > maxOutCap {
+				t.Fatalf("request %s max_tokens=%d exceeds cap %d", c.Kind, c.MaxTokens, maxOutCap)
+			}
+		}
+		for _, need := range []string{"main", "title", "child"} {
+			if !seenKinds[need] {
+				t.Fatalf("missing captured request kind %q in %+v", need, snapshot)
+			}
+		}
+	})
 }
