@@ -125,8 +125,8 @@ func parseSince(s string, now time.Time) (time.Time, error) {
 		return time.Time{}, nil
 	}
 	if d, err := time.ParseDuration(s); err == nil {
-		if d < 0 {
-			d = -d
+		if d <= 0 {
+			return time.Time{}, fmt.Errorf("invalid --since %q: duration must be positive", s)
 		}
 		return now.Add(-d), nil
 	}
