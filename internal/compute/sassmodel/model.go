@@ -418,7 +418,11 @@ func resolvePipeLatency(profile ArchProfile, p PipeClass) int {
 func resolveBarrierWaitLatency(profile ArchProfile, mix InstructionMix, l2Hit float64) float64 {
 	if mix.LDG32+mix.LDG64+mix.LDG128+mix.LDL > 0 {
 		ldgLat := float64(resolvePipeLatency(profile, PipeLDG))
-		return ldgLat*(1.0-l2Hit) + 32.0*l2Hit
+		l1Lat := 32.0
+		if profile.LDGL1Latency > 0 {
+			l1Lat = float64(profile.LDGL1Latency)
+		}
+		return ldgLat*(1.0-l2Hit) + l1Lat*l2Hit
 	}
 	if mix.LDS > 0 {
 		return float64(resolvePipeLatency(profile, PipeLDS))
@@ -501,101 +505,108 @@ func maxPipeFrom(pipeCycles map[PipeClass]float64, candidates ...PipeClass) Pipe
 }
 
 func classifyInstruction(mix *InstructionMix, ins sassaudit.Instruction) {
+	classifyInstructionN(mix, ins, 1)
+}
+
+func classifyInstructionN(mix *InstructionMix, ins sassaudit.Instruction, n int) {
+	if n <= 0 {
+		return
+	}
 	base := ins.BaseOp
 	switch base {
-	case "I2F":
+	case "I2F", "I2FP":
 		if ins.HasModifier("U64") || ins.HasModifier("S64") || ins.HasModifier("F64") {
-			mix.I2FU64++
+			mix.I2FU64 += n
 		} else {
-			mix.I2FU32++
+			mix.I2FU32 += n
 		}
 	case "F2I":
 		if ins.HasModifier("U64") || ins.HasModifier("S64") || ins.HasModifier("F64") {
-			mix.FP64++
+			mix.FP64 += n
 		} else {
-			mix.FP32++
+			mix.FP32 += n
 		}
 	case "DFMA", "DADD", "DMUL", "DSETP", "DMNMX":
-		mix.FP64++
+		mix.FP64 += n
 	case "HFMA2":
 		if ins.HasModifier("BF16") {
-			mix.BF16++
+			mix.BF16 += n
 		} else {
-			mix.HFMA2++
+			mix.HFMA2 += n
 		}
 	case "HADD2", "HMUL2", "HSETP2", "HSET2", "HMNMX2":
 		if ins.HasModifier("BF16") {
-			mix.BF16++
+			mix.BF16 += n
 		} else {
-			mix.FP16++
+			mix.FP16 += n
 		}
 	case "FFMA", "FADD", "FMUL", "FSETP", "FSEL", "FMNMX", "F2F", "FCHK":
 		if ins.HasModifier("F64") {
-			mix.FP64++
+			mix.FP64 += n
 		} else if ins.HasModifier("BF16") {
-			mix.BF16++
+			mix.BF16 += n
 		} else {
-			mix.FP32++
+			mix.FP32 += n
 		}
 	case "MUFU":
-		mix.SFU++
+		mix.SFU += n
 	case "LDG":
 		switch {
 		case ins.HasModifier("128"):
-			mix.LDG128++
+			mix.LDG128 += n
 		case ins.HasModifier("64"):
-			mix.LDG64++
+			mix.LDG64 += n
 		default:
-			mix.LDG32++
+			mix.LDG32 += n
 		}
 	case "STG":
 		switch {
 		case ins.HasModifier("128"):
-			mix.STG128++
+			mix.STG128 += n
 		case ins.HasModifier("64"):
-			mix.STG64++
+			mix.STG64 += n
 		default:
-			mix.STG32++
+			mix.STG32 += n
 		}
 	case "LDS":
-		mix.LDS++
+		mix.LDS += n
 	case "STS":
-		mix.STS++
+		mix.STS += n
 	case "LDL":
-		mix.LDL++
+		mix.LDL += n
 	case "STL":
-		mix.STL++
+		mix.STL += n
 	case "HMMA":
 		if ins.HasModifier("F8F6F4") || ins.HasModifier("E2M1") {
-			mix.MMASyncF8F6F4++
+			mix.MMASyncF8F6F4 += n
 		} else {
-			mix.HMMA++
+			mix.HMMA += n
 		}
 	case "GMMA", "WGMMA":
-		mix.GMMA++
+		mix.GMMA += n
 	case "UTCOMMA", "TCGEN05", "UMMA", "UTC":
-		mix.TCGen05++
+		mix.TCGen05 += n
 	case "QGMMA", "OMMA", "IMMA":
-		if ins.HasModifier("F8F6F4") || ins.HasModifier("E2M1") {
-			mix.MMASyncF8F6F4++
+		if ins.HasModifier("F8F6F4") || ins.HasModifier("E2M1") || ins.HasModifier("SF") {
+			mix.MMASyncF8F6F4 += n
 		} else {
-			mix.HMMA++
+			mix.HMMA += n
 		}
-	case "BAR", "BSYNC", "MEMBAR", "DEPBAR":
-		mix.BarrierSync++
-	case "IADD3", "IADD", "IMAD", "ISETP", "LOP3", "SHF", "LEA", "PRMT", "MOV", "SEL", "POPC", "FLO", "BREV", "CS2R", "S2R":
-		mix.INT32++
+	case "BAR", "BSYNC", "MEMBAR", "DEPBAR", "WARPSYNC":
+		mix.BarrierSync += n
+	case "IADD3", "IADD", "IMAD", "IDP", "SHFL", "ISETP", "LOP3", "SHF", "LEA", "PRMT", "MOV", "SEL", "POPC", "FLO", "BREV", "CS2R", "S2R":
+		mix.INT32 += n
 	default:
-		if strings.HasPrefix(base, "U") || base == "LDCU" || base == "S2UR" || base == "R2UR" {
-			mix.UDP++
+		if strings.HasPrefix(base, "U") || base == "LDCU" || base == "LDC" || base == "S2UR" || base == "R2UR" {
+			mix.UDP += n
 		} else if strings.HasPrefix(base, "MMA") {
 			if ins.HasModifier("F8F6F4") || strings.Contains(ins.RawOpcode, "F8F6F4") {
-				mix.MMASyncF8F6F4++
+				mix.MMASyncF8F6F4 += n
 			} else {
-				mix.HMMA++
+				mix.HMMA += n
 			}
 		} else if strings.HasPrefix(base, "TCGEN05") {
-			mix.TCGen05++
+			mix.TCGen05 += n
 		}
 	}
 }

@@ -78,8 +78,12 @@ func TestArchPipeTablesSM100vsSM120(t *testing.T) {
 			if hfma2.InitiationInterval*2 != fp32.InitiationInterval {
 				t.Fatalf("%s HFMA2 II=%d expected FP32 II/2=%d", arch, hfma2.InitiationInterval, fp32.InitiationInterval/2)
 			}
-			if sfu.Latency != 23 || sfu.InitiationInterval != 8 {
-				t.Fatalf("%s SFU spec=%+v, want {23 8}", arch, sfu)
+			wantSFULat := 23
+			if arch == "sm_120" {
+				wantSFULat = 18
+			}
+			if sfu.Latency != wantSFULat || sfu.InitiationInterval != 8 {
+				t.Fatalf("%s SFU spec=%+v, want {%d 8}", arch, sfu, wantSFULat)
 			}
 		}
 

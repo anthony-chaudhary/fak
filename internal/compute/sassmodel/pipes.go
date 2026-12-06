@@ -52,6 +52,8 @@ type ArchProfile struct {
 	PeakHBMGBps       float64                `json:"peak_hbm_gbps"`
 	LoadWidthBWGBps   map[int]float64        `json:"load_width_bw_gbps"`
 	DefaultL2HitRate  float64                `json:"default_l2_hit_rate"`
+	LDGL1Latency      int                    `json:"ldg_l1_latency,omitempty"`
+	DADDLatency       int                    `json:"dadd_latency,omitempty"`
 	HasTMEM           bool                   `json:"has_tmem"`
 	HasTCGen05        bool                   `json:"has_tcgen05"`
 	MMAMode           string                 `json:"mma_mode"`
@@ -304,8 +306,18 @@ func sm100Profile() ArchProfile {
 
 func sm120Profile() ArchProfile {
 	pipes := basePipes()
-	pipes[PipeFP64] = PipeSpec{Latency: 24, InitiationInterval: 64}
-	pipes[PipeI2FU64] = PipeSpec{Latency: 24, InitiationInterval: 64}
+	pipes[PipeFP32] = PipeSpec{Latency: 4, InitiationInterval: 2}
+	pipes[PipeHFMA2] = PipeSpec{Latency: 4, InitiationInterval: 1}
+	pipes[PipeINT32] = PipeSpec{Latency: 4, InitiationInterval: 2}
+	pipes[PipeSFU] = PipeSpec{Latency: 18, InitiationInterval: 8}
+	pipes[PipeFP64] = PipeSpec{Latency: 49, InitiationInterval: 74}
+	pipes[PipeI2FU64] = PipeSpec{Latency: 43, InitiationInterval: 64}
+	pipes[PipeLDG] = PipeSpec{Latency: 368, InitiationInterval: 4}
+	pipes[PipeSTG] = PipeSpec{Latency: 368, InitiationInterval: 4}
+	pipes[PipeLDL] = PipeSpec{Latency: 368, InitiationInterval: 4}
+	pipes[PipeSTL] = PipeSpec{Latency: 368, InitiationInterval: 4}
+	pipes[PipeLDS] = PipeSpec{Latency: 34, InitiationInterval: 2}
+	pipes[PipeSTS] = PipeSpec{Latency: 34, InitiationInterval: 2}
 	pipes[PipeMMASyncF8F6F4] = PipeSpec{Latency: 16, InitiationInterval: 4}
 	return ArchProfile{
 		Arch:              "sm_120",
@@ -321,6 +333,8 @@ func sm120Profile() ArchProfile {
 			128: 1680.0,
 		},
 		DefaultL2HitRate: 0.0,
+		LDGL1Latency:     62,
+		DADDLatency:      45,
 		HasTMEM:          false,
 		HasTCGen05:       false,
 		MMAMode:          "mma.sync.aligned.kind::f8f6f4",
