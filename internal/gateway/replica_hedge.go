@@ -160,7 +160,7 @@ func (r *ReplicaDispatch) completeHedged(ctx context.Context, primary reservedPl
 	select {
 	case res := <-result:
 		finishAttempt(&receipt.Primary, res, policy)
-		if policy.validCompletion(res.completion, res.err) {
+		if receipt.Primary.TerminalClass == "valid" {
 			receipt.Winner = "primary"
 			receipt.FirstValid = true
 			receipt.AbstentionReason = "primary_completed_before_delay"
@@ -246,7 +246,6 @@ func (r *ReplicaDispatch) completeHedged(ctx context.Context, primary reservedPl
 	receipt.Hedge = HedgeAttemptReceipt{Replica: alternate.replica.Name, Opened: true, StartedAt: time.Now()}
 	go runHedgeAttempt(hctx, 1, alternate, result, messages, tools, opts...)
 
-	var failures [2]hedgeResult
 	completed := 0
 	for completed < 2 {
 		select {
@@ -257,8 +256,7 @@ func (r *ReplicaDispatch) completeHedged(ctx context.Context, primary reservedPl
 				attempt = &receipt.Hedge
 			}
 			finishAttempt(attempt, res, policy)
-			if !policy.validCompletion(res.completion, res.err) {
-				failures[res.index] = res
+			if attempt.TerminalClass != "valid" {
 				continue
 			}
 			receipt.FirstValid = true
@@ -285,7 +283,7 @@ func (r *ReplicaDispatch) completeHedged(ctx context.Context, primary reservedPl
 		}
 	}
 	emit()
-	return nil, fmt.Errorf("hedged completion failed: primary=%s; hedge=%s", classifyHedgeResult(failures[0], policy), classifyHedgeResult(failures[1], policy))
+	return nil, fmt.Errorf("hedged completion failed: primary=%s; hedge=%s", receipt.Primary.TerminalClass, receipt.Hedge.TerminalClass)
 }
 
 func drainLoser(result <-chan hedgeResult, timeout time.Duration, policy *HedgePolicy, receipt *HedgeReceipt) {
