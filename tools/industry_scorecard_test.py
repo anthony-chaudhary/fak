@@ -19,6 +19,8 @@ from __future__ import annotations
 import json
 import sys
 import tempfile
+import unittest
+from datetime import date
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -126,6 +128,61 @@ def test_apples_disclosed_requires_note() -> None:
     assert len(bad["defects"]) == 1
     ok = isc.kpi_apples_disclosed([row(apples_to_apples=False, comparison_note="f32 vs Q8, same GPU")])
     assert ok["defects"] == []
+
+
+def test_apples_disclosed_rejects_non_apples_parity_and_lead() -> None:
+    parity_bad = isc.kpi_apples_disclosed([row(
+        id="sim-parity", verdict="parity", apples_to_apples=False,
+        comparison_note="host-free simulation vs live GPU",
+    )])
+    assert len(parity_bad["defects"]) == 1
+    assert "sim-parity" in parity_bad["defects"][0]
+    lead_bad = isc.kpi_apples_disclosed([row(
+        id="mismatch-lead", verdict="lead", apples_to_apples=False,
+        comparison_note="different precision",
+    )])
+    assert len(lead_bad["defects"]) == 1
+    assert "mismatch-lead" in lead_bad["defects"][0]
+    gap_ok = isc.kpi_apples_disclosed([row(
+        id="honest-gap", verdict="no-claim", status="in-flight",
+        apples_to_apples=False, comparison_note="not apples-to-apples yet",
+    )])
+    assert gap_ok["defects"] == []
+
+
+def test_freshness_caps_window_at_60_days_with_exact_age() -> None:
+    as_of = date(2026, 9, 1)
+    rows = [
+        row(id="fresh-60", measured_on="2026-07-03"),
+        row(id="stale-61", measured_on="2026-07-02"),
+    ]
+    k = isc.kpi_freshness(rows, as_of, 150)
+    assert k["defects"] == []
+    assert len(k["soft"]) == 1
+    assert "stale-61" in k["soft"][0]
+    assert "61d ago" in k["soft"][0]
+    assert "> 60d" in k["soft"][0]
+
+    p = isc.build_payload(workspace=".", data=_data(rows) | {
+        "meta": {"as_of": "2026-09-01", "fak_version": "t", "fresh_window_days": 150,
+                 "industry_review_window_days": 180},
+    })
+    fresh_kpi = next(item for item in p["kpis"] if item["kpi"] == "freshness")
+    assert len(fresh_kpi["soft"]) == 1
+    assert "61d ago" in fresh_kpi["soft"][0]
+
+
+def test_freshness_uses_max_of_as_of_and_today_when_supplied() -> None:
+    meta = {"as_of": "2026-07-10", "fak_version": "t", "fresh_window_days": 150}
+    rows = [row(id="aged-row", measured_on="2026-07-01")]
+    det = isc.run_kpis(rows, meta, [], {"single-stream"}, {"d1"})
+    det_fresh = next(item for item in det if item["kpi"] == "freshness")
+    assert det_fresh["soft"] == []
+
+    live = isc.run_kpis(rows, meta, [], {"single-stream"}, {"d1"}, today=date(2026, 9, 10))
+    live_fresh = next(item for item in live if item["kpi"] == "freshness")
+    assert len(live_fresh["soft"]) == 1
+    assert "71d ago" in live_fresh["soft"][0]
 
 
 def test_fak_traced_shipped_untraced_is_hard_but_inflight_is_soft() -> None:
@@ -423,6 +480,15 @@ def main() -> int:
         return 1
     print(f"ok ({len(tests)} tests)")
     return 0
+
+
+def load_tests(loader: unittest.TestLoader, tests: unittest.TestSuite,
+               pattern: str | None) -> unittest.TestSuite:
+    suite = unittest.TestSuite()
+    for name, fn in sorted(globals().items()):
+        if name.startswith("test_") and callable(fn):
+            suite.addTest(unittest.FunctionTestCase(fn))
+    return suite
 
 
 if __name__ == "__main__":

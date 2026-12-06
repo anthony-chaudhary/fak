@@ -141,6 +141,7 @@ KPI_WEIGHTS: dict[str, float] = {
 # industry the scorecard has even considered. An incomplete map costs grade.
 HONESTY_WEIGHT = 0.60
 COVERAGE_WEIGHT = 0.40
+MAX_FRESH_WINDOW_DAYS = 60
 
 
 # ---------------------------------------------------------------------------
@@ -397,17 +398,21 @@ def kpi_verdict_consistency(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 def kpi_apples_disclosed(rows: list[dict[str, Any]]) -> dict[str, Any]:
     """A comparison that is NOT apples-to-apples (different device / precision /
-    workload) must say so in a note. A hidden non-comparability is how a benchmark
-    lies while every number is 'true'."""
+    workload) must say so in a note and cannot claim parity or lead."""
     defects: list[str] = []
     for i, r in enumerate(rows):
-        if r.get("apples_to_apples") is False and not _nonempty(r.get("comparison_note")):
-            defects.append(f"{r.get('id', i)}: apples_to_apples=false with no comparison_note — "
-                           f"state what differs (device / precision / workload)")
+        if r.get("apples_to_apples") is False:
+            rid = r.get("id", i)
+            if not _nonempty(r.get("comparison_note")):
+                defects.append(f"{rid}: apples_to_apples=false with no comparison_note — "
+                               f"state what differs (device / precision / workload)")
+            if r.get("verdict") in {"parity", "lead"}:
+                defects.append(f"{rid}: apples_to_apples=false cannot claim verdict '{r.get('verdict')}' — "
+                               f"non-comparable or simulated setups must not claim parity/lead")
     return {"kpi": "apples_disclosed", "group": "honesty",
             "score": _clamp(100 - 15 * len(defects)),
-            "detail": (f"{len(defects)} undisclosed non-comparable row(s)" if defects
-                       else "every non-comparable row discloses what differs"),
+            "detail": (f"{len(defects)} non-comparable disclosure/claim defect(s)" if defects
+                       else "every non-comparable row discloses what differs and makes no parity/lead claim"),
             "defects": defects, "soft": []}
 
 
@@ -452,25 +457,27 @@ def kpi_competitor_sourced(rows: list[dict[str, Any]]) -> dict[str, Any]:
 
 
 def kpi_freshness(rows: list[dict[str, Any]], as_of: date | None,
-                  window_days: int) -> dict[str, Any]:
+                  window_days: int, *, today: date | None = None) -> dict[str, Any]:
     """Advisory: a fak measurement should carry a recent date. Staleness is a SOFT
     nudge (re-measure when a bench node is free), never hard debt."""
     soft: list[str] = []
-    if as_of is None:
+    effective_window = min(window_days, MAX_FRESH_WINDOW_DAYS)
+    ref = max(as_of, today) if (as_of is not None and today is not None) else (as_of or today)
+    if ref is None:
         return {"kpi": "freshness", "group": "traceability", "score": 100,
                 "detail": "no as_of in data meta — freshness not evaluated",
                 "defects": [], "soft": ["data meta has no as_of date"]}
     for i, r in enumerate(rows):
         d = parse_date(r.get("measured_on"))
         if d is None:
-            continue  # missing date is caught (hard) by well_formed
-        age = (as_of - d).days
-        if age > window_days:
-            soft.append(f"{r.get('id', i)}: fak measured {age}d ago (> {window_days}d) — re-confirm when a bench node is free")
+            continue
+        age = (ref - d).days
+        if age > effective_window:
+            soft.append(f"{r.get('id', i)}: fak measured {age}d ago (> {effective_window}d) — re-confirm when a bench node is free")
     return {"kpi": "freshness", "group": "traceability",
             "score": _clamp(100 - min(40, 6 * len(soft))),
-            "detail": (f"{len(soft)} stale fak measurement(s) (> {window_days}d)" if soft
-                       else f"every fak measurement within {window_days}d of {as_of}"),
+            "detail": (f"{len(soft)} stale fak measurement(s) (> {effective_window}d)" if soft
+                       else f"every fak measurement within {effective_window}d of {ref}"),
             "defects": [], "soft": soft}
 
 
@@ -660,9 +667,9 @@ def leaderboard(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def run_kpis(rows: list[dict[str, Any]], meta: dict[str, Any],
              required: list[dict[str, Any]], categories: set[str],
-             dim_ids: set[str]) -> list[dict[str, Any]]:
+             dim_ids: set[str], *, today: date | None = None) -> list[dict[str, Any]]:
     as_of = parse_date(meta.get("as_of"))
-    window = int(meta.get("fresh_window_days", 120))
+    window = min(int(meta.get("fresh_window_days", MAX_FRESH_WINDOW_DAYS)), MAX_FRESH_WINDOW_DAYS)
     return [
         kpi_well_formed(rows, categories, dim_ids),
         kpi_competitor_named(rows),
@@ -672,12 +679,12 @@ def run_kpis(rows: list[dict[str, Any]], meta: dict[str, Any],
         kpi_apples_disclosed(rows),
         kpi_fak_traced(rows),
         kpi_competitor_sourced(rows),
-        kpi_freshness(rows, as_of, window),
+        kpi_freshness(rows, as_of, window, today=today),
     ]
 
 
 def build_payload(*, workspace: str, data: dict[str, Any] | None,
-                  error: str | None = None) -> dict[str, Any]:
+                  error: str | None = None, today: date | None = None) -> dict[str, Any]:
     if error or not isinstance(data, dict):
         return {
             "schema": SCHEMA, "ok": False, "verdict": "AUDIT_ERROR",
@@ -696,7 +703,7 @@ def build_payload(*, workspace: str, data: dict[str, Any] | None,
     cat_group = {c.get("id"): c.get("group", "other") for c in cat_defs}
     dim_ids = {d.get("id") for d in dims if _nonempty(d.get("id"))}
 
-    kpis = run_kpis(rows, meta, required, categories, dim_ids)
+    kpis = run_kpis(rows, meta, required, categories, dim_ids, today=today)
     by_name = {k["kpi"]: k for k in kpis}
     honesty_score = round(sum(KPI_WEIGHTS[n] * by_name[n]["score"]
                               for n in KPI_WEIGHTS if n in by_name), 1)
@@ -964,11 +971,13 @@ def default_data_path(root: Path) -> Path:
     return root / LEGACY_DATA_REL
 
 
-def collect(workspace: Path, *, data_path: Path | None = None) -> dict[str, Any]:
+def collect(workspace: Path, *, data_path: Path | None = None,
+            today: date | None = None) -> dict[str, Any]:
     root = workspace.resolve()
     path = data_path or default_data_path(root)
     data, err = load_data(path)
-    return build_payload(workspace=str(root), data=data, error=err or None)
+    ref_today = date.today() if today is None else today
+    return build_payload(workspace=str(root), data=data, error=err or None, today=ref_today)
 
 
 # ---------------------------------------------------------------------------
