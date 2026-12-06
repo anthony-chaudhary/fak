@@ -32,6 +32,7 @@ const guardRouterPairedKeySource = "paired node"
 // guardRouterUpstream is the resolved --router target.
 type guardRouterUpstream struct {
 	origin    string // router origin, no trailing slash or /v1 (the Anthropic adapter appends /v1/messages)
+	provider  string
 	key       string // router gateway key; "" when the router runs keyless
 	keySource string // env var or paired node, for the banner ("" when keyless)
 }
@@ -64,8 +65,17 @@ func resolveGuardRouterUpstream(in guardRouterInputs, getenv func(string) string
 		return guardRouterUpstream{}, errors.New("--router and --gguf both pick the upstream — pass only one")
 	case in.anthropicOAuth:
 		return guardRouterUpstream{}, errors.New("--router never sends the Claude subscription token to the router; drop --anthropic-oauth")
-	case in.provider != "anthropic":
-		return guardRouterUpstream{}, fmt.Errorf("--router currently supports the Anthropic wire (claude) only, got provider %q", in.provider)
+	}
+	var resolvedProvider string
+	switch strings.ToLower(strings.TrimSpace(in.provider)) {
+	case "anthropic":
+		resolvedProvider = "anthropic"
+	case "openai", "openai-compatible":
+		resolvedProvider = "openai"
+	case "openai-responses":
+		resolvedProvider = "openai-responses"
+	default:
+		return guardRouterUpstream{}, fmt.Errorf("--router supports anthropic, openai, or openai-responses, got provider %q", in.provider)
 	}
 	origin := strings.TrimSpace(in.baseURL)
 	if origin == "" {
@@ -75,7 +85,7 @@ func resolveGuardRouterUpstream(in guardRouterInputs, getenv func(string) string
 	if !strings.HasPrefix(origin, "http://") && !strings.HasPrefix(origin, "https://") {
 		return guardRouterUpstream{}, fmt.Errorf("router origin %q must be an http:// or https:// URL", origin)
 	}
-	up := guardRouterUpstream{origin: origin}
+	up := guardRouterUpstream{origin: origin, provider: resolvedProvider}
 	if env := strings.TrimSpace(in.apiKeyEnv); env != "" {
 		up.key, up.keySource = strings.TrimSpace(getenv(env)), env
 		if up.key == "" {
@@ -116,9 +126,43 @@ func (u guardRouterUpstream) headers() map[string]string {
 // the credential PINNED (the child's own Claude login is ignored and never forwarded),
 // no static API key (the router key rides only in the bearer header), and none of the
 // subscription token / account-failover machinery.
+func (u guardRouterUpstream) effectiveProvider() string {
+	if u.provider == "" {
+		return "anthropic"
+	}
+	return u.provider
+}
+
+func (u guardRouterUpstream) baseURL() string {
+	if u.effectiveProvider() == "anthropic" {
+		return u.origin
+	}
+	return guardOpenAIV1Base(u.origin)
+}
+
+func (u guardRouterUpstream) wireRouteLabel() string {
+	switch u.effectiveProvider() {
+	case "openai":
+		return "OpenAI /v1/chat/completions"
+	case "openai-responses":
+		return "OpenAI /v1/responses"
+	default:
+		return "Anthropic /v1/messages"
+	}
+}
+
+func (u guardRouterUpstream) clientCredPhrase() string {
+	switch u.effectiveProvider() {
+	case "openai", "openai-responses":
+		return "no client OpenAI/ChatGPT credential is sent"
+	default:
+		return "the Claude subscription token is not sent"
+	}
+}
+
 func (u guardRouterUpstream) posture(p guardUpstreamPosture) guardUpstreamPosture {
-	p.up = "anthropic"
-	p.resolvedBase = u.origin
+	p.up = u.effectiveProvider()
+	p.resolvedBase = u.baseURL()
 	p.pinUpstream = true
 	p.extraHeaders = u.headers()
 	return p
@@ -133,7 +177,7 @@ func guardPreflightRouter(origin string) error {
 
 // guardRouterBanner is the one-line launch note naming where model traffic goes.
 func guardRouterBanner(u guardRouterUpstream) string {
-	return fmt.Sprintf("fak guard: --router: model traffic goes to the fak router at %s (Anthropic /v1/messages; %s)", u.origin, u.authPhrase())
+	return fmt.Sprintf("fak guard: --router: model traffic goes to the fak router at %s (%s; %s)", u.origin, u.wireRouteLabel(), u.authPhrase())
 }
 
 // guardRouterAuthLine is the startup report's upstream-auth line for --router, in place
@@ -144,12 +188,12 @@ func guardRouterAuthLine(u guardRouterUpstream) string {
 
 func (u guardRouterUpstream) authPhrase() string {
 	if u.keySource == "" {
-		return "keyless router; the Claude subscription token is not sent"
+		return "keyless router; " + u.clientCredPhrase()
 	}
 	if u.keySource == guardRouterPairedKeySource {
-		return "router key from paired node as a bearer token; the Claude subscription token is not sent"
+		return "router key from paired node as a bearer token; " + u.clientCredPhrase()
 	}
-	return "router key from $" + u.keySource + " as a bearer token; the Claude subscription token is not sent"
+	return "router key from $" + u.keySource + " as a bearer token; " + u.clientCredPhrase()
 }
 
 // guardRouterFail prints a --router error and exits 2, matching the other upstream

@@ -450,7 +450,7 @@ func (r *launchRun) resolveUpstream() {
 	launchProvider, launchProviderAutodetected := r.launchPlan.resolveProvider(*gf.provider)
 	if r.remoteBase != "" {
 		launchProviderAutodetected = false
-	} else if strings.TrimSpace(*gf.baseURL) == "" && !r.localModel {
+	} else if r.routerUp == nil && strings.TrimSpace(*gf.baseURL) == "" && !r.localModel {
 		launchProvider, *gf.model, launchProviderAutodetected = r.launchPlan.applyOpenCodeModelRoute(*gf.provider, launchProvider, *gf.model, launchProviderAutodetected)
 	}
 	r.providerAutodetected = launchProviderAutodetected
@@ -920,7 +920,13 @@ func (r *launchRun) childInstallers() {
 		codexInstall.AuthMode = "chatgpt"
 		codexInstall.AuthSource = r.posture.oauthSource
 	}
-	codexAuthEnv, codexAuthErr := guardCodexAuthEnv(codexInstall, r.posture.apiKey, r.localModel && !r.localAlongside, os.Getenv)
+	var codexAuthEnv [][2]string
+	var codexAuthErr error
+	if r.routerUp != nil && codexInstall.Applied {
+		codexAuthEnv, codexAuthErr = guardCodexAuthEnv(codexInstall, "", true, func(string) string { return "" })
+	} else {
+		codexAuthEnv, codexAuthErr = guardCodexAuthEnv(codexInstall, r.posture.apiKey, r.localModel && !r.localAlongside, os.Getenv)
+	}
 	if codexAuthErr != nil {
 		r.cancel()
 		fmt.Fprintln(os.Stderr, "fak guard:", codexAuthErr)
