@@ -7,6 +7,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/guardsessions"
 	"github.com/anthony-chaudhary/fak/internal/hostfault"
+	"github.com/anthony-chaudhary/fak/internal/opencoderesume"
 )
 
 const Schema = "fak.host-resurrection.v1"
@@ -107,8 +108,14 @@ func Plan(signal hostfault.HostCrashSignal, rows []guardsessions.Row, cohort Coh
 			counts.ExcludedInvalidResume++
 			continue
 		}
+		resumeHandle := row.ResumeHandle
+		if commandBase(command[0]) == "opencode" {
+			if id := opencodeSessionFlagValue(command); id != "" {
+				resumeHandle = id
+			}
+		}
 		if len(out) < limit {
-			out = append(out, Request{Schema: Schema, EventID: signal.EventID, CrashClass: string(signal.Class), Session: row.Handle, CWD: row.CWD, Command: command, ResumeHandle: row.ResumeHandle, WindowID: row.WindowID})
+			out = append(out, Request{Schema: Schema, EventID: signal.EventID, CrashClass: string(signal.Class), Session: row.Handle, CWD: row.CWD, Command: command, ResumeHandle: resumeHandle, WindowID: row.WindowID})
 		}
 	}
 	counts.Selected = len(out)
@@ -129,6 +136,9 @@ func resumeCommand(original []string, handle string) []string {
 	}
 	if commandBase(original[0]) == "codex" {
 		return exactCodexResumeCommand(original)
+	}
+	if commandBase(original[0]) == "opencode" {
+		return exactOpencodeResumeCommand(original, handle)
 	}
 	command := make([]string, 0, len(original)+2)
 	for i := 0; i < len(original); i++ {
@@ -170,6 +180,50 @@ func exactCodexResumeCommand(command []string) []string {
 		end -= 2
 	}
 	return append([]string(nil), command[:end]...)
+}
+
+func exactOpencodeResumeCommand(original []string, handle string) []string {
+	var sessionID string
+	cleaned := make([]string, 0, len(original)+2)
+	for i := 0; i < len(original); i++ {
+		arg := original[i]
+		switch {
+		case arg == "--session" || arg == "-s":
+			if i+1 < len(original) {
+				if cand := strings.TrimSpace(original[i+1]); opencoderesume.IsSessionID(cand) {
+					sessionID = cand
+				}
+				i++
+			}
+		case strings.HasPrefix(arg, "--session="):
+			if cand := strings.TrimSpace(strings.TrimPrefix(arg, "--session=")); opencoderesume.IsSessionID(cand) {
+				sessionID = cand
+			}
+		case arg == "--resume":
+			if i+1 < len(original) {
+				i++
+			}
+		case arg == "--continue" || arg == "-c":
+		default:
+			cleaned = append(cleaned, arg)
+		}
+	}
+	if sessionID == "" && opencoderesume.IsSessionID(handle) {
+		sessionID = handle
+	}
+	if sessionID == "" {
+		return nil
+	}
+	return append(cleaned, "--session", sessionID)
+}
+
+func opencodeSessionFlagValue(command []string) string {
+	for i := 0; i+1 < len(command); i++ {
+		if command[i] == "--session" {
+			return command[i+1]
+		}
+	}
+	return ""
 }
 
 func commandBase(command string) string {

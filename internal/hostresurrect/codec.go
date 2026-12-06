@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/opencoderesume"
 )
 
 func EncodeRequest(req Request) (string, error) {
@@ -13,17 +15,32 @@ func EncodeRequest(req Request) (string, error) {
 		return "", fmt.Errorf("incomplete host resurrection request")
 	}
 	exe := strings.ToLower(filepath.Base(req.Command[0]))
-	if exe != "claude" && exe != "claude.exe" && exe != "codex" && exe != "codex.exe" {
-		return "", fmt.Errorf("unsupported relaunch executable %q", req.Command[0])
-	}
-	resume := 0
-	for i, arg := range req.Command {
-		if arg == "--resume" && i+1 < len(req.Command) && req.Command[i+1] == req.ResumeHandle {
-			resume++
+	switch exe {
+	case "claude", "claude.exe", "codex", "codex.exe":
+		resume := 0
+		for i, arg := range req.Command {
+			if arg == "--resume" && i+1 < len(req.Command) && req.Command[i+1] == req.ResumeHandle {
+				resume++
+			}
 		}
-	}
-	if resume != 1 {
-		return "", fmt.Errorf("relaunch command must contain exactly one matching --resume")
+		if resume != 1 {
+			return "", fmt.Errorf("relaunch command must contain exactly one matching --resume")
+		}
+	case "opencode", "opencode.exe":
+		if !opencoderesume.IsSessionID(req.ResumeHandle) {
+			return "", fmt.Errorf("opencode relaunch requires exact session id, got %q", req.ResumeHandle)
+		}
+		sessions := 0
+		for i, arg := range req.Command {
+			if arg == "--session" && i+1 < len(req.Command) && req.Command[i+1] == req.ResumeHandle {
+				sessions++
+			}
+		}
+		if sessions != 1 {
+			return "", fmt.Errorf("relaunch command must contain exactly one matching --session")
+		}
+	default:
+		return "", fmt.Errorf("unsupported relaunch executable %q", req.Command[0])
 	}
 	b, err := json.Marshal(req)
 	if err != nil {
