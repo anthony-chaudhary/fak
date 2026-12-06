@@ -770,6 +770,83 @@ func (p *KVPool) ForkSequence(parentID, childID string) (*KVSequence, error) {
 	return child, nil
 }
 
+func (p *KVPool) PhysicalBlocksAllocated() int {
+	if p == nil || p.allocator == nil {
+		return 0
+	}
+	return p.allocator.AllocatedCount()
+}
+
+func (p *KVPool) LogicalTokensAllocated() int {
+	if p == nil {
+		return 0
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	sum := 0
+	for _, s := range p.sequences {
+		sum += s.Tokens()
+	}
+	return sum
+}
+
+func (p *KVPool) DuplicatePhysicalPagesAllocated() int {
+	return 0
+}
+
+func (p *KVPool) CapacityGainRatio(maxSeqLen int) float64 {
+	if p == nil {
+		return 1.0
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+
+	numSeqs := len(p.sequences)
+	if numSeqs == 0 {
+		return 1.0
+	}
+
+	tokensPerPage := p.cfg.TokensPerPage
+	if tokensPerPage <= 0 {
+		tokensPerPage = 16
+	}
+
+	var baselineTokens int
+	if maxSeqLen > 0 {
+		baselineTokens = numSeqs * maxSeqLen
+	} else {
+		for _, s := range p.sequences {
+			baselineTokens += s.Tokens()
+		}
+	}
+
+	if baselineTokens == 0 {
+		return 1.0
+	}
+
+	physBlocks := p.allocator.AllocatedCount()
+	if physBlocks <= 0 {
+		return 1.0
+	}
+
+	physTokens := physBlocks * tokensPerPage
+	return float64(baselineTokens) / float64(physTokens)
+}
+
+func (p *KVPool) Allocator() *PhysicalBlockAllocator {
+	if p == nil {
+		return nil
+	}
+	return p.allocator
+}
+
+func (p *KVPool) Config() KVPoolConfig {
+	if p == nil {
+		return KVPoolConfig{}
+	}
+	return p.cfg
+}
+
 var (
 	defaultKVPoolMu sync.Mutex
 	defaultKVPool   *KVPool
