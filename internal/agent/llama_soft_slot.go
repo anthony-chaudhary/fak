@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"hash/fnv"
 	"io"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -380,6 +381,8 @@ func (st *llamaSoftSlots) trimLocked() {
 	delete(st.convs, oldest)
 }
 
+var llamaSoftSlotLogf = log.Printf
+
 // withLlamaSoftSlot adds id_slot for an opted-in planner when soft choice picks a
 // slot. It returns extra unchanged (and a nil release) otherwise, and never overrides an
 // id_slot the operator set through ExtraBody.
@@ -412,6 +415,10 @@ func (p *HTTPPlanner) withLlamaSoftSlot(extra json.RawMessage, messages []Messag
 	if c, ok := llamaSoftSlotCounts[outcome]; ok {
 		c.Add(1)
 	}
+	key, _ := conversationKey(messages)
+	if outcome != "" && llamaSoftSlotLogf != nil {
+		llamaSoftSlotLogf("llama_soft_slot conv_key=%016x id_slot=%d outcome=%s", key, slot, outcome)
+	}
 	if slot < 0 {
 		return extra, nil
 	}
@@ -422,6 +429,5 @@ func (p *HTTPPlanner) withLlamaSoftSlot(extra json.RawMessage, messages []Messag
 		release()
 		return extra, nil
 	}
-	key, _ := conversationKey(messages)
 	return out, &llamaSoftSlotLease{state: llamaSoftSlotsFor(p.BaseURL), slot: slot, key: key, free: release}
 }

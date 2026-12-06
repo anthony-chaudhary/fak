@@ -400,7 +400,7 @@ func writeLlamaSoftSlotMetrics(b *strings.Builder) {
 	counts := agent.LlamaSoftSlotCounts()
 	writeHelpType(b, "fak_gateway_llama_soft_slot_total",
 		"WITNESSED (fak authored): soft per-conversation llama-server slot decisions by outcome ("+
-			strings.Join(agent.LlamaSoftSlotOutcomes(), "|")+"). sticky = the conversation's own slot was idle and pinned; assigned = pinned to the least recently used idle slot; busy = no idle slot, id_slot omitted; unavailable = /slots unreadable.", "counter")
+			strings.Join(agent.LlamaSoftSlotOutcomes(), "|")+"). sticky = the conversation's own slot was idle and pinned; waited = the conversation's own slot was busy under --llama-soft-slot-policy wait and kept pinned; assigned = pinned to the least recently used idle slot; busy = no idle slot, id_slot omitted; unavailable = /slots unreadable.", "counter")
 	for _, o := range agent.LlamaSoftSlotOutcomes() {
 		fmt.Fprintf(b, "fak_gateway_llama_soft_slot_total{outcome=%q} %d\n", o, counts[o])
 	}
