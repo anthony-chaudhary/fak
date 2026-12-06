@@ -46,8 +46,9 @@ type PriorSessionReloadReport struct {
 }
 
 type priorSessionCandidate struct {
-	subdir string
-	entry  learnedIndexEntry
+	subdir       string
+	identityUsed uint64
+	entry        learnedIndexEntry
 }
 
 // RestorePriorSessions reloads persisted warm-disk prefix snapshots into the live tree.
@@ -100,12 +101,16 @@ func (p *InKernelPlanner) RestorePriorSessions(ctx context.Context, opts PriorSe
 			continue
 		}
 		indices[subdir] = idx
+		identityUsed, _ := readWordFile(filepath.Join(resolved.Dir, subdir, learnedUsedFile))
 		for _, st := range idx.States {
-			candidates = append(candidates, priorSessionCandidate{subdir: subdir, entry: st})
+			candidates = append(candidates, priorSessionCandidate{subdir: subdir, identityUsed: identityUsed, entry: st})
 		}
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].identityUsed != candidates[j].identityUsed {
+			return candidates[i].identityUsed > candidates[j].identityUsed
+		}
 		if candidates[i].entry.Used != candidates[j].entry.Used {
 			return candidates[i].entry.Used > candidates[j].entry.Used
 		}

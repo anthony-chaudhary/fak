@@ -111,6 +111,19 @@ func TestRestorePriorSessions(t *testing.T) {
 		if primeB.ReusedTokens != len(tokensB) || primeB.PrefilledTokens != 0 {
 			t.Fatalf("PrimeCacheState(B) = %+v, want reused=%d prefilled=0", primeB, len(tokensB))
 		}
+
+		revDir := t.TempDir()
+		revFirst := newReloadTestPlanner(t, revDir, "sha256:reload-test")
+		persistTestSession(t, revFirst, "tenant-b", "agent-2", inB)
+		revSpecA := persistTestSession(t, revFirst, "tenant-a", "agent-1", inA)
+		revSecond := newReloadTestPlanner(t, revDir, "sha256:reload-test")
+		revRep, err := revSecond.RestorePriorSessions(ctx, PriorSessionReloadOptions{})
+		if err != nil {
+			t.Fatalf("RestorePriorSessions(reverse): %v", err)
+		}
+		if len(revRep.Entries) != 2 || revRep.Entries[0].Key != warmDiskKey(revSpecA, "sha256:reload-test", revSecond.warmDiskExecutionIdentity()) {
+			t.Fatalf("reverse first entry key = %+v, want MRU revSpecA", revRep.Entries)
+		}
 	})
 
 	t.Run("max_entries_max_bytes_and_scope_filter", func(t *testing.T) {

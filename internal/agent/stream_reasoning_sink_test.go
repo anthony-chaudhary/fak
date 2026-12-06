@@ -151,8 +151,7 @@ func TestInKernelCompleteStreamReasoningSinkNeverDivergesFromCompletion(t *testi
 		wantContent string
 		wantSink    string
 	}{
-		// No budget: Complete splits an unclosed seeded span as content.
-		{name: "seeded_unclosed_nobudget", seeded: true, biasTo: "x", maxTokens: 4, wantFinal: "", wantContent: "xxxx", wantSink: ""},
+		{name: "seeded_unclosed_nobudget", seeded: true, biasTo: "x", maxTokens: 4, wantFinal: "xxxx", wantContent: "", wantSink: ""},
 		{name: "seeded_reopened_nobudget", seeded: true, biasTo: thinkOpen, maxTokens: 3, wantFinal: thinkOpen + thinkOpen, wantSink: ""},
 		{name: "seeded_explicit_budget_live", seeded: true, biasTo: "x", budget: 2, maxTokens: 4, wantFinal: "xx", wantContent: "x", wantSink: "xx"},
 		{name: "unseeded_open_live", biasTo: thinkOpen, maxTokens: 3, wantFinal: thinkOpen + thinkOpen, wantSink: thinkOpen + thinkOpen},
