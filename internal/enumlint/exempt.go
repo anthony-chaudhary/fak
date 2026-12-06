@@ -42,7 +42,6 @@ const ExemptDirective = "enumlint:exempt"
 // a baseline sweep would convert a measurement into a hundred unread assertions.
 var exemptions = map[string]string{
 	"switch|internal/compute|cudaBackend.PromptPanelMatMul":                                     "PromptPanelMatMul rejects every dtype outside the row-exact set (Q8_0, rowexact-mode Q4_K/Q6_K) and the batched set (batched-mode Q4_K/Q6_K) before allocation; this kernel dispatch covers that admitted subset.",
-	"switch|internal/compute|TestCUDARawUploadIsVerbatim":                                       "The fixture starts every one of 256 dtype values ineligible and marks only verbatim raw formats eligible; omitted formats are explicitly checked against false, not omitted from coverage.",
 	"switch|internal/inferencetopology|SearchRuntimeTopology":                                   "Eligible rows compete for selection and unknown-evidence rows prevent an infeasible verdict; known memory, pin, concurrency, and SLO failures deliberately remain infeasible without changing either category.",
 	"switch|internal/compute|Tensor.cudaMatMulTraceWeightBytes":                                 "The first dispatch handles dense, scaled low-bit, and NVFP4 layouts; remaining dtypes are classified by the following block-quant switch and its fail-closed geometry lookup.",
 	"switch|internal/compute|cudaBackend.qwen35GDNQ8Args":                                       "Q8_0, Q4_K, and Q6_K receive explicit quantized ABI tags; shared preflight admits the remaining floating-point path, which returns ABI kind zero after this switch.",
@@ -90,7 +89,6 @@ var exemptions = map[string]string{
 	"switch|internal/compute|RDMAQueuePair.ProcessSendQueue":                                    "Send queue processing only handles outbound RDMA operations; receive operations are processed by ProcessReceiveQueue.",
 	"switch|internal/compute|KVPageOffloader.Stats":                                             "KV page offload stats tracks active memory tiers; intermediate staging and restoring states are reported in transit metrics.",
 	"switch|internal/compute|vulkanBackend.RMSNormMatMul2":                                      "RMSNormMatMul2 kernel only implements supported quantized matrix types; unsupported types fall back to decomposed operations.",
-	"switch|internal/compute|vulkanBackend.validateQwen35VulkanSequence":                        "Sequence validation checks specific quantized weights supported by the custom fused kernel.",
 	"switch|internal/conceptbench|EvaluateCandidate":                                            "Candidate evaluation tests synthetic candidate states; verified host architecture is handled by the physical harness.",
 	"literal|internal/conceptbench|Concepts":                                                    "Core concept scorecard tracks primary architectural boundaries; task retention is evaluated by the task-specific benchmark suite.",
 	"literal|internal/ctxmmu|TestVerifyPrefixWarmth_InvariantsAndEdgeCases":                     "Unit test fixture specifically tests eviction and page boundary edge cases for system and prompt page kinds.",

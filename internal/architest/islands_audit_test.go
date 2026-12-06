@@ -84,7 +84,7 @@ func TestFeatureIslandsWiredAudit(t *testing.T) {
 		{9, "ctxmmu/compactor", ctxmmuDir, "Compactor", "NewCompactorWithMMU"},
 		{10, "gateway/refusal_notes", gwDir, "CompactDenySummary", "CompressRefusalNote"},
 		{11, "ctxmmu/positive_compactor", ctxmmuDir, "CompactPositive", "CompactPositiveState"},
-		{12, "kv/kv.go+loopback.go", gwDir, "New", "DefaultStore"},
+		{12, "kv/kv.go+loopback.go", gwDir, "wireServerHooks", "DefaultStore"},
 		{13, "gateway/negative_*", gwDir, "VerifyNominalHostCallbacks", "VerifyNominalHostCallbackRetention"},
 	}
 

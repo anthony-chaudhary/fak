@@ -933,10 +933,6 @@ func tomlHeaderName(raw string) (name string, ok, array bool) {
 
 // ---- manifest IO ------------------------------------------------------------
 
-func writeCodexMCPManifest(configPath string, man codexMCPManifest) error {
-	return writeCodexMCPManifestForServer(configPath, man.Server, man)
-}
-
 func writeCodexMCPManifestForServer(configPath, server string, man codexMCPManifest) error {
 	dir := codexMCPInstallDir(configPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {

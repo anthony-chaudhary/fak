@@ -2896,6 +2896,9 @@ var engineDriverRole = map[string]map[string]string{
 	"agent.skill": {
 		"agent": "dynamic agent skill loader engine",
 	},
+	"agent.swarm": {
+		"agent": "multi-agent swarm coordination engine",
+	},
 	"agent.task_cancel": {
 		"agent": "bounded subagent task cancellation engine",
 	},
