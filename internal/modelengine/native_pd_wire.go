@@ -255,17 +255,15 @@ func pdWireWriteFrame(w io.Writer, payload []byte, limit uint64) error {
 	return nil
 }
 
-// pdWireReadFrame reads one length-prefixed frame, bounded by limit so a
-// corrupt or hostile peer cannot declare a multi-gigabyte frame.
-func pdWireReadFrame(r io.Reader, limit uint64) ([]byte, error) {
+func pdWireReadFramePrefix(r io.Reader) (uint64, error) {
 	var hdr [8]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
-		return nil, err
+		return 0, err
 	}
-	n := binary.BigEndian.Uint64(hdr[:])
-	if n > limit {
-		return nil, fmt.Errorf("%w: frame declares %d bytes, limit %d", ErrPDWireProtocol, n, limit)
-	}
+	return binary.BigEndian.Uint64(hdr[:]), nil
+}
+
+func pdWireReadFrameBody(r io.Reader, n uint64) ([]byte, error) {
 	buf := make([]byte, n)
 	if n > 0 {
 		if _, err := io.ReadFull(r, buf); err != nil {
@@ -273,6 +271,36 @@ func pdWireReadFrame(r io.Reader, limit uint64) ([]byte, error) {
 		}
 	}
 	return buf, nil
+}
+
+// pdWireReadFrame reads one length-prefixed frame, bounded by limit so a
+// corrupt or hostile peer cannot declare a multi-gigabyte frame.
+func pdWireReadFrame(r io.Reader, limit uint64) ([]byte, error) {
+	n, err := pdWireReadFramePrefix(r)
+	if err != nil {
+		return nil, err
+	}
+	if n > limit {
+		return nil, fmt.Errorf("%w: frame declares %d bytes, limit %d", ErrPDWireProtocol, n, limit)
+	}
+	return pdWireReadFrameBody(r, n)
+}
+
+func pdWireReadExactFrame(r io.Reader, exact int, limit uint64, label string) ([]byte, error) {
+	n, err := pdWireReadFramePrefix(r)
+	if err != nil {
+		return nil, err
+	}
+	if exact < 0 || uint64(exact) > limit {
+		return nil, fmt.Errorf("%w: invalid expected %s frame length %d", ErrPDWireProtocol, label, exact)
+	}
+	if n > limit {
+		return nil, fmt.Errorf("%w: %s frame declares %d bytes, limit %d", ErrPDWireProtocol, label, n, limit)
+	}
+	if n != uint64(exact) {
+		return nil, fmt.Errorf("%w: %s frame length %d != declared %d", ErrPDWireProtocol, label, n, exact)
+	}
+	return pdWireReadFrameBody(r, n)
 }
 
 // pdWireEncodeFloat32 / pdWireDecodeFloat32 carry the prefill logits as
@@ -771,19 +799,19 @@ func (s *PDWireServer) serveHandoff(ctx context.Context, conn net.Conn) error {
 	if err := pdWireWriteFrame(conn, ackJSON, pdWireMaxReplyBytes); err != nil {
 		return preferContextError(ctx, err)
 	}
-	kvFrame, err := pdWireReadFrame(conn, pdWireMaxKVFrameBytes)
+	kvFrame, err := pdWireReadExactFrame(conn, header.KVFrameBytes, pdWireMaxKVFrameBytes, "KV")
 	if err != nil {
+		if errors.Is(err, ErrPDWireProtocol) {
+			return s.replyError(conn, ctx, header.StreamTokens, err)
+		}
 		return pdWireReadError(ctx, err)
 	}
-	logitsRaw, err := pdWireReadFrame(conn, pdWireMaxLogitsBytes)
+	logitsRaw, err := pdWireReadExactFrame(conn, header.LogitsBytes, pdWireMaxLogitsBytes, "logits")
 	if err != nil {
+		if errors.Is(err, ErrPDWireProtocol) {
+			return s.replyError(conn, ctx, header.StreamTokens, err)
+		}
 		return pdWireReadError(ctx, err)
-	}
-	if len(kvFrame) != header.KVFrameBytes {
-		return s.replyError(conn, ctx, header.StreamTokens, fmt.Errorf("%w: KV frame length %d != declared %d", ErrPDWireProtocol, len(kvFrame), header.KVFrameBytes))
-	}
-	if len(logitsRaw) != header.LogitsBytes {
-		return s.replyError(conn, ctx, header.StreamTokens, fmt.Errorf("%w: logits length %d != declared %d", ErrPDWireProtocol, len(logitsRaw), header.LogitsBytes))
 	}
 	if rt > 0 {
 		// Clear the pre-admission read deadline before admitted decode so
