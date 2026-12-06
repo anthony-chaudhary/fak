@@ -461,7 +461,7 @@ func landPrepared(root, wtPath, baseSHA, commitMsgFile string, paths []string, v
 	// land actually carries. An unreadable name list leaves it empty — the ledger
 	// then counts 0 exactly as before, and the gate falls back to the captured
 	// diff's own headers rather than treating "unreadable" as "nothing locked".
-	namesRC, names := run(git, wtPath, neutralCaptureArgs("diff", "--no-ext-diff", "--no-textconv", "--name-only", diffRef))
+	namesRC, names := run(git, wtPath, neutralCaptureArgs("diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", diffRef))
 	if namesRC != 0 {
 		names = ""
 	}
