@@ -468,14 +468,30 @@ func (c *PDWireClient) ship(ctx context.Context, req PDShipRequest, sink PDToken
 	if err := pdWireWriteFrame(conn, logitsWire, pdWireMaxLogitsBytes); err != nil {
 		return PDShipResult{}, preferContextError(connCtx, fmt.Errorf("%w: send logits frame: %v", ErrPDWireProtocol, err))
 	}
+	maxTokens := pdWireEffectiveBudget(req.GenBudget)
+	vocabSize := m.Cfg.VocabSize
 	if sink == nil {
-		return c.readLegacyReply(conn, connCtx)
+		return c.readLegacyReply(conn, connCtx, maxTokens, vocabSize)
 	}
-	return c.readStreamedReply(conn, connCtx, sink)
+	return c.readStreamedReply(conn, connCtx, sink, maxTokens, vocabSize)
+}
+
+func pdWireEffectiveBudget(genBudget int) int {
+	if genBudget > 0 {
+		return genBudget
+	}
+	return PDGenTokens
+}
+
+func pdWireValidateToken(tok, vocabSize int) error {
+	if tok < 0 || tok >= vocabSize {
+		return fmt.Errorf("%w: reply token ID %d outside model vocabulary [0,%d)", ErrPDWireProtocol, tok, vocabSize)
+	}
+	return nil
 }
 
 // readLegacyReply consumes the historical single-reply exchange.
-func (c *PDWireClient) readLegacyReply(conn net.Conn, connCtx context.Context) (PDShipResult, error) {
+func (c *PDWireClient) readLegacyReply(conn net.Conn, connCtx context.Context, maxTokens, vocabSize int) (PDShipResult, error) {
 	replyRaw, err := pdWireReadFrame(conn, pdWireMaxReplyBytes)
 	if err != nil {
 		return PDShipResult{}, preferContextError(connCtx, fmt.Errorf("%w: read reply: %v", ErrPDWireProtocol, err))
@@ -490,6 +506,14 @@ func (c *PDWireClient) readLegacyReply(conn net.Conn, connCtx context.Context) (
 	if reply.Protocol != PDWireProtocol {
 		return PDShipResult{}, fmt.Errorf("%w: reply version %q", ErrPDWireProtocol, reply.Protocol)
 	}
+	if len(reply.Tokens) > maxTokens {
+		return PDShipResult{}, fmt.Errorf("%w: reply emitted %d tokens, budget %d", ErrPDWireProtocol, len(reply.Tokens), maxTokens)
+	}
+	for _, tok := range reply.Tokens {
+		if err := pdWireValidateToken(tok, vocabSize); err != nil {
+			return PDShipResult{}, err
+		}
+	}
 	return PDShipResult{
 		Tokens:       append([]int(nil), reply.Tokens...),
 		DecodeWorker: reply.DecodeWorker,
@@ -501,7 +525,7 @@ func (c *PDWireClient) readLegacyReply(conn net.Conn, connCtx context.Context) (
 // readStreamedReply consumes the streaming reply: one token frame per
 // generated token, then the terminal reply frame carrying the metadata. The
 // accumulated tokens mirror what the sink received.
-func (c *PDWireClient) readStreamedReply(conn net.Conn, connCtx context.Context, sink PDTokenSink) (PDShipResult, error) {
+func (c *PDWireClient) readStreamedReply(conn net.Conn, connCtx context.Context, sink PDTokenSink, maxTokens, vocabSize int) (PDShipResult, error) {
 	var res PDShipResult
 	for {
 		raw, err := pdWireReadFrame(conn, pdWireMaxReplyBytes)
@@ -514,6 +538,14 @@ func (c *PDWireClient) readStreamedReply(conn net.Conn, connCtx context.Context,
 		}
 		switch fr.Kind {
 		case pdWireFrameToken:
+			if len(res.Tokens) >= maxTokens {
+				_ = conn.Close()
+				return PDShipResult{}, fmt.Errorf("%w: streamed token %d exceeds budget %d", ErrPDWireProtocol, len(res.Tokens)+1, maxTokens)
+			}
+			if err := pdWireValidateToken(fr.Token, vocabSize); err != nil {
+				_ = conn.Close()
+				return PDShipResult{}, err
+			}
 			res.Tokens = append(res.Tokens, fr.Token)
 			if err := sink(fr.Token); err != nil {
 				// The consumer stopped listening: tear the socket down so the
