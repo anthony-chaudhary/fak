@@ -284,33 +284,7 @@ func runGuardStopHook(stderr io.Writer, stdin io.Reader, argv []string) (exit in
 	var nextPayload strings.Builder
 	decisionStderr := io.MultiWriter(stderr, &nextPayload)
 	defer func() {
-		rec.Exit = exit
-		rec.Blocked = exit == 2
-		if rec.Kind == "" {
-			rec.Kind = string(guardStopDispositionKind(guardStopDisposition(rec.Disposition)))
-		}
-		kind := guardStopDispositionKind(guardStopDisposition(rec.Disposition))
-		move := sessionctl.Move{
-			Kind: sessionctl.MoveHalt, Render: sessionctl.RenderStop,
-			Session: sessionctl.SessionInteractive, Gate: rec.Disposition,
-			Source: "guard-stophook", Payload: strings.TrimSpace(nextPayload.String()),
-		}
-		result := sessionctl.ApplyResult{Applied: true}
-		if exit == 2 || kind == stopKindShadow {
-			move.Kind, move.Render = sessionctl.MoveContinue, sessionctl.RenderReopen
-		}
-		if kind == stopKindShadow {
-			move.Shadow = true
-			result = sessionctl.ApplyResult{Applied: false, Refusal: "shadow: continuation observed but stop allowed"}
-		} else if kind == stopKindFailOpen {
-			result = sessionctl.ApplyResult{Applied: false, Refusal: "fail-open: stop allowed because the gate could not decide"}
-		}
-		if next, err := sessionctl.WitnessMove(move, result); err == nil {
-			rec.Next = &next
-		} else {
-			fmt.Fprintf(stderr, "fak guard Stop: next witness skipped (fail-open): %v\n", err)
-		}
-		emitGuardStopRecord(stderr, rec)
+		finalizeGuardStopHookRecord(stderr, &rec, exit, &nextPayload)
 	}()
 	stderr = decisionStderr
 	fs := flag.NewFlagSet("guard-stophook", flag.ContinueOnError)
@@ -523,99 +497,99 @@ func runGuardStopHook(stderr io.Writer, stdin io.Reader, argv []string) (exit in
 		return 0
 	}
 	if stage == guardStopHookAllow {
-		// Advisory-only (never blocks the stop): a clean completion that used ZERO fak verbs is
-		// the unused-substrate pathology — fak present as a passive guard but never engaged as a
-		// substrate (#3093). Emit before the handoff gate; the stop is still allowed regardless.
-		emitUnusedSubstrateAdvisory(stderr, signals)
-		// Advisory-only (never blocks the stop): a clean completion whose modified trees intersect
-		// a LIVE known-bad signature — surface the fleet's recorded pre-existing blocker so the
-		// agent recognises the red as not-its-own and does not loop re-fixing it. Fails open silent.
-		emitKnownFrictionAdvisory(stderr, transcriptPath)
-		// Hardware-gate rung: a clean stop whose final turn declared a LOCAL-hardware blocker as
-		// terminal ("no GPU here", "can't run without CUDA"). On a headless run enforce BLOCKS it and
-		// feeds the sanctioned-compute-node redirect back so the agent dispatches to the fleet instead
-		// of stopping at the local boundary. Fires BEFORE the operator-directed rung because it is the
-		// more specific misroute — a concrete "wrong machine" error with a fixed remedy — so its
-		// redirect wins over the generic "act on your own question" guidance.
-		hgExit, hgDisp, hgFired := runGuardHardwareGateGate(stderr, *hardwareGateFlag, transcriptPath)
-		if hgFired && hgExit == 2 {
-			rec.Disposition = string(hgDisp)
-			return 2
-		}
-		// Operator-directed rung: a clean stop whose final turn asked a human. On a headless run
-		// enforce BLOCKS it (feed the choicetriage remediation back so the agent acts instead of
-		// asking) — precedes the handoff gate, mirroring deny-all-precedes-handoff, so the more
-		// specific "act on your own question" guidance wins over the generic handoff demand.
-		odExit, odDisp, odFired := runGuardOperatorDirectedGate(stderr, *operatorDirectedFlag, rec.Transcript)
-		if odFired {
-			routeGuardOperatorEscalationFailOpen(rec.Session, odDisp, rec.Transcript)
-		}
-		if odFired && odExit == 2 {
-			rec.Disposition = string(odDisp)
-			return 2
-		}
-		// Evidence-first operator-question rung: consumes native tool inputs from the
-		// transcript and runs after the linguistic operator-directed sensor. It is
-		// harness-agnostic and carries its OWN dial (--operator-question /
-		// FAK_GUARD_OPERATOR_QUESTION_MODE), which defaults at install to inherit the resolved
-		// operator-directed posture (and thus its operator-absence cap) but can be tuned apart.
-		var oqAnswer string
-		oqExit, oqDisp, oqHarness, oqFired := runGuardOperatorQuestionGate(decisionStderr, *operatorQuestionFlag, transcriptPath, rec.Session, &oqAnswer)
-		if oqFired {
-			rec.Disposition = string(oqDisp)
-			rec.Kind = "operator-question:" + oqHarness
-			rec.Signal = string(oqDisp)
-		}
-		if oqFired && oqExit == 2 {
-			if oqDisp == stopDispOperatorQuestionResolved && strings.TrimSpace(oqAnswer) != "" {
-				nextPayload.Reset()
-				_, _ = fmt.Fprintf(decisionStderr, "Resolved operator answer: %s", strings.TrimSpace(oqAnswer))
-			}
-			return 2
-		}
-		wdExit, wdDisp, wdReason, wdFired := runGuardWitnessedDoneGate(stderr, *witnessedDoneFlag, transcriptPath, repoRoot(), rec.Session, guardWitnessedDoneMaxFromEnv())
-		if wdFired {
-			rec.Disposition = string(wdDisp)
-			rec.Kind = string(guardWitnessedDoneKind(wdDisp))
-			rec.Signal = wdReason
-		}
-		if wdFired && wdExit == 2 {
-			return 2
-		}
-		handoffExit, handoffDisp := runGuardTaskHandoffGate(stderr, active, guardTaskHandoffConfig{
-			Mode: *handoffModeFlag,
-			File: *handoffFileFlag,
-			Repo: *handoffRepoFlag,
-			Live: *handoffLiveFlag,
+		return evaluateGuardStopHookAllowGates(stderr, decisionStderr, &nextPayload, &rec, signals, transcriptPath, active, *hardwareGateFlag, *operatorDirectedFlag, *operatorQuestionFlag, *witnessedDoneFlag, guardTaskHandoffConfig{
+			Mode: *handoffModeFlag, File: *handoffFileFlag, Repo: *handoffRepoFlag, Live: *handoffLiveFlag,
 		})
-		switch {
-		case handoffDisp != "":
-			// The handoff gate reached its own terminal disposition — a block (exit 2) or a
-			// stop_hook_active stand-down (exit 0, #A2). Record it verbatim rather than folding a
-			// give-up into a bare clean stop.
-			rec.Disposition = string(handoffDisp)
-		case hgFired:
-			// The hardware-gate rung fired but allowed the stop (warn/shadow) and the handoff gate
-			// did not itself block: record the hardware-gate disposition, not a bare clean stop. It
-			// precedes odFired for the same reason it fires first — the more specific signal wins.
-			rec.Disposition = string(hgDisp)
-		case wdFired:
-			// The witnessed-done rung fired but allowed the stop (confirmed, shadow, or bounded
-			// stand-down) and handoff did not override it: preserve its typed disposition.
-			rec.Disposition = string(wdDisp)
-		case odFired:
-			// The gate fired but allowed the stop (warn/shadow/escalate) and the handoff gate did
-			// not itself block: record the operator-directed disposition, not a bare clean stop.
-			rec.Disposition = string(odDisp)
-		case rec.Transcript != nil && rec.Transcript.NotedNoAllowedPath:
-			rec.Disposition = string(stopDispCleanWrapup)
-		default:
-			rec.Disposition = string(stopDispCleanCompletion)
-		}
-		return handoffExit
 	}
 	rec.Disposition = string(stopDispCleanCompletion)
 	return 0
+}
+
+func finalizeGuardStopHookRecord(stderr io.Writer, rec *guardStopRecord, exit int, nextPayload *strings.Builder) {
+	rec.Exit = exit
+	rec.Blocked = exit == 2
+	if rec.Kind == "" {
+		rec.Kind = string(guardStopDispositionKind(guardStopDisposition(rec.Disposition)))
+	}
+	kind := guardStopDispositionKind(guardStopDisposition(rec.Disposition))
+	move := sessionctl.Move{
+		Kind: sessionctl.MoveHalt, Render: sessionctl.RenderStop,
+		Session: sessionctl.SessionInteractive, Gate: rec.Disposition,
+		Source: "guard-stophook", Payload: strings.TrimSpace(nextPayload.String()),
+	}
+	result := sessionctl.ApplyResult{Applied: true}
+	if exit == 2 || kind == stopKindShadow {
+		move.Kind, move.Render = sessionctl.MoveContinue, sessionctl.RenderReopen
+	}
+	if kind == stopKindShadow {
+		move.Shadow = true
+		result = sessionctl.ApplyResult{Applied: false, Refusal: "shadow: continuation observed but stop allowed"}
+	} else if kind == stopKindFailOpen {
+		result = sessionctl.ApplyResult{Applied: false, Refusal: "fail-open: stop allowed because the gate could not decide"}
+	}
+	if next, err := sessionctl.WitnessMove(move, result); err == nil {
+		rec.Next = &next
+	} else {
+		fmt.Fprintf(stderr, "fak guard Stop: next witness skipped (fail-open): %v\n", err)
+	}
+	emitGuardStopRecord(stderr, *rec)
+}
+
+func evaluateGuardStopHookAllowGates(stderr, decisionStderr io.Writer, nextPayload *strings.Builder, rec *guardStopRecord, signals guardStopHookSignals, transcriptPath string, active bool, hardwareGateMode, operatorDirectedMode, operatorQuestionMode, witnessedDoneMode string, handoffCfg guardTaskHandoffConfig) int {
+	emitUnusedSubstrateAdvisory(stderr, signals)
+	emitKnownFrictionAdvisory(stderr, transcriptPath)
+	hgExit, hgDisp, hgFired := runGuardHardwareGateGate(stderr, hardwareGateMode, transcriptPath)
+	if hgFired && hgExit == 2 {
+		rec.Disposition = string(hgDisp)
+		return 2
+	}
+	odExit, odDisp, odFired := runGuardOperatorDirectedGate(stderr, operatorDirectedMode, rec.Transcript)
+	if odFired {
+		routeGuardOperatorEscalationFailOpen(rec.Session, odDisp, rec.Transcript)
+	}
+	if odFired && odExit == 2 {
+		rec.Disposition = string(odDisp)
+		return 2
+	}
+	var oqAnswer string
+	oqExit, oqDisp, oqHarness, oqFired := runGuardOperatorQuestionGate(decisionStderr, operatorQuestionMode, transcriptPath, rec.Session, &oqAnswer)
+	if oqFired {
+		rec.Disposition = string(oqDisp)
+		rec.Kind = "operator-question:" + oqHarness
+		rec.Signal = string(oqDisp)
+	}
+	if oqFired && oqExit == 2 {
+		if oqDisp == stopDispOperatorQuestionResolved && strings.TrimSpace(oqAnswer) != "" {
+			nextPayload.Reset()
+			_, _ = fmt.Fprintf(decisionStderr, "Resolved operator answer: %s", strings.TrimSpace(oqAnswer))
+		}
+		return 2
+	}
+	wdExit, wdDisp, wdReason, wdFired := runGuardWitnessedDoneGate(stderr, witnessedDoneMode, transcriptPath, repoRoot(), rec.Session, guardWitnessedDoneMaxFromEnv())
+	if wdFired {
+		rec.Disposition = string(wdDisp)
+		rec.Kind = string(guardWitnessedDoneKind(wdDisp))
+		rec.Signal = wdReason
+	}
+	if wdFired && wdExit == 2 {
+		return 2
+	}
+	handoffExit, handoffDisp := runGuardTaskHandoffGate(stderr, active, handoffCfg)
+	switch {
+	case handoffDisp != "":
+		rec.Disposition = string(handoffDisp)
+	case hgFired:
+		rec.Disposition = string(hgDisp)
+	case wdFired:
+		rec.Disposition = string(wdDisp)
+	case odFired:
+		rec.Disposition = string(odDisp)
+	case rec.Transcript != nil && rec.Transcript.NotedNoAllowedPath:
+		rec.Disposition = string(stopDispCleanWrapup)
+	default:
+		rec.Disposition = string(stopDispCleanCompletion)
+	}
+	return handoffExit
 }
 
 // recordGuardStopHookGiveUp stamps the stop row's give-up disposition and prints the

@@ -25,14 +25,69 @@ import (
 )
 
 func cmdL3Serve(argv []string) {
+	cfg, restoreFrom, done := parseL3ServeConfig(argv)
+	if done {
+		return
+	}
+
+	startedAt := time.Now()
+	startup := &metrics.StartupState{}
+	startup.Ready.Store(true)
+	connReg := metrics.NewConnRegistry()
+	clientStatsReg := metrics.NewClientStatsRegistry()
+	collector := metrics.NewCollector(startup, connReg, clientStatsReg, startedAt)
+	collector.MaxKeysPerShard = cfg.MaxKeys
+
+	metricsSrv, pprofSrv := startL3HTTPServers(cfg, collector)
+	mgr, err := shard.NewManager(buildL3ShardManagerConfig(cfg))
+	if err != nil {
+		log.Fatalf("[l3-serve] failed to create shard manager: %v", err)
+	}
+	mgr.Start()
+	numShardsVal := mgr.NumShards()
+	collector.NumShards = numShardsVal
+
+	registerL3CollectorCallbacks(collector, mgr, cfg)
+	restoreL3SnapshotIfConfigured(mgr, cfg, restoreFrom)
+	ring, replicator, gossip := startL3Cluster(cfg)
+	tcpServers := startL3TCPServers(cfg, mgr, connReg, clientStatsReg, collector, startedAt, ring, replicator)
+
+	log.Printf("[l3-serve] L3 server ready: %d shards, max_memory=%d GB, eviction=%s",
+		numShardsVal, cfg.MaxMemoryGB, cfg.EvictionPolicy)
+
+	sigCh := make(chan os.Signal, 2)
+	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	sig := <-sigCh
+	log.Printf("[l3-serve] received signal %v, shutting down gracefully...", sig)
+
+	collector.SetShuttingDown()
+	for _, srv := range tcpServers {
+		srv.Stop()
+	}
+	if gossip != nil {
+		gossip.Stop()
+	}
+	if replicator != nil {
+		replicator.Stop()
+	}
+	saveL3ShutdownSnapshot(mgr, cfg)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if metricsSrv != nil {
+		_ = metricsSrv.Shutdown(ctx)
+	}
+	if pprofSrv != nil {
+		_ = pprofSrv.Shutdown(ctx)
+	}
+	mgr.Stop()
+	log.Printf("[l3-serve] shutdown complete")
+}
+
+func parseL3ServeConfig(argv []string) (config.Config, string, bool) {
 	fs := flag.NewFlagSet("l3-serve", flag.ExitOnError)
 	fs.Usage = func() {
-		fmt.Fprintf(fs.Output(), `Usage: fak l3-serve [flags]
-
-Run the pure-Go L3 KV-cache tier daemon.
-
-Flags:
-`)
+		fmt.Fprintf(fs.Output(), "Usage: fak l3-serve [flags]\n\nRun the pure-Go L3 KV-cache tier daemon.\n\nFlags:\n")
 		fs.PrintDefaults()
 	}
 
@@ -70,17 +125,14 @@ Flags:
 		fmt.Fprintf(os.Stderr, "fak l3-serve: flag parse error: %v\n", err)
 		os.Exit(2)
 	}
-
 	if *printVersion {
 		fmt.Printf("fak l3-serve %s (commit: %s, built: %s)\n",
 			version.ServerVersion, version.Commit, version.BuildDate)
-		return
+		return config.Config{}, "", true
 	}
-
 	if *noVacuum {
 		*vacuumEnabled = false
 	}
-
 	flagsSet := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) {
 		flagsSet[f.Name] = true
@@ -98,7 +150,6 @@ Flags:
 		}
 		cfg = loaded
 	}
-
 	if flagsSet["listen"] {
 		cfg.ListenAddrs = []string{*listenAddr}
 	}
@@ -171,12 +222,10 @@ Flags:
 	if flagsSet["verbose-shard-logging"] {
 		cfg.VerboseShardLogging = *verboseShardLog
 	}
-
 	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(os.Stderr, "fak l3-serve: configuration error: %v\n", err)
 		os.Exit(1)
 	}
-
 	if *dryRun {
 		fmt.Println("fak l3-serve: configuration valid")
 		fmt.Printf("  Listen: %v\n", cfg.ListenAddrs)
@@ -185,17 +234,12 @@ Flags:
 		fmt.Printf("  MaxMemoryGB: %d\n", cfg.MaxMemoryGB)
 		fmt.Printf("  Eviction: %s\n", cfg.EvictionPolicy)
 		fmt.Printf("  Allocator: %s\n", cfg.AllocatorMode)
-		return
+		return cfg, "", true
 	}
+	return cfg, *restoreFrom, false
+}
 
-	startedAt := time.Now()
-	startup := &metrics.StartupState{}
-	startup.Ready.Store(true)
-	connReg := metrics.NewConnRegistry()
-	clientStatsReg := metrics.NewClientStatsRegistry()
-	collector := metrics.NewCollector(startup, connReg, clientStatsReg, startedAt)
-	collector.MaxKeysPerShard = cfg.MaxKeys
-
+func startL3HTTPServers(cfg config.Config, collector *metrics.Collector) (*http.Server, *http.Server) {
 	var metricsSrv *http.Server
 	if cfg.MetricsAddr != "" {
 		mux := http.NewServeMux()
@@ -210,7 +254,6 @@ Flags:
 		}()
 		log.Printf("[l3-serve] metrics listening on %s", cfg.MetricsAddr)
 	}
-
 	var pprofSrv *http.Server
 	if cfg.PprofAddr != "" {
 		mux := http.NewServeMux()
@@ -227,7 +270,10 @@ Flags:
 		}()
 		log.Printf("[l3-serve] pprof listening on %s", cfg.PprofAddr)
 	}
+	return metricsSrv, pprofSrv
+}
 
+func buildL3ShardManagerConfig(cfg config.Config) shard.ManagerConfig {
 	var initialWeights map[uint64]float64
 	if len(cfg.SlabClassWeights) > 0 {
 		initialWeights = make(map[uint64]float64, len(cfg.SlabClassWeights))
@@ -237,8 +283,7 @@ Flags:
 			}
 		}
 	}
-
-	mgrCfg := shard.ManagerConfig{
+	return shard.ManagerConfig{
 		NumShards:           cfg.NumShards,
 		MaxMemoryGB:         cfg.MaxMemoryGB,
 		EvictionPolicy:      cfg.EvictionPolicy,
@@ -264,15 +309,10 @@ Flags:
 		MaxConcurrentMigrations: cfg.MaxConcurrentMigrations,
 		MigrateDrainBudget:      cfg.MigrateDrainBudget,
 	}
+}
 
-	mgr, err := shard.NewManager(mgrCfg)
-	if err != nil {
-		log.Fatalf("[l3-serve] failed to create shard manager: %v", err)
-	}
-	mgr.Start()
+func registerL3CollectorCallbacks(collector *metrics.Collector, mgr *shard.Manager, cfg config.Config) {
 	numShardsVal := mgr.NumShards()
-	collector.NumShards = numShardsVal
-
 	shardMetrics := make([]*metrics.ShardMetrics, numShardsVal)
 	for i := 0; i < numShardsVal; i++ {
 		shardMetrics[i] = mgr.Shard(i).Metrics()
@@ -288,58 +328,10 @@ Flags:
 		return statuses
 	}
 	collector.SlabMetrics = func() ([]metrics.SlabClassSnapshot, metrics.SlabDetectionSnapshot) {
-		if mgr.NumShards() == 0 {
-			return nil, metrics.SlabDetectionSnapshot{}
-		}
-		utils := mgr.Shard(0).Allocator().ClassUtilizations()
-		classes := make([]metrics.SlabClassSnapshot, len(utils))
-		for i, u := range utils {
-			classes[i] = metrics.SlabClassSnapshot{
-				Size:            u.Size,
-				TotalSlots:      u.TotalSlots,
-				UsedSlots:       u.UsedSlots,
-				AllocCount:      u.AllocCount,
-				SlotUtilization: u.SlotUtilization,
-			}
-		}
-		for si := 1; si < mgr.NumShards(); si++ {
-			su := mgr.Shard(si).Allocator().ClassUtilizations()
-			for i := range su {
-				if i < len(classes) {
-					classes[i].TotalSlots += su[i].TotalSlots
-					classes[i].UsedSlots += su[i].UsedSlots
-					classes[i].AllocCount += su[i].AllocCount
-				}
-			}
-		}
-		for i := range classes {
-			if classes[i].TotalSlots > 0 {
-				classes[i].SlotUtilization = float64(classes[i].UsedSlots) / float64(classes[i].TotalSlots)
-			} else {
-				classes[i].SlotUtilization = 0
-			}
-		}
-		det := mgr.Shard(0).SizeDetectionSnapshot()
-		detection := metrics.SlabDetectionSnapshot{
-			Detected:          det.Status == "detected",
-			DetectedPageBytes: det.DominantValueSize,
-			SlotUtilization:   det.CurrentSlotUtilization / 100,
-		}
-		if cfg.ModelPageBytes > 0 {
-			querySize := cfg.ModelPageBytes
-			if det.Status == "detected" && det.DominantValueSize > 0 {
-				querySize = det.DominantValueSize
-			}
-			slots, classSize := mgr.Shard(0).Allocator().ModelClassCapacity(querySize)
-			detection.ConfiguredPageBytes = cfg.ModelPageBytes
-			detection.ModelTotalSlots = slots * uint64(mgr.NumShards())
-			detection.ModelClassSize = classSize
-		}
-		return classes, detection
+		return collectL3SlabMetrics(mgr, cfg)
 	}
 	collector.CacheStateProvider = func() (int64, int64) {
-		var allocBytes int64
-		var entries int64
+		var allocBytes, entries int64
 		for i := 0; i < mgr.NumShards(); i++ {
 			allocBytes += mgr.Shard(i).Allocator().AllocatedBytes()
 			entries += int64(mgr.Shard(i).IndexCount())
@@ -352,21 +344,10 @@ Flags:
 		for i := 0; i < n; i++ {
 			allP50, allP99, getP50, getP99, setP50, setP99, existsP50, existsP99, qwP50, qwP99, adP50, adP99, qDepth, qCap := mgr.Shard(i).OpLatencySnapshot()
 			snaps[i] = metrics.OpLatencySnapshot{
-				ShardID:        i,
-				AllP50Us:       allP50,
-				AllP99Us:       allP99,
-				GetP50Us:       getP50,
-				GetP99Us:       getP99,
-				SetP50Us:       setP50,
-				SetP99Us:       setP99,
-				ExistsP50Us:    existsP50,
-				ExistsP99Us:    existsP99,
-				QueueWaitP50Us: qwP50,
-				QueueWaitP99Us: qwP99,
-				AllocDurP50Us:  adP50,
-				AllocDurP99Us:  adP99,
-				QueueDepth:     qDepth,
-				QueueCap:       qCap,
+				ShardID: i, AllP50Us: allP50, AllP99Us: allP99, GetP50Us: getP50, GetP99Us: getP99,
+				SetP50Us: setP50, SetP99Us: setP99, ExistsP50Us: existsP50, ExistsP99Us: existsP99,
+				QueueWaitP50Us: qwP50, QueueWaitP99Us: qwP99, AllocDurP50Us: adP50, AllocDurP99Us: adP99,
+				QueueDepth: qDepth, QueueCap: qCap,
 			}
 		}
 		return snaps
@@ -375,76 +356,123 @@ Flags:
 		collector.VacuumMetrics = func() metrics.VacuumSnapshot {
 			vs := mgr.VacuumStats()
 			return metrics.VacuumSnapshot{
-				RebalancesTotal:    vs.RebalancesTotal,
-				LastRebalanceEpoch: vs.LastRebalanceEpoch,
-				PendingShards:      vs.PendingShards,
-				PressureEvals:      vs.PressureEvals,
-				PressureRebuilds:   vs.PressureRebuilds,
-				MaxDrift:           vs.MaxDrift,
-				RebalanceFailures:  vs.RebalanceFailures,
+				RebalancesTotal: vs.RebalancesTotal, LastRebalanceEpoch: vs.LastRebalanceEpoch,
+				PendingShards: vs.PendingShards, PressureEvals: vs.PressureEvals,
+				PressureRebuilds: vs.PressureRebuilds, MaxDrift: vs.MaxDrift,
+				RebalanceFailures: vs.RebalanceFailures,
 			}
 		}
 	}
+}
 
-	resDir := cfg.SnapshotDir
-	if *restoreFrom != "" {
-		resDir = *restoreFrom
+func collectL3SlabMetrics(mgr *shard.Manager, cfg config.Config) ([]metrics.SlabClassSnapshot, metrics.SlabDetectionSnapshot) {
+	if mgr.NumShards() == 0 {
+		return nil, metrics.SlabDetectionSnapshot{}
 	}
-	if resDir != "" && (cfg.AutoRestore || *restoreFrom != "") {
-		manifest, entries, rerr := snapshot.Load(resDir, mgr.NumShards())
-		if rerr == nil {
-			shardEntries := make([][]snapshot.KVEntry, mgr.NumShards())
-			for i := range shardEntries {
-				shardEntries[i] = []snapshot.KVEntry{}
+	utils := mgr.Shard(0).Allocator().ClassUtilizations()
+	classes := make([]metrics.SlabClassSnapshot, len(utils))
+	for i, u := range utils {
+		classes[i] = metrics.SlabClassSnapshot{
+			Size: u.Size, TotalSlots: u.TotalSlots, UsedSlots: u.UsedSlots,
+			AllocCount: u.AllocCount, SlotUtilization: u.SlotUtilization,
+		}
+	}
+	for si := 1; si < mgr.NumShards(); si++ {
+		su := mgr.Shard(si).Allocator().ClassUtilizations()
+		for i := range su {
+			if i < len(classes) {
+				classes[i].TotalSlots += su[i].TotalSlots
+				classes[i].UsedSlots += su[i].UsedSlots
+				classes[i].AllocCount += su[i].AllocCount
 			}
-			for _, e := range entries {
-				sh, _ := mgr.RouteKey(e.Key)
-				shardEntries[sh.ID()] = append(shardEntries[sh.ID()], e)
-			}
-			var totalLoaded int
-			for i, se := range shardEntries {
-				if len(se) == 0 {
-					continue
-				}
-				res := mgr.Shard(i).Submit(shard.ShardOp{
-					Type:           shard.OpRestore,
-					RestoreEntries: se,
-					Result:         make(chan shard.OpResult, 1),
-				})
-				totalLoaded += res.Loaded
-			}
-			log.Printf("[l3-serve] restored %d keys from %s (v%s, %d shards)",
-				totalLoaded, resDir, manifest.ServerVersion, manifest.ShardCount)
-		} else if !os.IsNotExist(rerr) {
+		}
+	}
+	for i := range classes {
+		if classes[i].TotalSlots > 0 {
+			classes[i].SlotUtilization = float64(classes[i].UsedSlots) / float64(classes[i].TotalSlots)
+		} else {
+			classes[i].SlotUtilization = 0
+		}
+	}
+	det := mgr.Shard(0).SizeDetectionSnapshot()
+	detection := metrics.SlabDetectionSnapshot{
+		Detected:          det.Status == "detected",
+		DetectedPageBytes: det.DominantValueSize,
+		SlotUtilization:   det.CurrentSlotUtilization / 100,
+	}
+	if cfg.ModelPageBytes > 0 {
+		querySize := cfg.ModelPageBytes
+		if det.Status == "detected" && det.DominantValueSize > 0 {
+			querySize = det.DominantValueSize
+		}
+		slots, classSize := mgr.Shard(0).Allocator().ModelClassCapacity(querySize)
+		detection.ConfiguredPageBytes = cfg.ModelPageBytes
+		detection.ModelTotalSlots = slots * uint64(mgr.NumShards())
+		detection.ModelClassSize = classSize
+	}
+	return classes, detection
+}
+
+func restoreL3SnapshotIfConfigured(mgr *shard.Manager, cfg config.Config, restoreFrom string) {
+	resDir := cfg.SnapshotDir
+	if restoreFrom != "" {
+		resDir = restoreFrom
+	}
+	if resDir == "" || (!cfg.AutoRestore && restoreFrom == "") {
+		return
+	}
+	manifest, entries, rerr := snapshot.Load(resDir, mgr.NumShards())
+	if rerr != nil {
+		if !os.IsNotExist(rerr) {
 			log.Printf("[l3-serve] snapshot restore error: %v", rerr)
 		}
+		return
 	}
-
-	var ring *cluster.Ring
-	var replicator *cluster.Replicator
-	var gossip *cluster.Gossip
-	if cfg.ClusterEnabled {
-		ring = cluster.NewRing()
-		replicator = cluster.NewReplicator(ring, cfg.ClusterNodeID, cfg.ReplicaCount)
-		replicator.Start()
-
-		gossipCfg := cluster.GossipConfig{
-			BindAddr:       fmt.Sprintf("0.0.0.0:%d", cfg.GossipPort),
-			PingInterval:   time.Duration(cfg.GossipPingMs) * time.Millisecond,
-			SuspectTimeout: time.Duration(cfg.GossipSuspectMs) * time.Millisecond,
-			Seeds:          cfg.ClusterPeers,
-			NodeID:         cfg.ClusterNodeID,
-			NodeAddr:       cfg.ListenAddrs[0],
-		}
-		gossip = cluster.NewGossip(gossipCfg, ring)
-		if err := gossip.Start(); err != nil {
-			log.Printf("[cluster] gossip start failed: %v", err)
-		} else {
-			log.Printf("[cluster] started: node=%s, gossip port=%d, peers=%v",
-				cfg.ClusterNodeID, cfg.GossipPort, cfg.ClusterPeers)
-		}
+	shardEntries := make([][]snapshot.KVEntry, mgr.NumShards())
+	for i := range shardEntries {
+		shardEntries[i] = []snapshot.KVEntry{}
 	}
+	for _, e := range entries {
+		sh, _ := mgr.RouteKey(e.Key)
+		shardEntries[sh.ID()] = append(shardEntries[sh.ID()], e)
+	}
+	var totalLoaded int
+	for i, se := range shardEntries {
+		if len(se) == 0 {
+			continue
+		}
+		res := mgr.Shard(i).Submit(shard.ShardOp{
+			Type: shard.OpRestore, RestoreEntries: se, Result: make(chan shard.OpResult, 1),
+		})
+		totalLoaded += res.Loaded
+	}
+	log.Printf("[l3-serve] restored %d keys from %s (v%s, %d shards)",
+		totalLoaded, resDir, manifest.ServerVersion, manifest.ShardCount)
+}
 
+func startL3Cluster(cfg config.Config) (*cluster.Ring, *cluster.Replicator, *cluster.Gossip) {
+	if !cfg.ClusterEnabled {
+		return nil, nil, nil
+	}
+	ring := cluster.NewRing()
+	replicator := cluster.NewReplicator(ring, cfg.ClusterNodeID, cfg.ReplicaCount)
+	replicator.Start()
+	gossip := cluster.NewGossip(cluster.GossipConfig{
+		BindAddr: fmt.Sprintf("0.0.0.0:%d", cfg.GossipPort), PingInterval: time.Duration(cfg.GossipPingMs) * time.Millisecond,
+		SuspectTimeout: time.Duration(cfg.GossipSuspectMs) * time.Millisecond, Seeds: cfg.ClusterPeers,
+		NodeID: cfg.ClusterNodeID, NodeAddr: cfg.ListenAddrs[0],
+	}, ring)
+	if err := gossip.Start(); err != nil {
+		log.Printf("[cluster] gossip start failed: %v", err)
+	} else {
+		log.Printf("[cluster] started: node=%s, gossip port=%d, peers=%v",
+			cfg.ClusterNodeID, cfg.GossipPort, cfg.ClusterPeers)
+	}
+	return ring, replicator, gossip
+}
+
+func startL3TCPServers(cfg config.Config, mgr *shard.Manager, connReg *metrics.ConnRegistry, clientStatsReg *metrics.ClientStatsRegistry, collector *metrics.Collector, startedAt time.Time, ring *cluster.Ring, replicator *cluster.Replicator) []*tcp.Server {
+	numShardsVal := mgr.NumShards()
 	dispatchTimeout := time.Duration(cfg.DispatchTimeoutMs) * time.Millisecond
 	var tcpServers []*tcp.Server
 	for _, addr := range cfg.ListenAddrs {
@@ -468,72 +496,37 @@ Flags:
 		tcpServers = append(tcpServers, srv)
 		log.Printf("[l3-serve] TCP server listening on %s", addr)
 	}
+	return tcpServers
+}
 
-	log.Printf("[l3-serve] L3 server ready: %d shards, max_memory=%d GB, eviction=%s",
-		numShardsVal, cfg.MaxMemoryGB, cfg.EvictionPolicy)
-
-	sigCh := make(chan os.Signal, 2)
-	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-sigCh
-	log.Printf("[l3-serve] received signal %v, shutting down gracefully...", sig)
-
-	collector.SetShuttingDown()
-	for _, srv := range tcpServers {
-		srv.Stop()
+func saveL3ShutdownSnapshot(mgr *shard.Manager, cfg config.Config) {
+	if !cfg.AutoSnapshot || cfg.SnapshotDir == "" {
+		return
 	}
-	if gossip != nil {
-		gossip.Stop()
-	}
-	if replicator != nil {
-		replicator.Stop()
-	}
-
-	if cfg.AutoSnapshot && cfg.SnapshotDir != "" {
-		log.Printf("[snapshot] saving snapshot to %s...", cfg.SnapshotDir)
-		w := snapshot.NewWriter(cfg.SnapshotDir)
-		var totalKeys int64
-		var totalBytes int64
-		for i := 0; i < mgr.NumShards(); i++ {
-			result := mgr.Shard(i).Submit(shard.ShardOp{
-				Type:   shard.OpSnapshot,
-				Result: make(chan shard.OpResult, 1),
-			})
-			if err := w.WriteShard(i, result.SnapshotEntries); err != nil {
-				log.Printf("[snapshot] shard %d write error: %v", i, err)
-			}
-			totalKeys += int64(len(result.SnapshotEntries))
-			for _, e := range result.SnapshotEntries {
-				totalBytes += int64(len(e.Key) + len(e.Value))
-			}
+	log.Printf("[snapshot] saving snapshot to %s...", cfg.SnapshotDir)
+	w := snapshot.NewWriter(cfg.SnapshotDir)
+	var totalKeys, totalBytes int64
+	for i := 0; i < mgr.NumShards(); i++ {
+		result := mgr.Shard(i).Submit(shard.ShardOp{Type: shard.OpSnapshot, Result: make(chan shard.OpResult, 1)})
+		if err := w.WriteShard(i, result.SnapshotEntries); err != nil {
+			log.Printf("[snapshot] shard %d write error: %v", i, err)
 		}
-		m := snapshot.Manifest{
-			Version:       1,
-			ServerVersion: version.ServerVersion,
-			CreatedAt:     time.Now().Format(time.RFC3339),
-			ShardCount:    mgr.NumShards(),
-			AllocatorMode: cfg.AllocatorMode,
-			TotalKeys:     totalKeys,
-			TotalBytes:    totalBytes,
-		}
-		for i := 0; i < mgr.NumShards(); i++ {
-			m.Files = append(m.Files, fmt.Sprintf("shard-%d.dat", i))
-		}
-		if err := w.WriteManifest(m); err != nil {
-			log.Printf("[snapshot] manifest write error: %v", err)
-		} else {
-			log.Printf("[snapshot] saved %d keys (%.1f MB) to %s",
-				totalKeys, float64(totalBytes)/(1024*1024), cfg.SnapshotDir)
+		totalKeys += int64(len(result.SnapshotEntries))
+		for _, e := range result.SnapshotEntries {
+			totalBytes += int64(len(e.Key) + len(e.Value))
 		}
 	}
-
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	if metricsSrv != nil {
-		_ = metricsSrv.Shutdown(ctx)
+	m := snapshot.Manifest{
+		Version: 1, ServerVersion: version.ServerVersion, CreatedAt: time.Now().Format(time.RFC3339),
+		ShardCount: mgr.NumShards(), AllocatorMode: cfg.AllocatorMode, TotalKeys: totalKeys, TotalBytes: totalBytes,
 	}
-	if pprofSrv != nil {
-		_ = pprofSrv.Shutdown(ctx)
+	for i := 0; i < mgr.NumShards(); i++ {
+		m.Files = append(m.Files, fmt.Sprintf("shard-%d.dat", i))
 	}
-	mgr.Stop()
-	log.Printf("[l3-serve] shutdown complete")
+	if err := w.WriteManifest(m); err != nil {
+		log.Printf("[snapshot] manifest write error: %v", err)
+	} else {
+		log.Printf("[snapshot] saved %d keys (%.1f MB) to %s",
+			totalKeys, float64(totalBytes)/(1024*1024), cfg.SnapshotDir)
+	}
 }

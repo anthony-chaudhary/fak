@@ -325,215 +325,36 @@ func RunScheduledOpenCode(opts ScheduledOpenCodeOptions) (OpenCodeRunReceipt, er
 	if strings.TrimSpace(runID) == "" {
 		runID = fmt.Sprintf("opencode-run-%d", time.Now().UnixNano())
 	}
-
 	if len(opts.Command) == 0 {
 		if opts.Stderr != nil {
 			fmt.Fprintln(opts.Stderr, "fak cron opencode: command is required")
 		}
 		return OpenCodeRunReceipt{
-			Schema:     cronOpenCodeRunSchema,
-			Job:        opts.Job,
-			RunID:      runID,
-			ExitCode:   2,
-			Outcome:    "failed",
-			WitnessRef: nil,
+			Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, ExitCode: 2, Outcome: "failed",
 		}, errors.New("fak cron opencode: command is required")
 	}
-
-	// Expiration check: ticks occurring after opts.Until are marked expired (#11953)
-	if strings.TrimSpace(opts.Until) != "" {
-		untilTime, err := time.Parse(time.RFC3339, strings.TrimSpace(opts.Until))
-		if err != nil {
-			if d, durErr := time.ParseDuration(strings.TrimSpace(opts.Until)); durErr == nil && d > 0 {
-				untilTime = time.Now().Add(d)
-			} else {
-				if opts.Stderr != nil {
-					fmt.Fprintf(opts.Stderr, "fak cron opencode: invalid --until %q (must be RFC3339 or duration)\n", opts.Until)
-				}
-				return OpenCodeRunReceipt{
-					Schema:     cronOpenCodeRunSchema,
-					Job:        opts.Job,
-					RunID:      runID,
-					ExitCode:   2,
-					Outcome:    "failed",
-					WitnessRef: nil,
-				}, fmt.Errorf("fak cron opencode: invalid --until %q: %w", opts.Until, err)
-			}
-		}
-
-		checkTime := time.Now()
-		if strings.TrimSpace(opts.At) != "" {
-			if t, err := time.Parse(time.RFC3339, strings.TrimSpace(opts.At)); err == nil {
-				checkTime = t
-			}
-		}
-
-		if checkTime.After(untilTime) {
-			nowStr := checkTime.UTC().Format(time.RFC3339)
-			receipt := OpenCodeRunReceipt{
-				Schema:     cronOpenCodeRunSchema,
-				Job:        opts.Job,
-				RunID:      runID,
-				SessionID:  "",
-				ExitCode:   0,
-				Outcome:    "expired",
-				StartedAt:  nowStr,
-				EndedAt:    nowStr,
-				DurationMS: 0,
-				WitnessRef: nil,
-			}
-			if opts.Ledger != "" {
-				_ = cronAppendJSONL(opts.Ledger, receipt)
-			}
-			if strings.TrimSpace(opts.UnloadPlist) != "" && runtime.GOOS == "darwin" {
-				_ = exec.Command("launchctl", "unload", strings.TrimSpace(opts.UnloadPlist)).Run()
-			}
-			if opts.EmitReceipt && opts.Stdout != nil {
-				enc := json.NewEncoder(opts.Stdout)
-				enc.SetIndent("", "  ")
-				_ = enc.Encode(receipt)
-			}
-			return receipt, nil
-		}
+	if receipt, expired, err := checkScheduledOpenCodeExpiry(opts, runID); expired || err != nil {
+		return receipt, err
 	}
-
-	// CAS lock handling when Ledger != "" && Job != "" && Interval > 0
-	if opts.Ledger != "" && opts.Job != "" && opts.Interval > 0 {
-		fireAt, slotKey, ok := resolveCronTimeAndSlot(opts.Stderr, "fak cron opencode", opts.At, opts.Slot, opts.Interval)
-		if !ok {
-			return OpenCodeRunReceipt{
-				Schema:     cronOpenCodeRunSchema,
-				Job:        opts.Job,
-				RunID:      runID,
-				ExitCode:   2,
-				Outcome:    "failed",
-				WitnessRef: nil,
-			}, errors.New("resolve cron slot failed")
-		}
-
-		release, err := cronTickLock(opts.Ledger+".tick.lock", cronTickWait, cronTickTTL)
-		if err != nil {
-			if opts.Stderr != nil {
-				fmt.Fprintf(opts.Stderr, "fak cron opencode: %v\n", err)
-			}
-			return OpenCodeRunReceipt{
-				Schema:     cronOpenCodeRunSchema,
-				Job:        opts.Job,
-				RunID:      runID,
-				ExitCode:   2,
-				Outcome:    "failed",
-				WitnessRef: nil,
-			}, err
-		}
-		defer func() {
-			if release != nil {
-				_ = release()
-			}
-		}()
-
-		fires, err := cronReadFires(opts.Ledger)
-		if err != nil {
-			if opts.Stderr != nil {
-				fmt.Fprintf(opts.Stderr, "fak cron opencode: read ledger: %v\n", err)
-			}
-			return OpenCodeRunReceipt{
-				Schema:     cronOpenCodeRunSchema,
-				Job:        opts.Job,
-				RunID:      runID,
-				ExitCode:   2,
-				Outcome:    "failed",
-				WitnessRef: nil,
-			}, err
-		}
-
-		for _, r := range fires {
-			if r.Job == opts.Job && r.Slot == slotKey && r.Outcome == cronOutcomeFired {
-				dupFireRec := cronFireRecord{
-					Schema:   cronFireSchema,
-					Job:      opts.Job,
-					Slot:     slotKey,
-					Interval: int64(opts.Interval.Seconds()),
-					Outcome:  cronOutcomeDeduped,
-					FiredAt:  fireAt.Format(time.RFC3339),
-				}
-				_ = cronAppendFire(opts.Ledger, dupFireRec)
-
-				nowStr := fireAt.UTC().Format(time.RFC3339)
-				receipt := OpenCodeRunReceipt{
-					Schema:     cronOpenCodeRunSchema,
-					Job:        opts.Job,
-					RunID:      runID,
-					SessionID:  "",
-					ExitCode:   cronExitDeduped,
-					Outcome:    "failed",
-					StartedAt:  nowStr,
-					EndedAt:    nowStr,
-					DurationMS: 0,
-					WitnessRef: nil,
-				}
-				if opts.EmitReceipt && opts.Stdout != nil {
-					enc := json.NewEncoder(opts.Stdout)
-					enc.SetIndent("", "  ")
-					_ = enc.Encode(receipt)
-				}
-				return receipt, nil
-			}
-		}
-
-		// Fresh: append fired record
-		fireRec := cronFireRecord{
-			Schema:   cronFireSchema,
-			Job:      opts.Job,
-			Slot:     slotKey,
-			Interval: int64(opts.Interval.Seconds()),
-			Outcome:  cronOutcomeFired,
-			FiredAt:  fireAt.Format(time.RFC3339),
-		}
-		if err := cronAppendFire(opts.Ledger, fireRec); err != nil {
-			if opts.Stderr != nil {
-				fmt.Fprintf(opts.Stderr, "fak cron opencode: append fire: %v\n", err)
-			}
-			return OpenCodeRunReceipt{
-				Schema:     cronOpenCodeRunSchema,
-				Job:        opts.Job,
-				RunID:      runID,
-				ExitCode:   2,
-				Outcome:    "failed",
-				WitnessRef: nil,
-			}, err
-		}
-
-		// Release tick lock before child execution
+	if receipt, release, deduped, err := acquireScheduledOpenCodeSlot(opts, runID); deduped || err != nil {
 		if release != nil {
 			_ = release()
-			release = nil
 		}
+		return receipt, err
+	} else if release != nil {
+		defer func() { _ = release() }()
 	}
 
-	// Child process execution with bounded timeout context (#11953).
-	// A Bun SIGSEGV after the session started is a FALSE failure (#1316): the
-	// child did its work but the Bun runtime segfaulted on exit. When the crash
-	// signature is present we re-exec the command (child only — the CAS/dedup
-	// fire step above is never re-run) up to a small bounded number of times.
 	cmdName := opts.Command[0]
 	cmdRest := opts.Command[1:]
-
-	// Cheap pre-flight: a bare command name with no path separator must resolve
-	// on PATH, otherwise the child can never start; fail loud without spawning.
 	if !strings.ContainsRune(cmdName, filepath.Separator) && !strings.Contains(cmdName, "/") {
 		if _, lookErr := exec.LookPath(cmdName); lookErr != nil {
 			if opts.Stderr != nil {
 				fmt.Fprintf(opts.Stderr, "fak cron opencode: command not found: %s\n", cmdName)
 			}
 			return OpenCodeRunReceipt{
-				Schema:        cronOpenCodeRunSchema,
-				Job:           opts.Job,
-				RunID:         runID,
-				ExitCode:      2,
-				Outcome:       "failed",
-				StartupFailed: true,
-				StartError:    "command not found: " + cmdName,
-				WitnessRef:    nil,
+				Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, ExitCode: 2,
+				Outcome: "failed", StartupFailed: true, StartError: "command not found: " + cmdName,
 			}, fmt.Errorf("fak cron opencode: command not found: %s", cmdName)
 		}
 	}
@@ -545,197 +366,26 @@ func RunScheduledOpenCode(opts ScheduledOpenCodeOptions) (OpenCodeRunReceipt, er
 		crashRetries = 0
 	}
 	maxAttempts := crashRetries + 1
-
-	// Best-effort installed runtime versions, captured once (never fails the run).
-	// The probe only makes sense for the real opencode binary and costs an extra
-	// process, so it is skipped for arbitrary/stub commands on the hot path.
 	openCodeVersion := ""
 	if cronIsOpenCodeCommand(cmdName) {
 		openCodeVersion = cronProbeOpenCodeVersion(cmdName, opts.Workdir, opts.Env)
 	}
 
 	var (
-		sessionID         string
-		exitCode          int
-		outcome           string
-		runErr            error
-		startTime         time.Time
-		endedTime         time.Time
+		last              scheduledOpenCodeAttemptResult
 		attempts          int
 		crashSignature    bool
 		bunVersion        string
-		lastStderr        string
-		lastStdout        string
 		progressEvents    int64
 		timeoutExtensions int64
-		stopReason        string
-		recoveredExitCode int
 	)
-
 	for {
 		attempts++
-
-		hardCtx, cancel := context.WithTimeout(context.Background(), effectiveHardTimeout)
-		progress := make(chan struct{}, 1)
-
-		c := exec.CommandContext(hardCtx, cmdName, cmdRest...)
-		configureDispatchHelperCommand(c)
-		if opts.Workdir != "" {
-			c.Dir = opts.Workdir
-			c.Env = cronChildEnvForWorkdir(opts.Workdir, opts.Env)
-		} else if len(opts.Env) > 0 {
-			c.Env = append(os.Environ(), opts.Env...)
-		}
-
-		var childStdoutBuf bytes.Buffer
-		var childStderrBuf bytes.Buffer
-
-		var stdoutWriters []io.Writer
-		stdoutWriters = append(stdoutWriters, cronOpenCodeProgressWriter{
-			writer:   &childStdoutBuf,
-			progress: progress,
-			events:   &progressEvents,
-		})
-		if opts.ChildStdout != nil {
-			stdoutWriters = append(stdoutWriters, opts.ChildStdout)
-		}
-		if opts.Passthrough && opts.Stdout != nil {
-			stdoutWriters = append(stdoutWriters, opts.Stdout)
-		}
-		c.Stdout = io.MultiWriter(stdoutWriters...)
-
-		var stderrWriters []io.Writer
-		stderrWriters = append(stderrWriters, cronOpenCodeProgressWriter{
-			writer:   &childStderrBuf,
-			progress: progress,
-			events:   &progressEvents,
-		})
-		if opts.Stderr != nil {
-			stderrWriters = append(stderrWriters, opts.Stderr)
-		}
-		c.Stderr = io.MultiWriter(stderrWriters...)
-
-		c.WaitDelay = 5 * time.Second
-		c.Cancel = func() error {
-			if c.Process != nil && c.Process.Pid > 0 {
-				cronRunKillTree(c.Process.Pid)
-			}
-			return nil
-		}
-
-		stopReason = "completed"
-		recoveredExitCode = 0
-		startTime = time.Now()
-		runErr = c.Start()
-		if runErr == nil {
-			softTimer := time.NewTimer(effectiveTimeout)
-			waitDone := make(chan error, 1)
-			go func() {
-				waitDone <- c.Wait()
-			}()
-
-			waiting := true
-			for waiting {
-				select {
-				case runErr = <-waitDone:
-					if errors.Is(hardCtx.Err(), context.DeadlineExceeded) {
-						stopReason = "hard_ceiling"
-					}
-					waiting = false
-				case <-progress:
-					timeoutExtensions++
-					if !softTimer.Stop() {
-						select {
-						case <-softTimer.C:
-						default:
-						}
-					}
-					softTimer.Reset(effectiveTimeout)
-				case <-softTimer.C:
-					// Prefer an output signal that raced timer delivery.
-					select {
-					case <-progress:
-						timeoutExtensions++
-						softTimer.Reset(effectiveTimeout)
-						continue
-					default:
-					}
-					stopReason = "progress_silence"
-					cancel()
-					runErr = <-waitDone
-					waiting = false
-				case <-hardCtx.Done():
-					stopReason = "hard_ceiling"
-					runErr = <-waitDone
-					waiting = false
-				}
-			}
-			if !softTimer.Stop() {
-				select {
-				case <-softTimer.C:
-				default:
-				}
-			}
-		} else {
-			stopReason = "start_error"
-		}
-		endedTime = time.Now()
-		cancel()
-
-		if opts.Stderr != nil {
-			switch stopReason {
-			case "progress_silence":
-				fmt.Fprintf(opts.Stderr, "fak cron opencode: no child output for %s; stopping attempt %d/%d\n", effectiveTimeout, attempts, maxAttempts)
-			case "hard_ceiling":
-				fmt.Fprintf(opts.Stderr, "fak cron opencode: hard ceiling %s reached; stopping attempt %d/%d\n", effectiveHardTimeout, attempts, maxAttempts)
-			}
-		}
-
-		lastStdout = childStdoutBuf.String()
-		lastStderr = childStderrBuf.String()
-
-		sessionID = extractOpenCodeSessionID(lastStdout)
-		if sessionID == "" && lastStderr != "" {
-			sessionID = extractOpenCodeSessionID(lastStderr)
-		}
-
-		if stopReason == "progress_silence" || stopReason == "hard_ceiling" {
-			outcome = "timeout"
-			var exitErr *exec.ExitError
-			if errors.As(runErr, &exitErr) {
-				exitCode = exitErr.ExitCode()
-			} else {
-				exitCode = 124
-			}
-		} else if runErr != nil {
-			outcome = "failed"
-			var exitErr *exec.ExitError
-			if errors.As(runErr, &exitErr) {
-				exitCode = exitErr.ExitCode()
-			} else {
-				exitCode = 1
-			}
-			// OpenCode v2 exits 1 after a session that hit (and retried past) a
-			// step error but still finished its final step normally. Score that
-			// as succeeded only on positive evidence from the child's own stream.
-			if cronOpenCodeRecoveredExit(exitCode, sessionID, stopReason, lastStdout) {
-				recoveredExitCode = exitCode
-				outcome = "succeeded"
-				exitCode = 0
-			}
-		} else {
-			outcome = "succeeded"
-			exitCode = 0
-		}
-		if bv := cronExtractBunVersion(lastStderr + "\n" + lastStdout); bv != "" {
+		last = runScheduledOpenCodeAttempt(opts, cmdName, cmdRest, effectiveTimeout, effectiveHardTimeout, &progressEvents, &timeoutExtensions, attempts, maxAttempts)
+		if bv := cronExtractBunVersion(last.stderr + "\n" + last.stdout); bv != "" {
 			bunVersion = bv
 		}
-
-		// A crash is only admitted from the Bun SIGSEGV signature in the child
-		// output — never from the exit code alone. A genuine non-crash failure
-		// must not retry. crashSignature is sticky across attempts so the receipt
-		// records whether the run EVER hit the Bun crash.
-		attemptCrash := cronOpenCodeBunCrashSignature(lastStderr) || cronOpenCodeBunCrashSignature(lastStdout)
+		attemptCrash := cronOpenCodeBunCrashSignature(last.stderr) || cronOpenCodeBunCrashSignature(last.stdout)
 		crashSignature = crashSignature || attemptCrash
 		if !attemptCrash || attempts >= maxAttempts {
 			break
@@ -744,72 +394,305 @@ func RunScheduledOpenCode(opts ScheduledOpenCodeOptions) (OpenCodeRunReceipt, er
 			fmt.Fprintf(opts.Stderr, "fak cron opencode: Bun crash detected on attempt %d/%d; retrying child execution\n", attempts, maxAttempts)
 		}
 	}
+	return buildAndEmitOpenCodeReceipt(opts, runID, openCodeVersion, bunVersion, last, attempts, crashSignature, progressEvents, timeoutExtensions, effectiveTimeout, effectiveHardTimeout)
+}
 
-	durationMS := endedTime.Sub(startTime).Milliseconds()
+type scheduledOpenCodeAttemptResult struct {
+	sessionID         string
+	exitCode          int
+	outcome           string
+	runErr            error
+	startTime         time.Time
+	endedTime         time.Time
+	stdout            string
+	stderr            string
+	stopReason        string
+	recoveredExitCode int
+}
 
-	crashRecovered := crashSignature && outcome == "succeeded"
-
+func checkScheduledOpenCodeExpiry(opts ScheduledOpenCodeOptions, runID string) (OpenCodeRunReceipt, bool, error) {
+	if strings.TrimSpace(opts.Until) == "" {
+		return OpenCodeRunReceipt{}, false, nil
+	}
+	untilTime, err := time.Parse(time.RFC3339, strings.TrimSpace(opts.Until))
+	if err != nil {
+		if d, durErr := time.ParseDuration(strings.TrimSpace(opts.Until)); durErr == nil && d > 0 {
+			untilTime = time.Now().Add(d)
+		} else {
+			if opts.Stderr != nil {
+				fmt.Fprintf(opts.Stderr, "fak cron opencode: invalid --until %q (must be RFC3339 or duration)\n", opts.Until)
+			}
+			return OpenCodeRunReceipt{
+				Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, ExitCode: 2, Outcome: "failed",
+			}, false, fmt.Errorf("fak cron opencode: invalid --until %q: %w", opts.Until, err)
+		}
+	}
+	checkTime := time.Now()
+	if strings.TrimSpace(opts.At) != "" {
+		if t, err := time.Parse(time.RFC3339, strings.TrimSpace(opts.At)); err == nil {
+			checkTime = t
+		}
+	}
+	if !checkTime.After(untilTime) {
+		return OpenCodeRunReceipt{}, false, nil
+	}
+	nowStr := checkTime.UTC().Format(time.RFC3339)
 	receipt := OpenCodeRunReceipt{
-		Schema:            cronOpenCodeRunSchema,
-		Job:               opts.Job,
-		RunID:             runID,
-		SessionID:         sessionID,
-		ExitCode:          exitCode,
-		Outcome:           outcome,
-		StartedAt:         startTime.UTC().Format(time.RFC3339),
-		EndedAt:           endedTime.UTC().Format(time.RFC3339),
-		DurationMS:        durationMS,
-		WitnessRef:        nil,
-		Attempts:          attempts,
-		CrashSignature:    crashSignature,
-		CrashRecovered:    crashRecovered,
-		OpenCodeVersion:   openCodeVersion,
-		BunVersion:        bunVersion,
-		ProgressEvents:    atomic.LoadInt64(&progressEvents),
-		TimeoutExtensions: timeoutExtensions,
-		SoftTimeoutMS:     effectiveTimeout.Milliseconds(),
-		HardTimeoutMS:     effectiveHardTimeout.Milliseconds(),
-		StopReason:        stopReason,
-		RecoveredExitCode: recoveredExitCode,
+		Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, ExitCode: 0,
+		Outcome: "expired", StartedAt: nowStr, EndedAt: nowStr,
+	}
+	if opts.Ledger != "" {
+		_ = cronAppendJSONL(opts.Ledger, receipt)
+	}
+	if strings.TrimSpace(opts.UnloadPlist) != "" && runtime.GOOS == "darwin" {
+		_ = exec.Command("launchctl", "unload", strings.TrimSpace(opts.UnloadPlist)).Run()
+	}
+	if opts.EmitReceipt && opts.Stdout != nil {
+		enc := json.NewEncoder(opts.Stdout)
+		enc.SetIndent("", "  ")
+		_ = enc.Encode(receipt)
+	}
+	return receipt, true, nil
+}
 
-		// Provider-failure classification (#1866): stamped on failed/timeout runs
-		// only (empty on succeeded). cronClassifyFailureClass returns "ongoing" for
-		// any unclassifiable failure, so a failed/timeout receipt is never left
-		// classless. Additive + omitempty: succeeded runs stay byte-identical.
-		FailureClass: cronClassifyFailureClass(outcome, lastStderr+"\n"+lastStdout),
+func acquireScheduledOpenCodeSlot(opts ScheduledOpenCodeOptions, runID string) (OpenCodeRunReceipt, func() error, bool, error) {
+	if opts.Ledger == "" || opts.Job == "" || opts.Interval <= 0 {
+		return OpenCodeRunReceipt{}, nil, false, nil
+	}
+	fireAt, slotKey, ok := resolveCronTimeAndSlot(opts.Stderr, "fak cron opencode", opts.At, opts.Slot, opts.Interval)
+	if !ok {
+		return OpenCodeRunReceipt{
+			Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, ExitCode: 2, Outcome: "failed",
+		}, nil, false, errors.New("resolve cron slot failed")
+	}
+	release, err := cronTickLock(opts.Ledger+".tick.lock", cronTickWait, cronTickTTL)
+	if err != nil {
+		if opts.Stderr != nil {
+			fmt.Fprintf(opts.Stderr, "fak cron opencode: %v\n", err)
+		}
+		return OpenCodeRunReceipt{
+			Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, ExitCode: 2, Outcome: "failed",
+		}, nil, false, err
+	}
+	fires, err := cronReadFires(opts.Ledger)
+	if err != nil {
+		if opts.Stderr != nil {
+			fmt.Fprintf(opts.Stderr, "fak cron opencode: read ledger: %v\n", err)
+		}
+		return OpenCodeRunReceipt{
+			Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, ExitCode: 2, Outcome: "failed",
+		}, release, false, err
+	}
+	for _, r := range fires {
+		if r.Job == opts.Job && r.Slot == slotKey && r.Outcome == cronOutcomeFired {
+			_ = cronAppendFire(opts.Ledger, cronFireRecord{
+				Schema: cronFireSchema, Job: opts.Job, Slot: slotKey,
+				Interval: int64(opts.Interval.Seconds()), Outcome: cronOutcomeDeduped,
+				FiredAt: fireAt.Format(time.RFC3339),
+			})
+			nowStr := fireAt.UTC().Format(time.RFC3339)
+			receipt := OpenCodeRunReceipt{
+				Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID,
+				ExitCode: cronExitDeduped, Outcome: "failed", StartedAt: nowStr, EndedAt: nowStr,
+			}
+			if opts.EmitReceipt && opts.Stdout != nil {
+				enc := json.NewEncoder(opts.Stdout)
+				enc.SetIndent("", "  ")
+				_ = enc.Encode(receipt)
+			}
+			return receipt, release, true, nil
+		}
+	}
+	fireRec := cronFireRecord{
+		Schema: cronFireSchema, Job: opts.Job, Slot: slotKey,
+		Interval: int64(opts.Interval.Seconds()), Outcome: cronOutcomeFired,
+		FiredAt: fireAt.Format(time.RFC3339),
+	}
+	if err := cronAppendFire(opts.Ledger, fireRec); err != nil {
+		if opts.Stderr != nil {
+			fmt.Fprintf(opts.Stderr, "fak cron opencode: append fire: %v\n", err)
+		}
+		return OpenCodeRunReceipt{
+			Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, ExitCode: 2, Outcome: "failed",
+		}, release, false, err
+	}
+	if release != nil {
+		_ = release()
+	}
+	return OpenCodeRunReceipt{}, nil, false, nil
+}
+
+func runScheduledOpenCodeAttempt(opts ScheduledOpenCodeOptions, cmdName string, cmdRest []string, effectiveTimeout, effectiveHardTimeout time.Duration, progressEvents, timeoutExtensions *int64, attempts, maxAttempts int) scheduledOpenCodeAttemptResult {
+	hardCtx, cancel := context.WithTimeout(context.Background(), effectiveHardTimeout)
+	defer cancel()
+	progress := make(chan struct{}, 1)
+	c := exec.CommandContext(hardCtx, cmdName, cmdRest...)
+	configureDispatchHelperCommand(c)
+	if opts.Workdir != "" {
+		c.Dir = opts.Workdir
+		c.Env = cronChildEnvForWorkdir(opts.Workdir, opts.Env)
+	} else if len(opts.Env) > 0 {
+		c.Env = append(os.Environ(), opts.Env...)
 	}
 
-	// Nonzero exit with no session created means OpenCode never started; surface
-	// the child's bounded stderr (or stdout fallback) so the failure is not silent.
-	if runErr != nil && sessionID == "" && outcome != "timeout" {
-		tail := lastStderr
+	var childStdoutBuf, childStderrBuf bytes.Buffer
+	stdoutWriters := []io.Writer{cronOpenCodeProgressWriter{writer: &childStdoutBuf, progress: progress, events: progressEvents}}
+	if opts.ChildStdout != nil {
+		stdoutWriters = append(stdoutWriters, opts.ChildStdout)
+	}
+	if opts.Passthrough && opts.Stdout != nil {
+		stdoutWriters = append(stdoutWriters, opts.Stdout)
+	}
+	c.Stdout = io.MultiWriter(stdoutWriters...)
+
+	stderrWriters := []io.Writer{cronOpenCodeProgressWriter{writer: &childStderrBuf, progress: progress, events: progressEvents}}
+	if opts.Stderr != nil {
+		stderrWriters = append(stderrWriters, opts.Stderr)
+	}
+	c.Stderr = io.MultiWriter(stderrWriters...)
+	c.WaitDelay = 5 * time.Second
+	c.Cancel = func() error {
+		if c.Process != nil && c.Process.Pid > 0 {
+			cronRunKillTree(c.Process.Pid)
+		}
+		return nil
+	}
+
+	stopReason := "completed"
+	startTime := time.Now()
+	runErr := c.Start()
+	if runErr == nil {
+		stopReason, runErr = waitScheduledOpenCodeChild(c, hardCtx, cancel, progress, effectiveTimeout, timeoutExtensions)
+	} else {
+		stopReason = "start_error"
+	}
+	endedTime := time.Now()
+
+	if opts.Stderr != nil {
+		switch stopReason {
+		case "progress_silence":
+			fmt.Fprintf(opts.Stderr, "fak cron opencode: no child output for %s; stopping attempt %d/%d\n", effectiveTimeout, attempts, maxAttempts)
+		case "hard_ceiling":
+			fmt.Fprintf(opts.Stderr, "fak cron opencode: hard ceiling %s reached; stopping attempt %d/%d\n", effectiveHardTimeout, attempts, maxAttempts)
+		}
+	}
+
+	lastStdout := childStdoutBuf.String()
+	lastStderr := childStderrBuf.String()
+	sessionID := extractOpenCodeSessionID(lastStdout)
+	if sessionID == "" && lastStderr != "" {
+		sessionID = extractOpenCodeSessionID(lastStderr)
+	}
+
+	outcome, exitCode, recoveredExitCode := classifyScheduledOpenCodeOutcome(runErr, stopReason, sessionID, lastStdout)
+	return scheduledOpenCodeAttemptResult{
+		sessionID: sessionID, exitCode: exitCode, outcome: outcome, runErr: runErr,
+		startTime: startTime, endedTime: endedTime, stdout: lastStdout, stderr: lastStderr,
+		stopReason: stopReason, recoveredExitCode: recoveredExitCode,
+	}
+}
+
+func waitScheduledOpenCodeChild(c *exec.Cmd, hardCtx context.Context, cancel context.CancelFunc, progress <-chan struct{}, effectiveTimeout time.Duration, timeoutExtensions *int64) (string, error) {
+	softTimer := time.NewTimer(effectiveTimeout)
+	defer func() {
+		if !softTimer.Stop() {
+			select {
+			case <-softTimer.C:
+			default:
+			}
+		}
+	}()
+	waitDone := make(chan error, 1)
+	go func() { waitDone <- c.Wait() }()
+	stopReason := "completed"
+	for {
+		select {
+		case runErr := <-waitDone:
+			if errors.Is(hardCtx.Err(), context.DeadlineExceeded) {
+				stopReason = "hard_ceiling"
+			}
+			return stopReason, runErr
+		case <-progress:
+			*timeoutExtensions++
+			if !softTimer.Stop() {
+				select {
+				case <-softTimer.C:
+				default:
+				}
+			}
+			softTimer.Reset(effectiveTimeout)
+		case <-softTimer.C:
+			select {
+			case <-progress:
+				*timeoutExtensions++
+				softTimer.Reset(effectiveTimeout)
+				continue
+			default:
+			}
+			cancel()
+			return "progress_silence", <-waitDone
+		case <-hardCtx.Done():
+			return "hard_ceiling", <-waitDone
+		}
+	}
+}
+
+func classifyScheduledOpenCodeOutcome(runErr error, stopReason, sessionID, lastStdout string) (string, int, int) {
+	if stopReason == "progress_silence" || stopReason == "hard_ceiling" {
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			return "timeout", exitErr.ExitCode(), 0
+		}
+		return "timeout", 124, 0
+	}
+	if runErr != nil {
+		exitCode := 1
+		var exitErr *exec.ExitError
+		if errors.As(runErr, &exitErr) {
+			exitCode = exitErr.ExitCode()
+		}
+		if cronOpenCodeRecoveredExit(exitCode, sessionID, stopReason, lastStdout) {
+			return "succeeded", 0, exitCode
+		}
+		return "failed", exitCode, 0
+	}
+	return "succeeded", 0, 0
+}
+
+func buildAndEmitOpenCodeReceipt(opts ScheduledOpenCodeOptions, runID, openCodeVersion, bunVersion string, last scheduledOpenCodeAttemptResult, attempts int, crashSignature bool, progressEvents, timeoutExtensions int64, effectiveTimeout, effectiveHardTimeout time.Duration) (OpenCodeRunReceipt, error) {
+	receipt := OpenCodeRunReceipt{
+		Schema: cronOpenCodeRunSchema, Job: opts.Job, RunID: runID, SessionID: last.sessionID,
+		ExitCode: last.exitCode, Outcome: last.outcome,
+		StartedAt: last.startTime.UTC().Format(time.RFC3339), EndedAt: last.endedTime.UTC().Format(time.RFC3339),
+		DurationMS: last.endedTime.Sub(last.startTime).Milliseconds(), Attempts: attempts,
+		CrashSignature: crashSignature, CrashRecovered: crashSignature && last.outcome == "succeeded",
+		OpenCodeVersion: openCodeVersion, BunVersion: bunVersion,
+		ProgressEvents: atomic.LoadInt64(&progressEvents), TimeoutExtensions: timeoutExtensions,
+		SoftTimeoutMS: effectiveTimeout.Milliseconds(), HardTimeoutMS: effectiveHardTimeout.Milliseconds(),
+		StopReason: last.stopReason, RecoveredExitCode: last.recoveredExitCode,
+		FailureClass: cronClassifyFailureClass(last.outcome, last.stderr+"\n"+last.stdout),
+	}
+	if last.runErr != nil && last.sessionID == "" && last.outcome != "timeout" {
+		tail := last.stderr
 		if strings.TrimSpace(tail) == "" {
-			tail = lastStdout
+			tail = last.stdout
 		}
 		receipt.StartupFailed = true
 		receipt.StartError = cronBoundedOutputTail(tail, 2048)
 		if receipt.StartError == "" {
-			receipt.StartError = runErr.Error()
+			receipt.StartError = last.runErr.Error()
 		}
 	}
-
-	// A run that started a session but still failed keeps a bounded cause tail
-	// so the failure is diagnosable from the ledger alone.
-	if outcome != "succeeded" && !receipt.StartupFailed {
-		tail := lastStderr
+	if last.outcome != "succeeded" && !receipt.StartupFailed {
+		tail := last.stderr
 		if strings.TrimSpace(tail) == "" {
-			tail = lastStdout
+			tail = last.stdout
 		}
 		receipt.FailureTail = cronBoundedOutputTail(tail, cronOpenCodeFailureTailBytes)
 	}
-
-	// Session token/cost/model join (#1559): best-effort, read-only, and never
-	// fatal. A receipt with no join keeps the four fields at zero and stays
-	// byte-identical (omitempty).
 	if opts.EmitReceipt && receipt.SessionID != "" {
 		cronPopulateReceiptSessionJoin(&receipt)
 	}
-
 	if opts.Ledger != "" {
 		if err := cronAppendJSONL(opts.Ledger, receipt); err != nil {
 			if opts.Stderr != nil {
@@ -818,13 +701,11 @@ func RunScheduledOpenCode(opts ScheduledOpenCodeOptions) (OpenCodeRunReceipt, er
 			return receipt, err
 		}
 	}
-
 	if opts.EmitReceipt && opts.Stdout != nil {
 		enc := json.NewEncoder(opts.Stdout)
 		enc.SetIndent("", "  ")
 		_ = enc.Encode(receipt)
 	}
-
 	return receipt, nil
 }
 

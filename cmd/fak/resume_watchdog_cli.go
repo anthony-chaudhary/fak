@@ -243,236 +243,215 @@ func runResumeWatchdogTick(stdout, stderr io.Writer, argv []string) int {
 			note("  per-tick cap reached (%d)", *maxPerTick)
 			break
 		}
-		sid8 := shortID(p.Session)
-		if rwPlanAuthBlocked(p.Disp) {
-			reason := fmt.Sprintf("plan disposition %s requires auth/login; automatic resume cannot fix it", strings.TrimSpace(p.Disp))
-			note("  SKIP %s â€” %s", sid8, reason)
-			if *live {
-				rwAppendLedger(ledgerPath, map[string]any{
-					"ts": rwNowISO(), "session": p.Session, "account": p.Account,
-					"resume_account": p.ResumeAccount,
-					"phase":          "settled", "action": "consolidate-auth-plan-row",
-					"outcome": "unrecoverable", "cause": p.Disp, "reason": reason,
-				})
+		if processWatchdogPlanRow(p, rwRowCtx{
+			live: *live, maxAttempts: *maxAttempts, maxPerTick: *maxPerTick, spacingSec: *spacingSec,
+			home: home, claudeExe: claudeExe, fakExe: fakExe, regDir: regDir, logDir: logDir,
+			ledgerPath: ledgerPath, statusLedgerPath: statusLedgerPath, tickMode: tickMode,
+			posture: posture, guards: guards, driveCarry: driveCarry, history: history,
+			backoffHistory: backoffHistory, statusEvents: statusEvents,
+			progressRecorded: progressRecorded, procScan: procScan, traceByUUID: traceByUUID,
+		}, &launched, note) {
+			launched++
+			if *spacingSec > 0 && launched < *maxPerTick {
+				time.Sleep(time.Duration(*spacingSec * float64(time.Second)))
 			}
-			continue
-		}
-		// Outcome-aware once-gate input: how did the LAST attempt actually end, per the
-		// transcript's own terminal turn (ground truth, never the launcher's ledger row)?
-		hist := history[p.Session]
-		if handled, decision := rwApplyTrajectoryWatchdog(p, hist, procScan, traceByUUID, ledgerPath, *live); handled {
-			note("  %s %s - %s", decision.Action, sid8, decision.Reason)
-			continue
-		}
-		progress := rwReadResumeProgress(home, p.Session, hist)
-		outcome := progress.Outcome
-		// A child may die before writing a terminal transcript event. Its stderr is
-		// still durable; read the newest capture back and classify the otherwise
-		// UNKNOWN attempt so deterministic 400/auth deaths do not burn all retries.
-		if len(hist) > 0 && progress.NewTurns == 0 {
-			if childErr, ok := rwNewestResumeChildError(logDir, p.Session); ok {
-				cause := resume.ClassifyAttemptError(childErr)
-				if cause != resume.AttemptErrorUnknown {
-					rwRecordAttemptCause(ledgerPath, tickMode, p.Session, cause)
-					if cause.Unrecoverable() {
-						note("SKIP %s: prior child failed deterministically (%s)", shortID(p.Session), cause)
-						continue
-					}
-				}
-			}
-		}
-		if len(hist) > 0 {
-			rwRecordResumeProgress(statusLedgerPath, tickMode, p.Session, progress, hist, statusEvents, progressRecorded)
-		}
-		// Stale-latch check (#2368): a took/unknown outcome burns the once-gate, but the
-		// latch lies once the session dies AGAIN â€” the sweep re-plans it every tick and
-		// the gate skips it every tick, forever. With proof of a new death (no live
-		// process holds the session id, transcript silent past the dead floor) the
-		// outcome is revived to recoverable and the same attempt cap takes over.
-		if resume.CountAttempts(hist) > 0 &&
-			(outcome == resume.OutcomeProgressed || outcome == resume.OutcomeUnknown) {
-			ev := rwReDeathEvidence(home, p.Session, procScan, time.Now(),
-				resume.LastLaunchUnix(hist), progress.NewTurns > 0)
-			if revived, released := resume.ReviveOutcome(outcome, ev); released {
-				outcome = revived
-				graceAge, basis := ev.TranscriptIdleSeconds, "post-progress transcript"
-				if !ev.PostLaunchProgress {
-					graceAge, basis = ev.LaunchAgeSeconds, "launch without a post-launch turn"
-				}
-				note("  REVIVE %s â€” no live process holds it and the %s has aged %s: stale once-latch released, session re-eligible (#2368/#8722)",
-					sid8, basis, humanIdle(graceAge))
-			}
-		}
-		effective := guards
-		if rwHarness(p) == "codex" {
-			// Codex exec sessions are not Anthropic seats and have no CLAUDE_CONFIG_DIR.
-			// Their explicit targeted-plan coordinates are the admission contract.
-			effective.WorkerAccounts = nil
-		}
-		d := resume.DecideWatchdogRow(p, effective, hist, outcome)
-		nextMove := sessionctl.Move{
-			Kind: sessionctl.MoveHalt, Render: sessionctl.RenderStop, Session: sessionctl.SessionAutonomous,
-			Gate: string(d.Action), Source: "resume-watchdog", Reason: d.Reason,
-		}
-		if d.Action == resume.WatchdogLaunch {
-			nextMove.Kind, nextMove.Render = sessionctl.MoveContinue, sessionctl.RenderSystemDirective
-			// Identify the resume by session id, not p.ResumeTarget(): the resume target is
-			// the account config dir (e.g. .../.claude-secret), and this move is witnessed
-			// into the decision ledger â€” a raw config-dir path there leaks the account's
-			// secret dir. The actual resume still reads ResumeTarget() directly below.
-			nextMove.Payload = p.Session
-		}
-		result := sessionctl.ApplyResult{Applied: d.Action == resume.WatchdogLaunch}
-		if d.Action != resume.WatchdogLaunch {
-			result.Refusal = d.Reason
-		}
-		if nextRecord, err := sessionctl.WitnessMove(nextMove, result); err != nil {
-			note("  NEXT-WITNESS %s skipped (fail-open): %v", sid8, err)
-		} else {
-			rwAppendLedger(ledgerPath, map[string]any{"ts": rwNowISO(), "session": p.Session, "phase": "decision", "next": nextRecord})
-		}
-		// Count the per-session verdict the moment it is decided â€” launch, skip_self,
-		// skip_blocked, skip_operator_hold, â€¦ â€” so /debug/vars carries the live verdict mix
-		// independent of any ledger write that may or may not land (#3803).
-		resumemetrics.RecordAction(string(d.Action))
-		if d.Action != resume.WatchdogLaunch {
-			note("  SKIP %s â€” %s", sid8, d.Reason)
-			continue
-		}
-		signature := rwResumeStormSignature(p)
-		backoff := resumebackoff.Decide(resumebackoff.Input{
-			Session:         p.Session,
-			Signature:       signature,
-			Now:             time.Now().UTC(),
-			History:         backoffHistory,
-			CrashLoopBudget: rwCrashLoopBudget(),
-		})
-		if !backoff.Eligible {
-			phase := "deferred"
-			if backoff.Quarantined || backoff.Reason == resumebackoff.ReasonCrashLoopQuarantined {
-				phase = "quarantined"
-			}
-			note("  SKIP %s — %s repeat=%d next=%s", sid8, backoff.Reason, backoff.Repeat, backoff.NextEligible.Format(time.RFC3339))
-			rwAppendLedger(ledgerPath, map[string]any{"ts": rwNowISO(), "session": p.Session, "signature": signature, "phase": phase, "reason": backoff.Reason, "repeat": backoff.Repeat, "next_eligible": backoff.NextEligible})
-			continue
-		}
-		acct := rwAccountTag(p.Account)
-		resumeCfg := p.ResumeTarget()
-		grant := launchSpawnBroker(rwResumeBrokerAttempt(fakExe, claudeExe, p, resumeCfg, posture, driveCarry[p.Session]))
-		if !*live {
-			if !grant.Allow {
-				note("  WOULD DENY %s acct=%s proj=%s â€” spawn broker: %s agent_run=%s policy_digest=%s",
-					sid8, acct, p.Project, grant.Reason, grant.Metadata.AgentRunID, grant.Metadata.PolicyDigest)
-				continue
-			}
-			note("  WOULD RESUME %s acct=%s proj=%s agent_run=%s policy_digest=%s",
-				sid8, acct, p.Project, grant.Metadata.AgentRunID, grant.Metadata.PolicyDigest)
-			continue
-		}
-
-		// Host-wide per-source admission (#1341/#1344): may the BOX take one more live
-		// resume across ALL accounts right now? A DEFER is recorded with a non-launch
-		// phase so it never counts as launch pressure, and the session stays eligible
-		// next tick. Fails open â€” a broken gate must never strand the whole watchdog.
-		if admit, reason := rwSourceAdmit(ledgerPath, regDir, time.Now()); !admit {
-			note("  DEFER %s acct=%s â€” per-source gate: %s", sid8, acct, reason)
-			rwAppendLedger(ledgerPath, map[string]any{
-				"ts": rwNowISO(), "session": p.Session, "account": p.Account,
-				"resume_account": p.ResumeAccount,
-				"phase":          "deferred", "cause": "source_concurrency_gate", "reason": reason,
-			})
-			continue
-		}
-
-		if !grant.Allow {
-			note("  DENY %s acct=%s â€” spawn broker: %s agent_run=%s policy_digest=%s",
-				sid8, acct, grant.Reason, grant.Metadata.AgentRunID, grant.Metadata.PolicyDigest)
-			rwAppendLedger(ledgerPath, map[string]any{
-				"ts": rwNowISO(), "session": p.Session, "account": p.Account,
-				"resume_account": p.ResumeAccount,
-				"phase":          "broker_denied", "cause": p.Disp, "reason": grant.Reason,
-				"agent_run_id": grant.Metadata.AgentRunID, "policy_digest": grant.Metadata.PolicyDigest,
-			})
-			continue
-		}
-
-		if p.Rehomed {
-			if !rehome.RehomeTranscript(p.RehomeSource(), resumeCfg, p.Project, p.Session, nil) {
-				note("  SKIP %s â€” re-home source transcript missing", sid8)
-				continue
-			}
-			note("  RE-HOME %s %s -> %s (transcript copied; resuming on healthy account)",
-				sid8, p.Account, p.ResumeAccount)
-		}
-
-		pid, err := rwSpawnResumeLaunch(claudeExe, p, resumeCfg, logDir, grant)
-		if err != nil {
-			note("  FAIL %s â€” spawn: %v", sid8, err)
-			continue
-		}
-		// Record the launch BEFORE anything else â€” a crash cannot double-launch in this
-		// tick. The gate keys on OUTCOME, not mere presence: phase="launched" marks an
-		// attempt whose result is unknown until the next tick reads the transcript.
-		attempt := d.Attempt
-		anchor := rwResumeAnchor(p.Session)
-		row := map[string]any{
-			"ts": rwNowISO(), "session": p.Session, "account": p.Account,
-			"resume_account": p.ResumeAccount, "rehomed": p.Rehomed,
-			"project": p.Project, "pid": pid, "cause": p.Disp,
-			"phase": "launched", "attempt": attempt, "signature": signature,
-			"resume_anchor": anchor, "harness": rwHarness(p),
-		}
-		if rwHarness(p) == "codex" {
-			row["result_file"] = p.ResultFile
-		}
-		rwAppendLedger(ledgerPath, row)
-		// #4139/#4216: record the OS-relaunch reset transaction â€” the transcript-UUID-keyed
-		// analogue of session.ResetTransaction (#1582) â€” into its own durable, append-only store
-		// next to the launched ledger row, so a hidden relaunch is no longer invisible to the
-		// reset-transaction audit chain. The pure constructor (#4139) carries no clock and leaves
-		// TS ""; the shell stamps the write time here, mirroring the drivestate store's discipline.
-		if rwHarness(p) != "codex" {
-			relaunchReset := resume.NewRelaunchResetRow(p, attempt)
-			relaunchReset.TS = rwNowISO()
-			rwAppendLedger(rwRelaunchResetLedger(regDir), relaunchReset)
-		}
-		// #4140: record the cache route this relaunch carried (RelaunchCacheAffinityEnv on the
-		// child env, derived from the transcript UUID) into its own durable, append-only store,
-		// so an operator can audit which warm route a relaunch used and the fold
-		// (rwLoadRelaunchAffinity) gives launch plumbing a last-row-wins lookup. Same TS
-		// discipline as the reset row: the pure constructor carries no clock, the shell stamps.
-		if rwHarness(p) != "codex" {
-			relaunchAffinity := resume.NewRelaunchAffinityRow(p.Session)
-			relaunchAffinity.TS = rwNowISO()
-			rwAppendLedger(rwRelaunchAffinityLedger(regDir), relaunchAffinity)
-		}
-		// A3 (#4114): refresh the durable uuid<->trace identity row for the just-resumed UUID
-		// so its newest row names the account the resume re-homed onto. The resumed child can
-		// never self-record this â€” WatchdogChildEnv strips CLAUDE_CODE_SESSION_ID from its env
-		// (the mass-crash fix), so the guard-SessionStart producer is blind on the resume path;
-		// the watchdog, which still holds the UUID as p.Session, records it here. Best-effort
-		// and inherently live-only â€” this block runs only past the live spawn above, mirroring
-		// the ledger-append gating.
-		if rwHarness(p) != "codex" {
-			rwRefreshResumeIdentity(regDir, p)
-		}
-		history[p.Session] = append(hist, resume.Attempt{UnixSeconds: time.Now().Unix(), Phase: "launched"})
-		launched++
-		note("  RESUMED %s acct=%s pid=%d (attempt %d/%d; re-eligible only if it fails recoverably)",
-			sid8, acct, pid, attempt, *maxAttempts)
-		rwToast(logDir, "Resumed dead session", fmt.Sprintf("%s  (%s / %s)", sid8, acct, p.Project), "info")
-		if *spacingSec > 0 && launched < *maxPerTick {
-			// Pace the next spawn so a burst does not slam the shared rate budget and trip
-			// the transient 529 that strands a whole batch.
-			time.Sleep(time.Duration(*spacingSec * float64(time.Second)))
 		}
 	}
 
-	// 2. Alert on true login-blocked accounts â€” once per account blocker.
 	rwAuthAlerts(regDir, logDir, note)
-
 	note("  done: launched=%d sessions_in_ledger=%d", launched, len(history))
 	return 0
+}
+
+type rwRowCtx struct {
+	live             bool
+	maxAttempts      int
+	maxPerTick       int
+	spacingSec       float64
+	home             string
+	claudeExe        string
+	fakExe           string
+	regDir           string
+	logDir           string
+	ledgerPath       string
+	statusLedgerPath string
+	tickMode         string
+	posture          []string
+	guards           resume.WatchdogGuards
+	driveCarry       map[string]resume.DriveCarryRow
+	history          map[string][]resume.Attempt
+	backoffHistory   []resumebackoff.Event
+	statusEvents     []resume.WatchdogStatusEvent
+	progressRecorded map[string]bool
+	procScan         *rwProcScan
+	traceByUUID      map[string]string
+}
+
+func processWatchdogPlanRow(p resume.WatchdogPlanRow, rc rwRowCtx, launched *int, note func(string, ...any)) bool {
+	sid8 := shortID(p.Session)
+	if rwPlanAuthBlocked(p.Disp) {
+		reason := fmt.Sprintf("plan disposition %s requires auth/login; automatic resume cannot fix it", strings.TrimSpace(p.Disp))
+		note("  SKIP %s — %s", sid8, reason)
+		if rc.live {
+			rwAppendLedger(rc.ledgerPath, map[string]any{
+				"ts": rwNowISO(), "session": p.Session, "account": p.Account,
+				"resume_account": p.ResumeAccount, "phase": "settled",
+				"action": "consolidate-auth-plan-row", "outcome": "unrecoverable", "cause": p.Disp, "reason": reason,
+			})
+		}
+		return false
+	}
+	hist := rc.history[p.Session]
+	if handled, decision := rwApplyTrajectoryWatchdog(p, hist, rc.procScan, rc.traceByUUID, rc.ledgerPath, rc.live); handled {
+		note("  %s %s - %s", decision.Action, sid8, decision.Reason)
+		return false
+	}
+	progress := rwReadResumeProgress(rc.home, p.Session, hist)
+	outcome := progress.Outcome
+	if len(hist) > 0 && progress.NewTurns == 0 {
+		if childErr, ok := rwNewestResumeChildError(rc.logDir, p.Session); ok {
+			cause := resume.ClassifyAttemptError(childErr)
+			if cause != resume.AttemptErrorUnknown {
+				rwRecordAttemptCause(rc.ledgerPath, rc.tickMode, p.Session, cause)
+				if cause.Unrecoverable() {
+					note("SKIP %s: prior child failed deterministically (%s)", sid8, cause)
+					return false
+				}
+			}
+		}
+	}
+	if len(hist) > 0 {
+		rwRecordResumeProgress(rc.statusLedgerPath, rc.tickMode, p.Session, progress, hist, rc.statusEvents, rc.progressRecorded)
+	}
+	if resume.CountAttempts(hist) > 0 && (outcome == resume.OutcomeProgressed || outcome == resume.OutcomeUnknown) {
+		ev := rwReDeathEvidence(rc.home, p.Session, rc.procScan, time.Now(), resume.LastLaunchUnix(hist), progress.NewTurns > 0)
+		if revived, released := resume.ReviveOutcome(outcome, ev); released {
+			outcome = revived
+			graceAge, basis := ev.TranscriptIdleSeconds, "post-progress transcript"
+			if !ev.PostLaunchProgress {
+				graceAge, basis = ev.LaunchAgeSeconds, "launch without a post-launch turn"
+			}
+			note("  REVIVE %s — no live process holds it and the %s has aged %s: stale once-latch released, session re-eligible (#2368/#8722)",
+				sid8, basis, humanIdle(graceAge))
+		}
+	}
+	effective := rc.guards
+	if rwHarness(p) == "codex" {
+		effective.WorkerAccounts = nil
+	}
+	d := resume.DecideWatchdogRow(p, effective, hist, outcome)
+	recordWatchdogDecisionWitness(rc.ledgerPath, p.Session, d, sid8, note)
+	resumemetrics.RecordAction(string(d.Action))
+	if d.Action != resume.WatchdogLaunch {
+		note("  SKIP %s — %s", sid8, d.Reason)
+		return false
+	}
+	signature := rwResumeStormSignature(p)
+	backoff := resumebackoff.Decide(resumebackoff.Input{
+		Session: p.Session, Signature: signature, Now: time.Now().UTC(),
+		History: rc.backoffHistory, CrashLoopBudget: rwCrashLoopBudget(),
+	})
+	if !backoff.Eligible {
+		phase := "deferred"
+		if backoff.Quarantined || backoff.Reason == resumebackoff.ReasonCrashLoopQuarantined {
+			phase = "quarantined"
+		}
+		note("  SKIP %s — %s repeat=%d next=%s", sid8, backoff.Reason, backoff.Repeat, backoff.NextEligible.Format(time.RFC3339))
+		rwAppendLedger(rc.ledgerPath, map[string]any{"ts": rwNowISO(), "session": p.Session, "signature": signature, "phase": phase, "reason": backoff.Reason, "repeat": backoff.Repeat, "next_eligible": backoff.NextEligible})
+		return false
+	}
+	return launchWatchdogResume(p, rc, d, signature, hist, sid8, note)
+}
+
+func recordWatchdogDecisionWitness(ledgerPath, sessionID string, d resume.WatchdogRowDecision, sid8 string, note func(string, ...any)) {
+	nextMove := sessionctl.Move{
+		Kind: sessionctl.MoveHalt, Render: sessionctl.RenderStop, Session: sessionctl.SessionAutonomous,
+		Gate: string(d.Action), Source: "resume-watchdog", Reason: d.Reason,
+	}
+	if d.Action == resume.WatchdogLaunch {
+		nextMove.Kind, nextMove.Render = sessionctl.MoveContinue, sessionctl.RenderSystemDirective
+		nextMove.Payload = sessionID
+	}
+	result := sessionctl.ApplyResult{Applied: d.Action == resume.WatchdogLaunch}
+	if d.Action != resume.WatchdogLaunch {
+		result.Refusal = d.Reason
+	}
+	if nextRecord, err := sessionctl.WitnessMove(nextMove, result); err != nil {
+		note("  NEXT-WITNESS %s skipped (fail-open): %v", sid8, err)
+	} else {
+		rwAppendLedger(ledgerPath, map[string]any{"ts": rwNowISO(), "session": sessionID, "phase": "decision", "next": nextRecord})
+	}
+}
+
+func launchWatchdogResume(p resume.WatchdogPlanRow, rc rwRowCtx, d resume.WatchdogRowDecision, signature string, hist []resume.Attempt, sid8 string, note func(string, ...any)) bool {
+	acct := rwAccountTag(p.Account)
+	resumeCfg := p.ResumeTarget()
+	grant := launchSpawnBroker(rwResumeBrokerAttempt(rc.fakExe, rc.claudeExe, p, resumeCfg, rc.posture, rc.driveCarry[p.Session]))
+	if !rc.live {
+		if !grant.Allow {
+			note("  WOULD DENY %s acct=%s proj=%s — spawn broker: %s agent_run=%s policy_digest=%s",
+				sid8, acct, p.Project, grant.Reason, grant.Metadata.AgentRunID, grant.Metadata.PolicyDigest)
+			return false
+		}
+		note("  WOULD RESUME %s acct=%s proj=%s agent_run=%s policy_digest=%s",
+			sid8, acct, p.Project, grant.Metadata.AgentRunID, grant.Metadata.PolicyDigest)
+		return false
+	}
+	if admit, reason := rwSourceAdmit(rc.ledgerPath, rc.regDir, time.Now()); !admit {
+		note("  DEFER %s acct=%s — per-source gate: %s", sid8, acct, reason)
+		rwAppendLedger(rc.ledgerPath, map[string]any{
+			"ts": rwNowISO(), "session": p.Session, "account": p.Account,
+			"resume_account": p.ResumeAccount, "phase": "deferred", "cause": "source_concurrency_gate", "reason": reason,
+		})
+		return false
+	}
+	if !grant.Allow {
+		note("  DENY %s acct=%s — spawn broker: %s agent_run=%s policy_digest=%s",
+			sid8, acct, grant.Reason, grant.Metadata.AgentRunID, grant.Metadata.PolicyDigest)
+		rwAppendLedger(rc.ledgerPath, map[string]any{
+			"ts": rwNowISO(), "session": p.Session, "account": p.Account,
+			"resume_account": p.ResumeAccount, "phase": "broker_denied", "cause": p.Disp, "reason": grant.Reason,
+			"agent_run_id": grant.Metadata.AgentRunID, "policy_digest": grant.Metadata.PolicyDigest,
+		})
+		return false
+	}
+	if p.Rehomed {
+		if !rehome.RehomeTranscript(p.RehomeSource(), resumeCfg, p.Project, p.Session, nil) {
+			note("  SKIP %s — re-home source transcript missing", sid8)
+			return false
+		}
+		note("  RE-HOME %s %s -> %s (transcript copied; resuming on healthy account)", sid8, p.Account, p.ResumeAccount)
+	}
+	pid, err := rwSpawnResumeLaunch(rc.claudeExe, p, resumeCfg, rc.logDir, grant)
+	if err != nil {
+		note("  FAIL %s — spawn: %v", sid8, err)
+		return false
+	}
+	attempt := d.Attempt
+	row := map[string]any{
+		"ts": rwNowISO(), "session": p.Session, "account": p.Account,
+		"resume_account": p.ResumeAccount, "rehomed": p.Rehomed, "project": p.Project,
+		"pid": pid, "cause": p.Disp, "phase": "launched", "attempt": attempt,
+		"signature": signature, "resume_anchor": rwResumeAnchor(p.Session), "harness": rwHarness(p),
+	}
+	if rwHarness(p) == "codex" {
+		row["result_file"] = p.ResultFile
+	}
+	rwAppendLedger(rc.ledgerPath, row)
+	if rwHarness(p) != "codex" {
+		relaunchReset := resume.NewRelaunchResetRow(p, attempt)
+		relaunchReset.TS = rwNowISO()
+		rwAppendLedger(rwRelaunchResetLedger(rc.regDir), relaunchReset)
+		relaunchAffinity := resume.NewRelaunchAffinityRow(p.Session)
+		relaunchAffinity.TS = rwNowISO()
+		rwAppendLedger(rwRelaunchAffinityLedger(rc.regDir), relaunchAffinity)
+		rwRefreshResumeIdentity(rc.regDir, p)
+	}
+	rc.history[p.Session] = append(hist, resume.Attempt{UnixSeconds: time.Now().Unix(), Phase: "launched"})
+	note("  RESUMED %s acct=%s pid=%d (attempt %d/%d; re-eligible only if it fails recoverably)",
+		sid8, acct, pid, attempt, rc.maxAttempts)
+	rwToast(rc.logDir, "Resumed dead session", fmt.Sprintf("%s  (%s / %s)", sid8, acct, p.Project), "info")
+	return true
 }
 
 // The pre-gate screens (self-resume guard, worker-account policy) and the probe-mode

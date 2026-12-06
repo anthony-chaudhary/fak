@@ -114,93 +114,9 @@ func runPi(stdout, stderr io.Writer, argv []string) int {
 		effectivePrompt = *promptFlag
 	}
 
-	targetAddr := strings.TrimSpace(*addr)
-	targetBaseURL := strings.TrimSpace(*baseURL)
-	if !baseURLSet && targetBaseURL == "" {
-		configured := configuredPiProviderBaseURL(*configPath)
-		switch {
-		case addrSet:
-			targetBaseURL = projectassets.NormalizePiBaseURL(targetAddr)
-		case strings.TrimSpace(os.Getenv("FAK_SERVE_ADDR")) != "":
-			targetAddr = strings.TrimSpace(os.Getenv("FAK_SERVE_ADDR"))
-			targetBaseURL = projectassets.NormalizePiBaseURL(targetAddr)
-		case configured != "":
-			targetBaseURL = projectassets.NormalizePiBaseURL(configured)
-		default:
-			targetAddr = defaultPiLauncherAddr
-			targetBaseURL = projectassets.NormalizePiBaseURL(targetAddr)
-		}
-	}
-	targetBaseURL = projectassets.NormalizePiBaseURL(targetBaseURL)
-
-	targetModel := strings.TrimSpace(*model)
-	modelAutoDetected := false
-	// modelReplacedStaleDefault records that targetModel was chosen by REPLACING a
-	// configured default the backend does not advertise (a stale placeholder such as
-	// `custom-model`). That replacement is authoritative intent: the seed-only writer
-	// must not preserve the very value we just decided is wrong, so this forces the
-	// authoritative default writer even though the id was auto-detected.
-	modelReplacedStaleDefault := false
-	backendActive := false
-	// adoptedDetected records whether the launch model came from the backend's /healthz
-	// label rather than a deliberate operator/configured pin. It only gates the diagnostic
-	// wording below; the precedence itself is decided by ShouldAdoptDetectedPiModel.
-	adoptedDetected := false
-
-	// Probe backend to verify reachability and auto-detect the served model + context window
-	detectedModel, reachable, _, resolvedBaseURL, advertisedModels, advertisedWindows, advertisedHalo := probePiBackendWithCatalog(targetBaseURL, 1500*time.Millisecond)
-	if reachable {
-		backendActive = true
-		// Adopt the origin that answered: a loopback literal can be refused while
-		// the same gateway is live on the other address family (a WSL2 gateway is
-		// exposed to the Windows host as [::1] only), so launching Pi at the
-		// literal would hand it a dead base URL.
-		targetBaseURL = resolvedBaseURL
-		// Auto-detect seeds defaultModel only when no deliberate pin exists: an explicit
-		// --model wins outright, and an existing non-empty settings.json defaultModel is a
-		// deliberate choice the launcher must not clobber with the router's local label.
-		if projectassets.ShouldAdoptDetectedPiModel(*settingsPath, *model, detectedModel) {
-			targetModel = detectedModel
-			adoptedDetected = true
-			modelAutoDetected = true
-		}
-	}
-
-	if targetModel == "" {
-		// No explicit --model and auto-detect was not adopted. Honor a deliberate
-		// settings.json defaultModel before falling back to the built-in prior, so the
-		// default pin below repairs the PROVIDER without re-pointing the MODEL a user
-		// chose on purpose.
-		if existing, err := projectassets.PiSettingsDefaultModel(*settingsPath); err == nil && existing != "" && projectassets.PiDefaultModelIsDeliberate(existing, advertisedModels) {
-			targetModel = existing
-		} else {
-			// Either nothing is configured, or the configured default is NOT one of the
-			// ids this backend advertises. A non-advertised default (a stale placeholder
-			// such as `custom-model`) cannot be a deliberate choice for this router and
-			// would otherwise be re-confirmed forever, so replace it with the id the
-			// backend actually serves — the detected one when we have it, else the prior.
-			if detectedModel != "" && detectedModel != "mock" {
-				targetModel = detectedModel
-				modelAutoDetected = true
-				modelReplacedStaleDefault = true
-			} else {
-				targetModel = projectassets.DefaultPiModelID
-			}
-		}
-	}
-
-	// Resolve one raw input for the selected model, not the /healthz local engine:
-	// explicit --window, then that model's advertised bound, then the registry/prior.
-	// Keep the existing per-model registry limits in PiModelContextBudget and pass the
-	// same input to the provider writers, compaction settings, and diagnostics.
-	servedWindow := *window
-	if servedWindow <= 0 {
-		servedWindow = piAdvertisedModelWindow(targetModel, advertisedWindows)
-	}
-	budget := projectassets.PiModelContextBudget(targetModel, servedWindow)
-	if piAdvertisedModelUsesHalo(targetModel, advertisedHalo) {
-		budget = projectassets.PiContextBudgetFor(budget.ServedWindow, projectassets.HaloPiColdAdmission.MaxTrigger())
-	}
+	targetAddr, targetBaseURL, targetModel, servedWindow, budget, backendActive, modelAutoDetected, modelReplacedStaleDefault, adoptedDetected := resolvePiTargetEndpointAndModel(
+		*addr, *baseURL, *model, *configPath, *settingsPath, *window, addrSet, baseURLSet,
+	)
 
 	if *printEnv {
 		fmt.Fprintln(stdout, "# Environment configuration for Pi with fak serve backend on Mac")
@@ -218,9 +134,6 @@ func runPi(stdout, stderr io.Writer, argv []string) int {
 		return 1
 	}
 
-	// A diagnostic may describe a non-viable envelope, but an actual launch must
-	// stop before persistent settings, a session provider, or a child is created.
-	// Reuse the modeled envelope; this is not a tokenizer or hardware witness.
 	if !*dryRun && !budget.Viable {
 		fmt.Fprintf(stderr, "fak pi: %s: refusing launch for model %q (served window %d, contextWindow %d, maxTokens %d; %s)\n", budget.Reason, targetModel, budget.ServedWindow, budget.ResidentTarget, budget.MaxOutputTokens, budget.Provenance)
 		fmt.Fprintln(stderr, "  Use --dry-run to inspect the envelope; select a model with a qualified viable served window before launching.")
@@ -246,61 +159,13 @@ func runPi(stdout, stderr io.Writer, argv []string) int {
 		passthrough:  fs.Args(),
 	}
 
-	if launch.writeConfig {
-		resolvedPath, modified, err := projectassets.EnsurePiProviderConfigForWindow(launch.configPath, launch.baseURL, launch.model, servedWindow)
-		if err != nil && !launch.quiet {
-			fmt.Fprintf(stderr, "fak pi: warning: could not update Pi config %s: %v\n", resolvedPath, err)
-		} else if modified && !launch.quiet {
-			fmt.Fprintf(stderr, "fak pi: updated %s with provider \"fak\" (baseURL: %s, model: %s, contextWindow: %d of %d served)\n", resolvedPath, launch.baseURL, launch.model, budget.ResidentTarget, budget.ServedWindow)
-		}
-	}
-
-	if *safeSettings {
-		sPath, modified, err := projectassets.EnsurePiSafeCompaction(*settingsPath, budget)
-		if err != nil && !launch.quiet {
-			fmt.Fprintf(stderr, "fak pi: warning: could not update Pi settings %s: %v\n", sPath, err)
-		} else if modified && !launch.quiet {
-			fmt.Fprintf(stderr, "fak pi: wrote safe compaction to %s (reserveTokens: %d, keepRecentTokens: %d)\n", sPath, budget.ReserveTokens, budget.KeepRecentTokens)
-		}
-	}
-
-	// Pin Pi's harness DEFAULT onto the fak router. A plain `pi` launch (no --provider/
-	// --model flags) resolves defaultProvider/defaultModel from settings.json, so without
-	// this the `fak` provider written above is configured but never used by default. Same
-	// non-clobbering discipline as models.json and compaction; idempotent.
-	//
-	// Precedence: an explicit --model is operator intent and writes authoritatively. A
-	// model auto-detected from the backend's /healthz is only a fallback seed — on a
-	// routing-mode router /healthz names the local planner engine, not the routed model
-	// set, so adopting it would silently clobber the operator's configured route (and
-	// make the routing ladder unreachable). Seed when absent, never overwrite.
-	if launch.writeConfig {
-		var dPath string
-		var dModified bool
-		var dErr error
-		if modelAutoDetected && !modelReplacedStaleDefault {
-			dPath, dModified, dErr = projectassets.EnsurePiDefaultProviderModelIfAbsent(*settingsPath, launch.provider, launch.model)
-		} else {
-			dPath, dModified, dErr = projectassets.EnsurePiDefaultProviderModel(*settingsPath, launch.provider, launch.model)
-		}
-		if dErr != nil && !launch.quiet {
-			fmt.Fprintf(stderr, "fak pi: warning: could not pin Pi default provider/model in %s: %v\n", dPath, dErr)
-		} else if dModified && !launch.quiet {
-			fmt.Fprintf(stderr, "fak pi: pinned Pi default to provider %q model %q in %s\n", launch.provider, launch.model, dPath)
-		}
-	}
+	writePiLaunchConfigs(stderr, launch, servedWindow, budget, *safeSettings, *settingsPath, modelAutoDetected, modelReplacedStaleDefault)
 
 	argvOut := buildPiLaunchArgv(launch)
 	if launch.guarded {
 		argvOut = buildPiGuardLaunchArgv(tuiExecutable(), launch, argvOut)
 	}
 
-	// The generated provider advertises the placeholder apiKey "fak", which a
-	// keyless gateway ignores but a PROTECTED one rejects (401 invalid gateway key),
-	// so resolve the credential for the origin this launch actually selected — the
-	// /healthz probe above may have adopted the answering loopback address family —
-	// and hand it to the session-only extension below. A guarded launch is skipped:
-	// the guard's own in-process gateway authenticates it.
 	routerKey, rejectedKeySource := "", ""
 	if !launch.guarded {
 		routerKey, rejectedKeySource = piRouterCredential(launch.baseURL)
@@ -310,47 +175,11 @@ func runPi(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	if launch.dryRun {
-		fmt.Fprintln(stderr, "fak pi: dry-run - not launching")
-		mode := "direct"
-		if launch.guarded {
-			mode = "guarded"
-		}
-		fmt.Fprintf(stderr, "  mode        = %s\n", mode)
-		fmt.Fprintf(stderr, "  backend     = %s\n", launch.baseURL)
-		fmt.Fprintf(stderr, "  provider    = %s\n", launch.provider)
-		fmt.Fprintf(stderr, "  model       = %s (%s)\n", launch.model, piModelSource(*model, adoptedDetected))
-		if launch.skillPack != "" {
-			fmt.Fprintf(stderr, "  skills      = %s\n", launch.skillPack)
-		} else {
-			fmt.Fprintln(stderr, "  skills      = (no project skill pack discovered)")
-		}
-		fmt.Fprintf(stderr, "  context     = contextWindow %d tokens of %d served window, maxTokens %d (%s)\n", budget.ResidentTarget, budget.ServedWindow, budget.MaxOutputTokens, budget.Provenance)
-		fmt.Fprintf(stderr, "  compaction  = reserve %d, keep %d, fires at %d (write=%t)\n", budget.ReserveTokens, budget.KeepRecentTokens, budget.Envelope.CompactTrigger, *safeSettings)
-		if !budget.Viable {
-			fmt.Fprintf(stderr, "  warning     = %s\n", budget.Reason)
-		}
-		fmt.Fprintln(stderr, "  provider-ext= -e <session-provider-extension> (installed and cleaned by the selected launch mode; no persistent config write)")
-		if !launch.guarded {
-			// Presence only: the resolved value never reaches argv, stdout, stderr, or
-			// any persistent Pi config.
-			if routerKey != "" {
-				fmt.Fprintln(stderr, "  gateway-key = resolved for the selected origin (session-only; value never printed)")
-			} else {
-				fmt.Fprintln(stderr, "  gateway-key = none resolved (keyless session)")
-			}
-		}
-		fmt.Fprintln(stderr, "  command     = "+strings.Join(argvOut, " "))
-		fmt.Fprintln(stdout, strings.Join(argvOut, " "))
+		renderPiDryRun(stdout, stderr, launch, *model, adoptedDetected, budget, *safeSettings, routerKey, argvOut)
 		return 0
 	}
 
 	if !launch.guarded {
-		// Keep an ordinary launch free of persistent Pi config writes while still making the
-		// fak provider reachable on a fresh install. Pi loads this provider definition for this
-		// child only; explicit user extensions remain supported and follow it in argv order.
-		// The resolved router key rides in that 0600 session-only file and nowhere else —
-		// not argv, not the dry-run/print-env output, not ~/.pi/agent/models.json — and
-		// cleanupProvider removes the file when the child exits.
 		var cleanupProvider func()
 		var err error
 		argvOut, cleanupProvider, err = installPiLaunchProviderExtension(argvOut, launch.baseURL, launch.model, servedWindow, routerKey, newLaunchSessionID("pi"))
@@ -379,6 +208,126 @@ func runPi(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	return piLaunchRun(stdout, stderr, argvOut, env)
+}
+
+func resolvePiTargetEndpointAndModel(addrFlag, baseURLFlag, modelFlag, configPath, settingsPath string, windowFlag int, addrSet, baseURLSet bool) (string, string, string, int, projectassets.PiContextBudget, bool, bool, bool, bool) {
+	targetAddr := strings.TrimSpace(addrFlag)
+	targetBaseURL := strings.TrimSpace(baseURLFlag)
+	if !baseURLSet && targetBaseURL == "" {
+		configured := configuredPiProviderBaseURL(configPath)
+		switch {
+		case addrSet:
+			targetBaseURL = projectassets.NormalizePiBaseURL(targetAddr)
+		case strings.TrimSpace(os.Getenv("FAK_SERVE_ADDR")) != "":
+			targetAddr = strings.TrimSpace(os.Getenv("FAK_SERVE_ADDR"))
+			targetBaseURL = projectassets.NormalizePiBaseURL(targetAddr)
+		case configured != "":
+			targetBaseURL = projectassets.NormalizePiBaseURL(configured)
+		default:
+			targetAddr = defaultPiLauncherAddr
+			targetBaseURL = projectassets.NormalizePiBaseURL(targetAddr)
+		}
+	}
+	targetBaseURL = projectassets.NormalizePiBaseURL(targetBaseURL)
+
+	targetModel := strings.TrimSpace(modelFlag)
+	modelAutoDetected, modelReplacedStaleDefault, backendActive, adoptedDetected := false, false, false, false
+	detectedModel, reachable, _, resolvedBaseURL, advertisedModels, advertisedWindows, advertisedHalo := probePiBackendWithCatalog(targetBaseURL, 1500*time.Millisecond)
+	if reachable {
+		backendActive = true
+		targetBaseURL = resolvedBaseURL
+		if projectassets.ShouldAdoptDetectedPiModel(settingsPath, modelFlag, detectedModel) {
+			targetModel = detectedModel
+			adoptedDetected = true
+			modelAutoDetected = true
+		}
+	}
+	if targetModel == "" {
+		if existing, err := projectassets.PiSettingsDefaultModel(settingsPath); err == nil && existing != "" && projectassets.PiDefaultModelIsDeliberate(existing, advertisedModels) {
+			targetModel = existing
+		} else if detectedModel != "" && detectedModel != "mock" {
+			targetModel = detectedModel
+			modelAutoDetected = true
+			modelReplacedStaleDefault = true
+		} else {
+			targetModel = projectassets.DefaultPiModelID
+		}
+	}
+	servedWindow := windowFlag
+	if servedWindow <= 0 {
+		servedWindow = piAdvertisedModelWindow(targetModel, advertisedWindows)
+	}
+	budget := projectassets.PiModelContextBudget(targetModel, servedWindow)
+	if piAdvertisedModelUsesHalo(targetModel, advertisedHalo) {
+		budget = projectassets.PiContextBudgetFor(budget.ServedWindow, projectassets.HaloPiColdAdmission.MaxTrigger())
+	}
+	return targetAddr, targetBaseURL, targetModel, servedWindow, budget, backendActive, modelAutoDetected, modelReplacedStaleDefault, adoptedDetected
+}
+
+func writePiLaunchConfigs(stderr io.Writer, launch piLaunchOptions, servedWindow int, budget projectassets.PiContextBudget, safeSettings bool, settingsPath string, modelAutoDetected, modelReplacedStaleDefault bool) {
+	if launch.writeConfig {
+		resolvedPath, modified, err := projectassets.EnsurePiProviderConfigForWindow(launch.configPath, launch.baseURL, launch.model, servedWindow)
+		if err != nil && !launch.quiet {
+			fmt.Fprintf(stderr, "fak pi: warning: could not update Pi config %s: %v\n", resolvedPath, err)
+		} else if modified && !launch.quiet {
+			fmt.Fprintf(stderr, "fak pi: updated %s with provider \"fak\" (baseURL: %s, model: %s, contextWindow: %d of %d served)\n", resolvedPath, launch.baseURL, launch.model, budget.ResidentTarget, budget.ServedWindow)
+		}
+	}
+	if safeSettings {
+		sPath, modified, err := projectassets.EnsurePiSafeCompaction(settingsPath, budget)
+		if err != nil && !launch.quiet {
+			fmt.Fprintf(stderr, "fak pi: warning: could not update Pi settings %s: %v\n", sPath, err)
+		} else if modified && !launch.quiet {
+			fmt.Fprintf(stderr, "fak pi: wrote safe compaction to %s (reserveTokens: %d, keepRecentTokens: %d)\n", sPath, budget.ReserveTokens, budget.KeepRecentTokens)
+		}
+	}
+	if launch.writeConfig {
+		var dPath string
+		var dModified bool
+		var dErr error
+		if modelAutoDetected && !modelReplacedStaleDefault {
+			dPath, dModified, dErr = projectassets.EnsurePiDefaultProviderModelIfAbsent(settingsPath, launch.provider, launch.model)
+		} else {
+			dPath, dModified, dErr = projectassets.EnsurePiDefaultProviderModel(settingsPath, launch.provider, launch.model)
+		}
+		if dErr != nil && !launch.quiet {
+			fmt.Fprintf(stderr, "fak pi: warning: could not pin Pi default provider/model in %s: %v\n", dPath, dErr)
+		} else if dModified && !launch.quiet {
+			fmt.Fprintf(stderr, "fak pi: pinned Pi default to provider %q model %q in %s\n", launch.provider, launch.model, dPath)
+		}
+	}
+}
+
+func renderPiDryRun(stdout, stderr io.Writer, launch piLaunchOptions, modelFlag string, adoptedDetected bool, budget projectassets.PiContextBudget, safeSettings bool, routerKey string, argvOut []string) {
+	fmt.Fprintln(stderr, "fak pi: dry-run - not launching")
+	mode := "direct"
+	if launch.guarded {
+		mode = "guarded"
+	}
+	fmt.Fprintf(stderr, "  mode        = %s\n", mode)
+	fmt.Fprintf(stderr, "  backend     = %s\n", launch.baseURL)
+	fmt.Fprintf(stderr, "  provider    = %s\n", launch.provider)
+	fmt.Fprintf(stderr, "  model       = %s (%s)\n", launch.model, piModelSource(modelFlag, adoptedDetected))
+	if launch.skillPack != "" {
+		fmt.Fprintf(stderr, "  skills      = %s\n", launch.skillPack)
+	} else {
+		fmt.Fprintln(stderr, "  skills      = (no project skill pack discovered)")
+	}
+	fmt.Fprintf(stderr, "  context     = contextWindow %d tokens of %d served window, maxTokens %d (%s)\n", budget.ResidentTarget, budget.ServedWindow, budget.MaxOutputTokens, budget.Provenance)
+	fmt.Fprintf(stderr, "  compaction  = reserve %d, keep %d, fires at %d (write=%t)\n", budget.ReserveTokens, budget.KeepRecentTokens, budget.Envelope.CompactTrigger, safeSettings)
+	if !budget.Viable {
+		fmt.Fprintf(stderr, "  warning     = %s\n", budget.Reason)
+	}
+	fmt.Fprintln(stderr, "  provider-ext= -e <session-provider-extension> (installed and cleaned by the selected launch mode; no persistent config write)")
+	if !launch.guarded {
+		if routerKey != "" {
+			fmt.Fprintln(stderr, "  gateway-key = resolved for the selected origin (session-only; value never printed)")
+		} else {
+			fmt.Fprintln(stderr, "  gateway-key = none resolved (keyless session)")
+		}
+	}
+	fmt.Fprintln(stderr, "  command     = "+strings.Join(argvOut, " "))
+	fmt.Fprintln(stdout, strings.Join(argvOut, " "))
 }
 
 // piAdvertisedModelWindow prefers an exact model id, then the same qualified/case

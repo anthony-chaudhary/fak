@@ -162,7 +162,12 @@ func TestAgentBashTimeoutCLIHelper(t *testing.T) {
 
 // fak-test:runtime fast est=1s
 func TestAgentBashTimeoutChild(t *testing.T) {
-	if os.Getenv("FAK_AGENT_BASH_TIMEOUT_CHILD") == "1" {
+	switch mode := os.Getenv("FAK_AGENT_BASH_TIMEOUT_CHILD"); mode {
+	case "":
+		return
+	case "1":
 		time.Sleep(250 * time.Millisecond)
+	default:
+		t.Fatalf("unexpected FAK_AGENT_BASH_TIMEOUT_CHILD=%q", mode)
 	}
 }

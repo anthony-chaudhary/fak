@@ -254,127 +254,31 @@ func runGuardChildAndReport(command []string, injected [][2]string, pinUpstream 
 	wireRetries := 0
 	wireLimit := guardWireRetryLimit()
 	for {
-		startupProgress.Phase("broker/preparing child")
-		_, child, err := launchGuardChildWithBroker(command, injected, pinUpstream, spawnMeta, spawnBroker, rotation.launcher())
-		if err != nil {
-			err = errors.Join(err, queueLifecycle.abortLaunching())
-			startupProgress.Abort()
-			guardDumpStartupReportOnLaunchFail(os.Stderr, srv, dumpStartupOnLaunchFail)
-			finishGuardChildAndReport(err, nil, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		child, childStdout, childStderr, childStarted, rotationEvidenceBefore, resourcePolicy, job, releaseHostGrant, ok := startAndRegisterGuardChild(
+			command, injected, pinUpstream, spawnMeta, spawnBroker, rotation.launcher(),
+			queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler, dumpStartupOnLaunchFail, startupProgress, nil,
+		)
+		if !ok {
 			return
 		}
-		childStderr := guardCaptureChildStderr(child, agentName)
-		childStdout := guardCaptureChildStdout(child, command, agentName)
-		terminalRestore := maybeCaptureGuardChildHarnessTerminalRestoreForPlan(spawnMeta.LaunchPlan)
-		childStarted := time.Now()
-		srv.BeginChildStartup(childStarted)
-		rotationEvidenceBefore := srv.RotationEvidenceSnapshot()
-		startupProgress.Phase("OS process start")
-		resourcePolicy := guardResourcePolicyConfigured()
-		job, releaseHostGrant, startErr := startGuardChildWithHostGrant(context.Background(), child, windowgate.ManagedJobConfig{
-			MemoryLimitBytes:    resourcePolicy.MaxTreeBytes,
-			ReadBytesPerSecond:  resourcePolicy.ResourceBudget.ReadBytesPerSecond,
-			WriteBytesPerSecond: resourcePolicy.ResourceBudget.WriteBytesPerSecond,
-		})
-		if startErr != nil {
-			if child.Process == nil {
-				startErr = errors.Join(startErr, queueLifecycle.abortLaunching())
-			}
-			startupProgress.Abort()
-			terminalGuardChild(child, startErr, "launch_failed")
-			finishGuardChildAndReport(startErr, nil, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
-		}
-		if resourcePolicy.ResourceBudget.ReadBytesPerSecond > 0 || resourcePolicy.ResourceBudget.WriteBytesPerSecond > 0 {
-			if ioErr := job.IORateControlError(); ioErr != nil {
-				resourcePolicy.NativeIORateControlError = ioErr.Error()
-			}
-		}
-		terminalRestore.RepairAfterStart()
-		startupProgress.Phase("child registration")
-		if err := startBoundGuardRegistration(child); err != nil {
-			startupProgress.Abort()
-			_ = child.Process.Kill()
-			var waitErr error
-			child.ProcessState, waitErr = child.Process.Wait()
-			if child.ProcessState == nil {
-				err = errors.Join(err, waitErr, job.Close())
-			} else {
-				err = errors.Join(err, waitErr, finishGuardChildHostGrant(job, releaseHostGrant))
-			}
-			finishGuardChildAndReport(err, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
-		}
-		if err := queueLifecycle.markRunning(); err != nil {
-			startupProgress.Abort()
-			_ = child.Process.Kill()
-			waitErr := child.Wait()
-			err = errors.Join(err, waitErr, finishGuardChildHostGrant(job, releaseHostGrant))
-			finishGuardChildAndReport(err, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
-		}
-		startupProgress.Started()
 		lifecycle := startCrashJournalPulse(guardTraceID, child.Process.Pid)
 		wait := make(chan error, 1)
 		go func() { wait <- child.Wait() }()
-		var runErr error
 		resourceStop := make(chan struct{})
 		resourcePolicy.Stop = resourceStop
 		resourceEvents := startGuardChildResourceMonitor(child.Process.Pid, guardTraceID, agentName, resourcePolicy)
 		runErr, event, contain := waitGuardChildWithoutRestart(wait, resourceEvents, os.Stderr)
 		if contain {
-			markGuardChildTerminalIntent(child, "resource_limit")
-			runErr = stopGuardChild(child, wait, 0)
-			if child.ProcessState == nil {
-				closeErr := job.Close()
-				lifecycle.finish(false)
-				finishGuardChildAndReport(errors.Join(runErr, closeErr), child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			nextCmd, relaunch := handleGuardChildResourceLimit(
+				child, wait, job, releaseHostGrant, lifecycle, event, &resourceRetries,
+				command, agentName, codexSessionStatePath, guardTraceID, childStarted, spawnMeta.PromptFuel,
+				rsiSession, auditJournal, queueLifecycle, srv, cancel, serveErr, quiet, auditSeq0, provider, dojoMode, sampler,
+			)
+			if !relaunch {
 				return
 			}
-			if cleanupErr := finishGuardChildHostGrant(job, releaseHostGrant); cleanupErr != nil {
-				lifecycle.finish(false)
-				finishGuardChildAndReport(errors.Join(runErr, cleanupErr), child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
-			lifecycle.finish(false)
-			terminalGuardChild(child, runErr, "resource_limit")
-			receiptErr := guardWriteResourceReceipt(event, guardTraceID, agentName, child.Process.Pid)
-			guardReportChildResourceReaped(os.Stderr, event)
-			resourceErr := fmt.Errorf("child resource limit: %s", event.Reason)
-			appendGuardChildExitWitnessWithReason(auditJournal, agentName, guardTraceID, resourceErr, child.ProcessState, childStarted, event.Resource.Reason, spawnMeta.PromptFuel)
-			if receiptErr != nil {
-				resourceErr = guardHandleResourceReceiptFailure(os.Stderr, rsiSession, guardTraceID, agentName, receiptErr)
-				fmt.Fprintf(os.Stderr, "fak guard: %v\n", resourceErr)
-				finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
-			verdict := resourceRetries.decide(event, agentName, sessionStartSHA())
-			if verdict.Action == guardResourceRetryRelaunch {
-				nextCommand, reattachErr := guardResourceReattachCommand(command, agentName, codexSessionStatePath, guardTraceID)
-				if reattachErr != nil {
-					guardRecordResourceReattachUnavailable(auditJournal, agentName, guardTraceID)
-					fmt.Fprintln(os.Stderr, guardResourceReattachUnavailableStatus(agentName, guardTraceID, reattachErr))
-					resourceErr = fmt.Errorf("%s: %w", guardResourceReattachUnavailable, resourceErr)
-					finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-					return
-				}
-				guardReportResourceRestart(os.Stderr, agentName, verdict, nextCommand)
-				time.Sleep(verdict.Delay)
-				guardRecordResourceRestart(auditJournal, os.Stderr, agentName, guardTraceID, verdict.Attempt)
-				command = nextCommand
-				continue
-			}
-			if verdict.Action == guardResourceRetryExhausted {
-				guardRecordResourceRestartGiveUp(auditJournal, agentName, guardTraceID)
-				fmt.Fprintln(os.Stderr, guardResourceRestartGiveUpStatus(verdict, guardTraceID))
-				resourceErr = fmt.Errorf("%s: %w", guardResourceRestartExhaustedReason, resourceErr)
-			} else if verdict.Cause == guardResourceRestartCauseNoReattach {
-				guardRecordResourceReattachUnavailable(auditJournal, agentName, guardTraceID)
-				fmt.Fprintln(os.Stderr, guardResourceReattachUnavailableStatus(agentName, guardTraceID, nil))
-				resourceErr = fmt.Errorf("%s: %w", guardResourceReattachUnavailable, resourceErr)
-			}
-			finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
+			command = nextCmd
+			continue
 		}
 		close(resourceStop)
 		lifecycle.finish(runErr == nil)
@@ -386,14 +290,6 @@ func runGuardChildAndReport(command []string, injected [][2]string, pinUpstream 
 		if rec, parked := guardGoalParked(); parked {
 			queueLifecycle.hold(guardAgentQueueHoldParked)
 			fmt.Fprintf(os.Stderr, "fak guard: goal parked outside active context budget until %d; reason=%s; %s; next=%s\n", rec.ParkedUntil, rec.Reason, guardParkProbeStatus(rec, time.Now()), rec.NextAction)
-			// #5862: a bare `break` here left the loop with NO teardown at all — no
-			// witness row, no journal flush/Close, no refusal carry-forward sidecar, and
-			// no gateway cancel — so a parked session's journal stayed zero-byte and its
-			// cause was unrecoverable. Tear down exactly like the supervised loop's parked
-			// branches: witness first (finishGuardChildAndReport closes the journal), then
-			// report. runErr is deliberately dropped for the same reason the supervised
-			// sibling drops it — a park is a scheduled resume, not a session failure, so
-			// the process keeps the exit-0 semantics the `break` already had.
 			appendGuardChildExitWitness(auditJournal, agentName, guardTraceID, nil, child.ProcessState, childStarted, spawnMeta.PromptFuel)
 			finishGuardChildAndReport(nil, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
 			return
@@ -442,6 +338,171 @@ func runGuardChildAndReport(command []string, injected [][2]string, pinUpstream 
 		finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
 		return
 	}
+}
+
+func startAndRegisterGuardChild(
+	command []string,
+	injected [][2]string,
+	pinUpstream bool,
+	spawnMeta guardChildSpawnMetadata,
+	spawnBroker *toolprocgate.SpawnBroker,
+	rotLauncher guardChildLauncher,
+	queueLifecycle *guardAgentQueueLifecycle,
+	srv *gateway.Server,
+	cancel context.CancelFunc,
+	serveErr <-chan error,
+	quiet bool,
+	auditJournal *journal.Journal,
+	auditSeq0 uint64,
+	guardTraceID, agentName, provider string,
+	dojoMode bool,
+	sampler *harnessres.Sampler,
+	dumpStartupOnLaunchFail bool,
+	startupProgress *guardStartupProgress,
+	extraEnv [][2]string,
+) (*exec.Cmd, fmt.Stringer, fmt.Stringer, time.Time, map[string]uint64, guardResourcePolicy, *windowgate.JobObject, func() error, bool) {
+	startupProgress.Phase("broker/preparing child")
+	_, child, err := launchGuardChildWithBroker(command, injected, pinUpstream, spawnMeta, spawnBroker, rotLauncher, extraEnv...)
+	if err != nil {
+		err = errors.Join(err, queueLifecycle.abortLaunching())
+		startupProgress.Abort()
+		guardDumpStartupReportOnLaunchFail(os.Stderr, srv, dumpStartupOnLaunchFail)
+		finishGuardChildAndReport(err, nil, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, nil, time.Time{}, nil, guardResourcePolicy{}, nil, nil, false
+	}
+	childStderr := guardCaptureChildStderr(child, agentName)
+	childStdout := guardCaptureChildStdout(child, command, agentName)
+	terminalRestore := maybeCaptureGuardChildHarnessTerminalRestoreForPlan(spawnMeta.LaunchPlan)
+	childStarted := time.Now()
+	srv.BeginChildStartup(childStarted)
+	rotationEvidenceBefore := srv.RotationEvidenceSnapshot()
+	startupProgress.Phase("OS process start")
+	resourcePolicy := guardResourcePolicyConfigured()
+	job, releaseHostGrant, startErr := startGuardChildWithHostGrant(context.Background(), child, windowgate.ManagedJobConfig{
+		MemoryLimitBytes:    resourcePolicy.MaxTreeBytes,
+		ReadBytesPerSecond:  resourcePolicy.ResourceBudget.ReadBytesPerSecond,
+		WriteBytesPerSecond: resourcePolicy.ResourceBudget.WriteBytesPerSecond,
+	})
+	if startErr != nil {
+		if child.Process == nil {
+			startErr = errors.Join(startErr, queueLifecycle.abortLaunching())
+		}
+		startupProgress.Abort()
+		if rotLauncher == nil {
+			guardDumpStartupReportOnLaunchFail(os.Stderr, srv, dumpStartupOnLaunchFail)
+		} else {
+			terminalGuardChild(child, startErr, "launch_failed")
+		}
+		finishGuardChildAndReport(startErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, nil, time.Time{}, nil, guardResourcePolicy{}, nil, nil, false
+	}
+	if resourcePolicy.ResourceBudget.ReadBytesPerSecond > 0 || resourcePolicy.ResourceBudget.WriteBytesPerSecond > 0 {
+		if ioErr := job.IORateControlError(); ioErr != nil {
+			resourcePolicy.NativeIORateControlError = ioErr.Error()
+		}
+	}
+	terminalRestore.RepairAfterStart()
+	startupProgress.Phase("child registration")
+	if err := startBoundGuardRegistration(child); err != nil {
+		startupProgress.Abort()
+		_ = child.Process.Kill()
+		var waitErr error
+		child.ProcessState, waitErr = child.Process.Wait()
+		if child.ProcessState == nil {
+			err = errors.Join(err, waitErr, job.Close())
+		} else {
+			err = errors.Join(err, waitErr, finishGuardChildHostGrant(job, releaseHostGrant))
+		}
+		finishGuardChildAndReport(err, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, nil, time.Time{}, nil, guardResourcePolicy{}, nil, nil, false
+	}
+	if err := queueLifecycle.markRunning(); err != nil {
+		startupProgress.Abort()
+		_ = child.Process.Kill()
+		waitErr := child.Wait()
+		err = errors.Join(err, waitErr, finishGuardChildHostGrant(job, releaseHostGrant))
+		finishGuardChildAndReport(err, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, nil, time.Time{}, nil, guardResourcePolicy{}, nil, nil, false
+	}
+	startupProgress.Started()
+	return child, childStdout, childStderr, childStarted, rotationEvidenceBefore, resourcePolicy, job, releaseHostGrant, true
+}
+
+func handleGuardChildResourceLimit(
+	child *exec.Cmd,
+	wait <-chan error,
+	job *windowgate.JobObject,
+	releaseHostGrant func() error,
+	lifecycle *crashJournalPulse,
+	event guardChildWaitEvent,
+	resourceRetries *guardResourceRetryState,
+	command []string,
+	agentName, codexSessionStatePath, guardTraceID string,
+	childStarted time.Time,
+	promptFuel *promptFuel,
+	rsiSession *guardRSISession,
+	auditJournal *journal.Journal,
+	queueLifecycle *guardAgentQueueLifecycle,
+	srv *gateway.Server,
+	cancel context.CancelFunc,
+	serveErr <-chan error,
+	quiet bool,
+	auditSeq0 uint64,
+	provider string,
+	dojoMode bool,
+	sampler *harnessres.Sampler,
+) ([]string, bool) {
+	markGuardChildTerminalIntent(child, "resource_limit")
+	runErr := stopGuardChild(child, wait, 0)
+	if child.ProcessState == nil {
+		closeErr := job.Close()
+		lifecycle.finish(false)
+		finishGuardChildAndReport(errors.Join(runErr, closeErr), child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, false
+	}
+	if cleanupErr := finishGuardChildHostGrant(job, releaseHostGrant); cleanupErr != nil {
+		lifecycle.finish(false)
+		finishGuardChildAndReport(errors.Join(runErr, cleanupErr), child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, false
+	}
+	lifecycle.finish(false)
+	terminalGuardChild(child, runErr, "resource_limit")
+	receiptErr := guardWriteResourceReceipt(event, guardTraceID, agentName, child.Process.Pid)
+	guardReportChildResourceReaped(os.Stderr, event)
+	resourceErr := fmt.Errorf("child resource limit: %s", event.Reason)
+	appendGuardChildExitWitnessWithReason(auditJournal, agentName, guardTraceID, resourceErr, child.ProcessState, childStarted, event.Resource.Reason, promptFuel)
+	if receiptErr != nil {
+		resourceErr = guardHandleResourceReceiptFailure(os.Stderr, rsiSession, guardTraceID, agentName, receiptErr)
+		fmt.Fprintf(os.Stderr, "fak guard: %v\n", resourceErr)
+		finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, false
+	}
+	verdict := resourceRetries.decide(event, agentName, sessionStartSHA())
+	if verdict.Action == guardResourceRetryRelaunch {
+		nextCommand, reattachErr := guardResourceReattachCommand(command, agentName, codexSessionStatePath, guardTraceID)
+		if reattachErr != nil {
+			guardRecordResourceReattachUnavailable(auditJournal, agentName, guardTraceID)
+			fmt.Fprintln(os.Stderr, guardResourceReattachUnavailableStatus(agentName, guardTraceID, reattachErr))
+			resourceErr = fmt.Errorf("%s: %w", guardResourceReattachUnavailable, resourceErr)
+			finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			return nil, false
+		}
+		guardReportResourceRestart(os.Stderr, agentName, verdict, nextCommand)
+		time.Sleep(verdict.Delay)
+		guardRecordResourceRestart(auditJournal, os.Stderr, agentName, guardTraceID, verdict.Attempt)
+		return nextCommand, true
+	}
+	if verdict.Action == guardResourceRetryExhausted {
+		guardRecordResourceRestartGiveUp(auditJournal, agentName, guardTraceID)
+		fmt.Fprintln(os.Stderr, guardResourceRestartGiveUpStatus(verdict, guardTraceID))
+		resourceErr = fmt.Errorf("%s: %w", guardResourceRestartExhaustedReason, resourceErr)
+	} else if verdict.Cause == guardResourceRestartCauseNoReattach {
+		guardRecordResourceReattachUnavailable(auditJournal, agentName, guardTraceID)
+		fmt.Fprintln(os.Stderr, guardResourceReattachUnavailableStatus(agentName, guardTraceID, nil))
+		resourceErr = fmt.Errorf("%s: %w", guardResourceReattachUnavailable, resourceErr)
+	}
+	finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+	return nil, false
 }
 
 func handleGuardCrashRestart(
@@ -577,77 +638,19 @@ func runGuardChildSupervisedAndReport(command []string, injected [][2]string, pi
 			finishGuardChildAndReport(err, nil, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
 			return
 		}
-		startupProgress.Phase("broker/preparing child")
-		_, child, err := launchGuardChildWithBroker(command, injected, pinUpstream, spawnMeta, spawnBroker, nil, extraEnv...)
+		child, childStdout, childStderr, childStarted, rotationEvidenceBefore, resourcePolicy, job, releaseHostGrant, ok := startAndRegisterGuardChild(
+			command, injected, pinUpstream, spawnMeta, spawnBroker, nil,
+			queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler, dumpStartupOnLaunchFail, startupProgress, extraEnv,
+		)
+		if !ok {
+			return
+		}
 		wait := make(chan error, 1)
-		if err != nil {
-			err = errors.Join(err, queueLifecycle.abortLaunching())
-			startupProgress.Abort()
-			guardDumpStartupReportOnLaunchFail(os.Stderr, srv, dumpStartupOnLaunchFail)
-			finishGuardChildAndReport(err, nil, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
-		}
-		childStderr := guardCaptureChildStderr(child, agentName)
-		childStdout := guardCaptureChildStdout(child, command, agentName)
-		terminalRestore := maybeCaptureGuardChildHarnessTerminalRestoreForPlan(spawnMeta.LaunchPlan)
-		childStarted := time.Now()
-		srv.BeginChildStartup(childStarted)
-		rotationEvidenceBefore := srv.RotationEvidenceSnapshot()
-		startupProgress.Phase("OS process start")
-		resourcePolicy := guardResourcePolicyConfigured()
-		job, releaseHostGrant, err := startGuardChildWithHostGrant(context.Background(), child, windowgate.ManagedJobConfig{
-			MemoryLimitBytes:    resourcePolicy.MaxTreeBytes,
-			ReadBytesPerSecond:  resourcePolicy.ResourceBudget.ReadBytesPerSecond,
-			WriteBytesPerSecond: resourcePolicy.ResourceBudget.WriteBytesPerSecond,
-		})
-		if err != nil {
-			if child.Process == nil {
-				err = errors.Join(err, queueLifecycle.abortLaunching())
-			}
-			startupProgress.Abort()
-			// Start/containment failing IS a launch failure: either the child never ran, or
-			// StartInNewJob reaped it because the teardown invariant could not be armed.
-			guardDumpStartupReportOnLaunchFail(os.Stderr, srv, dumpStartupOnLaunchFail)
-			finishGuardChildAndReport(err, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
-		}
-		if resourcePolicy.ResourceBudget.ReadBytesPerSecond > 0 || resourcePolicy.ResourceBudget.WriteBytesPerSecond > 0 {
-			if ioErr := job.IORateControlError(); ioErr != nil {
-				resourcePolicy.NativeIORateControlError = ioErr.Error()
-			}
-		}
-		terminalRestore.RepairAfterStart()
-		startupProgress.Phase("child registration")
-		if err := startBoundGuardRegistration(child); err != nil {
-			startupProgress.Abort()
-			_ = child.Process.Kill()
-			var waitErr error
-			child.ProcessState, waitErr = child.Process.Wait()
-			if child.ProcessState == nil {
-				err = errors.Join(err, waitErr, job.Close())
-			} else {
-				err = errors.Join(err, waitErr, finishGuardChildHostGrant(job, releaseHostGrant))
-			}
-			finishGuardChildAndReport(err, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
-		}
-		if err := queueLifecycle.markRunning(); err != nil {
-			startupProgress.Abort()
-			_ = child.Process.Kill()
-			waitErr := child.Wait()
-			err = errors.Join(err, waitErr, finishGuardChildHostGrant(job, releaseHostGrant))
-			finishGuardChildAndReport(err, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
-		}
-		startupProgress.Started()
 		lifecycle := startCrashJournalPulse(guardTraceID, child.Process.Pid)
 		go func() {
 			runErr := child.Wait()
 			lifecycle.finish(runErr == nil)
 			terminalGuardChild(child, runErr, "")
-			// Keep runErr's concrete type when cleanup succeeds: the supervised loop
-			// type-asserts it (*exec.ExitError) for crash classification, typed Codex
-			// refusals and the child's exit code, and errors.Join always wraps.
 			if cleanupErr := finishGuardChildHostGrant(job, releaseHostGrant); cleanupErr != nil {
 				runErr = errors.Join(runErr, cleanupErr)
 			}
@@ -668,267 +671,288 @@ func runGuardChildSupervisedAndReport(command []string, injected [][2]string, pi
 		close(resourceStop)
 		switch event.Kind {
 		case guardChildResourceLimit:
-			markGuardChildTerminalIntent(child, "resource_limit")
-			if stopErr := stopGuardChild(child, wait, 0); isGuardHostGrantCleanupError(stopErr) || child.ProcessState == nil {
-				finishGuardChildAndReport(stopErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			nextCmd, relaunch := handleSupervisedChildResourceLimit(
+				child, wait, event, restarter, &resourceRetries, command, agentName, codexSessionStatePath, guardTraceID,
+				childStarted, spawnMeta.PromptFuel, rsiSession, auditJournal, queueLifecycle, srv, cancel, serveErr, quiet, auditSeq0, provider, dojoMode, sampler,
+			)
+			if !relaunch {
 				return
 			}
-			receiptErr := guardWriteResourceReceipt(event, guardTraceID, agentName, child.Process.Pid)
-			guardReportChildResourceReaped(os.Stderr, event)
-			resourceErr := fmt.Errorf("child resource limit: %s", event.Reason)
-			appendGuardChildExitWitnessWithReason(auditJournal, agentName, guardTraceID, resourceErr, child.ProcessState, childStarted, event.Resource.Reason, spawnMeta.PromptFuel)
-			if receiptErr != nil {
-				resourceErr = guardHandleResourceReceiptFailure(restarter.stderr, rsiSession, guardTraceID, agentName, receiptErr)
-				if restarter.stderr != nil {
-					fmt.Fprintf(restarter.stderr, "fak guard: %v\n", resourceErr)
-				}
-				finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
-			verdict := resourceRetries.decide(event, agentName, sessionStartSHA())
-			if verdict.Action == guardResourceRetryRelaunch {
-				nextCommand, reattachErr := guardResourceReattachCommand(command, agentName, codexSessionStatePath, guardTraceID)
-				if reattachErr != nil {
-					guardRecordResourceReattachUnavailable(auditJournal, agentName, guardTraceID)
-					if restarter.stderr != nil {
-						fmt.Fprintln(restarter.stderr, guardResourceReattachUnavailableStatus(agentName, guardTraceID, reattachErr))
-					}
-					resourceErr = fmt.Errorf("%s: %w", guardResourceReattachUnavailable, resourceErr)
-					finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-					return
-				}
-				guardReportResourceRestart(restarter.stderr, agentName, verdict, nextCommand)
-				time.Sleep(verdict.Delay)
-				guardRecordResourceRestart(auditJournal, restarter.stderr, agentName, guardTraceID, verdict.Attempt)
-				command = nextCommand
-				continue
-			}
-			if verdict.Action == guardResourceRetryExhausted {
-				guardRecordResourceRestartGiveUp(auditJournal, agentName, guardTraceID)
-				if restarter.stderr != nil {
-					fmt.Fprintln(restarter.stderr, guardResourceRestartGiveUpStatus(verdict, guardTraceID))
-				}
-				resourceErr = fmt.Errorf("%s: %w", guardResourceRestartExhaustedReason, resourceErr)
-			} else if verdict.Cause == guardResourceRestartCauseNoReattach {
-				guardRecordResourceReattachUnavailable(auditJournal, agentName, guardTraceID)
-				if restarter.stderr != nil {
-					fmt.Fprintln(restarter.stderr, guardResourceReattachUnavailableStatus(agentName, guardTraceID, nil))
-				}
-				resourceErr = fmt.Errorf("%s: %w", guardResourceReattachUnavailable, resourceErr)
-			}
-			finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
+			command = nextCmd
+			continue
 		case guardChildCompleted:
-			runErr := event.RunErr
-			if isGuardHostGrantCleanupError(runErr) {
-				finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			nextCmd, nextInj, nextWire, nextCrash, nextHead, nextNoProg, relaunch := handleSupervisedChildCompleted(
+				event.RunErr, child, childStdout, childStderr, childStarted, rotationEvidenceBefore,
+				command, injected, credPath, rotation, wireErrors, wireRetries, wireLimit,
+				crashRestarts, crashLimit, crashProgressHead, crashNoProgress, crashNoProgressLimit,
+				restarter, rsiSession, spawnMeta.PromptFuel, auditJournal, queueLifecycle, srv, cancel, serveErr, quiet, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler,
+			)
+			if !relaunch {
 				return
 			}
-			if rec, parked := guardGoalParked(); parked {
-				queueLifecycle.hold(guardAgentQueueHoldParked)
-				fmt.Fprintf(os.Stderr, "fak guard: goal parked outside active context budget until %d; reason=%s; %s; next=%s\n", rec.ParkedUntil, rec.Reason, guardParkProbeStatus(rec, time.Now()), rec.NextAction)
-				// #5862: this is the branch the FLEET takes. Dispatch always passes
-				// --max-duration (1740s), and maxDurationLimit > 0 routes every dispatched
-				// worker into this supervised loop (guard.go), so a turn-0 provider 429 that
-				// parks the goal tears down HERE. It used to skip the witness while its
-				// guardChildRestart sibling below wrote one — and that asymmetry alone is why
-				// a parked session's journal was zero-byte even though its .refusals.json
-				// sidecar (written inside finishGuardChildAndReport) was not. The child has
-				// already exited on this branch, so there is nothing to stop: append the
-				// witness before the report, which closes the journal.
-				appendGuardChildExitWitness(auditJournal, agentName, guardTraceID, nil, child.ProcessState, childStarted, spawnMeta.PromptFuel)
-				finishGuardChildAndReport(nil, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
-			if guardRefuseCodexCLIUsage(runErr, child.ProcessState, agentName, guardTraceID, childStderr.String(), childStarted, auditJournal, restarter.stderr) ||
-				guardRefuseCodexInvalidJSON(runErr, child.ProcessState, agentName, guardTraceID, childStdout.String(), childStarted, auditJournal, restarter.stderr) {
-				finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
-			if next, ok := guardMaybeRecoverAuthCrash(runErr, command, credPath, agentName, quiet, os.Stderr); ok {
-				command = next
-				continue
-			}
-			if next, ok := guardMaybeRetryTransientWireCrash(runErr, child.ProcessState, command, agentName, wireErrors.Consume(time.Now()), wireRetries, wireLimit, true, nil); ok {
-				wireRetries++
-				guardRecordWireRetry(auditJournal, restarter.stderr, agentName, guardTraceID, runErr, child.ProcessState, childStarted, wireRetries, spawnMeta.PromptFuel)
-				command = next
-				continue
-			}
-			if nextCommand, nextInjected, ok := rotation.rotateAfterExit(runErr, guardRotationEvidenceSince(rotationEvidenceBefore, srv.RotationEvidenceSnapshot()), command, injected, auditJournal, guardTraceID, os.Stderr); ok {
-				command, injected = nextCommand, nextInjected
-				continue
-			}
-			if guardRecoverCapCrash(&command, runErr, agentName, childStarted, quiet, func() time.Duration {
-				v := serveSessions.QueryTimeBudget(guardTraceID, time.Now())
-				if !v.Bounded {
-					return 0
-				}
-				if v.Exceeded || v.Remaining <= 0 {
-					return -1
-				}
-				return v.Remaining
-			}(), os.Stderr) {
-				continue
-			}
-			if class, code, ok := guardMaybeRestartOnCrash(runErr, child.ProcessState, crashRestarts, crashLimit); ok {
-				guardMaybeLaunchCrashRSI(restarter.stderr, rsiSession, guardTraceID, agentName, class, code, crashRestarts)
-				crashRestarts++
-				var reap bool
-				crashProgressHead, crashNoProgress, reap = guardCrashNoProgressStep(crashProgressHead, sessionStartSHA(), crashNoProgress, crashNoProgressLimit)
-				if reap {
-					guardRecordCrashRestartGiveUp(auditJournal, agentName, guardTraceID)
-					fmt.Fprintln(restarter.stderr, guardCrashRestartGiveUpStatus(crashNoProgressLimit, guardTraceID))
-					break
-				}
-				guardReportCrashRestart(restarter.stderr, agentName, class, code, crashRestarts, crashLimit, command)
-				time.Sleep(guardCrashRestartDelay(crashRestarts))
-				guardRecordCrashRestart(auditJournal, restarter.stderr, agentName, guardTraceID, runErr, child.ProcessState, childStarted, crashRestarts, spawnMeta.PromptFuel)
-				command = guardRestartRelaunchCommand(command, agentName)
-				continue
-			}
-			finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-			return
+			command, injected = nextCmd, nextInj
+			wireRetries, crashRestarts, crashProgressHead, crashNoProgress = nextWire, nextCrash, nextHead, nextNoProg
+			continue
 		case guardChildRestart:
-			if rec, parked := guardGoalParked(); parked {
-				queueLifecycle.hold(guardAgentQueueHoldParked)
-				if !quiet {
-					fmt.Fprintf(os.Stderr, "fak guard: context budget signal ignored as terminal; goal parked until %d reason=%s %s\n", rec.ParkedUntil, rec.Reason, guardParkProbeStatus(rec, time.Now()))
-				}
-				markGuardChildTerminalIntent(child, "cancelled")
-				stopErr := stopGuardChild(child, wait, 2*time.Second)
-				appendGuardChildExitWitness(auditJournal, agentName, guardTraceID, nil, child.ProcessState, childStarted, spawnMeta.PromptFuel)
-				if !isGuardHostGrantCleanupError(stopErr) {
-					stopErr = nil
-				}
-				finishGuardChildAndReport(stopErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			nextCmd, nextExtra, nextRe, nextEq, nextProgHead, nextNoProgRe, ok := handleSupervisedChildRestart(
+				event.Restart, child, wait, childStarted, command, agentName, guardTraceID,
+				restarts, equivalentRestarts, progressHead, noProgressRestarts, noProgressLimit,
+				restarter, spawnMeta.PromptFuel, auditJournal, queueLifecycle, srv, cancel, serveErr, quiet, auditSeq0, provider, dojoMode, sampler,
+			)
+			if !ok {
 				return
 			}
-			ev := event.Restart
-			equivalentRestarts = equivalentRestarts.step(ev.Reason)
-			if equivalentRestarts.count >= guardEquivalentRestartLimit {
-				if restarter.stderr != nil {
-					fmt.Fprintln(restarter.stderr, guardEquivalentRestartStatus(equivalentRestarts, ev))
-				}
-				runErr := <-wait
-				finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
-			// #4609: advance or reset the no-progress counter by whether HEAD moved since the
-			// last progress checkpoint. A restart that landed a commit (HEAD advanced) resets both
-			// the counter and the checkpoint — a committing worker earns back its full runway; one
-			// that did not increments it. Skipped entirely when the reap is disabled or git offers
-			// no HEAD signal. This is a strictly EARLIER, progress-aware trip that sits on top of
-			// the raw --restart-limit backstop below (16, pinned by TestClaudeGuardRestartLimit),
-			// never a replacement for it.
-			if noProgressLimit > 0 && progressHead != "" {
-				progressHead, noProgressRestarts = guardNoProgressStep(progressHead, sessionStartSHA(), noProgressRestarts)
-			}
-			if noProgressLimit > 0 && progressHead != "" && noProgressRestarts >= noProgressLimit {
-				if restarter.stderr != nil {
-					fmt.Fprintln(restarter.stderr, guardNoProgressReapStatus(noProgressLimit, ev))
-				}
-				runErr := <-wait
-				finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
-			if restarter.limit > 0 && restarts >= restarter.limit {
-				if restarter.stderr != nil {
-					fmt.Fprintln(restarter.stderr, guardRestartLimitStatus(restarter.limit, ev))
-				}
-				runErr := <-wait
-				finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
-			restarts++
-			// Decide the relaunch command AND the handback mode it represents, so the
-			// hop recorded below matches the command actually launched.
-			handback := ""
-			if restarter.seedHandback {
-				// #3056 + authoritative-seed default (--restart-seed-handback, now ON by default):
-				// inject the bounded carryover seed as the recognized child's initial prompt
-				// (--append-system-prompt) AND strip any --continue, so the relaunch boots FRESH on the
-				// distilled seed instead of reattaching the exhausted transcript. Reattaching would
-				// re-inflate the very context window that just overflowed, so the child re-exhausts and
-				// restarts again (the restart loop this fix breaks); booting on the seed shrinks the
-				// window. A no-op for an unrecognized agent or an empty seed, which falls through to the
-				// #3055 default below.
-				if next, hb, injected := guardSeedPromptRelaunchCommand(command, agentName, ev.SeedText, restarter.stderr); injected {
-					command, handback = guardStripContinueFlag(next, agentName), hb
-				}
-			}
-			if handback == "" {
-				// #3055 fallback: no usable seed (empty seed, or an unrecognized agent whose prompt
-				// syntax fak will not guess), or --restart-seed-handback=false. Reattach the existing
-				// transcript on relaunch. The FAK_RESET_* env vars set below are advisory only (Claude
-				// Code reads none of them), so continuity comes from the wrapped agent's own resume flag
-				// — a recognized child resumes the captured conversation instead of booting cold and
-				// losing the task. Idempotent across repeated restarts; an unrecognized agent is
-				// relaunched unchanged (handback derives to continue/ORPHANED in the hop below). This
-				// path RE-INFLATES the exhausted window (no context shrink) — the hop one-liner marks it
-				// shrink=no so an operator can spot the restart that did not reduce the window.
-				command = guardRestartRelaunchCommand(command, agentName)
-			}
-			// #3057: ONE correlated record per restart — a RESTART_HOP row in the
-			// guard audit journal plus a single stderr one-liner carrying the same
-			// fields (from/to trace, seed size + file, handback mode, child session,
-			// continuity status) — replacing the two uncorrelated lines that used to
-			// be the only evidence a hidden relaunch ever happened. Queryable later
-			// via `fak guard restart-audit` and `fak session status <id>`.
-			guardEmitRestartHop(auditJournal, restarter.stderr, agentName, guardTraceID,
-				guardRestartHopFromEventHandback(ev, restarts, agentName, handback))
-			srv.SetDefaultTraceID(ev.ToTraceID)
-			extraEnv = guardRestartEnv(ev)
-			// Let the triggering response finish flushing to the wrapped client before
-			// stopping the process that initiated it.
-			time.Sleep(750 * time.Millisecond)
-			markGuardChildTerminalIntent(child, "restart")
-			if stopErr := stopGuardChild(child, wait, 2*time.Second); isGuardHostGrantCleanupError(stopErr) || child.ProcessState == nil {
-				finishGuardChildAndReport(stopErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-				return
-			}
+			command, extraEnv, restarts, equivalentRestarts, progressHead, noProgressRestarts = nextCmd, nextExtra, nextRe, nextEq, nextProgHead, nextNoProgRe
 		case guardChildTimeBudget:
-			queueLifecycle.hold(guardAgentQueueHoldBudget)
-			inFlight, commitDetail := isGuardCommitInFlight(child.Process.Pid, repoRoot())
-			if inFlight && deadlineCfg.CommitGracePeriod > 0 {
-				fmt.Fprintf(os.Stderr, "fak guard: %s — wall-clock deadline reached for %s, but commit in-flight (%s); granting up to %s grace period\n", event.Reason, guardTraceID, commitDetail, deadlineCfg.CommitGracePeriod.Round(time.Second))
-				if auditJournal != nil {
-					auditJournal.AppendAgentEvent("COMMIT_GRACE_ENTERED", guardTraceID, fmt.Sprintf("grace=%s reason=%s details=%s", deadlineCfg.CommitGracePeriod, event.Reason, commitDetail))
-				}
-				outcome, childErr := pollGuardCommitGrace(child.Process.Pid, repoRoot(), deadlineCfg.CommitGracePeriod, 250*time.Millisecond, wait)
-				switch outcome {
-				case guardCommitGraceChildExited:
-					fmt.Fprintf(os.Stderr, "fak guard: wrapped agent exited during commit grace period: %v\n", childErr)
-					appendGuardChildExitWitnessWithReason(auditJournal, agentName, guardTraceID, childErr, child.ProcessState, childStarted, session.ReasonTimeBudgetExhausted, spawnMeta.PromptFuel)
-					finishGuardChildAndReport(childErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
-					return
-				case guardCommitGraceCompleted:
-					fmt.Fprintf(os.Stderr, "fak guard: in-flight commit completed within grace period; stopping wrapped agent\n")
-					if auditJournal != nil {
-						auditJournal.AppendAgentEvent("COMMIT_GRACE_COMPLETED", guardTraceID, "")
-					}
-				case guardCommitGraceExpired:
-					fmt.Fprintf(os.Stderr, "fak guard: in-flight commit grace period (%s) expired; stopping wrapped agent\n", deadlineCfg.CommitGracePeriod.Round(time.Second))
-					if auditJournal != nil {
-						auditJournal.AppendAgentEvent("COMMIT_GRACE_EXPIRED", guardTraceID, fmt.Sprintf("grace=%s", deadlineCfg.CommitGracePeriod.Round(time.Second)))
-					}
-				}
-			} else {
-				if !quiet {
-					fmt.Fprintf(os.Stderr, "fak guard: %s — wall-clock --max-duration envelope elapsed for %s; stopping the wrapped agent\n", event.Reason, guardTraceID)
-				}
-			}
-			markGuardChildTerminalIntent(child, "time_budget")
-			stopGrace := deadlineCfg.ChildStopGrace
-			stopErr := stopGuardChild(child, wait, stopGrace)
-			appendGuardChildExitWitnessWithReason(auditJournal, agentName, guardTraceID, nil, child.ProcessState, childStarted, session.ReasonTimeBudgetExhausted, spawnMeta.PromptFuel)
-			if !isGuardHostGrantCleanupError(stopErr) {
-				stopErr = nil
-			}
-			finishGuardChildAndReport(stopErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			handleSupervisedChildTimeBudget(
+				event.Reason, child, wait, childStarted, deadlineCfg, spawnMeta.PromptFuel,
+				auditJournal, queueLifecycle, srv, cancel, serveErr, quiet, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler,
+			)
 			return
 		}
 	}
+}
+
+func handleSupervisedChildResourceLimit(
+	child *exec.Cmd, wait <-chan error, event guardChildWaitEvent, restarter *guardBudgetRestarter,
+	resourceRetries *guardResourceRetryState, command []string, agentName, codexSessionStatePath, guardTraceID string,
+	childStarted time.Time, promptFuel *promptFuel, rsiSession *guardRSISession,
+	auditJournal *journal.Journal, queueLifecycle *guardAgentQueueLifecycle, srv *gateway.Server,
+	cancel context.CancelFunc, serveErr <-chan error, quiet bool, auditSeq0 uint64, provider string, dojoMode bool, sampler *harnessres.Sampler,
+) ([]string, bool) {
+	markGuardChildTerminalIntent(child, "resource_limit")
+	if stopErr := stopGuardChild(child, wait, 0); isGuardHostGrantCleanupError(stopErr) || child.ProcessState == nil {
+		finishGuardChildAndReport(stopErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, false
+	}
+	receiptErr := guardWriteResourceReceipt(event, guardTraceID, agentName, child.Process.Pid)
+	guardReportChildResourceReaped(os.Stderr, event)
+	resourceErr := fmt.Errorf("child resource limit: %s", event.Reason)
+	appendGuardChildExitWitnessWithReason(auditJournal, agentName, guardTraceID, resourceErr, child.ProcessState, childStarted, event.Resource.Reason, promptFuel)
+	if receiptErr != nil {
+		resourceErr = guardHandleResourceReceiptFailure(restarter.stderr, rsiSession, guardTraceID, agentName, receiptErr)
+		if restarter.stderr != nil {
+			fmt.Fprintf(restarter.stderr, "fak guard: %v\n", resourceErr)
+		}
+		finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, false
+	}
+	verdict := resourceRetries.decide(event, agentName, sessionStartSHA())
+	if verdict.Action == guardResourceRetryRelaunch {
+		nextCommand, reattachErr := guardResourceReattachCommand(command, agentName, codexSessionStatePath, guardTraceID)
+		if reattachErr != nil {
+			guardRecordResourceReattachUnavailable(auditJournal, agentName, guardTraceID)
+			if restarter.stderr != nil {
+				fmt.Fprintln(restarter.stderr, guardResourceReattachUnavailableStatus(agentName, guardTraceID, reattachErr))
+			}
+			resourceErr = fmt.Errorf("%s: %w", guardResourceReattachUnavailable, resourceErr)
+			finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			return nil, false
+		}
+		guardReportResourceRestart(restarter.stderr, agentName, verdict, nextCommand)
+		time.Sleep(verdict.Delay)
+		guardRecordResourceRestart(auditJournal, restarter.stderr, agentName, guardTraceID, verdict.Attempt)
+		return nextCommand, true
+	}
+	if verdict.Action == guardResourceRetryExhausted {
+		guardRecordResourceRestartGiveUp(auditJournal, agentName, guardTraceID)
+		if restarter.stderr != nil {
+			fmt.Fprintln(restarter.stderr, guardResourceRestartGiveUpStatus(verdict, guardTraceID))
+		}
+		resourceErr = fmt.Errorf("%s: %w", guardResourceRestartExhaustedReason, resourceErr)
+	} else if verdict.Cause == guardResourceRestartCauseNoReattach {
+		guardRecordResourceReattachUnavailable(auditJournal, agentName, guardTraceID)
+		if restarter.stderr != nil {
+			fmt.Fprintln(restarter.stderr, guardResourceReattachUnavailableStatus(agentName, guardTraceID, nil))
+		}
+		resourceErr = fmt.Errorf("%s: %w", guardResourceReattachUnavailable, resourceErr)
+	}
+	finishGuardChildAndReport(resourceErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+	return nil, false
+}
+
+func handleSupervisedChildCompleted(
+	runErr error, child *exec.Cmd, childStdout, childStderr fmt.Stringer, childStarted time.Time, rotationEvidenceBefore map[string]uint64,
+	command []string, injected [][2]string, credPath string, rotation *guardRotationRuntime,
+	wireErrors *guardWireErrorGauge, wireRetries, wireLimit int,
+	crashRestarts, crashLimit int, crashProgressHead string, crashNoProgress, crashNoProgressLimit int,
+	restarter *guardBudgetRestarter, rsiSession *guardRSISession, promptFuel *promptFuel,
+	auditJournal *journal.Journal, queueLifecycle *guardAgentQueueLifecycle, srv *gateway.Server,
+	cancel context.CancelFunc, serveErr <-chan error, quiet bool, auditSeq0 uint64, guardTraceID, agentName, provider string, dojoMode bool, sampler *harnessres.Sampler,
+) ([]string, [][2]string, int, int, string, int, bool) {
+	if isGuardHostGrantCleanupError(runErr) {
+		finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, false
+	}
+	if rec, parked := guardGoalParked(); parked {
+		queueLifecycle.hold(guardAgentQueueHoldParked)
+		fmt.Fprintf(os.Stderr, "fak guard: goal parked outside active context budget until %d; reason=%s; %s; next=%s\n", rec.ParkedUntil, rec.Reason, guardParkProbeStatus(rec, time.Now()), rec.NextAction)
+		appendGuardChildExitWitness(auditJournal, agentName, guardTraceID, nil, child.ProcessState, childStarted, promptFuel)
+		finishGuardChildAndReport(nil, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, false
+	}
+	if guardRefuseCodexCLIUsage(runErr, child.ProcessState, agentName, guardTraceID, childStderr.String(), childStarted, auditJournal, restarter.stderr) ||
+		guardRefuseCodexInvalidJSON(runErr, child.ProcessState, agentName, guardTraceID, childStdout.String(), childStarted, auditJournal, restarter.stderr) {
+		finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, false
+	}
+	if next, ok := guardMaybeRecoverAuthCrash(runErr, command, credPath, agentName, quiet, os.Stderr); ok {
+		return next, injected, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, true
+	}
+	if next, ok := guardMaybeRetryTransientWireCrash(runErr, child.ProcessState, command, agentName, wireErrors.Consume(time.Now()), wireRetries, wireLimit, true, nil); ok {
+		wireRetries++
+		guardRecordWireRetry(auditJournal, restarter.stderr, agentName, guardTraceID, runErr, child.ProcessState, childStarted, wireRetries, promptFuel)
+		return next, injected, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, true
+	}
+	if nextCommand, nextInjected, ok := rotation.rotateAfterExit(runErr, guardRotationEvidenceSince(rotationEvidenceBefore, srv.RotationEvidenceSnapshot()), command, injected, auditJournal, guardTraceID, os.Stderr); ok {
+		return nextCommand, nextInjected, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, true
+	}
+	if guardRecoverCapCrash(&command, runErr, agentName, childStarted, quiet, func() time.Duration {
+		v := serveSessions.QueryTimeBudget(guardTraceID, time.Now())
+		if !v.Bounded {
+			return 0
+		}
+		if v.Exceeded || v.Remaining <= 0 {
+			return -1
+		}
+		return v.Remaining
+	}(), os.Stderr) {
+		return command, injected, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, true
+	}
+	if class, code, ok := guardMaybeRestartOnCrash(runErr, child.ProcessState, crashRestarts, crashLimit); ok {
+		guardMaybeLaunchCrashRSI(restarter.stderr, rsiSession, guardTraceID, agentName, class, code, crashRestarts)
+		crashRestarts++
+		var reap bool
+		crashProgressHead, crashNoProgress, reap = guardCrashNoProgressStep(crashProgressHead, sessionStartSHA(), crashNoProgress, crashNoProgressLimit)
+		if reap {
+			guardRecordCrashRestartGiveUp(auditJournal, agentName, guardTraceID)
+			fmt.Fprintln(restarter.stderr, guardCrashRestartGiveUpStatus(crashNoProgressLimit, guardTraceID))
+			finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			return nil, nil, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, false
+		}
+		guardReportCrashRestart(restarter.stderr, agentName, class, code, crashRestarts, crashLimit, command)
+		time.Sleep(guardCrashRestartDelay(crashRestarts))
+		guardRecordCrashRestart(auditJournal, restarter.stderr, agentName, guardTraceID, runErr, child.ProcessState, childStarted, crashRestarts, promptFuel)
+		return guardRestartRelaunchCommand(command, agentName), injected, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, true
+	}
+	finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+	return nil, nil, wireRetries, crashRestarts, crashProgressHead, crashNoProgress, false
+}
+
+func handleSupervisedChildRestart(
+	ev guardBudgetRestartEvent, child *exec.Cmd, wait <-chan error, childStarted time.Time,
+	command []string, agentName, guardTraceID string,
+	restarts int, equivalentRestarts guardEquivalentRestarts, progressHead string, noProgressRestarts, noProgressLimit int,
+	restarter *guardBudgetRestarter, promptFuel *promptFuel,
+	auditJournal *journal.Journal, queueLifecycle *guardAgentQueueLifecycle, srv *gateway.Server,
+	cancel context.CancelFunc, serveErr <-chan error, quiet bool, auditSeq0 uint64, provider string, dojoMode bool, sampler *harnessres.Sampler,
+) ([]string, [][2]string, int, guardEquivalentRestarts, string, int, bool) {
+	if rec, parked := guardGoalParked(); parked {
+		queueLifecycle.hold(guardAgentQueueHoldParked)
+		if !quiet {
+			fmt.Fprintf(os.Stderr, "fak guard: context budget signal ignored as terminal; goal parked until %d reason=%s %s\n", rec.ParkedUntil, rec.Reason, guardParkProbeStatus(rec, time.Now()))
+		}
+		markGuardChildTerminalIntent(child, "cancelled")
+		stopErr := stopGuardChild(child, wait, 2*time.Second)
+		appendGuardChildExitWitness(auditJournal, agentName, guardTraceID, nil, child.ProcessState, childStarted, promptFuel)
+		if !isGuardHostGrantCleanupError(stopErr) {
+			stopErr = nil
+		}
+		finishGuardChildAndReport(stopErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, restarts, equivalentRestarts, progressHead, noProgressRestarts, false
+	}
+	equivalentRestarts = equivalentRestarts.step(ev.Reason)
+	if equivalentRestarts.count >= guardEquivalentRestartLimit {
+		if restarter.stderr != nil {
+			fmt.Fprintln(restarter.stderr, guardEquivalentRestartStatus(equivalentRestarts, ev))
+		}
+		runErr := <-wait
+		finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, restarts, equivalentRestarts, progressHead, noProgressRestarts, false
+	}
+	if noProgressLimit > 0 && progressHead != "" {
+		progressHead, noProgressRestarts = guardNoProgressStep(progressHead, sessionStartSHA(), noProgressRestarts)
+	}
+	if noProgressLimit > 0 && progressHead != "" && noProgressRestarts >= noProgressLimit {
+		if restarter.stderr != nil {
+			fmt.Fprintln(restarter.stderr, guardNoProgressReapStatus(noProgressLimit, ev))
+		}
+		runErr := <-wait
+		finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, restarts, equivalentRestarts, progressHead, noProgressRestarts, false
+	}
+	if restarter.limit > 0 && restarts >= restarter.limit {
+		if restarter.stderr != nil {
+			fmt.Fprintln(restarter.stderr, guardRestartLimitStatus(restarter.limit, ev))
+		}
+		runErr := <-wait
+		finishGuardChildAndReport(runErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, restarts, equivalentRestarts, progressHead, noProgressRestarts, false
+	}
+	restarts++
+	handback := ""
+	if restarter.seedHandback {
+		if next, hb, injected := guardSeedPromptRelaunchCommand(command, agentName, ev.SeedText, restarter.stderr); injected {
+			command, handback = guardStripContinueFlag(next, agentName), hb
+		}
+	}
+	if handback == "" {
+		command = guardRestartRelaunchCommand(command, agentName)
+	}
+	guardEmitRestartHop(auditJournal, restarter.stderr, agentName, guardTraceID,
+		guardRestartHopFromEventHandback(ev, restarts, agentName, handback))
+	srv.SetDefaultTraceID(ev.ToTraceID)
+	extraEnv := guardRestartEnv(ev)
+	time.Sleep(750 * time.Millisecond)
+	markGuardChildTerminalIntent(child, "restart")
+	if stopErr := stopGuardChild(child, wait, 2*time.Second); isGuardHostGrantCleanupError(stopErr) || child.ProcessState == nil {
+		finishGuardChildAndReport(stopErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+		return nil, nil, restarts, equivalentRestarts, progressHead, noProgressRestarts, false
+	}
+	return command, extraEnv, restarts, equivalentRestarts, progressHead, noProgressRestarts, true
+}
+
+func handleSupervisedChildTimeBudget(
+	reason string, child *exec.Cmd, wait <-chan error, childStarted time.Time,
+	deadlineCfg guardDeadlineConfig, promptFuel *promptFuel,
+	auditJournal *journal.Journal, queueLifecycle *guardAgentQueueLifecycle, srv *gateway.Server,
+	cancel context.CancelFunc, serveErr <-chan error, quiet bool, auditSeq0 uint64, guardTraceID, agentName, provider string, dojoMode bool, sampler *harnessres.Sampler,
+) {
+	queueLifecycle.hold(guardAgentQueueHoldBudget)
+	inFlight, commitDetail := isGuardCommitInFlight(child.Process.Pid, repoRoot())
+	if inFlight && deadlineCfg.CommitGracePeriod > 0 {
+		fmt.Fprintf(os.Stderr, "fak guard: %s — wall-clock deadline reached for %s, but commit in-flight (%s); granting up to %s grace period\n", reason, guardTraceID, commitDetail, deadlineCfg.CommitGracePeriod.Round(time.Second))
+		if auditJournal != nil {
+			auditJournal.AppendAgentEvent("COMMIT_GRACE_ENTERED", guardTraceID, fmt.Sprintf("grace=%s reason=%s details=%s", deadlineCfg.CommitGracePeriod, reason, commitDetail))
+		}
+		outcome, childErr := pollGuardCommitGrace(child.Process.Pid, repoRoot(), deadlineCfg.CommitGracePeriod, 250*time.Millisecond, wait)
+		switch outcome {
+		case guardCommitGraceChildExited:
+			fmt.Fprintf(os.Stderr, "fak guard: wrapped agent exited during commit grace period: %v\n", childErr)
+			appendGuardChildExitWitnessWithReason(auditJournal, agentName, guardTraceID, childErr, child.ProcessState, childStarted, session.ReasonTimeBudgetExhausted, promptFuel)
+			finishGuardChildAndReport(childErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
+			return
+		case guardCommitGraceCompleted:
+			fmt.Fprintf(os.Stderr, "fak guard: in-flight commit completed within grace period; stopping wrapped agent\n")
+			if auditJournal != nil {
+				auditJournal.AppendAgentEvent("COMMIT_GRACE_COMPLETED", guardTraceID, "")
+			}
+		case guardCommitGraceExpired:
+			fmt.Fprintf(os.Stderr, "fak guard: in-flight commit grace period (%s) expired; stopping wrapped agent\n", deadlineCfg.CommitGracePeriod.Round(time.Second))
+			if auditJournal != nil {
+				auditJournal.AppendAgentEvent("COMMIT_GRACE_EXPIRED", guardTraceID, fmt.Sprintf("grace=%s", deadlineCfg.CommitGracePeriod.Round(time.Second)))
+			}
+		}
+	} else if !quiet {
+		fmt.Fprintf(os.Stderr, "fak guard: %s — wall-clock --max-duration envelope elapsed for %s; stopping the wrapped agent\n", reason, guardTraceID)
+	}
+	markGuardChildTerminalIntent(child, "time_budget")
+	stopErr := stopGuardChild(child, wait, deadlineCfg.ChildStopGrace)
+	appendGuardChildExitWitnessWithReason(auditJournal, agentName, guardTraceID, nil, child.ProcessState, childStarted, session.ReasonTimeBudgetExhausted, promptFuel)
+	if !isGuardHostGrantCleanupError(stopErr) {
+		stopErr = nil
+	}
+	finishGuardChildAndReport(stopErr, child.ProcessState, queueLifecycle, srv, cancel, serveErr, quiet, auditJournal, auditSeq0, guardTraceID, agentName, provider, dojoMode, sampler)
 }
 
 // guardChildTreeKill is the destructive escalation used when a wrapped child does not exit
@@ -1223,103 +1247,21 @@ func finishGuardChildAndReport(runErr error, childState *os.ProcessState, queueL
 	// the banner simply omits the block, never failing the exit.
 	compactionWitness := recordGuardCompactionWitness(guardCompactionWitnessLedger(), guardTraceID, srv.AdjudicationSummary(), time.Now())
 	if !quiet {
-		// The wrapped agent (Claude Code) paints a full-screen alternate-screen TUI over this
-		// same terminal and, on a crash or an abnormal exit, can tear it down mid-escape-sequence
-		// — leaving a dangling SGR color/style or a hidden cursor. The exit summary then renders
-		// mis-colored or invisible. Emit a soft reset (SGR reset + show-cursor) onto a clean
-		// baseline FIRST, but only when stderr is a real terminal: piping the summary to a file or
-		// a JSON capture must stay byte-clean, so a non-TTY stderr gets no escape bytes.
-		summaryTTY := guardFdIsTerminal(int(os.Stderr.Fd()))
-		fmt.Fprint(os.Stderr, guardSummaryResetPrefix(summaryTTY))
-		fmt.Fprintln(os.Stderr)
-		sum := srv.AdjudicationSummary()
-		kc := srv.KernelCounters()
-		// Each formatter returns byte-clean text (no escape bytes — pure and unit-tested);
-		// color is layered on HERE, gated on a real terminal, so the section rules read as
-		// headings and the demoted notes recede while the value rows stand out, yet a piped
-		// or JSON-captured summary stays exactly the plain text the tests assert.
-		emit := func(text string) { fmt.Fprint(os.Stderr, guardColorizeSummary(text, summaryTTY)) }
-		emit(formatAuditSummary(sum, kc))
-		emit(formatAmplification(kc, sum))
-		emit(formatTurnsTimeSaved(kc, sum))
-		emit(formatJournalSummary(auditJournal, auditSeq0))
-		emit(formatGuardWorstRecoverySummary(auditJournal))
-		// The guard-hook wall-clock tax (#1993): what the pre+post adjudication hooks
-		// cost per tool call this session. Best-effort — a hook-less session prints
-		// nothing rather than a vacuous zero row.
-		emit(guardHookLatencySummaryLine(sessionWindow, time.Now()))
-		// The tool process table (#2445): any event-stream monitor that went silent
-		// past its cadence this session folded to a killed TOOL_HEARTBEAT_STALLED —
-		// surface that count here (silence is not success). Best-effort, empty when
-		// nothing is outstanding.
-		emit(guardToolprocSummary(time.Now()))
-		// The injected-directive negframe signal (#3568): which arm of the #3546 steerability
-		// A/B this session ran, plus the post-reframe residual negatives and the
-		// fail-safe-to-verbatim fallbacks. Best-effort — silent when nothing was injected.
-		emit(guardNegframeSummary())
-		emit(guardTrajectoryWarningLine())
-		// The context-health verdict (#3099): fold this session's LIVE trajectory
-		// corpus through the #3098 HEALTHY/STALL/DRIFT/DETOUR_OVERRUN scorer + the
-		// #3096 shed-span use-after-free detector onto the same guard status channel,
-		// so a repeat-failure loop or a shed-then-reference is visible here, not only
-		// in a post-hoc `fak traj score`. Empty (silent) unless trajectory recording
-		// is on, exactly like the sibling lines stay quiet when their signal is absent.
-		emit(guardContextHealthLine())
-		// The durable compaction witness (#3152), rendered from the row pinned above —
-		// not from the live counters — so the operator reads the same bytes a later
-		// `fak guard compaction-witness` audit will read and the banner can never
-		// disagree with the witness of record. Empty (silent) when there was no session
-		// id or the ledger round trip failed — exactly the cases where there is no
-		// durable row to point an auditor at, so printing a block would overclaim.
-		emit(compactionWitness)
-		// The amendment posture (#5184): who could have moved which policy surface
-		// this session. Read from the compiled-in PolicyKnobRegistry, never from
-		// session state, so it is a property of the BINARY the operator is running
-		// rather than a self-report -- and the load-bearing row is that the
-		// agent-writable frontier is empty. Always printed: unlike the best-effort
-		// lines above it has no absent case to stay quiet about.
-		emit(formatAmendmentPosture())
+		renderGuardExitSummary(srv, auditJournal, auditSeq0, sessionWindow, compactionWitness)
 	}
-	// Append cache-value observation to ledger (epic #1072, issue #1075) AND surface it.
-	// Persist both tracks, then — for a non-quiet (interactive) session — print the
-	// dollar-aware evidence summary so the operator SEES the savings this session earned
-	// instead of it landing silently in the ledger. The summary formatter had been built
-	// and tested but wired to nothing (detection-without-enforcement); this is the felt
-	// "usage savings moment" for a `fak c` / `fak guard` session. A headless --quiet
-	// worker still persists silently, exactly as before.
 	cvReport := buildCacheValuePersistenceReport(srv, "guard", agentName, provider, cachevalueledger.DefaultLedgerRel, time.Now())
 	if !quiet {
 		fmt.Fprint(os.Stderr, guardColorizeSummary(formatCacheValuePersistenceSummary("fak guard", cvReport), guardFdIsTerminal(int(os.Stderr.Fd()))))
 	}
-	// Append the gateway-usage exit row (#1610), same writer as the serve exits, so a
-	// guard session's full served-turn counter family — compaction fired/bailed/shed
-	// among them — survives the process instead of dying with the console summary.
-	// Until now only `fak serve` exits reached this ledger, so the per-session WHY
-	// behind a zero fak-slice (burst_unprofitable vs anchor-starved vs under_budget)
-	// was unrecoverable after exit on the flagship guard path (epic #1601 gap).
-	// The guard path is the one that CAN name its session: one guard process wraps one
-	// agent session, so guardTraceID is a true per-session join key (unless it is the
-	// shared non-durable sentinel, which gatewayUsageSessionID drops). Stamping it is what
-	// lets `fak fleet metrics` drill a fleet roll-up down to this named session instead of
-	// stopping at a process-level total.
 	persistGatewayUsageObservation(srv, "guard", agentName, sessionWindow, gatewayUsageSessionID(guardTraceID))
 	if dojoMode {
 		_ = persistLiveDojoEpisode("guard", srv)
 	}
-	// Persist this session's OBSERVED provider-cache window so a later `fak vcache score`
-	// (a separate process) reports the REALIZED multiplier from real traffic instead of the
-	// synthetic-Zipf forecast (#1090). Best-effort: a write failure never fails the session,
-	// and an empty window leaves the snapshot empty so the score falls open to the forecast.
-	// On a clean write, point the operator at the offline vcache tools that now hold this
-	// session's data — otherwise the snapshot is silent and the related vcache items look
-	// like they only have a synthetic forecast to score.
 	if turns, _ := srv.VCacheTurnsSnapshot(); len(turns) > 0 {
 		if snapPath, ok, err := writeConfiguredVCacheSnapshot(turns); err == nil && ok && !quiet {
 			fmt.Fprint(os.Stderr, formatVCacheSnapshotPointer(len(turns), snapPath))
 		}
 	}
-	// Flush + fsync the durable trail before exit so a row returned to the agent is
-	// never lost to a buffered write (Close is safe on a nil/in-memory journal).
 	if auditJournal != nil {
 		var err error
 		currentRefusals, err = guardWriteRefusalCarryForwardAndReturn(auditJournal, auditSeq0, guardTraceID, guardFindReasonRoot())
@@ -1328,75 +1270,84 @@ func finishGuardChildAndReport(runErr error, childState *os.ProcessState, queueL
 		}
 		_ = auditJournal.Close()
 	}
-	// Terminal edit for the live session card (#2259): classify the exit exactly as the
-	// surfacing logic below does, then stop the updater and write the final outcome line. The
-	// card handle is nil unless this session queued a Slack root, so finalizeOutcome is a no-op
-	// otherwise; it flushes synchronously because an os.Exit follows immediately below.
-	guardExitCode := 0
-	if runErr != nil {
-		if ee, isExit := runErr.(*exec.ExitError); isExit {
-			guardExitCode = ee.ExitCode()
-		} else if isGuardSystemCommitHeadroom(runErr) {
-			if isGuardGoalOrSessionSupervised() {
-				guardExitCode = 0
-			} else {
-				guardExitCode = recoverExitRefusal
-			}
-		} else {
-			guardExitCode = 1
-		}
-	} else if serr != nil && !errors.Is(serr, http.ErrServerClosed) && !errors.Is(serr, context.Canceled) {
-		guardExitCode = 1
-	}
+	guardExitCode := classifyGuardExitCode(runErr, serr)
 	guardSessionCardHandle.finalizeOutcome(guardExitCode, srv.AdjudicationSummary())
 	if isGuardSystemCommitHeadroom(runErr) {
 		queueLifecycle.hold(guardAgentQueueHoldHeadroom)
 	}
 	if guardExitCode == 0 && childClean {
-		// Guard process success is not an issue-resolution witness. Dispatch's
-		// later exited-worker sweep owns the commit/issue witness, so retain this
-		// intent visibly held until that independent receipt is reconciled.
 		queueLifecycle.hold(guardAgentQueueHoldWitness)
 	}
-	// Child host grants are released at inner-attempt boundaries, including before
-	// retry decisions. Queue state belongs to the longer-lived wrapper, so persist
-	// its terminal result only here after every retry decision is final. A failed
-	// write deliberately leaves the attempt Running for conservative reconciliation.
 	if err := queueLifecycle.complete(false, childState != nil); err != nil {
 		fmt.Fprintf(os.Stderr, "fak guard: %v\n", err)
 	}
 	if !quiet {
 		renderGuardPromotionOffers(os.Stderr)
 	}
-	resumeCommand := formatGuardSessionResumeCommand(agentName, srv.DefaultTraceID())
+	exitGuardWithChildStatus(runErr, serr, guardExitCode, agentName, srv.DefaultTraceID(), guardTraceID, quiet, currentRefusals)
+}
+
+func renderGuardExitSummary(srv *gateway.Server, auditJournal *journal.Journal, auditSeq0 uint64, sessionWindow time.Duration, compactionWitness string) {
+	summaryTTY := guardFdIsTerminal(int(os.Stderr.Fd()))
+	fmt.Fprint(os.Stderr, guardSummaryResetPrefix(summaryTTY))
+	fmt.Fprintln(os.Stderr)
+	sum := srv.AdjudicationSummary()
+	kc := srv.KernelCounters()
+	emit := func(text string) { fmt.Fprint(os.Stderr, guardColorizeSummary(text, summaryTTY)) }
+	emit(formatAuditSummary(sum, kc))
+	emit(formatAmplification(kc, sum))
+	emit(formatTurnsTimeSaved(kc, sum))
+	emit(formatJournalSummary(auditJournal, auditSeq0))
+	emit(formatGuardWorstRecoverySummary(auditJournal))
+	emit(guardHookLatencySummaryLine(sessionWindow, time.Now()))
+	emit(guardToolprocSummary(time.Now()))
+	emit(guardNegframeSummary())
+	emit(guardTrajectoryWarningLine())
+	emit(guardContextHealthLine())
+	emit(compactionWitness)
+	emit(formatAmendmentPosture())
+}
+
+func classifyGuardExitCode(runErr, serr error) int {
+	if runErr != nil {
+		if ee, isExit := runErr.(*exec.ExitError); isExit {
+			return ee.ExitCode()
+		}
+		if isGuardSystemCommitHeadroom(runErr) {
+			if isGuardGoalOrSessionSupervised() {
+				return 0
+			}
+			return recoverExitRefusal
+		}
+		return 1
+	}
+	if serr != nil && !errors.Is(serr, http.ErrServerClosed) && !errors.Is(serr, context.Canceled) {
+		return 1
+	}
+	return 0
+}
+
+func exitGuardWithChildStatus(runErr, serr error, guardExitCode int, agentName, defaultTraceID, guardTraceID string, quiet bool, currentRefusals []guardRefusalCarry) {
+	resumeCommand := formatGuardSessionResumeCommand(agentName, defaultTraceID)
 	emitResumeCommand := func() {
-		if !quiet {
-			if resumeCommand != "" {
-				fmt.Fprint(os.Stderr, resumeCommand)
-			} else if isGuardSystemCommitHeadroom(runErr) {
-				provider := guardAgentBaseName(agentName)
-				if provider == "claude" {
-					fmt.Fprintf(os.Stderr, "\nfak guard: resume this session with:\n  fak guard -- claude --continue\n")
-				} else if provider == "codex" {
-					fmt.Fprintf(os.Stderr, "\nfak guard: resume this session with:\n  fak guard -- codex resume\n")
-				}
+		if quiet {
+			return
+		}
+		if resumeCommand != "" {
+			fmt.Fprint(os.Stderr, resumeCommand)
+		} else if isGuardSystemCommitHeadroom(runErr) {
+			switch guardAgentBaseName(agentName) {
+			case "claude":
+				fmt.Fprintf(os.Stderr, "\nfak guard: resume this session with:\n  fak guard -- claude --continue\n")
+			case "codex":
+				fmt.Fprintf(os.Stderr, "\nfak guard: resume this session with:\n  fak guard -- codex resume\n")
 			}
 		}
 	}
 	recordGuardUsage(guardExitCode)
-	// The session is over: drop this session's allow-overlay scope (#5180) so a
-	// `fak guard allow --session <tool>` widening does not silently become the next
-	// launch's floor. HERE, and not as a `defer` in cmdGuard, because every branch below
-	// ends in os.Exit — which runs no defers — so a deferred drop would fire only on a
-	// clean exit and leak on exactly the crash paths. Repo/user/env layers are untouched.
 	dropGuardAllowSessionScopeAtSessionEnd(quiet, os.Stderr)
-	// Faithfully surface the child's exit code first (so `fak guard -- claude -p …`
-	// scripts see what the agent returned).
 	if runErr != nil {
 		if ee, isExit := runErr.(*exec.ExitError); isExit {
-			// An abnormal (non-zero) exit is a crash / OOM / terminal upstream error — print
-			// the actionable resume note so the operator isn't left with a bare exit code.
-			// Suppressed under --quiet (scripted `-p` runs) and skipped on a clean 0 exit.
 			if code := ee.ExitCode(); code != 0 && !quiet {
 				fmt.Fprint(os.Stderr, formatGuardResumeGuidanceWithRefusals(agentName, code, currentRefusals))
 			}
@@ -1426,9 +1377,6 @@ func finishGuardChildAndReport(runErr error, childState *os.ProcessState, queueL
 		emitResumeCommand()
 		os.Exit(exitCode)
 	}
-	// The child succeeded — but if the gateway itself failed mid-session (Serve returned
-	// something other than a clean shutdown), the adjudication boundary was down for part
-	// of the run, so do not report a silent success. A clean teardown returns nil.
 	if serr != nil && !errors.Is(serr, http.ErrServerClosed) && !errors.Is(serr, context.Canceled) {
 		fmt.Fprintf(os.Stderr, "fak guard: gateway error during the session: %v\n", serr)
 		emitResumeCommand()

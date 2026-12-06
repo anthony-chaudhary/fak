@@ -1112,129 +1112,9 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 	}
 	if mode != "legacy" {
 		if mode == "prepare-pending" || mode == "accept-pending" {
-			var pendingReceipt *workerworktree.PendingLandReceipt
-			var res workerworktree.Result
-			if mode == "prepare-pending" {
-				proofFilePath := strings.TrimSpace(*pendingContextFile)
-				if proofFilePath == "" {
-					return returnEarly(workerworktree.Result{OK: false, Reason: "--pending-context-file is required"}, 2)
-				}
-				contextFile, err := os.Open(proofFilePath)
-				if err != nil {
-					return returnEarly(workerworktree.Result{OK: false, Reason: "open pending proof context: " + err.Error()}, 2)
-				}
-				context, decodeErr := pendingadmission.DecodeProofContext(contextFile)
-				closeErr := contextFile.Close()
-				if decodeErr != nil {
-					return returnEarly(workerworktree.Result{OK: false, Reason: "decode pending proof context: " + decodeErr.Error()}, 2)
-				}
-				if closeErr != nil {
-					return returnEarly(workerworktree.Result{OK: false, Reason: "close pending proof context: " + closeErr.Error()}, 2)
-				}
-				var timeoutErr error
-				res, timeoutErr = withWorkerLandDisambiguationTimeout(*disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), func() workerworktree.Result {
-					receipt, got := workerworktree.PreparePendingLand(repoRoot, worktreeDir, strings.TrimSpace(*baseSHA), strings.TrimSpace(*msgFile), []string(paths), context, nil, opts...)
-					if got.OK {
-						pendingReceipt = &receipt
-					}
-					return got
-				})
-				if timeoutErr != nil {
-					res = workerworktree.Result{OK: false, Code: workerworktree.DisambiguationTimeoutCode, Reason: "configure worker land disambiguation timeout: " + timeoutErr.Error()}
-				}
-			} else {
-				if *receiptID == "" || strings.TrimSpace(*debtAckFile) == "" || *expectedRecipeDigest == "" {
-					return returnEarly(workerworktree.Result{OK: false, Reason: "--receipt-id, --debt-ack-file, and --expected-recipe-digest are required"}, 2)
-				}
-				ackFile, err := os.Open(strings.TrimSpace(*debtAckFile))
-				if err != nil {
-					return returnEarly(workerworktree.Result{OK: false, Reason: "open pending debt acknowledgement: " + err.Error()}, 2)
-				}
-				ack, decodeErr := pendingadmission.DecodeDebtAck(ackFile)
-				closeErr := ackFile.Close()
-				if decodeErr != nil {
-					return returnEarly(workerworktree.Result{OK: false, Reason: "decode pending debt acknowledgement: " + decodeErr.Error()}, 2)
-				}
-				if closeErr != nil {
-					return returnEarly(workerworktree.Result{OK: false, Reason: "close pending debt acknowledgement: " + closeErr.Error()}, 2)
-				}
-				res = workerworktree.AcceptPendingLand(repoRoot, worktreeDir, workerworktree.PendingLandExpectation{
-					ReceiptID: *receiptID, RecipeDigest: *expectedRecipeDigest, Ack: ack,
-				}, nil, opts...)
-			}
-			emitWorktreeWorkerPreparedLand(stdout, worktreeWorkerPreparedLandOut{Result: res, PendingReceipt: pendingReceipt})
-			if !res.OK {
-				return res, 1
-			}
-			runBoundedAutomaticColdReapHook(repoRoot)
-			return res, 0
+			return runWorktreeWorkerPendingLand(stdout, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *pendingContextFile, *receiptID, *debtAckFile, *expectedRecipeDigest, opts, returnEarly)
 		}
-		fixPolicy := "not-required"
-		if isFixSubject(subj) {
-			fixPolicy = "unsafe-bypass"
-			if requireSymptomWitness {
-				fixPolicy = "red-parent-green-candidate"
-			}
-		}
-		binding, bindingErr := worktreeWorkerPreparedVerificationBindingForPolicyAndTests(
-			*verify, fixPolicy, splitTagList(*symptomTags), selectedSymptomTests,
-		)
-		if bindingErr != nil {
-			fmt.Fprintf(stderr, "fak worktree worker land: %v (want off|go-build)\n", bindingErr)
-			return returnEarly(workerworktree.Result{OK: false, Reason: bindingErr.Error()}, 2)
-		}
-		var preparedReceipt *workerworktree.PreparedLandReceipt
-		var res, symptomRes workerworktree.Result
-		if mode == "prepare" {
-			prospectiveVerify := func(dir string, materializationErr error) workerworktree.Result {
-				if materializationErr != nil {
-					return workerworktree.Result{OK: false, Code: workerworktree.LandResultPreparedMismatch, Reason: "could not materialize exact prospective candidate", Detail: materializationErr.Error()}
-				}
-				if hook != nil {
-					if ok, detail := worktreeWorkerPreparedGoBuildVerify(dir); !ok {
-						return workerworktree.Result{OK: false, Reason: "prospective candidate verification failed", Detail: detail}
-					}
-				}
-				if requireSymptomWitness {
-					if len(selectedSymptomTests) > 0 {
-						symptomRes = verifyWorkerLandSymptomSelected(dir, "HEAD", splitTagList(*symptomTags), selectedSymptomTests, *symptomTimeout)
-					} else {
-						symptomRes = worktreeWorkerPreparedSymptomVerify(dir, "HEAD", splitTagList(*symptomTags), *symptomTimeout)
-					}
-					return symptomRes
-				}
-				return workerworktree.Result{OK: true}
-			}
-			var err error
-			res, err = withWorkerLandDisambiguationTimeout(*disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), func() workerworktree.Result {
-				receipt, got := workerworktree.PrepareProspectiveLand(
-					repoRoot, worktreeDir, strings.TrimSpace(*baseSHA), strings.TrimSpace(*msgFile), []string(paths),
-					binding, nil, prospectiveVerify, nil, opts...,
-				)
-				if got.OK {
-					preparedReceipt = &receipt
-				}
-				return got
-			})
-			if err != nil {
-				res = workerworktree.Result{OK: false, Code: workerworktree.DisambiguationTimeoutCode, Reason: "configure worker land disambiguation timeout: " + err.Error()}
-			}
-		} else {
-			if strings.TrimSpace(*receiptID) == "" {
-				fmt.Fprintln(stderr, "fak worktree worker land accept: --receipt-id is required")
-				return returnEarly(workerworktree.Result{OK: false, Reason: "--receipt-id is required"}, 2)
-			}
-			res = workerworktree.AcceptPreparedLand(repoRoot, worktreeDir, workerworktree.PreparedLandExpectation{
-				ReceiptID: strings.TrimSpace(*receiptID), Paths: []string(paths), Verification: binding,
-			}, nil, opts...)
-		}
-		res = withSymptomVerdict(res, symptomRes, stderr)
-		emitWorktreeWorkerPreparedLand(stdout, worktreeWorkerPreparedLandOut{Result: res, PreparedReceipt: preparedReceipt})
-		if !res.OK {
-			return res, 1
-		}
-		runBoundedAutomaticColdReapHook(repoRoot)
-		return res, 0
+		return runWorktreeWorkerPreparedLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *verify, subj, requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *receiptID, hook, opts, returnEarly)
 	}
 	timeoutSet := flagWasSet(fs, "disambiguation-timeout-ms")
 	var symptomRes workerworktree.Result
@@ -1267,6 +1147,134 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 	if res.OK {
 		runBoundedAutomaticColdReapHook(repoRoot)
 	}
+	return res, 0
+}
+
+func runWorktreeWorkerPendingLand(stdout io.Writer, mode, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, disambiguationTimeoutMS string, timeoutSet bool, pendingContextFile, receiptID, debtAckFile, expectedRecipeDigest string, opts []workerworktree.LandOption, returnEarly func(workerworktree.Result, int) (workerworktree.Result, int)) (workerworktree.Result, int) {
+	var pendingReceipt *workerworktree.PendingLandReceipt
+	var res workerworktree.Result
+	if mode == "prepare-pending" {
+		proofFilePath := strings.TrimSpace(pendingContextFile)
+		if proofFilePath == "" {
+			return returnEarly(workerworktree.Result{OK: false, Reason: "--pending-context-file is required"}, 2)
+		}
+		contextFile, err := os.Open(proofFilePath)
+		if err != nil {
+			return returnEarly(workerworktree.Result{OK: false, Reason: "open pending proof context: " + err.Error()}, 2)
+		}
+		context, decodeErr := pendingadmission.DecodeProofContext(contextFile)
+		closeErr := contextFile.Close()
+		if decodeErr != nil {
+			return returnEarly(workerworktree.Result{OK: false, Reason: "decode pending proof context: " + decodeErr.Error()}, 2)
+		}
+		if closeErr != nil {
+			return returnEarly(workerworktree.Result{OK: false, Reason: "close pending proof context: " + closeErr.Error()}, 2)
+		}
+		var timeoutErr error
+		res, timeoutErr = withWorkerLandDisambiguationTimeout(disambiguationTimeoutMS, timeoutSet, func() workerworktree.Result {
+			receipt, got := workerworktree.PreparePendingLand(repoRoot, worktreeDir, strings.TrimSpace(baseSHA), strings.TrimSpace(msgFile), paths, context, nil, opts...)
+			if got.OK {
+				pendingReceipt = &receipt
+			}
+			return got
+		})
+		if timeoutErr != nil {
+			res = workerworktree.Result{OK: false, Code: workerworktree.DisambiguationTimeoutCode, Reason: "configure worker land disambiguation timeout: " + timeoutErr.Error()}
+		}
+	} else {
+		if receiptID == "" || strings.TrimSpace(debtAckFile) == "" || expectedRecipeDigest == "" {
+			return returnEarly(workerworktree.Result{OK: false, Reason: "--receipt-id, --debt-ack-file, and --expected-recipe-digest are required"}, 2)
+		}
+		ackFile, err := os.Open(strings.TrimSpace(debtAckFile))
+		if err != nil {
+			return returnEarly(workerworktree.Result{OK: false, Reason: "open pending debt acknowledgement: " + err.Error()}, 2)
+		}
+		ack, decodeErr := pendingadmission.DecodeDebtAck(ackFile)
+		closeErr := ackFile.Close()
+		if decodeErr != nil {
+			return returnEarly(workerworktree.Result{OK: false, Reason: "decode pending debt acknowledgement: " + decodeErr.Error()}, 2)
+		}
+		if closeErr != nil {
+			return returnEarly(workerworktree.Result{OK: false, Reason: "close pending debt acknowledgement: " + closeErr.Error()}, 2)
+		}
+		res = workerworktree.AcceptPendingLand(repoRoot, worktreeDir, workerworktree.PendingLandExpectation{
+			ReceiptID: receiptID, RecipeDigest: expectedRecipeDigest, Ack: ack,
+		}, nil, opts...)
+	}
+	emitWorktreeWorkerPreparedLand(stdout, worktreeWorkerPreparedLandOut{Result: res, PendingReceipt: pendingReceipt})
+	if !res.OK {
+		return res, 1
+	}
+	runBoundedAutomaticColdReapHook(repoRoot)
+	return res, 0
+}
+
+func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, verify, subj string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet bool, receiptID string, hook workerworktree.VerifyHook, opts []workerworktree.LandOption, returnEarly func(workerworktree.Result, int) (workerworktree.Result, int)) (workerworktree.Result, int) {
+	fixPolicy := "not-required"
+	if isFixSubject(subj) {
+		fixPolicy = "unsafe-bypass"
+		if requireSymptomWitness {
+			fixPolicy = "red-parent-green-candidate"
+		}
+	}
+	binding, bindingErr := worktreeWorkerPreparedVerificationBindingForPolicyAndTests(
+		verify, fixPolicy, splitTagList(symptomTags), selectedSymptomTests,
+	)
+	if bindingErr != nil {
+		fmt.Fprintf(stderr, "fak worktree worker land: %v (want off|go-build)\n", bindingErr)
+		return returnEarly(workerworktree.Result{OK: false, Reason: bindingErr.Error()}, 2)
+	}
+	var preparedReceipt *workerworktree.PreparedLandReceipt
+	var res, symptomRes workerworktree.Result
+	if mode == "prepare" {
+		prospectiveVerify := func(dir string, materializationErr error) workerworktree.Result {
+			if materializationErr != nil {
+				return workerworktree.Result{OK: false, Code: workerworktree.LandResultPreparedMismatch, Reason: "could not materialize exact prospective candidate", Detail: materializationErr.Error()}
+			}
+			if hook != nil {
+				if ok, detail := worktreeWorkerPreparedGoBuildVerify(dir); !ok {
+					return workerworktree.Result{OK: false, Reason: "prospective candidate verification failed", Detail: detail}
+				}
+			}
+			if requireSymptomWitness {
+				if len(selectedSymptomTests) > 0 {
+					symptomRes = verifyWorkerLandSymptomSelected(dir, "HEAD", splitTagList(symptomTags), selectedSymptomTests, symptomTimeout)
+				} else {
+					symptomRes = worktreeWorkerPreparedSymptomVerify(dir, "HEAD", splitTagList(symptomTags), symptomTimeout)
+				}
+				return symptomRes
+			}
+			return workerworktree.Result{OK: true}
+		}
+		var err error
+		res, err = withWorkerLandDisambiguationTimeout(disambiguationTimeoutMS, timeoutSet, func() workerworktree.Result {
+			receipt, got := workerworktree.PrepareProspectiveLand(
+				repoRoot, worktreeDir, strings.TrimSpace(baseSHA), strings.TrimSpace(msgFile), paths,
+				binding, nil, prospectiveVerify, nil, opts...,
+			)
+			if got.OK {
+				preparedReceipt = &receipt
+			}
+			return got
+		})
+		if err != nil {
+			res = workerworktree.Result{OK: false, Code: workerworktree.DisambiguationTimeoutCode, Reason: "configure worker land disambiguation timeout: " + err.Error()}
+		}
+	} else {
+		if strings.TrimSpace(receiptID) == "" {
+			fmt.Fprintln(stderr, "fak worktree worker land accept: --receipt-id is required")
+			return returnEarly(workerworktree.Result{OK: false, Reason: "--receipt-id is required"}, 2)
+		}
+		res = workerworktree.AcceptPreparedLand(repoRoot, worktreeDir, workerworktree.PreparedLandExpectation{
+			ReceiptID: strings.TrimSpace(receiptID), Paths: paths, Verification: binding,
+		}, nil, opts...)
+	}
+	res = withSymptomVerdict(res, symptomRes, stderr)
+	emitWorktreeWorkerPreparedLand(stdout, worktreeWorkerPreparedLandOut{Result: res, PreparedReceipt: preparedReceipt})
+	if !res.OK {
+		return res, 1
+	}
+	runBoundedAutomaticColdReapHook(repoRoot)
 	return res, 0
 }
 

@@ -135,370 +135,40 @@ func runSync(stdout, stderr io.Writer, argv []string) int {
 	if err := fs.Parse(argv); err != nil {
 		return syncExitUsage
 	}
-	if !conceptFlags.enabled {
-		if stray := conceptStrayFlags(fs); len(stray) > 0 {
-			fmt.Fprintf(stderr, "--%s requires --concept-union\n", stray[0])
-			return syncExitUsage
-		}
-	}
 	sourceSpecified := false
 	fs.Visit(func(f *flag.Flag) { sourceSpecified = sourceSpecified || f.Name == "source-commit" })
-	selectedBranch := ""
-	if sourceSpecified {
-		if command != "push" {
-			return refuseSyncPushSelection(stdout, stderr, *asJSON, "SOURCE_COMMIT_UNSUPPORTED", "--source-commit is push-only")
-		}
-		var err error
-		selectedBranch, err = syncHandoffBranch(*branch)
-		if err != nil {
-			return refuseSyncPushSelection(stdout, stderr, *asJSON, "SOURCE_COMMIT_UNSUPPORTED", err.Error())
-		}
-		if !syncFullCommitID(*sourceCommit) {
-			return refuseSyncPushSelection(stdout, stderr, *asJSON, "SOURCE_COMMIT_INVALID", "source must be one complete lowercase Git object ID, not a ref or revision expression")
-		}
-	}
-	if *noFetchOnFailure && command != "push" {
-		fmt.Fprintln(stderr, "--no-fetch-on-failure requires push")
-		return syncExitUsage
-	}
-	if *fetchDepth != 0 || *fetchBase != "" || *fetchTarget != "" || *fetchAfterBase != "" {
-		if !*fetch || *fetchDepth <= 0 || *fetchBase == "" || *fetchTarget == "" || (command != "check" && command != "apply" && command != "reconcile") {
-			fmt.Fprintln(stderr, "bounded fetch requires check/apply/reconcile, --fetch, positive --fetch-depth, --fetch-base and --fetch-target; admit disk lifetime separately")
-			return syncExitUsage
-		}
-	}
-	if command == "push" && *dryRun {
-		fmt.Fprintln(stderr, "fak sync push: --dry-run is not supported; no push was attempted")
-		return syncExitUsage
-	}
-	if command != "check" && (*resumeToken != "" || len(recheckPaths) > 0) {
-		fmt.Fprintf(stderr, "fak sync: --resume-token and --recheck-path are check-only options\n")
-		return syncExitUsage
-	}
-	normalizedRecheckPaths, normalizeErr := normalizeSyncRecheckPaths(recheckPaths)
-	if normalizeErr != nil {
-		fmt.Fprintf(stderr, "fak sync: %v\n", normalizeErr)
-		return syncExitUsage
+	selectedBranch, normalizedRecheckPaths, exitCode := validateSyncFlags(fs, command, *branch, *sourceCommit, sourceSpecified, *noFetchOnFailure, *fetch, *dryRun, *fetchDepth, *fetchBase, *fetchTarget, *fetchAfterBase, *resumeToken, recheckPaths, conceptFlags, stdout, stderr, *asJSON)
+	if exitCode != 0 {
+		return exitCode
 	}
 	recheckPaths = normalizedRecheckPaths
 
-	// push is the push-side sibling of check/apply: a safe `git push` that retries a
-	// transient non-fast-forward race (a peer landed between fetch and push, but HEAD
-	// already contains origin) and stops with a clear next step when genuinely behind.
-	if command == "push" {
-		if err := validatePushVelocityBudget(*budget); err != nil {
-			fmt.Fprintf(stderr, "fak sync: %v\n", err)
-			return syncExitUsage
-		}
-		repoPath := pathutil.ExpandTilde(*repo)
-		sourceSHA, err := syncCaptureSource(repoPath)
-		if err != nil || strings.TrimSpace(sourceSHA) == "" {
-			fmt.Fprintf(stderr, "fak sync: capture push source: %v\n", err)
-			return syncExitInternal
-		}
-		pushBranch := *branch
-		if sourceSpecified {
-			if reason, err := validateSyncPushSource(repoPath, *sourceCommit, strings.TrimSpace(sourceSHA), selectedBranch); err != nil {
-				return refuseSyncPushSelection(stdout, stderr, *asJSON, reason, err.Error())
-			}
-			sourceSHA, pushBranch = *sourceCommit, selectedBranch
-		} else if rawBranch := strings.TrimSpace(*branch); rawBranch != "" {
-			// An explicit --branch names the publication target: pin that branch's
-			// local tip, proved once before transport, never the captured HEAD, which
-			// in a multi-worktree flow may sit on another branch (#14331). A tip that
-			// cannot be proved refuses; there is no fallback to HEAD.
-			pushBranch = strings.TrimPrefix(rawBranch, "refs/heads/")
-			tip, tipErr := syncBranchTip(repoPath, pushBranch)
-			if tipErr != nil {
-				return refuseSyncPushSelection(stdout, stderr, *asJSON, "SOURCE_BRANCH_UNAVAILABLE",
-					fmt.Sprintf("cannot prove the local tip of branch %q: %v; no publication attempted", pushBranch, tipErr))
-			}
-			if !syncFullCommitID(tip) {
-				return refuseSyncPushSelection(stdout, stderr, *asJSON, "SOURCE_BRANCH_UNAVAILABLE",
-					fmt.Sprintf("branch %q did not resolve to a complete object ID; no publication attempted", pushBranch))
-			}
-			sourceSHA = tip
-		}
-		syncDuplicateFixAdvisory(stderr, repoPath, *remote, pushBranch)
-		res, err := syncSafePush(context.Background(), safesync.PushOptions{
-			Repo:             repoPath,
-			Remote:           *remote,
-			Branch:           pushBranch,
-			SourceRef:        strings.TrimSpace(sourceSHA),
-			TargetRef:        syncTargetRef(pushBranch),
-			MaxRetries:       *retries,
-			NoFetchOnFailure: *noFetchOnFailure,
-			VelocityBudget:   *budget,
-		})
-		res = annotatePushWorktree(context.Background(), res, repoPath)
-		if err != nil {
-			if *asJSON {
-				if writeErr := writeIndentedJSON(stdout, res); writeErr != nil {
-					fmt.Fprintf(stderr, "fak sync: %v\n", writeErr)
-					return syncExitInternal
-				}
-			} else {
-				renderSyncPush(stdout, res)
-			}
-			fmt.Fprintf(stderr, "fak sync: %v\n", err)
-			return syncExitInternal
-		}
-		if *asJSON {
-			if err := writeIndentedJSON(stdout, res); err != nil {
-				fmt.Fprintf(stderr, "fak sync: %v\n", err)
-				return syncExitInternal
-			}
-		} else {
-			renderSyncPush(stdout, res)
-		}
-		if res.Pushed {
-			return syncExitOK
-		}
-		return syncExitRefused
-	}
-
-	// drain is the release valve for commits stranded by a red-trunk push refusal (#3617): it
-	// queues them, polls the trunk-green quiescent window (reusing the pre-push witness), and
-	// flushes in one push when green — backing off, not blind-retrying, while red.
-	if command == "drain" {
+	switch command {
+	case "push":
+		return runSyncPush(stdout, stderr, *repo, *remote, *branch, *sourceCommit, sourceSpecified, selectedBranch, *retries, *noFetchOnFailure, *asJSON, *budget)
+	case "drain":
 		repoPath := pathutil.ExpandTilde(*repo)
 		qp := *queueFile
 		if strings.TrimSpace(qp) == "" {
 			qp = filepath.Join(repoPath, ".fak", "sync-drain-queue.json")
 		}
 		return runSyncDrain(stdout, stderr, syncDrainConfig{
-			repo:      repoPath,
-			remote:    *remote,
-			branch:    *branch,
-			queuePath: qp,
-			asJSON:    *asJSON,
-			budget:    *budget,
+			repo: repoPath, remote: *remote, branch: *branch, queuePath: qp, asJSON: *asJSON, budget: *budget,
 		})
-	}
-
-	if command == "reconcile" {
-		repoPath := pathutil.ExpandTilde(*repo)
-		sess := strings.TrimSpace(*sessionFlag)
-		if sess == "" {
-			sess = firstNonEmpty(os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Getenv("FAK_SESSION_ID"), "sync-reconcile")
-		}
-		opts := safesync.ReconcileOptions{
-			Repo:           repoPath,
-			Remote:         *remote,
-			Branch:         *branch,
-			Goal:           *goal,
-			Apply:          *applyFlag,
-			Execute:        *executeFlag,
-			Fetch:          *fetch,
-			FetchDepth:     *fetchDepth,
-			FetchBase:      *fetchBase,
-			FetchAfterBase: *fetchAfterBase,
-			FetchTarget:    *fetchTarget,
-			SuspendPaths:   suspendPaths,
-			Session:        sess,
-			EmitPacket:     *emitPacket || *executeFlag,
-		}
-		assessment, err := syncRouteReconciliation(context.Background(), opts)
-		if err != nil {
-			fmt.Fprintf(stderr, "fak sync reconcile: %v\n", err)
-			if *asJSON {
-				report := syncReconcileFailure{
-					Schema: "fak.sync.reconcile.error.v1", Error: "RECONCILE_FAILED",
-					AssessmentKnown: assessment.Schema == safesync.ReconcileSchema,
-					Phase:           "unknown",
-				}
-				if evidence := assessment.PhaseEvidence; evidence != nil && len(evidence.Phases) > 0 {
-					report.PhaseEvidence = evidence
-					report.Phase = evidence.Phases[len(evidence.Phases)-1].Phase
-				}
-				if writeErr := writeIndentedJSON(stdout, report); writeErr != nil {
-					fmt.Fprintf(stderr, "fak sync: %v\n", writeErr)
-				}
-			}
-			return syncExitInternal
-		}
-		if *asJSON {
-			if err := writeIndentedJSON(stdout, assessment); err != nil {
-				fmt.Fprintf(stderr, "fak sync: %v\n", err)
-				return syncExitInternal
-			}
-		} else {
-			renderSyncReconcile(stdout, assessment)
-		}
-		if *executeFlag {
-			if assessment.ExecuteReceipt != nil && assessment.ExecuteReceipt.Status == safesync.ExecuteStatusExecuted {
-				return syncExitOK
-			}
-			return syncExitRefused
-		}
-		if *applyFlag {
-			if assessment.Route == safesync.RouteNoop || assessment.Applied {
-				return syncExitOK
-			}
-			return syncExitRefused
-		}
-		if assessment.OK {
-			return syncExitOK
-		}
-		return syncExitRefused
-	}
-
-	if command == "packet" {
-		repoPath := pathutil.ExpandTilde(*repo)
-		sess := strings.TrimSpace(*sessionFlag)
-		if sess == "" {
-			sess = firstNonEmpty(os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Getenv("FAK_SESSION_ID"), "sync-packet")
-		}
-		opts := safesync.PacketOptions{
-			Repo:         repoPath,
-			Remote:       *remote,
-			Branch:       *branch,
-			Fetch:        *fetch,
-			Session:      sess,
-			SuspendPaths: suspendPaths,
-		}
-		pkt, err := syncBuildReconciliationPacket(context.Background(), opts)
-		if err != nil {
-			fmt.Fprintf(stderr, "fak sync packet: %v\n", err)
-			return syncExitInternal
-		}
-		if *asJSON {
-			if err := writeIndentedJSON(stdout, pkt); err != nil {
-				fmt.Fprintf(stderr, "fak sync: %v\n", err)
-				return syncExitInternal
-			}
-		} else {
-			renderSyncPacket(stdout, pkt)
-		}
-		if pkt.Dispatchable {
-			return syncExitOK
-		}
-		return syncExitRefused
-	}
-
-	if command == "execute" {
-		repoPath := pathutil.ExpandTilde(*repo)
-		var pkt *safesync.ReconciliationPacket
-		if *packetFile != "" {
-			var data []byte
-			var err error
-			if *packetFile == "-" {
-				data, err = io.ReadAll(os.Stdin)
-			} else {
-				data, err = os.ReadFile(pathutil.ExpandTilde(*packetFile))
-			}
-			if err != nil {
-				fmt.Fprintf(stderr, "fak sync execute: read packet file: %v\n", err)
-				return syncExitInternal
-			}
-			pkt = &safesync.ReconciliationPacket{}
-			if err := json.Unmarshal(data, pkt); err != nil {
-				fmt.Fprintf(stderr, "fak sync execute: unmarshal packet: %v\n", err)
-				return syncExitInternal
-			}
-		} else {
-			sess := strings.TrimSpace(*sessionFlag)
-			if sess == "" {
-				sess = firstNonEmpty(os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Getenv("FAK_SESSION_ID"), "sync-execute")
-			}
-			pktOpts := safesync.PacketOptions{
-				Repo:         repoPath,
-				Remote:       *remote,
-				Branch:       *branch,
-				Fetch:        *fetch,
-				Session:      sess,
-				SuspendPaths: suspendPaths,
-			}
-			var err error
-			pkt, err = syncBuildReconciliationPacket(context.Background(), pktOpts)
-			if err != nil {
-				fmt.Fprintf(stderr, "fak sync execute: build packet: %v\n", err)
-				return syncExitInternal
-			}
-		}
-
-		if conceptFlags.enabled {
-			// --concept-union declares this execution a concept merge. The concept path
-			// accepts only semantic-conflict-review, so an allowed packet is marked as one
-			// here. The planner still decides the write. Blocked packets stay as they are.
-			safesync.MarkConceptPacket(pkt)
-		}
-
-		execOpts := safesync.ExecuteOptions{
-			Repo:               repoPath,
-			Remote:             *remote,
-			Branch:             *branch,
-			WriterLeaseTTL:     safesync.DefaultWriterLeaseTTL,
-			PushVelocityBudget: *budget,
-			SuspendPaths:       suspendPaths,
-			ConceptUnion:       conceptFlags.input(repoPath),
-			ConceptApply:       conceptFlags.enabled && conceptFlags.apply,
-			VerificationWaiver: conceptFlags.verificationWaiver(repoPath, stderr),
-		}
-		receipt, err := syncExecutePacket(context.Background(), pkt, execOpts)
-		if *asJSON {
-			if receipt != nil {
-				if writeErr := writeIndentedJSON(stdout, receipt); writeErr != nil {
-					fmt.Fprintf(stderr, "fak sync: %v\n", writeErr)
-					return syncExitInternal
-				}
-			} else {
-				errMsg := ""
-				if err != nil {
-					errMsg = err.Error()
-				}
-				if writeErr := writeIndentedJSON(stdout, map[string]string{"error": errMsg}); writeErr != nil {
-					fmt.Fprintf(stderr, "fak sync: %v\n", writeErr)
-					return syncExitInternal
-				}
-			}
-		} else {
-			renderSyncExecute(stdout, receipt, err)
-		}
-		if err != nil || receipt == nil || receipt.Status != safesync.ExecuteStatusExecuted {
-			return syncExitRefused
-		}
-		return syncExitOK
-	}
-
-	if command == "heal" {
-		repoPath := pathutil.ExpandTilde(*repo)
-		res, err := syncHeal(context.Background(), safesync.HealOptions{
-			Repo:   repoPath,
-			DryRun: *dryRun,
-		})
-		if err != nil {
-			if *asJSON {
-				_ = writeIndentedJSON(stdout, map[string]string{"error": err.Error()})
-			}
-			fmt.Fprintf(stderr, "fak sync heal: %v\n", err)
-			return syncExitInternal
-		}
-		if *asJSON {
-			if err := writeIndentedJSON(stdout, res); err != nil {
-				fmt.Fprintf(stderr, "fak sync: %v\n", err)
-				return syncExitInternal
-			}
-		} else {
-			printSyncHeal(stdout, res)
-		}
-		if res.OK {
-			return syncExitOK
-		}
-		return syncExitRefused
+	case "reconcile":
+		return runSyncReconcile(stdout, stderr, *repo, *remote, *branch, *goal, *sessionFlag, *fetchBase, *fetchAfterBase, *fetchTarget, *applyFlag, *executeFlag, *fetch, *emitPacket, *asJSON, *fetchDepth, suspendPaths)
+	case "packet":
+		return runSyncPacket(stdout, stderr, *repo, *remote, *branch, *sessionFlag, *fetch, *asJSON, suspendPaths)
+	case "execute":
+		return runSyncExecute(stdout, stderr, *repo, *remote, *branch, *packetFile, *sessionFlag, *fetch, *asJSON, *budget, suspendPaths, conceptFlags)
+	case "heal":
+		return runSyncHeal(stdout, stderr, *repo, *dryRun, *asJSON)
 	}
 
 	opts := safesync.Options{
-		Repo:                pathutil.ExpandTilde(*repo),
-		Remote:              *remote,
-		Branch:              *branch,
-		Fetch:               *fetch,
-		FetchDepth:          *fetchDepth,
-		FetchBase:           *fetchBase,
-		FetchAfterBase:      *fetchAfterBase,
-		FetchTarget:         *fetchTarget,
-		ApplyVelocityBudget: *budget,
-		QuarantineScratch:   *quarantineScratch,
+		Repo: pathutil.ExpandTilde(*repo), Remote: *remote, Branch: *branch, Fetch: *fetch,
+		FetchDepth: *fetchDepth, FetchBase: *fetchBase, FetchAfterBase: *fetchAfterBase, FetchTarget: *fetchTarget,
+		ApplyVelocityBudget: *budget, QuarantineScratch: *quarantineScratch,
 	}
 	var (
 		info safesync.Assessment
@@ -536,6 +206,290 @@ func runSync(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	return outputSyncResult(stdout, stderr, command, *asJSON, info, publicLeak, recheckPaths)
+}
+
+func validateSyncFlags(fs *flag.FlagSet, command, branch, sourceCommit string, sourceSpecified, noFetchOnFailure, fetch, dryRun bool, fetchDepth int, fetchBase, fetchTarget, fetchAfterBase, resumeToken string, recheckPaths pathList, conceptFlags conceptUnionFlags, stdout, stderr io.Writer, asJSON bool) (string, pathList, int) {
+	if !conceptFlags.enabled {
+		if stray := conceptStrayFlags(fs); len(stray) > 0 {
+			fmt.Fprintf(stderr, "--%s requires --concept-union\n", stray[0])
+			return "", nil, syncExitUsage
+		}
+	}
+	selectedBranch := ""
+	if sourceSpecified {
+		if command != "push" {
+			return "", nil, refuseSyncPushSelection(stdout, stderr, asJSON, "SOURCE_COMMIT_UNSUPPORTED", "--source-commit is push-only")
+		}
+		var err error
+		selectedBranch, err = syncHandoffBranch(branch)
+		if err != nil {
+			return "", nil, refuseSyncPushSelection(stdout, stderr, asJSON, "SOURCE_COMMIT_UNSUPPORTED", err.Error())
+		}
+		if !syncFullCommitID(sourceCommit) {
+			return "", nil, refuseSyncPushSelection(stdout, stderr, asJSON, "SOURCE_COMMIT_INVALID", "source must be one complete lowercase Git object ID, not a ref or revision expression")
+		}
+	}
+	if noFetchOnFailure && command != "push" {
+		fmt.Fprintln(stderr, "--no-fetch-on-failure requires push")
+		return "", nil, syncExitUsage
+	}
+	if fetchDepth != 0 || fetchBase != "" || fetchTarget != "" || fetchAfterBase != "" {
+		if !fetch || fetchDepth <= 0 || fetchBase == "" || fetchTarget == "" || (command != "check" && command != "apply" && command != "reconcile") {
+			fmt.Fprintln(stderr, "bounded fetch requires check/apply/reconcile, --fetch, positive --fetch-depth, --fetch-base and --fetch-target; admit disk lifetime separately")
+			return "", nil, syncExitUsage
+		}
+	}
+	if command == "push" && dryRun {
+		fmt.Fprintln(stderr, "fak sync push: --dry-run is not supported; no push was attempted")
+		return "", nil, syncExitUsage
+	}
+	if command != "check" && (resumeToken != "" || len(recheckPaths) > 0) {
+		fmt.Fprintf(stderr, "fak sync: --resume-token and --recheck-path are check-only options\n")
+		return "", nil, syncExitUsage
+	}
+	normalizedRecheckPaths, normalizeErr := normalizeSyncRecheckPaths(recheckPaths)
+	if normalizeErr != nil {
+		fmt.Fprintf(stderr, "fak sync: %v\n", normalizeErr)
+		return "", nil, syncExitUsage
+	}
+	return selectedBranch, normalizedRecheckPaths, 0
+}
+
+func runSyncPush(stdout, stderr io.Writer, repo, remote, branch, sourceCommit string, sourceSpecified bool, selectedBranch string, retries int, noFetchOnFailure, asJSON bool, budget time.Duration) int {
+	if err := validatePushVelocityBudget(budget); err != nil {
+		fmt.Fprintf(stderr, "fak sync: %v\n", err)
+		return syncExitUsage
+	}
+	repoPath := pathutil.ExpandTilde(repo)
+	sourceSHA, err := syncCaptureSource(repoPath)
+	if err != nil || strings.TrimSpace(sourceSHA) == "" {
+		fmt.Fprintf(stderr, "fak sync: capture push source: %v\n", err)
+		return syncExitInternal
+	}
+	pushBranch := branch
+	if sourceSpecified {
+		if reason, err := validateSyncPushSource(repoPath, sourceCommit, strings.TrimSpace(sourceSHA), selectedBranch); err != nil {
+			return refuseSyncPushSelection(stdout, stderr, asJSON, reason, err.Error())
+		}
+		sourceSHA, pushBranch = sourceCommit, selectedBranch
+	} else if rawBranch := strings.TrimSpace(branch); rawBranch != "" {
+		pushBranch = strings.TrimPrefix(rawBranch, "refs/heads/")
+		tip, tipErr := syncBranchTip(repoPath, pushBranch)
+		if tipErr != nil {
+			return refuseSyncPushSelection(stdout, stderr, asJSON, "SOURCE_BRANCH_UNAVAILABLE",
+				fmt.Sprintf("cannot prove the local tip of branch %q: %v; no publication attempted", pushBranch, tipErr))
+		}
+		if !syncFullCommitID(tip) {
+			return refuseSyncPushSelection(stdout, stderr, asJSON, "SOURCE_BRANCH_UNAVAILABLE",
+				fmt.Sprintf("branch %q did not resolve to a complete object ID; no publication attempted", pushBranch))
+		}
+		sourceSHA = tip
+	}
+	syncDuplicateFixAdvisory(stderr, repoPath, remote, pushBranch)
+	res, err := syncSafePush(context.Background(), safesync.PushOptions{
+		Repo: repoPath, Remote: remote, Branch: pushBranch,
+		SourceRef: strings.TrimSpace(sourceSHA), TargetRef: syncTargetRef(pushBranch),
+		MaxRetries: retries, NoFetchOnFailure: noFetchOnFailure, VelocityBudget: budget,
+	})
+	res = annotatePushWorktree(context.Background(), res, repoPath)
+	if err != nil {
+		if asJSON {
+			if writeErr := writeIndentedJSON(stdout, res); writeErr != nil {
+				fmt.Fprintf(stderr, "fak sync: %v\n", writeErr)
+				return syncExitInternal
+			}
+		} else {
+			renderSyncPush(stdout, res)
+		}
+		fmt.Fprintf(stderr, "fak sync: %v\n", err)
+		return syncExitInternal
+	}
+	if asJSON {
+		if err := writeIndentedJSON(stdout, res); err != nil {
+			fmt.Fprintf(stderr, "fak sync: %v\n", err)
+			return syncExitInternal
+		}
+	} else {
+		renderSyncPush(stdout, res)
+	}
+	if res.Pushed {
+		return syncExitOK
+	}
+	return syncExitRefused
+}
+
+func runSyncReconcile(stdout, stderr io.Writer, repo, remote, branch, goal, sessionFlag, fetchBase, fetchAfterBase, fetchTarget string, applyFlag, executeFlag, fetch, emitPacket, asJSON bool, fetchDepth int, suspendPaths pathList) int {
+	repoPath := pathutil.ExpandTilde(repo)
+	sess := strings.TrimSpace(sessionFlag)
+	if sess == "" {
+		sess = firstNonEmpty(os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Getenv("FAK_SESSION_ID"), "sync-reconcile")
+	}
+	opts := safesync.ReconcileOptions{
+		Repo: repoPath, Remote: remote, Branch: branch, Goal: goal,
+		Apply: applyFlag, Execute: executeFlag, Fetch: fetch, FetchDepth: fetchDepth,
+		FetchBase: fetchBase, FetchAfterBase: fetchAfterBase, FetchTarget: fetchTarget,
+		SuspendPaths: suspendPaths, Session: sess, EmitPacket: emitPacket || executeFlag,
+	}
+	assessment, err := syncRouteReconciliation(context.Background(), opts)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak sync reconcile: %v\n", err)
+		if asJSON {
+			report := syncReconcileFailure{
+				Schema: "fak.sync.reconcile.error.v1", Error: "RECONCILE_FAILED",
+				AssessmentKnown: assessment.Schema == safesync.ReconcileSchema, Phase: "unknown",
+			}
+			if evidence := assessment.PhaseEvidence; evidence != nil && len(evidence.Phases) > 0 {
+				report.PhaseEvidence = evidence
+				report.Phase = evidence.Phases[len(evidence.Phases)-1].Phase
+			}
+			if writeErr := writeIndentedJSON(stdout, report); writeErr != nil {
+				fmt.Fprintf(stderr, "fak sync: %v\n", writeErr)
+			}
+		}
+		return syncExitInternal
+	}
+	if asJSON {
+		if err := writeIndentedJSON(stdout, assessment); err != nil {
+			fmt.Fprintf(stderr, "fak sync: %v\n", err)
+			return syncExitInternal
+		}
+	} else {
+		renderSyncReconcile(stdout, assessment)
+	}
+	if executeFlag {
+		if assessment.ExecuteReceipt != nil && assessment.ExecuteReceipt.Status == safesync.ExecuteStatusExecuted {
+			return syncExitOK
+		}
+		return syncExitRefused
+	}
+	if applyFlag {
+		if assessment.Route == safesync.RouteNoop || assessment.Applied {
+			return syncExitOK
+		}
+		return syncExitRefused
+	}
+	if assessment.OK {
+		return syncExitOK
+	}
+	return syncExitRefused
+}
+
+func runSyncPacket(stdout, stderr io.Writer, repo, remote, branch, sessionFlag string, fetch, asJSON bool, suspendPaths pathList) int {
+	repoPath := pathutil.ExpandTilde(repo)
+	sess := strings.TrimSpace(sessionFlag)
+	if sess == "" {
+		sess = firstNonEmpty(os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Getenv("FAK_SESSION_ID"), "sync-packet")
+	}
+	pkt, err := syncBuildReconciliationPacket(context.Background(), safesync.PacketOptions{
+		Repo: repoPath, Remote: remote, Branch: branch, Fetch: fetch, Session: sess, SuspendPaths: suspendPaths,
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "fak sync packet: %v\n", err)
+		return syncExitInternal
+	}
+	if asJSON {
+		if err := writeIndentedJSON(stdout, pkt); err != nil {
+			fmt.Fprintf(stderr, "fak sync: %v\n", err)
+			return syncExitInternal
+		}
+	} else {
+		renderSyncPacket(stdout, pkt)
+	}
+	if pkt.Dispatchable {
+		return syncExitOK
+	}
+	return syncExitRefused
+}
+
+func runSyncExecute(stdout, stderr io.Writer, repo, remote, branch, packetFile, sessionFlag string, fetch, asJSON bool, budget time.Duration, suspendPaths pathList, conceptFlags conceptUnionFlags) int {
+	repoPath := pathutil.ExpandTilde(repo)
+	var pkt *safesync.ReconciliationPacket
+	if packetFile != "" {
+		var data []byte
+		var err error
+		if packetFile == "-" {
+			data, err = io.ReadAll(os.Stdin)
+		} else {
+			data, err = os.ReadFile(pathutil.ExpandTilde(packetFile))
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "fak sync execute: read packet file: %v\n", err)
+			return syncExitInternal
+		}
+		pkt = &safesync.ReconciliationPacket{}
+		if err := json.Unmarshal(data, pkt); err != nil {
+			fmt.Fprintf(stderr, "fak sync execute: unmarshal packet: %v\n", err)
+			return syncExitInternal
+		}
+	} else {
+		sess := strings.TrimSpace(sessionFlag)
+		if sess == "" {
+			sess = firstNonEmpty(os.Getenv("CLAUDE_CODE_SESSION_ID"), os.Getenv("FAK_SESSION_ID"), "sync-execute")
+		}
+		var err error
+		pkt, err = syncBuildReconciliationPacket(context.Background(), safesync.PacketOptions{
+			Repo: repoPath, Remote: remote, Branch: branch, Fetch: fetch, Session: sess, SuspendPaths: suspendPaths,
+		})
+		if err != nil {
+			fmt.Fprintf(stderr, "fak sync execute: build packet: %v\n", err)
+			return syncExitInternal
+		}
+	}
+	if conceptFlags.enabled {
+		safesync.MarkConceptPacket(pkt)
+	}
+	receipt, err := syncExecutePacket(context.Background(), pkt, safesync.ExecuteOptions{
+		Repo: repoPath, Remote: remote, Branch: branch, WriterLeaseTTL: safesync.DefaultWriterLeaseTTL,
+		PushVelocityBudget: budget, SuspendPaths: suspendPaths, ConceptUnion: conceptFlags.input(repoPath),
+		ConceptApply: conceptFlags.enabled && conceptFlags.apply, VerificationWaiver: conceptFlags.verificationWaiver(repoPath, stderr),
+	})
+	if asJSON {
+		if receipt != nil {
+			if writeErr := writeIndentedJSON(stdout, receipt); writeErr != nil {
+				fmt.Fprintf(stderr, "fak sync: %v\n", writeErr)
+				return syncExitInternal
+			}
+		} else {
+			errMsg := ""
+			if err != nil {
+				errMsg = err.Error()
+			}
+			if writeErr := writeIndentedJSON(stdout, map[string]string{"error": errMsg}); writeErr != nil {
+				fmt.Fprintf(stderr, "fak sync: %v\n", writeErr)
+				return syncExitInternal
+			}
+		}
+	} else {
+		renderSyncExecute(stdout, receipt, err)
+	}
+	if err != nil || receipt == nil || receipt.Status != safesync.ExecuteStatusExecuted {
+		return syncExitRefused
+	}
+	return syncExitOK
+}
+
+func runSyncHeal(stdout, stderr io.Writer, repo string, dryRun, asJSON bool) int {
+	repoPath := pathutil.ExpandTilde(repo)
+	res, err := syncHeal(context.Background(), safesync.HealOptions{Repo: repoPath, DryRun: dryRun})
+	if err != nil {
+		if asJSON {
+			_ = writeIndentedJSON(stdout, map[string]string{"error": err.Error()})
+		}
+		fmt.Fprintf(stderr, "fak sync heal: %v\n", err)
+		return syncExitInternal
+	}
+	if asJSON {
+		if err := writeIndentedJSON(stdout, res); err != nil {
+			fmt.Fprintf(stderr, "fak sync: %v\n", err)
+			return syncExitInternal
+		}
+	} else {
+		printSyncHeal(stdout, res)
+	}
+	if res.OK {
+		return syncExitOK
+	}
+	return syncExitRefused
 }
 
 func outputSyncResult(stdout, stderr io.Writer, command string, asJSON bool, info safesync.Assessment, publicLeak *syncPublicLeakPreflight, recheckPaths []string) int {

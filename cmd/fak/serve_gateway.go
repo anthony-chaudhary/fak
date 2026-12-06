@@ -14,6 +14,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/appversion"
+	"github.com/anthony-chaudhary/fak/internal/auditreceipt"
 	"github.com/anthony-chaudhary/fak/internal/binstamp"
 	"github.com/anthony-chaudhary/fak/internal/cacheobs"
 	"github.com/anthony-chaudhary/fak/internal/cachevalueledger"
@@ -61,134 +62,15 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 	// byte-for-byte the pre-routing behavior. A malformed file fails loud here rather than
 	// silently default-routing every call to the kernel default (a mis-routed model is a
 	// security boundary). gateway.New also re-validates the loaded manifest.
-	var routeMan *modelroute.Manifest
-	if *sf.routeManifest != "" {
-		routeMan = loadServeRouteFile("route-manifest", *sf.routeManifest, "a modelroute manifest whose every plan member resolves", modelroute.LoadManifest)
-		startupMessages = append(startupMessages, gateway.StartupMessage{Source: "serve", Kind: "route-manifest", Level: "info", Text: "model-routing policy loaded from " + *sf.routeManifest})
-	}
-
-	// Resolve the optional model-ACCOUNT roster (#2528). Off by default: an empty
-	// --route-accounts leaves routeRoster nil, so the plan-member string stays the route
-	// (byte-for-byte the pre-#2528 behavior). A malformed roster fails loud here rather
-	// than mis-binding a routed model to the wrong account (a residency-floor boundary);
-	// LoadRoster validates on load and gateway.New re-validates. The roster carries only
-	// env-var NAMES, never secrets.
-	var routeRoster *modelroute.Roster
-	if *sf.routeAccounts != "" {
-		routeRoster = loadServeRouteFile("route-accounts", *sf.routeAccounts, "a fak-accounts/v1 roster carrying env var NAMES, never secrets", modelroute.LoadRoster)
-		startupMessages = append(startupMessages, gateway.StartupMessage{Source: "serve", Kind: "route-accounts", Level: "info", Text: "model-account roster loaded from " + *sf.routeAccounts})
-	}
-
-	// Refuse a reused node-global roster whose loopback account binding disagrees with
-	// this process's --base-url, BEFORE the gateway.Config is built (BaseURL / RouteAccounts
-	// below) so a mismatched replica never binds a listener. The H200 half-node witness:
-	// replica2 launched with the correct --base-url :8010 but replica1's roster binding
-	// coder-local -> :8000, so GPUs 4-7 served nothing while every request returned 200
-	// from replica1 and the facade stayed healthy. The check is scoped to loopback
-	// accounts and to host:port, so a mixed local+remote roster stays legal.
-	if err := checkReplicaBindingConsistency(*sf.baseURL, routeRoster); err != nil {
-		writeConfigBail(os.Stderr, configBail{
-			Verb:    "fak serve",
-			Reason:  bailReplicaBindingMismatch,
-			Summary: "the account roster's local-engine binding points at a different host:port than this gateway's --base-url",
-			Knobs: []bailKnob{
-				bailFlag("base-url", *sf.baseURL),
-				bailFile(*sf.routeAccounts, "loopback account binding disagrees with --base-url"),
-			},
-			Bind: []string{"base_url=" + *sf.baseURL, "roster=" + *sf.routeAccounts},
-		})
-		os.Exit(1)
-	}
-
-	// Resolve the optional multi-tenant KEYSET (#5332). Off by default: no --key-principal
-	// leaves keyPrincipals nil, so gateway.New builds a nil *keyset and the RequireKey-only
-	// auth path stays byte-for-byte what it was. A malformed spec, an unset/empty env var, or
-	// two tenants sharing one key fails LOUD here — the same refusal --require-key-env makes
-	// in resolveSessionPlane, and for the stronger reason: without a matched keyset the
-	// gateway attributes the turn from the caller-asserted X-Fak-Principal header, so a
-	// silently-forgotten binding does not just mislabel a tenant, it lets one assert another.
-	trajctlMetricsFile := trajctl.NewMetricsFile(filepath.Join(repoRoot(), trajctl.DefaultLedgerRel))
-	trajctlMetrics := func() gateway.TrajctlMetrics {
-		m := trajctlMetricsFile.Snapshot()
-		out := gateway.TrajctlMetrics{Objectives: map[string]int{}, Scores: map[string]float64{}, Signals: map[string]int{}, Nudges: map[string]int{}}
-		for k, v := range m.Objectives {
-			out.Objectives[string(k)] = v
-		}
-		for k, v := range m.Scores {
-			out.Scores[k] = v
-		}
-		for k, v := range m.Signals {
-			out.Signals[string(k)] = v
-		}
-		for k, v := range m.Nudges {
-			out.Nudges[k] = v
-		}
-		return out
-	}
-
-	orgAudit, loadErr := loadServeOrgAuditConfig()
-	if loadErr != nil {
-		fmt.Fprintf(os.Stderr, "fak serve: load organization enrollment: %v\n", loadErr)
-		os.Exit(2)
-	}
-
-	keyPrincipals, keysetOK := serveKeyPrincipals(sf.keyPrincipal.Values(), os.Getenv, os.Stderr)
-	if !keysetOK {
-		os.Exit(2)
-	}
+	routeMan, routeRoster, keyPrincipals, orgAudit, trajctlMetrics := rt.resolveServeGatewayRoutingAndKeys(sf, &startupMessages)
 	nativePlannerConfig.WarmDiskModelIdentity = rt.warmDiskModelIdentity
 	controlHandler, controlIngress, err := openServeControlIngress(*sf.stdio, rt.requireKey, keyPrincipals, os.Getenv)
 	if err != nil {
 		return nil, err
 	}
-
-	// Gateway lease-admission posture (--workspace-admission): an explicit mode
-	// (flag or FAK_WORKSPACE_ADMISSION) wins; the legacy permissive bool resolves
-	// to permissive; otherwise the going-forward open default. An unknown token
-	// already failed loud at flag-parse time; New re-validates defensively.
-	wsAdmissionMode, err := resolveWorkspaceAdmission(*sf.workspaceAdmission, *sf.workspaceAdmissionPermissive)
+	wsAdmissionMode, toolGuardMode, ctxPagingMode, chatElideMode, liveIntegrityMode, err := rt.resolveServeGatewayPostures(sf, &startupMessages)
 	if err != nil {
 		return nil, err
-	}
-
-	// Tool-guard posture (--guard / FAK_GUARD): the serve default is RAW PASS-THROUGH
-	// (off) — the router is an inference pipe with zero interception processing unless
-	// the operator arms the guard by name. An explicitly passed --guard wins over
-	// FAK_GUARD; an unparsable FAK_GUARD fails loud here instead of booting with a
-	// silently-resolved security posture. The resolved posture is stated on the
-	// startup banner so the served surface can never disagree about its own floor.
-	toolGuardMode, err := resolveServeToolGuard(*sf.guard, rt.explicitFlags, os.Getenv)
-	if err != nil {
-		return nil, err
-	}
-	if toolGuardMode == gateway.ToolGuardOn {
-		startupMessages = append(startupMessages, gateway.StartupMessage{Source: "serve", Kind: "tool-guard", Level: "info", Text: "tool guard: on — tool-call adjudication + tool-result screening armed"})
-	} else {
-		startupMessages = append(startupMessages, gateway.StartupMessage{Source: "serve", Kind: "tool-guard", Level: "info", Text: "tool guard: off — raw pass-through (arm with --guard or FAK_GUARD=on)"})
-	}
-
-	// Context-plane postures (--ctx-paging / FAK_CTX_PAGING, --chat-elide /
-	// FAK_CHAT_ELIDE): the serve default is RAW CONTEXT — no oversize paging, no
-	// tool-result elision, no restore-tool auto-advertisement, and the per-lever
-	// serving flags (--ctx-view-budget, --compact-history-budget, --elide-*)
-	// default to their off values. Each lever re-arms by name; an unparsable
-	// posture fails loud here instead of booting with a silently-rewriting plane.
-	ctxPagingMode, err := resolveServeCtxPaging(*sf.ctxPaging, rt.explicitFlags, os.Getenv)
-	if err != nil {
-		return nil, err
-	}
-	chatElideMode, err := resolveServeChatToolResultElide(*sf.chatElide, rt.explicitFlags, os.Getenv)
-	if err != nil {
-		return nil, err
-	}
-	liveIntegrityMode, err := resolveServeLiveIntegrity(*sf.liveIntegrity, rt.explicitFlags, os.Getenv)
-	if err != nil {
-		return nil, err
-	}
-	if ctxPagingMode == gateway.CtxPagingOff && chatElideMode == gateway.ChatToolResultElideOff {
-		startupMessages = append(startupMessages, gateway.StartupMessage{Source: "serve", Kind: "context-plane", Level: "info", Text: "context plane: raw — no oversize paging, no tool-result elision, no restore-tool injection (re-arm with --ctx-paging on / --chat-elide / the --elide-* and --compact-* levers)"})
-	} else {
-		startupMessages = append(startupMessages, gateway.StartupMessage{Source: "serve", Kind: "context-plane", Level: "info", Text: "context plane: armed — oversize paging " + ctxPagingMode + ", tool-result elision " + chatElideMode})
 	}
 
 	srv, err := gateway.New(gateway.Config{
@@ -365,10 +247,109 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 			}
 		}
 	}()
+	if err := rt.configureServeGatewayPostBuild(sf, srv, &startupMessages); err != nil {
+		return nil, err
+	}
+	rt.srv = srv
+	if rt.inkling2SetInflight != nil {
+		rt.inkling2SetInflight(srv.InflightRequests)
+	}
+	armSetupComplete = true
+	return controlIngress, nil
+}
+
+func (rt *serveRuntime) resolveServeGatewayRoutingAndKeys(sf *serveFlags, startupMessages *[]gateway.StartupMessage) (*modelroute.Manifest, *modelroute.Roster, map[string]string, auditreceipt.Config, func() gateway.TrajctlMetrics) {
+	var routeMan *modelroute.Manifest
+	if *sf.routeManifest != "" {
+		routeMan = loadServeRouteFile("route-manifest", *sf.routeManifest, "a modelroute manifest whose every plan member resolves", modelroute.LoadManifest)
+		*startupMessages = append(*startupMessages, gateway.StartupMessage{Source: "serve", Kind: "route-manifest", Level: "info", Text: "model-routing policy loaded from " + *sf.routeManifest})
+	}
+	var routeRoster *modelroute.Roster
+	if *sf.routeAccounts != "" {
+		routeRoster = loadServeRouteFile("route-accounts", *sf.routeAccounts, "a fak-accounts/v1 roster carrying env var NAMES, never secrets", modelroute.LoadRoster)
+		*startupMessages = append(*startupMessages, gateway.StartupMessage{Source: "serve", Kind: "route-accounts", Level: "info", Text: "model-account roster loaded from " + *sf.routeAccounts})
+	}
+	if err := checkReplicaBindingConsistency(*sf.baseURL, routeRoster); err != nil {
+		writeConfigBail(os.Stderr, configBail{
+			Verb: "fak serve", Reason: bailReplicaBindingMismatch,
+			Summary: "the account roster's local-engine binding points at a different host:port than this gateway's --base-url",
+			Knobs: []bailKnob{
+				bailFlag("base-url", *sf.baseURL),
+				bailFile(*sf.routeAccounts, "loopback account binding disagrees with --base-url"),
+			},
+			Bind: []string{"base_url=" + *sf.baseURL, "roster=" + *sf.routeAccounts},
+		})
+		os.Exit(1)
+	}
+	trajctlMetricsFile := trajctl.NewMetricsFile(filepath.Join(repoRoot(), trajctl.DefaultLedgerRel))
+	trajctlMetrics := func() gateway.TrajctlMetrics {
+		m := trajctlMetricsFile.Snapshot()
+		out := gateway.TrajctlMetrics{Objectives: map[string]int{}, Scores: map[string]float64{}, Signals: map[string]int{}, Nudges: map[string]int{}}
+		for k, v := range m.Objectives {
+			out.Objectives[string(k)] = v
+		}
+		for k, v := range m.Scores {
+			out.Scores[k] = v
+		}
+		for k, v := range m.Signals {
+			out.Signals[string(k)] = v
+		}
+		for k, v := range m.Nudges {
+			out.Nudges[k] = v
+		}
+		return out
+	}
+	orgAudit, loadErr := loadServeOrgAuditConfig()
+	if loadErr != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: load organization enrollment: %v\n", loadErr)
+		os.Exit(2)
+	}
+	keyPrincipals, keysetOK := serveKeyPrincipals(sf.keyPrincipal.Values(), os.Getenv, os.Stderr)
+	if !keysetOK {
+		os.Exit(2)
+	}
+	return routeMan, routeRoster, keyPrincipals, orgAudit, trajctlMetrics
+}
+
+func (rt *serveRuntime) resolveServeGatewayPostures(sf *serveFlags, startupMessages *[]gateway.StartupMessage) (string, string, string, string, string, error) {
+	wsAdmissionMode, err := resolveWorkspaceAdmission(*sf.workspaceAdmission, *sf.workspaceAdmissionPermissive)
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	toolGuardMode, err := resolveServeToolGuard(*sf.guard, rt.explicitFlags, os.Getenv)
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	if toolGuardMode == gateway.ToolGuardOn {
+		*startupMessages = append(*startupMessages, gateway.StartupMessage{Source: "serve", Kind: "tool-guard", Level: "info", Text: "tool guard: on — tool-call adjudication + tool-result screening armed"})
+	} else {
+		*startupMessages = append(*startupMessages, gateway.StartupMessage{Source: "serve", Kind: "tool-guard", Level: "info", Text: "tool guard: off — raw pass-through (arm with --guard or FAK_GUARD=on)"})
+	}
+	ctxPagingMode, err := resolveServeCtxPaging(*sf.ctxPaging, rt.explicitFlags, os.Getenv)
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	chatElideMode, err := resolveServeChatToolResultElide(*sf.chatElide, rt.explicitFlags, os.Getenv)
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	liveIntegrityMode, err := resolveServeLiveIntegrity(*sf.liveIntegrity, rt.explicitFlags, os.Getenv)
+	if err != nil {
+		return "", "", "", "", "", err
+	}
+	if ctxPagingMode == gateway.CtxPagingOff && chatElideMode == gateway.ChatToolResultElideOff {
+		*startupMessages = append(*startupMessages, gateway.StartupMessage{Source: "serve", Kind: "context-plane", Level: "info", Text: "context plane: raw — no oversize paging, no tool-result elision, no restore-tool injection (re-arm with --ctx-paging on / --chat-elide / the --elide-* and --compact-* levers)"})
+	} else {
+		*startupMessages = append(*startupMessages, gateway.StartupMessage{Source: "serve", Kind: "context-plane", Level: "info", Text: "context plane: armed — oversize paging " + ctxPagingMode + ", tool-result elision " + chatElideMode})
+	}
+	return wsAdmissionMode, toolGuardMode, ctxPagingMode, chatElideMode, liveIntegrityMode, nil
+}
+
+func (rt *serveRuntime) configureServeGatewayPostBuild(sf *serveFlags, srv *gateway.Server, startupMessages *[]gateway.StartupMessage) error {
 	if rt.inKernelModel != nil && rt.inKernelTok != nil && strings.TrimSpace(*sf.baseURL) == "" && len(sf.replicaBaseURLs.Values()) == 0 {
 		controller, message, err := newServeNativeAdmissionController(sf)
 		if err != nil {
-			return nil, err
+			return err
 		}
 		srv.SetAdmissionController(controller)
 		srv.AddStartupMessages(message)
@@ -376,27 +357,17 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 	if maxTokens := sf.effectiveMaxTotalTokens(); maxTokens > 0 {
 		srv.SetMaxTotalTokens(maxTokens)
 		if err := srv.CheckMaxTotalTokens(maxTokens); err != nil {
-			return nil, err
+			return err
 		}
 	}
-	// Per-tenant admission gates (#14453): --tenant-* arms the request-rate, in-flight,
-	// and token-window gates PER SERVER, so one noisy tenant can no longer starve the
-	// others on a shared serve. All-off leaves them nil — the served request path stays
-	// byte-for-byte historical; a malformed value fails startup loud.
 	if tenantMsgs, err := installTenantAdmissionGates(sf, srv); err != nil {
-		return nil, err
+		return err
 	} else {
-		startupMessages = append(startupMessages, tenantMsgs...)
+		*startupMessages = append(*startupMessages, tenantMsgs...)
 	}
-	// Control-plane SPEND CAP (#4859, the CLI half of #3273): --spend-cap builds the
-	// governor, --spend-scope-trace the trace->ScopeKey resolver, and --budget-webhook is
-	// wired as the breach sink. No --spend-cap ⇒ a nil governor and no SetSpendGovernor
-	// call at all, so the served request path is byte-for-byte historical. A malformed or
-	// unenforceable cap fails startup loud (serve_spend.go) — a budget that silently does
-	// not bind is worse than a refused boot.
 	gov, scopeOf, spendPricing, err := buildSpendGovernorWithPricing(sf.spendCap.Values(), *sf.spendScopeTrace, *sf.budgetWebhook, *sf.provider, *sf.model)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if gov != nil {
 		srv.SetSpendGovernor(gov, scopeOf)
@@ -417,18 +388,11 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 		memGov := macobs.NewMemoryGovernor(hw, cfg, govOpts...)
 		srv.SetMemoryGovernor(memGov)
 		srv.AddStartupMessages(gateway.StartupMessage{
-			Source: "serve",
-			Kind:   "memory-governor",
-			Level:  "info",
-			Text:   fmt.Sprintf("zero-swap memory governor armed (wired ceiling: %d MB, 24-agent target)", memGov.Telemetry().WiredMemoryCeilingBytes/(1024*1024)),
+			Source: "serve", Kind: "memory-governor", Level: "info",
+			Text: fmt.Sprintf("zero-swap memory governor armed (wired ceiling: %d MB, 24-agent target)", memGov.Telemetry().WiredMemoryCeilingBytes/(1024*1024)),
 		})
 	}
-	rt.srv = srv
-	if rt.inkling2SetInflight != nil {
-		rt.inkling2SetInflight(srv.InflightRequests)
-	}
-	armSetupComplete = true
-	return controlIngress, nil
+	return nil
 }
 
 // persistCacheValueObservations writes the post-session cache-value ledger row (tagged

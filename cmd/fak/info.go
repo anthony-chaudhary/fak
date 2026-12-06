@@ -879,61 +879,17 @@ func runInfoOverlayWithDestination(stdout, stderr io.Writer, c *claudeMacDebugCl
 	dirty := false // a status line / visual block is currently parked on the cursor (TTY in-place mode)
 	prevRows := 0  // rows the last visual frame drew (for the multi-line cursor-up redraw)
 
-	// Focus/resize layer. It is gated to a visual-mode TTY whose STDIN is also a TTY: reading the
-	// focus escape bytes (ESC [ I / ESC [ O) needs raw stdin, and the multi-line in-place redraw
-	// (prevRows delta) is the surface that benefits. Off a TTY, under --style line, or with a
-	// piped stdin the whole layer stays unbuilt — keyCh/resizeCh remain nil so their select cases
-	// block forever (a clean no-op), and not a byte of DECSET 1004 is emitted, so those paths are
-	// byte-for-byte unchanged. fs starts focused=true: a pane that opens already focused, and the
-	// universal case where the terminal never reports focus at all, must run at full cadence.
 	fs := focusState{focused: true}
 	var keyCh <-chan infoInput
 	var resizeCh <-chan struct{}
 	var lastSample guardInfoVars
 	haveSample := false
-	// viewState is the interactive overlay's tabbed-view + glossary UI state (info_tabs.go). It is
-	// consulted only on the interactive path (focusable); the non-interactive visual block ignores
-	// it, so piped / non-TTY-stdin panes render byte-for-byte as before.
 	var viewState infoViewState
 	focusable := visual && term.IsTerminal(int(os.Stdin.Fd()))
 	if focusable {
-		if oldState, err := term.MakeRaw(int(os.Stdin.Fd())); err == nil {
-			// MakeRaw just cleared OPOST/ONLCR on the tty DEVICE both fds share, so from here
-			// on a bare "\n" no longer implies a carriage return — every multi-row write
-			// (frames, notes, the exit line) would staircase across the pane (#5370). Re-add
-			// the mapping at the write site for BOTH streams; they are the same terminal.
-			// Reassigning the locals is enough: every later print in this function (including
-			// the closures below) writes through these variables.
-			stdout = newCRLFWriterTUI(stdout)
-			stderr = newCRLFWriterTUI(stderr)
-			// Register teardown BEFORE emitting any raw/1004/1000 byte so a panic also restores
-			// cleanly. LIFO order on return: disable mouse + focus reporting, restore the cooked
-			// stdin, then (the existing) trailing newline if a frame is parked. Registered after
-			// `defer stop()` so it runs first.
-			restoreInfoInput, inputErr := prepareInfoTerminalInput(int(os.Stdin.Fd()))
-			if inputErr != nil {
-				_ = term.Restore(int(os.Stdin.Fd()), oldState)
-			} else {
-				defer func() {
-					writeMouseDisable(stdout)
-					writeFocusDisable(stdout)
-					restoreInfoInput()
-					_ = term.Restore(int(os.Stdin.Fd()), oldState)
-				}()
-				writeFocusEnable(stdout)
-				writeMouseEnable(stdout)
-				keyCh = startGuardInfoInputReader(os.Stdin, stop)
-			}
-			// Seed the watcher with the geometry this overlay is ABOUT to paint at, so a startup
-			// measure that was already wrong (a pane sampled before its host finished laying the
-			// split out) fires a repaint on the first poll instead of being mistaken for the
-			// steady state.
-			rc, stopResize := newInfoResizeChan(width, height)
-			resizeCh = rc
-			defer stopResize()
-		}
-		// term.MakeRaw failure (a stdin that claims TTY but rejects raw mode): skip the focus layer
-		// entirely and run exactly as before — no raw mode, no 1004, no reader.
+		var cleanupFocus func()
+		stdout, stderr, keyCh, resizeCh, cleanupFocus = setupInfoOverlayFocus(stdout, stderr, stop, width, height)
+		defer cleanupFocus()
 	}
 
 	// writeFrame renders one tick. Visual mode pushes the sample into the trend ring and redraws
@@ -1090,104 +1046,116 @@ func runInfoOverlayWithDestination(stdout, stderr io.Writer, c *claudeMacDebugCl
 			}
 			return 0
 		case ev := <-keyCh:
-			// A decoded interactive event: a terminal focus report, a quit byte/key, or a
-			// view/glossary/mouse action (info_tabs.go). infoInputQuit means Ctrl-C / 'q' arrived as
-			// a byte that raw mode swallowed before signal.NotifyContext could see it, so we cancel
-			// the context ourselves and let the ctx.Done() arm run the clean teardown.
-			switch ev.Kind {
-			case infoInputQuit:
-				// Ctrl-C / 'q'. In copy mode Ctrl-C is forgiving: it resumes the live pane instead of
-				// tearing it down, so the reflexive copy keystroke can never kill the frame a watcher
-				// is selecting. Outside copy mode it quits as before.
-				if viewState.copyMode {
-					exitCopyMode()
-				} else {
-					stop()
-				}
-			case infoInputCopyMode:
-				if viewState.copyMode {
-					exitCopyMode()
-				} else {
-					enterCopyMode()
-				}
-			case infoInputFocusIn:
-				// Focus-IN edge: the tab may have been resized while hidden. Latch a repaint and
-				// paint it now from the last sample (writeFrame re-measures + clears the old block;
-				// no extra /debug/vars fetch). If no sample yet, the latch rides to the next tick.
-				// Then resume the foreground cadence.
-				prev := fs.focused
-				fs.focused = true
-				fs.needsRepaint = true
-				if !prev {
-					if haveSample && !viewState.copyMode {
-						writeFrame(lastSample) // frozen for copy: the needsRepaint latch repaints on resume
-					}
-					ticker.Reset(effectiveInterval(true, interval, bg))
-				}
-			case infoInputFocusOut:
-				// Focus-OUT edge: throttle (never pause) so a hidden tab stops churning.
-				if fs.focused {
-					fs.focused = false
-					ticker.Reset(effectiveInterval(false, interval, bg))
-				}
-			default:
-				if viewState.copyMode {
-					break // frozen for copy: ignore view/scroll/mouse until copy mode resumes
-				}
-				// A view switch / glossary toggle / scroll / mouse click. Fold it into the UI state
-				// and repaint from the last sample (no new fetch). A mouse click carries ABSOLUTE
-				// screen coords; translate the row to block-relative before hit-testing against the
-				// tab/chip layout. A scroll event's raw offset is then clamped to the active view's
-				// current content (kills drift, lands End on the last page). Only repaint when the
-				// state actually changed, so an inert click or an at-the-end scroll is silent.
-				if ev.Kind == infoInputMouseClick {
-					ev.Y = blockRelativeRow(ev.Y, height, prevRows)
-				}
-				next := applyInfoInput(viewState, ev)
-				if next.launchWeb {
-					next.launchWeb = false
-					next.launchNotice = "web gateway: starting…"
-					viewState = next
-					if haveSample {
-						writeFrame(lastSample)
-					}
-					endpoint, err := startInfoHarnessWeb()
-					if err != nil {
-						next.launchNotice = "web gateway: failed — " + err.Error()
-					} else {
-						next.launchNotice = "web gateway: opened " + endpoint
-					}
-				}
-				// A body click the tab/glossary layout did not claim may still land on a Cache-tab
-				// ablation bar → toggle that mechanism's detail sub-panel, resolved against the rows
-				// just rendered (so scroll/width are already baked in).
-				if ev.Kind == infoInputMouseClick && next == viewState && haveSample {
-					next = applyInfoCacheMechClick(next, lastSample, tr, width, height, ev.Y)
-				}
-				if haveSample {
-					next = clampInfoScrollToSample(next, lastSample, tr, width, height)
-				}
-				if next != viewState {
-					viewState = next
-					fs.needsRepaint = true
-					if haveSample {
-						writeFrame(lastSample)
-					}
-				}
-			}
+			handleInfoOverlayKeyEvent(ev, &fs, &viewState, haveSample, lastSample, tr, width, height, prevRows, interval, bg, ticker, stop, enterCopyMode, exitCopyMode, writeFrame)
 			continue
 		case <-resizeCh:
-			// SIGWINCH (POSIX): latch a repaint and paint it now from the last sample (writeFrame
-			// re-measures to the new geometry + clears the old block). If no sample yet, the latch
-			// rides to the next tick.
 			fs.needsRepaint = true
 			if haveSample && !viewState.copyMode {
-				writeFrame(lastSample) // frozen for copy: the needsRepaint latch repaints on resume
+				writeFrame(lastSample)
 			}
 			continue
 		case <-ticker.C:
 			if _, stop := emit(); stop {
 				return 0
+			}
+		}
+	}
+}
+
+func setupInfoOverlayFocus(stdout, stderr io.Writer, stop context.CancelFunc, width, height int) (io.Writer, io.Writer, <-chan infoInput, <-chan struct{}, func()) {
+	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
+	if err != nil {
+		return stdout, stderr, nil, nil, func() {}
+	}
+	stdout = newCRLFWriterTUI(stdout)
+	stderr = newCRLFWriterTUI(stderr)
+	var cleanups []func()
+	restoreInfoInput, inputErr := prepareInfoTerminalInput(int(os.Stdin.Fd()))
+	var keyCh <-chan infoInput
+	if inputErr != nil {
+		_ = term.Restore(int(os.Stdin.Fd()), oldState)
+	} else {
+		cleanups = append(cleanups, func() {
+			writeMouseDisable(stdout)
+			writeFocusDisable(stdout)
+			restoreInfoInput()
+			_ = term.Restore(int(os.Stdin.Fd()), oldState)
+		})
+		writeFocusEnable(stdout)
+		writeMouseEnable(stdout)
+		keyCh = startGuardInfoInputReader(os.Stdin, stop)
+	}
+	rc, stopResize := newInfoResizeChan(width, height)
+	cleanups = append(cleanups, stopResize)
+	return stdout, stderr, keyCh, rc, func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+}
+
+func handleInfoOverlayKeyEvent(ev infoInput, fs *focusState, viewState *infoViewState, haveSample bool, lastSample guardInfoVars, tr *guardInfoTrend, width, height, prevRows int, interval, bg time.Duration, ticker *time.Ticker, stop context.CancelFunc, enterCopyMode, exitCopyMode func(), writeFrame func(guardInfoVars)) {
+	switch ev.Kind {
+	case infoInputQuit:
+		if viewState.copyMode {
+			exitCopyMode()
+		} else {
+			stop()
+		}
+	case infoInputCopyMode:
+		if viewState.copyMode {
+			exitCopyMode()
+		} else {
+			enterCopyMode()
+		}
+	case infoInputFocusIn:
+		prev := fs.focused
+		fs.focused = true
+		fs.needsRepaint = true
+		if !prev {
+			if haveSample && !viewState.copyMode {
+				writeFrame(lastSample)
+			}
+			ticker.Reset(effectiveInterval(true, interval, bg))
+		}
+	case infoInputFocusOut:
+		if fs.focused {
+			fs.focused = false
+			ticker.Reset(effectiveInterval(false, interval, bg))
+		}
+	default:
+		if viewState.copyMode {
+			return
+		}
+		if ev.Kind == infoInputMouseClick {
+			ev.Y = blockRelativeRow(ev.Y, height, prevRows)
+		}
+		next := applyInfoInput(*viewState, ev)
+		if next.launchWeb {
+			next.launchWeb = false
+			next.launchNotice = "web gateway: starting…"
+			*viewState = next
+			if haveSample {
+				writeFrame(lastSample)
+			}
+			endpoint, err := startInfoHarnessWeb()
+			if err != nil {
+				next.launchNotice = "web gateway: failed — " + err.Error()
+			} else {
+				next.launchNotice = "web gateway: opened " + endpoint
+			}
+		}
+		if ev.Kind == infoInputMouseClick && next == *viewState && haveSample {
+			next = applyInfoCacheMechClick(next, lastSample, tr, width, height, ev.Y)
+		}
+		if haveSample {
+			next = clampInfoScrollToSample(next, lastSample, tr, width, height)
+		}
+		if next != *viewState {
+			*viewState = next
+			fs.needsRepaint = true
+			if haveSample {
+				writeFrame(lastSample)
 			}
 		}
 	}

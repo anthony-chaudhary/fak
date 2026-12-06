@@ -234,370 +234,123 @@ func loadAMDDirectNodes(sysfsRoot, fixture string) ([]compute.AMDDeviceNode, *co
 		EnforceACSZeroRedirect: true,
 		PreferXGMI:             true,
 	})
-
 	var nodes []compute.AMDDeviceNode
-
 	switch strings.ToLower(fixture) {
 	case "smallbar", "small-bar", "small_bar":
-		nodes = []compute.AMDDeviceNode{
-			{
-				NodeID:         0,
-				GPUID:          1,
-				DeviceName:     "AMD Instinct MI300X (Node 0)",
-				Architecture:   "gfx942",
-				PCIeBDF:        "0000:41:00.0",
-				NUMANode:       0,
-				TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  192 * 1024 * 1024 * 1024,
-				IsLargeBAR:     true,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     1,
-						Fabric:           compute.FabricXGMI,
-						BandwidthGBps:    896.0,
-						LatencyNanos:     210,
-						DirectP2PCapable: true,
-						Coherent:         true,
-					},
-				},
-			},
-			{
-				NodeID:         1,
-				GPUID:          2,
-				DeviceName:     "AMD Instinct MI300X (Node 1)",
-				Architecture:   "gfx942",
-				PCIeBDF:        "0000:42:00.0",
-				NUMANode:       0,
-				TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  256 * 1024 * 1024, // 256 MiB Small BAR window
-				IsLargeBAR:     false,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     0,
-						Fabric:           compute.FabricXGMI,
-						BandwidthGBps:    896.0,
-						LatencyNanos:     210,
-						DirectP2PCapable: true,
-						Coherent:         true,
-					},
-				},
-			},
-		}
-
+		nodes = smallbarAMDDirectNodes()
 	case "acs", "acs-conflict", "acs_conflict":
-		nodes = []compute.AMDDeviceNode{
-			{
-				NodeID:         0,
-				GPUID:          1,
-				DeviceName:     "AMD Radeon RX 7900 XTX (Node 0)",
-				Architecture:   "gfx1100",
-				PCIeBDF:        "0000:03:00.0",
-				NUMANode:       0,
-				TotalVRAMBytes: 24 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  24 * 1024 * 1024 * 1024,
-				IsLargeBAR:     true,
-				ACSEnabled:     true,
-				ACSRedirect:    true,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     1,
-						Fabric:           compute.FabricPCIeSwitch,
-						BandwidthGBps:    64.0,
-						LatencyNanos:     450,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-				},
-			},
-			{
-				NodeID:         1,
-				GPUID:          2,
-				DeviceName:     "AMD Radeon RX 7900 XTX (Node 1)",
-				Architecture:   "gfx1100",
-				PCIeBDF:        "0000:04:00.0",
-				NUMANode:       0,
-				TotalVRAMBytes: 24 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  24 * 1024 * 1024 * 1024,
-				IsLargeBAR:     true,
-				ACSEnabled:     true,
-				ACSRedirect:    true,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     0,
-						Fabric:           compute.FabricPCIeSwitch,
-						BandwidthGBps:    64.0,
-						LatencyNanos:     450,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-				},
-			},
-		}
-
+		nodes = acsConflictAMDDirectNodes()
 	case "all-fabrics", "all_fabrics", "multi-link", "multilink":
-		nodes = []compute.AMDDeviceNode{
-			{
-				NodeID:         0,
-				GPUID:          1,
-				DeviceName:     "AMD Instinct MI300X (Node 0)",
-				Architecture:   "gfx942",
-				PCIeBDF:        "0000:41:00.0",
-				NUMANode:       0,
-				TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  192 * 1024 * 1024 * 1024,
-				IsLargeBAR:     true,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     1,
-						Fabric:           compute.FabricXGMI,
-						BandwidthGBps:    896.0,
-						LatencyNanos:     210,
-						DirectP2PCapable: true,
-						Coherent:         true,
-					},
-					{
-						TargetNodeID:     2,
-						Fabric:           compute.FabricPCIeSwitch,
-						BandwidthGBps:    64.0,
-						LatencyNanos:     450,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     3,
-						Fabric:           compute.FabricPCIeHostBridge,
-						BandwidthGBps:    32.0,
-						LatencyNanos:     650,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     4,
-						Fabric:           FabricRoCERDMA,
-						BandwidthGBps:    50.0,
-						LatencyNanos:     1500,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-				},
-			},
-			{
-				NodeID:         1,
-				GPUID:          2,
-				DeviceName:     "AMD Instinct MI300X (Node 1)",
-				Architecture:   "gfx942",
-				PCIeBDF:        "0000:42:00.0",
-				NUMANode:       0,
-				TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  192 * 1024 * 1024 * 1024,
-				IsLargeBAR:     true,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     0,
-						Fabric:           compute.FabricXGMI,
-						BandwidthGBps:    896.0,
-						LatencyNanos:     210,
-						DirectP2PCapable: true,
-						Coherent:         true,
-					},
-					{
-						TargetNodeID:     2,
-						Fabric:           compute.FabricPCIeSwitch,
-						BandwidthGBps:    64.0,
-						LatencyNanos:     450,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     3,
-						Fabric:           compute.FabricPCIeHostBridge,
-						BandwidthGBps:    32.0,
-						LatencyNanos:     650,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     4,
-						Fabric:           FabricRoCERDMA,
-						BandwidthGBps:    50.0,
-						LatencyNanos:     1500,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-				},
-			},
-			{
-				NodeID:         2,
-				GPUID:          3,
-				DeviceName:     "AMD Radeon RX 7900 XTX (Node 2)",
-				Architecture:   "gfx1100",
-				PCIeBDF:        "0000:61:00.0",
-				NUMANode:       0,
-				TotalVRAMBytes: 24 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  24 * 1024 * 1024 * 1024,
-				IsLargeBAR:     true,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     0,
-						Fabric:           compute.FabricPCIeSwitch,
-						BandwidthGBps:    64.0,
-						LatencyNanos:     450,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     1,
-						Fabric:           compute.FabricPCIeSwitch,
-						BandwidthGBps:    64.0,
-						LatencyNanos:     450,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     3,
-						Fabric:           compute.FabricPCIeHostBridge,
-						BandwidthGBps:    32.0,
-						LatencyNanos:     650,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     4,
-						Fabric:           FabricRoCERDMA,
-						BandwidthGBps:    50.0,
-						LatencyNanos:     1500,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-				},
-			},
-			{
-				NodeID:         3,
-				GPUID:          4,
-				DeviceName:     "AMD Ryzen AI Max+ 395 (Node 3)",
-				Architecture:   "gfx1151",
-				PCIeBDF:        "0000:71:00.0",
-				NUMANode:       1,
-				TotalVRAMBytes: 32 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  32 * 1024 * 1024 * 1024,
-				IsLargeBAR:     true,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     0,
-						Fabric:           compute.FabricPCIeHostBridge,
-						BandwidthGBps:    32.0,
-						LatencyNanos:     650,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     1,
-						Fabric:           compute.FabricPCIeHostBridge,
-						BandwidthGBps:    32.0,
-						LatencyNanos:     650,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     2,
-						Fabric:           compute.FabricPCIeHostBridge,
-						BandwidthGBps:    32.0,
-						LatencyNanos:     650,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     4,
-						Fabric:           FabricRoCERDMA,
-						BandwidthGBps:    50.0,
-						LatencyNanos:     1500,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-				},
-			},
-			{
-				NodeID:         4,
-				GPUID:          5,
-				DeviceName:     "AMD Instinct MI300X Remote (Node 4)",
-				Architecture:   "gfx942",
-				PCIeBDF:        "0000:c1:00.0",
-				NUMANode:       2,
-				TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
-				BAR1SizeBytes:  192 * 1024 * 1024 * 1024,
-				IsLargeBAR:     true,
-				KeepVRAMMapped: true,
-				DMABUFCapable:  true,
-				Peers: []compute.PeerLink{
-					{
-						TargetNodeID:     0,
-						Fabric:           FabricRoCERDMA,
-						BandwidthGBps:    50.0,
-						LatencyNanos:     1500,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     1,
-						Fabric:           FabricRoCERDMA,
-						BandwidthGBps:    50.0,
-						LatencyNanos:     1500,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     2,
-						Fabric:           FabricRoCERDMA,
-						BandwidthGBps:    50.0,
-						LatencyNanos:     1500,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-					{
-						TargetNodeID:     3,
-						Fabric:           FabricRoCERDMA,
-						BandwidthGBps:    50.0,
-						LatencyNanos:     1500,
-						DirectP2PCapable: true,
-						Coherent:         false,
-					},
-				},
-			},
-		}
-
+		nodes = allFabricsAMDDirectNodes()
 	case "default", "dual-mi300x":
 		nodes = defaultDualMI300XNodes()
-
 	default:
-		probed, err := compute.ProbeHostTopology(sysfsRoot)
-		if err == nil && len(probed) > 0 {
+		if probed, err := compute.ProbeHostTopology(sysfsRoot); err == nil && len(probed) > 0 {
 			nodes = probed
 		} else {
 			nodes = defaultDualMI300XNodes()
 		}
 	}
-
 	for _, n := range nodes {
 		_ = engine.RegisterNode(n)
 	}
-
 	return nodes, engine
+}
+
+func smallbarAMDDirectNodes() []compute.AMDDeviceNode {
+	return []compute.AMDDeviceNode{
+		{
+			NodeID: 0, GPUID: 1, DeviceName: "AMD Instinct MI300X (Node 0)", Architecture: "gfx942",
+			PCIeBDF: "0000:41:00.0", NUMANode: 0, TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 192 * 1024 * 1024 * 1024, IsLargeBAR: true, KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{{TargetNodeID: 1, Fabric: compute.FabricXGMI, BandwidthGBps: 896.0, LatencyNanos: 210, DirectP2PCapable: true, Coherent: true}},
+		},
+		{
+			NodeID: 1, GPUID: 2, DeviceName: "AMD Instinct MI300X (Node 1)", Architecture: "gfx942",
+			PCIeBDF: "0000:42:00.0", NUMANode: 0, TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 256 * 1024 * 1024, IsLargeBAR: false, KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{{TargetNodeID: 0, Fabric: compute.FabricXGMI, BandwidthGBps: 896.0, LatencyNanos: 210, DirectP2PCapable: true, Coherent: true}},
+		},
+	}
+}
+
+func acsConflictAMDDirectNodes() []compute.AMDDeviceNode {
+	return []compute.AMDDeviceNode{
+		{
+			NodeID: 0, GPUID: 1, DeviceName: "AMD Radeon RX 7900 XTX (Node 0)", Architecture: "gfx1100",
+			PCIeBDF: "0000:03:00.0", NUMANode: 0, TotalVRAMBytes: 24 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 24 * 1024 * 1024 * 1024, IsLargeBAR: true, ACSEnabled: true, ACSRedirect: true,
+			KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{{TargetNodeID: 1, Fabric: compute.FabricPCIeSwitch, BandwidthGBps: 64.0, LatencyNanos: 450, DirectP2PCapable: true, Coherent: false}},
+		},
+		{
+			NodeID: 1, GPUID: 2, DeviceName: "AMD Radeon RX 7900 XTX (Node 1)", Architecture: "gfx1100",
+			PCIeBDF: "0000:04:00.0", NUMANode: 0, TotalVRAMBytes: 24 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 24 * 1024 * 1024 * 1024, IsLargeBAR: true, ACSEnabled: true, ACSRedirect: true,
+			KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{{TargetNodeID: 0, Fabric: compute.FabricPCIeSwitch, BandwidthGBps: 64.0, LatencyNanos: 450, DirectP2PCapable: true, Coherent: false}},
+		},
+	}
+}
+
+func allFabricsAMDDirectNodes() []compute.AMDDeviceNode {
+	return []compute.AMDDeviceNode{
+		{
+			NodeID: 0, GPUID: 1, DeviceName: "AMD Instinct MI300X (Node 0)", Architecture: "gfx942",
+			PCIeBDF: "0000:41:00.0", NUMANode: 0, TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 192 * 1024 * 1024 * 1024, IsLargeBAR: true, KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{
+				{TargetNodeID: 1, Fabric: compute.FabricXGMI, BandwidthGBps: 896.0, LatencyNanos: 210, DirectP2PCapable: true, Coherent: true},
+				{TargetNodeID: 2, Fabric: compute.FabricPCIeSwitch, BandwidthGBps: 64.0, LatencyNanos: 450, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 3, Fabric: compute.FabricPCIeHostBridge, BandwidthGBps: 32.0, LatencyNanos: 650, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 4, Fabric: FabricRoCERDMA, BandwidthGBps: 50.0, LatencyNanos: 1500, DirectP2PCapable: true, Coherent: false},
+			},
+		},
+		{
+			NodeID: 1, GPUID: 2, DeviceName: "AMD Instinct MI300X (Node 1)", Architecture: "gfx942",
+			PCIeBDF: "0000:42:00.0", NUMANode: 0, TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 192 * 1024 * 1024 * 1024, IsLargeBAR: true, KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{
+				{TargetNodeID: 0, Fabric: compute.FabricXGMI, BandwidthGBps: 896.0, LatencyNanos: 210, DirectP2PCapable: true, Coherent: true},
+				{TargetNodeID: 2, Fabric: compute.FabricPCIeSwitch, BandwidthGBps: 64.0, LatencyNanos: 450, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 3, Fabric: compute.FabricPCIeHostBridge, BandwidthGBps: 32.0, LatencyNanos: 650, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 4, Fabric: FabricRoCERDMA, BandwidthGBps: 50.0, LatencyNanos: 1500, DirectP2PCapable: true, Coherent: false},
+			},
+		},
+		{
+			NodeID: 2, GPUID: 3, DeviceName: "AMD Radeon RX 7900 XTX (Node 2)", Architecture: "gfx1100",
+			PCIeBDF: "0000:61:00.0", NUMANode: 0, TotalVRAMBytes: 24 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 24 * 1024 * 1024 * 1024, IsLargeBAR: true, KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{
+				{TargetNodeID: 0, Fabric: compute.FabricPCIeSwitch, BandwidthGBps: 64.0, LatencyNanos: 450, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 1, Fabric: compute.FabricPCIeSwitch, BandwidthGBps: 64.0, LatencyNanos: 450, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 3, Fabric: compute.FabricPCIeHostBridge, BandwidthGBps: 32.0, LatencyNanos: 650, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 4, Fabric: FabricRoCERDMA, BandwidthGBps: 50.0, LatencyNanos: 1500, DirectP2PCapable: true, Coherent: false},
+			},
+		},
+		{
+			NodeID: 3, GPUID: 4, DeviceName: "AMD Ryzen AI Max+ 395 (Node 3)", Architecture: "gfx1151",
+			PCIeBDF: "0000:71:00.0", NUMANode: 1, TotalVRAMBytes: 32 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 32 * 1024 * 1024 * 1024, IsLargeBAR: true, KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{
+				{TargetNodeID: 0, Fabric: compute.FabricPCIeHostBridge, BandwidthGBps: 32.0, LatencyNanos: 650, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 1, Fabric: compute.FabricPCIeHostBridge, BandwidthGBps: 32.0, LatencyNanos: 650, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 2, Fabric: compute.FabricPCIeHostBridge, BandwidthGBps: 32.0, LatencyNanos: 650, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 4, Fabric: FabricRoCERDMA, BandwidthGBps: 50.0, LatencyNanos: 1500, DirectP2PCapable: true, Coherent: false},
+			},
+		},
+		{
+			NodeID: 4, GPUID: 5, DeviceName: "AMD Instinct MI300X Remote (Node 4)", Architecture: "gfx942",
+			PCIeBDF: "0000:c1:00.0", NUMANode: 2, TotalVRAMBytes: 192 * 1024 * 1024 * 1024,
+			BAR1SizeBytes: 192 * 1024 * 1024 * 1024, IsLargeBAR: true, KeepVRAMMapped: true, DMABUFCapable: true,
+			Peers: []compute.PeerLink{
+				{TargetNodeID: 0, Fabric: FabricRoCERDMA, BandwidthGBps: 50.0, LatencyNanos: 1500, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 1, Fabric: FabricRoCERDMA, BandwidthGBps: 50.0, LatencyNanos: 1500, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 2, Fabric: FabricRoCERDMA, BandwidthGBps: 50.0, LatencyNanos: 1500, DirectP2PCapable: true, Coherent: false},
+				{TargetNodeID: 3, Fabric: FabricRoCERDMA, BandwidthGBps: 50.0, LatencyNanos: 1500, DirectP2PCapable: true, Coherent: false},
+			},
+		},
+	}
 }
 
 // runAMDDirectStatus implements 'fak compute amd-gpudirect status'.

@@ -289,6 +289,21 @@ func recoveryPlans(trunk string) map[string]recoveryPlan {
 
 func treeRecoveryPlans(trunk string) map[string]recoveryPlan {
 	originTrunk := "origin/" + trunk
+	plans := make(map[string]recoveryPlan)
+	for _, group := range []map[string]recoveryPlan{
+		treeSyncAndMergeRecoveryPlans(trunk, originTrunk),
+		treeCommitAndGateRecoveryPlans(trunk, originTrunk),
+		treePolicyAndSecurityRecoveryPlans(),
+		treeGuardAndGitSafetyRecoveryPlans(),
+	} {
+		for k, v := range group {
+			plans[k] = v
+		}
+	}
+	return plans
+}
+
+func treeSyncAndMergeRecoveryPlans(trunk, originTrunk string) map[string]recoveryPlan {
 	return map[string]recoveryPlan{
 		"PEER_WIP_COLLISION": {
 			Reason:     "PEER_WIP_COLLISION",
@@ -434,6 +449,11 @@ func treeRecoveryPlans(trunk string) map[string]recoveryPlan {
 		}},
 		"PATHSPEC_RACE": {Reason: "PATHSPEC_RACE", Summary: "a peer changed the index while the path-scoped commit was being sealed", Steps: []recoveryStep{{Argv: []string{"git", "show", "--stat", "--oneline", "HEAD"}, Summary: "inspect the intact commit and verify which paths landed"}}, Notes: []string{"do not amend or force-push; if an extra peer path landed, report the intact commit and let its owner reconcile it"}, Executable: true},
 		"COMMITTED_RED": {Reason: "COMMITTED_RED", Summary: "the committed tip fails its isolated build or formatting gate", Steps: []recoveryStep{{Argv: []string{"fak-dev", "ci-preflight"}, Summary: "reproduce the committed-tip failure outside the peer-dirty tree"}}, Notes: []string{"fix the committed failure before attempting another commit or push", "invoke /ci-repair to triage, isolate, and auto-heal broken CI workflows across GitHub Actions"}, Executable: true},
+	}
+}
+
+func treeCommitAndGateRecoveryPlans(trunk, originTrunk string) map[string]recoveryPlan {
+	return map[string]recoveryPlan{
 		"BUILD_CHECK_TIMEOUT": {
 			Reason:     "BUILD_CHECK_TIMEOUT",
 			Summary:    "prospective commit validation exceeded its bounded observation deadline before completing",
@@ -620,6 +640,11 @@ func treeRecoveryPlans(trunk string) map[string]recoveryPlan {
 				"if the change is already written and green, checkpoint it first, then land it with `fak wip land` once the lane frees",
 			},
 		},
+	}
+}
+
+func treePolicyAndSecurityRecoveryPlans() map[string]recoveryPlan {
+	return map[string]recoveryPlan{
 		"OUT_OF_TREE_WRITE": {
 			Reason:     "OUT_OF_TREE_WRITE",
 			Summary:    "rerun inside the workspace or use an explicit temp directory",
@@ -815,6 +840,11 @@ func treeRecoveryPlans(trunk string) map[string]recoveryPlan {
 				"fetch latest ref or reacquire lease if previous hold was displaced or expired",
 			},
 		},
+	}
+}
+
+func treeGuardAndGitSafetyRecoveryPlans() map[string]recoveryPlan {
+	return map[string]recoveryPlan{
 		"PII_REDACTED": {
 			Reason:     "PII_REDACTED",
 			Summary:    "personally identifiable information (PII) was masked in place by policy",

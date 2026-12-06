@@ -307,6 +307,9 @@ func TestOpencodeLiveGuardChildHelper(t *testing.T) {
 	if release == "" {
 		return
 	}
+	if !filepath.IsAbs(release) {
+		t.Fatalf("expected absolute release path, got %q", release)
+	}
 	_, _ = os.Stdout.WriteString("opencode-child-running\n")
 	for deadline := time.Now().Add(2 * time.Minute); time.Now().Before(deadline); time.Sleep(20 * time.Millisecond) {
 		if _, err := os.Stat(release); err == nil {

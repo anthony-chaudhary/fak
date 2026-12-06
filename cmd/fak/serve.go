@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"runtime"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/gpulease"
 	"github.com/anthony-chaudhary/fak/internal/l3kv"
 	fakmodel "github.com/anthony-chaudhary/fak/internal/model"
+	"github.com/anthony-chaudhary/fak/internal/modelengine"
 	"github.com/anthony-chaudhary/fak/pkg/deploykit/coherence"
 )
 
@@ -460,18 +462,153 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 }
 
 func cmdServe(argv []string) {
-	// t0 anchors the boot timeline exposed as fak_gateway_time_to_ready_seconds; it
-	// must be the FIRST statement so flag parse + policy + weight load are accounted.
 	t0 := time.Now()
-	// Device bring-up overlaps flag parse and preflight; the backend lookup joins it.
 	compute.StartBackendInit()
-	// Registered first so it runs last: a nonzero exit waits for every deferred cleanup below.
 	exitCode := 0
 	defer func() {
 		if exitCode != 0 {
 			serveExit(exitCode)
 		}
 	}()
+	fs, sf, manifest, manifestPresent, configPath, parseDur := parseServeStartupFlags(argv)
+	durability := resolveServeSessionState(*sf.sessionStatePath, os.Getenv)
+	*sf.sessionStatePath = durability.Path
+
+	explicit, featureExplicit := collectServeExplicitFlags(fs, sf, argv)
+	if *sf.printFeatures {
+		catalog, err := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, nil)
+		if err == nil {
+			err = json.NewEncoder(os.Stdout).Encode(catalog)
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: print features: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	toolPlugins, toolPreferences, err := compileToolPluginConfig(manifest)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: config %s: %v\n", configPath, err)
+		os.Exit(2)
+	}
+	applyServeDarwinMetalDefaults(sf)
+	resolvedSpeculative, resolvedPDRole, keepAwakeReleaser, handled := validateAndPrepareServeStartup(sf, manifest, manifestPresent, configPath, explicit)
+	if keepAwakeReleaser != nil {
+		defer func() { _ = keepAwakeReleaser.Release() }()
+	}
+	if handled {
+		return
+	}
+
+	rt := &serveRuntime{t0: t0, toolPlugins: toolPlugins, toolPreferences: toolPreferences,
+		explicitFlags: explicit, nativeAdmissionExplicit: explicit["native-admission-token-budget"], startupPhases: []gateway.StartupPhase{
+			{Name: "flag-parse", Dur: parseDur},
+		}}
+	if err := resolveServeModelOrPrompt(sf, explicit, os.Stdin, os.Stderr, guardFdIsTerminal(int(os.Stdin.Fd()))); err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
+		os.Exit(2)
+	}
+	rt.resolveServeModelSources(sf)
+	if runServePreLoadSubcommands(sf) {
+		return
+	}
+	validateServePreBootFlags(fs, sf, resolvedSpeculative, rt)
+	if stopBillingChain := setupServeBillingRuntime(sf, rt); stopBillingChain != nil {
+		defer stopBillingChain()
+	}
+	if !*sf.dryAdmit && *sf.ggufPath != "" {
+		stopEarlyRA := startServeEarlyReadahead(*sf.ggufPath)
+		rt.stopEarlyReadahead = stopEarlyRA
+		defer stopEarlyRA()
+	}
+	if err := restoreServeSessions(serveSessions, *sf.sessionStatePath); err != nil {
+		fmt.Fprintln(os.Stderr, "fak serve:", err)
+		os.Exit(1)
+	}
+	if err := rt.resolveExecutionPolicy(sf); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	if *sf.dryAdmit {
+		if err := refuseServeDryAdmitDelegated(sf); err != nil {
+			fmt.Fprintln(os.Stderr, "fak serve: --dry-admit:", err)
+			os.Exit(2)
+		}
+	} else {
+		if err := rt.maybeStartQwen38Delegation(sf); err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
+			os.Exit(2)
+		}
+		defer rt.stopQwen38Delegation()
+	}
+
+	rt.resolveCompute(sf)
+	gatewayPrebuilt, standbySwappable, closeControlIngress := rt.maybePrebuildWarmStandbyGateway(sf, manifest, explicit, featureExplicit)
+	if closeControlIngress != nil {
+		defer closeControlIngress()
+	}
+	configureServeMTPRetention(sf, rt)
+	defer rt.closeEPGroup()
+	if *sf.dryAdmit {
+		if err := rt.runServeDryAdmit(sf, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "fak serve: --dry-admit:", err)
+			os.Exit(2)
+		}
+		return
+	}
+	if isRemoteKVConfigured(sf) {
+		if receipt, err := checkServeRemoteKV(context.Background(), sf, nil); err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: remote kv preflight: %v\n", err)
+			os.Exit(2)
+		} else {
+			rt.addStartupMessage(serveRemoteKVStartupMessage(receipt))
+		}
+	}
+	releaseVulkanResidency, releaseMetalResidency := loadServeWeightsWithLeases(sf, rt, gatewayPrebuilt)
+	defer releaseVulkanResidency()
+	if releaseMetalResidency != nil {
+		defer releaseMetalResidency()
+	}
+	if sidecarPath, ok := serveDFlash2SidecarDecision(*sf.speculative, rt.inKernelModel != nil, os.Getenv); ok {
+		sidecar, err := fakmodel.RetainQwen38DFlash2Sidecar(context.Background(), sidecarPath)
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: retain DFlash2 sidecar: %v\n", err)
+			os.Exit(2)
+		}
+		rt.addStartupMessage(newServeStartupMessage("speculative", "dflash2-sidecar", "info", "pinned BF16 sidecar retained per load: "+sidecar.Path()))
+		defer func() {
+			if err := sidecar.Release(); err != nil {
+				fmt.Fprintf(os.Stderr, "fak serve: release DFlash2 sidecar: %v\n", err)
+			}
+		}()
+	}
+	if standbySwappable != nil && rt.inkling2Planner != nil {
+		standbySwappable.Set(rt.inkling2Planner)
+		rt.inkling2Planner = standbySwappable
+	}
+	if !gatewayPrebuilt {
+		defer func() {
+			if err := rt.closeServeArmLeases(); err != nil {
+				fmt.Fprintf(os.Stderr, "fak serve: close arm lease store: %v\n", err)
+			}
+		}()
+		controlIngress, pdHost := buildAndWireServeGateway(sf, rt, manifest, explicit, featureExplicit, resolvedPDRole, keepAwakeReleaser)
+		if controlIngress != nil {
+			defer func() {
+				if err := controlIngress.Close(); err != nil {
+					fmt.Fprintf(os.Stderr, "fak serve: close control ingress: %v\n", err)
+				}
+			}()
+		}
+		if pdHost != nil {
+			defer pdHost.Close()
+		}
+	}
+	rt.addStartupMessage(serveDurabilityStartupMessage(durability))
+	exitCode = rt.run(sf)
+}
+
+func parseServeStartupFlags(argv []string) (*flag.FlagSet, *serveFlags, deploymanifest.Manifest, bool, string, time.Duration) {
 	fs, sf := newServeFlagSet()
 	if serveHelpRequested(fs, argv) {
 		os.Exit(0)
@@ -511,9 +648,10 @@ func cmdServe(argv []string) {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
 		os.Exit(2)
 	}
-	durability := resolveServeSessionState(*sf.sessionStatePath, os.Getenv)
-	*sf.sessionStatePath = durability.Path
+	return fs, sf, manifest, manifestPresent, configPath, parseDur
+}
 
+func collectServeExplicitFlags(fs *flag.FlagSet, sf *serveFlags, argv []string) (map[string]bool, map[string]bool) {
 	explicit := explicitFlagNames(fs)
 	sf.explicit = explicit
 	featureExplicit := explicitFlagNames(fs)
@@ -526,33 +664,25 @@ func cmdServe(argv []string) {
 			featureExplicit["mock"] = true
 		}
 	}
-	if *sf.printFeatures {
-		catalog, err := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, nil)
-		if err == nil {
-			err = json.NewEncoder(os.Stdout).Encode(catalog)
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: print features: %v\n", err)
-			os.Exit(1)
-		}
+	return explicit, featureExplicit
+}
+
+func applyServeDarwinMetalDefaults(sf *serveFlags) {
+	if runtime.GOOS != "darwin" || runtime.GOARCH != "arm64" {
 		return
 	}
-	toolPlugins, toolPreferences, err := compileToolPluginConfig(manifest)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "fak serve: config %s: %v\n", configPath, err)
-		os.Exit(2)
-	}
-	if runtime.GOOS == "darwin" && runtime.GOARCH == "arm64" {
-		if *sf.ggufPath == "" && strings.TrimSpace(*sf.baseURL) == "" && len(sf.replicaBaseURLs.Values()) == 0 {
-			if *sf.opencode || (sf.pi != nil && *sf.pi) || (sf.claude != nil && *sf.claude) || (sf.codex != nil && *sf.codex) || *sf.metal {
-				*sf.ggufPath = "default"
-				*sf.metal = true
-				if *sf.model == "mock" || *sf.model == "" {
-					*sf.model = "qwen38:27b"
-				}
+	if *sf.ggufPath == "" && strings.TrimSpace(*sf.baseURL) == "" && len(sf.replicaBaseURLs.Values()) == 0 {
+		if *sf.opencode || (sf.pi != nil && *sf.pi) || (sf.claude != nil && *sf.claude) || (sf.codex != nil && *sf.codex) || *sf.metal {
+			*sf.ggufPath = "default"
+			*sf.metal = true
+			if *sf.model == "mock" || *sf.model == "" {
+				*sf.model = "qwen38:27b"
 			}
 		}
 	}
+}
+
+func validateAndPrepareServeStartup(sf *serveFlags, manifest deploymanifest.Manifest, manifestPresent bool, configPath string, explicit map[string]bool) (string, modelengine.NativePDRole, keepAwakeReleaserHandle, bool) {
 	qwen38Runtime, err := normalizeQwen38Runtime(*sf.qwen38Runtime)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
@@ -573,9 +703,6 @@ func cmdServe(argv []string) {
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fak serve: keep-awake: %v\n", err)
 	}
-	if keepAwakeReleaser != nil {
-		defer keepAwakeReleaser.Release()
-	}
 	if err := validateNativeQwenQ4KPrefillChunk(*sf.nativeQwenQ4KPrefillChunk); err != nil {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
 		os.Exit(2)
@@ -584,23 +711,12 @@ func cmdServe(argv []string) {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
 		os.Exit(2)
 	}
-	// Structural speculative-decode selector admission (#1891 + DFlash2 wiring): the
-	// closed set {mtp, ngram, dflash2, empty} is validated BEFORE any weight load so a
-	// misspelled selector fails startup loud instead of booting a server whose fast
-	// decode route is silently unselected. FAK_SPECULATIVE / SPECULATIVE remain the
-	// operator override and win over the flag; the resolved value is what buildGateway
-	// threads to the gateway (the mtp/ngram routes keep their historical env-OR
-	// selection byte-for-byte).
 	resolvedSpeculative, err := resolveSpeculativeMode(*sf.speculative, os.Getenv)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
 		os.Exit(2)
 	}
 	*sf.speculative = resolvedSpeculative
-	// Native P/D role admission (#28): the closed set {prefill, decode, empty} is
-	// resolved in the same pre-weight-load band as the speculative selector so an
-	// unknown --role never loads weights. A role host is defined over the in-kernel
-	// model, so --role without --gguf fails here for the same fail-loud reason.
 	resolvedPDRole, pdRoleErr := resolveServePDRole(*sf.pdRole)
 	if pdRoleErr != nil {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", pdRoleErr)
@@ -631,9 +747,6 @@ func cmdServe(argv []string) {
 		}
 	}
 	if *sf.printEffectiveConfig {
-		// Effective-config inspection stays model-I/O-free. Validate an explicit
-		// scheduler envelope, or the unresolved fallback when no local model was
-		// named; a local auto-sized model is checked after header resolution.
 		if !sf.isExplicitFlag("native-admission-token-budget") && strings.TrimSpace(*sf.ggufPath) == "" {
 			if err := validateServeMaxTotalTokens(sf, policy.TokenBudget); err != nil {
 				fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
@@ -641,9 +754,6 @@ func cmdServe(argv []string) {
 			}
 		}
 		report := effectiveServeConfigWithQwen38Runtime(sf, manifest, manifestPresent, explicit)
-		// Surface the declared billing manifest in the inspection output so
-		// --billing presence is invokability even on this model-I/O-free path;
-		// the manifest itself loads only in the real-boot band, mirroring --policy.
 		if *sf.billing != "" {
 			report.Values["billing"] = effectiveConfigValue{Value: *sf.billing, Source: "flag"}
 		}
@@ -651,7 +761,7 @@ func cmdServe(argv []string) {
 			fmt.Fprintf(os.Stderr, "fak serve: print effective config: %v\n", err)
 			os.Exit(1)
 		}
-		return
+		return resolvedSpeculative, resolvedPDRole, keepAwakeReleaser, true
 	}
 	if manifestPresent {
 		if err := validateServeManifestOpinions(manifest); err != nil {
@@ -659,115 +769,68 @@ func cmdServe(argv []string) {
 			os.Exit(2)
 		}
 	}
-	// Model-free inspection must remain usable even when the selected serving
-	// route is unavailable. Policy validation also precedes alias/HF acquisition.
 	if *sf.policyCheck {
 		runServePolicyCheck(*sf.policyPath)
-		return
+		return resolvedSpeculative, resolvedPDRole, keepAwakeReleaser, true
 	}
 	if handled, err := runServeRoleGraphDryRunIfRequested(sf, os.Stdout, os.Stderr); handled {
 		if err != nil {
 			os.Exit(2)
 		}
-		return
+		return resolvedSpeculative, resolvedPDRole, keepAwakeReleaser, true
 	}
 	if err := validateServeDFlash2Startup(resolvedSpeculative, os.Getenv); err != nil {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
 		os.Exit(2)
 	}
+	return resolvedSpeculative, resolvedPDRole, keepAwakeReleaser, false
+}
 
-	rt := &serveRuntime{t0: t0, toolPlugins: toolPlugins, toolPreferences: toolPreferences,
-		explicitFlags: explicit, nativeAdmissionExplicit: explicit["native-admission-token-budget"], startupPhases: []gateway.StartupPhase{
-			{Name: "flag-parse", Dur: parseDur},
-		}}
-	if err := resolveServeModelOrPrompt(sf, explicit, os.Stdin, os.Stderr, guardFdIsTerminal(int(os.Stdin.Fd()))); err != nil {
-		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
-		os.Exit(2)
-	}
-	rt.resolveServeModelSources(sf)
+type keepAwakeReleaserHandle interface {
+	Release() error
+}
 
-	// --plan-json (#4361): emit the versioned header-derived memory sizing artifact
-	// and exit before load — the colibri-inspired pre-load inspection dry-run,
-	// mirroring the --policy-check early-exit. Nothing allocates, no listener binds.
+func runServePreLoadSubcommands(sf *serveFlags) bool {
 	if *sf.sizingJSON {
 		runServeSizingJSON(sf)
-		return
+		return true
 	}
-
-	// --fit auto (T04): run the joint model-fit search pre-load and apply the chosen
-	// row to the unpinned sizing axes. A typed refusal exits 2 here, before the
-	// multi-minute load; an unprobeable pool fails open on today's sizing.
 	if *sf.fit == "auto" {
 		runServeFitAutoLive(sf)
 	}
-
-	// --opencode-config: emit opencode.json provider configuration and exit before load.
 	if *sf.opencodeConfig {
 		runServeOpenCodeConfig(sf, os.Stdout, false)
-		return
+		return true
 	}
-	// --write-opencode-config: write or update opencode.json in the current workspace and exit before load.
 	if *sf.writeOpencodeConfig {
 		runServeOpenCodeConfig(sf, os.Stderr, true)
-		return
+		return true
 	}
-	// --opencode is a compatibility marker for a normal server launch. Persistent
-	// project configuration remains an explicit --write-opencode-config operation.
-
-	// --pi-config: emit Pi models.json provider configuration and exit before load.
 	if sf.piConfig != nil && *sf.piConfig {
 		runServePiConfig(sf, os.Stdout, false)
-		return
+		return true
 	}
-	// --write-pi-config: write or update Pi models.json and exit before load.
 	if sf.writePiConfig != nil && *sf.writePiConfig {
 		runServePiConfig(sf, os.Stderr, true)
-		return
+		return true
 	}
-	// --pi is a compatibility marker for a normal server launch. Persistent Pi
-	// configuration remains an explicit --write-pi-config operation.
-
-	// --codex-config: emit Codex config.toml provider configuration and exit before load.
 	if sf.codexConfig != nil && *sf.codexConfig {
 		runServeCodexConfig(sf, os.Stdout, false)
-		return
+		return true
 	}
-	// --write-codex-config: write or update Codex config.toml and exit before load.
 	if sf.writeCodexConfig != nil && *sf.writeCodexConfig {
 		runServeCodexConfig(sf, os.Stderr, true)
-		return
+		return true
 	}
-	// --codex is a compatibility marker for a normal server launch. Persistent
-	// Codex configuration remains an explicit --write-codex-config operation.
+	return false
+}
 
-	// Advisory (#3094): a serve launched from a non-fak cwd silently indexes whatever
-	// tree it was dropped into (dojo corpus, devindex, session state all resolve against
-	// the workspace root — cwd by default). That mis-binding is how a `/goal` run in a
-	// SIBLING repo left the fak substrate pointed at the wrong tree and contributing no
-	// value. Emit a loud, one-line advisory when no dos.toml is found upward from cwd, but
-	// fail OPEN — serve anyway (an operator may deliberately run outside a fak workspace).
+func validateServePreBootFlags(fs *flag.FlagSet, sf *serveFlags, resolvedSpeculative string, rt *serveRuntime) {
 	warnIfNotFakWorkspace(os.Stderr)
 	warnIfDeferToolsDisabled(os.Stderr, *sf.deferTools)
-
-	// Bind-safety default (#5373, a child of #3279): refuse to boot a listener that is
-	// reachable from off this host while no inbound token door is configured. Placed
-	// HERE — after the --policy-check/--plan-json dry-run exits, before the capability
-	// floor and every expensive stage — so an operator learns the address is refused in
-	// milliseconds rather than after a multi-minute weight load. It reads only parsed
-	// flags and binds nothing (serve_bind_safety.go).
 	if !admitServeBind(sf, os.Stderr) {
 		os.Exit(2)
 	}
-
-	// Prompt-shrink lever WIRE admission (#5493): --compact-history-budget,
-	// --elide-stale-reads and --defer-cold-tools are each gated, inside the gateway, on
-	// the Anthropic passthrough, so on any other upstream wire all three stand down to
-	// identity. Refuse by name when the operator EXPLICITLY enabled one here, and name
-	// the default-on ones that are merely inert, so "enabled but inert" is never silent
-	// and a ~0-saving A/B on this wire cannot be read as a verdict on the kernel. Placed
-	// beside the bind rule for the same reason: it reads parsed flags only and binds
-	// nothing, so it answers in milliseconds rather than after a weight load
-	// (shrink_lever_wire.go).
 	if !admitServeShrinkLevers(fs, sf, os.Stderr) {
 		os.Exit(2)
 	}
@@ -779,7 +842,6 @@ func cmdServe(argv []string) {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
 		os.Exit(2)
 	}
-
 	resolvedCodeWorkspace, err := resolveNativeCodeWorkspace(*sf.native, *sf.nativeCodeTools, *sf.nativeCodeWorkspace)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
@@ -790,94 +852,35 @@ func cmdServe(argv []string) {
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
 		os.Exit(2)
 	}
-
-	// Install the capability floor fail-loud: a bad manifest aborts startup rather
-	// than silently falling back to a more permissive default. Time it as the first
-	// startup phase.
 	tPolicy := time.Now()
 	applyFloorWithProfile(*sf.policyPath, *sf.profile)
 	rt.startupPhases = append(rt.startupPhases, gateway.StartupPhase{Name: "policy-load", Dur: time.Since(tPolicy)})
 	configureServeToolEngines()
+	_ = resolvedSpeculative
+}
 
-	// Billing plane (PLAN-C Phase 3 item 10, bm-p3-10-manifest): --billing resolves the
-	// operator's billing manifest end to end — manifest + the price book it references +
-	// the durable ledger and key store under the manifest's state dir — in the same
-	// pre-weight-load band as the capability floor, so any missing or malformed piece
-	// refuses startup BEFORE the listener binds. The loaded runtime is retained on sf, and
-	// the gateway chain (item 12, bm-p3-12-servechain) is armed right here:
-	// startServeBillingChain builds the pkg/billing/servechain chain and serves it on
-	// --billing-addr for the serve lifetime; without --billing nothing is constructed.
-	if *sf.billing != "" {
-		tBilling := time.Now()
-		billingRT, berr := loadServeBilling(*sf.billing)
-		if berr != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: %v\n", berr)
-			os.Exit(2)
-		}
-		rt.startupPhases = append(rt.startupPhases, gateway.StartupPhase{Name: "billing-load", Dur: time.Since(tBilling)})
-		sf.billingRuntime = billingRT
-		printServeBillingStartup(billingRT, os.Stderr)
-		// Item 12 (bm-p3-12-servechain): arm the multi-tenant billing gateway
-		// chain on its own listener. Fail loud like the manifest load above; a
-		// chain that cannot bind or build must not silently drop billing.
-		stopBillingChain, serr := startServeBillingChain(billingRT, *sf.billingAddr, os.Stderr)
-		if serr != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: %v\n", serr)
-			os.Exit(2)
-		}
-		// Runs at cmdServe return: the chain lives for the serve lifetime and
-		// its Close drains the settle queue so captured usage lands in the ledger.
-		defer stopBillingChain()
+func setupServeBillingRuntime(sf *serveFlags, rt *serveRuntime) func() {
+	if *sf.billing == "" {
+		return nil
 	}
-
-	// Reject corrupt persisted state before starting a delegated child or
-	// initializing compute/loading weights. Restore once, not a preflight reread.
-	// COLD resume (#629): re-attach the persisted drive state of every session BEFORE the
-	// per-boot default-budget seed, so a restart resumes each session at the budget/
-	// priority/run-state/pace it held — not its defaults — while an explicit
-	// --context-budget-tokens on THIS boot still re-seeds the default trace. A STOPPED
-	// session reloads STOPPED with its reason (session.Table.Restore), never silently
-	// resurrected as RUNNING. A missing file is a clean first boot; a present-but-corrupt
-	// file fails loud (a tampered drive record is worse than none).
-	if !*sf.dryAdmit && *sf.ggufPath != "" {
-		stopEarlyRA := startServeEarlyReadahead(*sf.ggufPath)
-		rt.stopEarlyReadahead = stopEarlyRA
-		defer stopEarlyRA()
-	}
-	if err := restoreServeSessions(serveSessions, *sf.sessionStatePath); err != nil {
-		fmt.Fprintln(os.Stderr, "fak serve:", err)
-		os.Exit(1)
-	}
-
-	// Start the measured child only after every validation step that can terminate
-	// startup, and immediately before compute selection consumes the model source.
-	if err := rt.resolveExecutionPolicy(sf); err != nil {
-		fmt.Fprintln(os.Stderr, err)
+	tBilling := time.Now()
+	billingRT, berr := loadServeBilling(*sf.billing)
+	if berr != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: %v\n", berr)
 		os.Exit(2)
 	}
-	if *sf.dryAdmit {
-		if err := refuseServeDryAdmitDelegated(sf); err != nil {
-			fmt.Fprintln(os.Stderr, "fak serve: --dry-admit:", err)
-			os.Exit(2)
-		}
-	} else {
-		if err := rt.maybeStartQwen38Delegation(sf); err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
-			os.Exit(2)
-		}
-		defer rt.stopQwen38Delegation()
+	rt.startupPhases = append(rt.startupPhases, gateway.StartupPhase{Name: "billing-load", Dur: time.Since(tBilling)})
+	sf.billingRuntime = billingRT
+	printServeBillingStartup(billingRT, os.Stderr)
+	stopBillingChain, serr := startServeBillingChain(billingRT, *sf.billingAddr, os.Stderr)
+	if serr != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: %v\n", serr)
+		os.Exit(2)
 	}
+	return stopBillingChain
+}
 
-	// Boot stages (serve_stages.go). The order is load-bearing: compute before the
-	// weight load, the session plane before the gateway, the observer seams resolved
-	// before the gateway exists but installed only after it does.
-	rt.resolveCompute(sf)
-	gatewayPrebuilt, standbySwappable, closeControlIngress := rt.maybePrebuildWarmStandbyGateway(sf, manifest, explicit, featureExplicit)
-	if closeControlIngress != nil {
-		defer closeControlIngress()
-	}
-	// Retention needs the resolved backend, so it is decided here: the MTP head is
-	// dropped at load unless retained, and only a consuming route keeps it.
+func configureServeMTPRetention(sf *serveFlags, rt *serveRuntime) {
 	mtpBackendName := ""
 	if rt.chatBackend != nil {
 		mtpBackendName = rt.chatBackend.Name()
@@ -890,25 +893,12 @@ func cmdServe(argv []string) {
 			fmt.Fprintf(os.Stderr, "fak serve: WARNING: %s\n", reason)
 		}
 	}
-	defer rt.closeEPGroup()
-	if *sf.dryAdmit {
-		if err := rt.runServeDryAdmit(sf, os.Stdout); err != nil {
-			fmt.Fprintln(os.Stderr, "fak serve: --dry-admit:", err)
-			os.Exit(2)
-		}
-		return
-	}
-	if isRemoteKVConfigured(sf) {
-		if receipt, err := checkServeRemoteKV(context.Background(), sf, nil); err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: remote kv preflight: %v\n", err)
-			os.Exit(2)
-		} else {
-			rt.addStartupMessage(serveRemoteKVStartupMessage(receipt))
-		}
-	}
+}
+
+func loadServeWeightsWithLeases(sf *serveFlags, rt *serveRuntime, gatewayPrebuilt bool) (func(), func()) {
 	var releaseMetalResidency func()
 	var metalErr error
-	var releaseVulkanResidency func() = func() {}
+	releaseVulkanResidency := func() {}
 	if !gatewayPrebuilt {
 		var err error
 		releaseVulkanResidency, err = loadServeModelWithVulkanLease(sf, gpulease.Options{}, func() {
@@ -936,101 +926,59 @@ func cmdServe(argv []string) {
 			os.Exit(2)
 		}
 	}
-	defer releaseVulkanResidency()
 	if metalErr != nil {
 		releaseVulkanResidency()
 		fmt.Fprintln(os.Stderr, metalErr)
 		os.Exit(2)
 	}
-	if releaseMetalResidency != nil {
-		defer releaseMetalResidency()
+	return releaseVulkanResidency, releaseMetalResidency
+}
+
+func buildAndWireServeGateway(sf *serveFlags, rt *serveRuntime, manifest deploymanifest.Manifest, explicit, featureExplicit map[string]bool, resolvedPDRole modelengine.NativePDRole, keepAwakeReleaser keepAwakeReleaserHandle) (io.Closer, *servePDRoleHost) {
+	rt.configureEPDecode()
+	rt.resolveSessionPlane(sf)
+	rt.resolveObservers(sf)
+	resolveServeEngine(sf, explicit, rt.inKernelModel != nil)
+	controlIngress, err := rt.buildGateway(sf)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: control ingress: %v\n", err)
+		os.Exit(2)
 	}
-	// Per-load DFlash2 sidecar retention: a dflash2-resolved load with an
-	// operator-pinned artifact retains the authenticated BF16 sidecar ONCE, so
-	// every request borrows the single open instead of re-opening and
-	// re-hashing the 3.8 GiB file per request. An unavailable artifact refuses
-	// startup with the model sentinel — the serial verify route stays visible,
-	// no silent host fallback. The release runs at process teardown; the
-	// sidecar file is independent of the model weights, so its close order
-	// against the residency releases is immaterial.
-	if sidecarPath, ok := serveDFlash2SidecarDecision(*sf.speculative, rt.inKernelModel != nil, os.Getenv); ok {
-		sidecar, err := fakmodel.RetainQwen38DFlash2Sidecar(context.Background(), sidecarPath)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: retain DFlash2 sidecar: %v\n", err)
+	if err := configureServeTopologyShadow(rt.srv, sf.topologyShadowInput); err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: topology shadow: %v\n", err)
+		os.Exit(2)
+	}
+	rt.wireGateway(sf)
+	var pdHost *servePDRoleHost
+	if resolvedPDRole != "" {
+		h, pdHostErr := newServePDRoleHost(resolvedPDRole, rt.inKernelModel, servePDRoleDefaultDecodeWorkers)
+		if pdHostErr != nil {
+			fmt.Fprintf(os.Stderr, "fak serve: %v\n", pdHostErr)
 			os.Exit(2)
 		}
-		rt.addStartupMessage(newServeStartupMessage("speculative", "dflash2-sidecar", "info", "pinned BF16 sidecar retained per load: "+sidecar.Path()))
-		defer func() {
-			if err := sidecar.Release(); err != nil {
-				fmt.Fprintf(os.Stderr, "fak serve: release DFlash2 sidecar: %v\n", err)
-			}
-		}()
+		pdHost = h
+		rt.srv.SetNativePDMetrics(h.Cluster())
 	}
-	if standbySwappable != nil && rt.inkling2Planner != nil {
-		standbySwappable.Set(rt.inkling2Planner)
-		rt.inkling2Planner = standbySwappable
-	}
-	if !gatewayPrebuilt {
-		rt.configureEPDecode()
-		rt.resolveSessionPlane(sf)
-		rt.resolveObservers(sf)
-		resolveServeEngine(sf, explicit, rt.inKernelModel != nil)
-		defer func() {
-			if err := rt.closeServeArmLeases(); err != nil {
-				fmt.Fprintf(os.Stderr, "fak serve: close arm lease store: %v\n", err)
+	catalog, err := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, rt)
+	if err == nil && keepAwakeReleaser != nil {
+		for i := range catalog.Features {
+			if catalog.Features[i].Feature == gateway.FeatureKeepAwake {
+				catalog.Features[i].State = gateway.FeatureConfiguredActive
+				catalog.Features[i].Description = "Process-lifetime OS keep-awake lock acquired."
 			}
-		}()
-		controlIngress, err := rt.buildGateway(sf)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: control ingress: %v\n", err)
-			os.Exit(2)
-		}
-		if controlIngress != nil {
-			defer func() {
-				if err := controlIngress.Close(); err != nil {
-					fmt.Fprintf(os.Stderr, "fak serve: close control ingress: %v\n", err)
-				}
-			}()
-		}
-		if err := configureServeTopologyShadow(rt.srv, sf.topologyShadowInput); err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: topology shadow: %v\n", err)
-			os.Exit(2)
-		}
-		rt.wireGateway(sf)
-		// Role runtime wiring (#28) runs after wireGateway so rt.srv exists for the
-		// per-role /metrics splice, and before the feature catalog so the role split
-		// is observable from the first served turn.
-		if resolvedPDRole != "" {
-			pdHost, pdHostErr := newServePDRoleHost(resolvedPDRole, rt.inKernelModel, servePDRoleDefaultDecodeWorkers)
-			if pdHostErr != nil {
-				fmt.Fprintf(os.Stderr, "fak serve: %v\n", pdHostErr)
-				os.Exit(2)
-			}
-			defer pdHost.Close()
-			rt.srv.SetNativePDMetrics(pdHost.Cluster())
-		}
-		catalog, err := evaluateServeFeatures(sf, manifest, featureExplicit, os.Getenv, rt)
-		if err == nil && keepAwakeReleaser != nil {
-			for i := range catalog.Features {
-				if catalog.Features[i].Feature == gateway.FeatureKeepAwake {
-					catalog.Features[i].State = gateway.FeatureConfiguredActive
-					catalog.Features[i].Description = "Process-lifetime OS keep-awake lock acquired."
-				}
-			}
-		}
-		if err == nil {
-			err = rt.srv.SetFeatureCatalog(catalog)
-		}
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: feature catalog unavailable: %v\n", err)
-		}
-		if err := writeServeLaunchEvidence(sf, rt); err != nil {
-			fmt.Fprintf(os.Stderr, "fak serve: launch evidence: %v\n", err)
-			os.Exit(2)
 		}
 	}
-	rt.addStartupMessage(serveDurabilityStartupMessage(durability))
-	exitCode = rt.run(sf)
+	if err == nil {
+		err = rt.srv.SetFeatureCatalog(catalog)
+	}
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: feature catalog unavailable: %v\n", err)
+	}
+	if err := writeServeLaunchEvidence(sf, rt); err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: launch evidence: %v\n", err)
+		os.Exit(2)
+	}
+	return controlIngress, pdHost
 }
 
 func (rt *serveRuntime) maybePrebuildWarmStandbyGateway(sf *serveFlags, manifest deploymanifest.Manifest, explicit, featureExplicit map[string]bool) (bool, *swappableInkling2Planner, func()) {

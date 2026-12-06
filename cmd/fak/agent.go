@@ -329,34 +329,12 @@ func runAgent(argv []string) {
 // runAgentWithPlanner is the dependency-injected form used by package tests.
 // Shipped CLI paths always call runAgent and therefore always resolve a real model.
 func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
-	if len(argv) > 0 && (argv[0] == "list" || argv[0] == "descriptors" || argv[0] == "declarative") {
-		code := runAgentsList(os.Stdout, os.Stderr, argv[1:])
-		if code != 0 {
-			os.Exit(code)
-		}
+	if handleAgentEarlySubcommands(&argv) {
 		return
-	}
-	if len(argv) > 0 && argv[0] == "profiles" {
-		if err := printAgentOutputProfiles(os.Stdout, argv[1:]); err != nil {
-			fmt.Fprintln(os.Stderr, err)
-			os.Exit(2)
-		}
-		return
-	}
-	if len(argv) > 0 && argv[0] == "resume" {
-		if len(argv) < 2 || strings.HasPrefix(argv[1], "-") {
-			fmt.Fprintln(os.Stderr, "fak agent resume: requires a session ID or checkpoint path")
-			os.Exit(2)
-		}
-		argv = append([]string{"--resume", argv[1]}, argv[2:]...)
 	}
 	fs, af := newAgentFlagSet()
 	_ = fs.Parse(argv)
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "bash-command-timeout" {
-			af.bashCommandTimeoutSet = true
-		}
-	})
+	exp := collectAgentExplicitFlags(fs, af)
 	must(validateAgentBashCommandGrants(*af.codeTools, af.allowBashCommands))
 	must(validateAgentBashCommandTimeout(*af.codeTools, *af.bashCommandTimeout, af.bashCommandTimeoutSet))
 
@@ -368,114 +346,12 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		*af.resume = fs.Arg(1)
 	}
 
-	postureExplicit := false
-	taskExplicit := false
-	modelExplicit := false
-	providerExplicit := false
-	baseURLExplicit := false
-	apiKeyExplicit := false
-	sessionExplicit := false
-	modeExplicit := false
-	rawExplicit := false
-	nativeExplicit := false
-	workflowExplicit := false
-	resumeExplicit := false
-	outExplicit := false
-	logExplicit := false
-	sessionDirExplicit := false
-	fs.Visit(func(f *flag.Flag) {
-		switch f.Name {
-		case "posture":
-			postureExplicit = true
-		case "task":
-			taskExplicit = true
-		case "model":
-			modelExplicit = true
-		case "provider":
-			providerExplicit = true
-		case "base-url":
-			baseURLExplicit = true
-		case "api-key-env":
-			apiKeyExplicit = true
-		case "session":
-			sessionExplicit = true
-		case "session-dir":
-			sessionDirExplicit = true
-		case "mode":
-			modeExplicit = true
-		case "raw":
-			rawExplicit = true
-		case "native":
-			nativeExplicit = true
-		case "workflow":
-			workflowExplicit = true
-		case "resume":
-			resumeExplicit = true
-		case "out":
-			outExplicit = true
-		case "log":
-			logExplicit = true
-		}
-	})
-
-	defaultSessionDir := *af.sessionDir
-	if defaultSessionDir == "" {
-		defaultSessionDir = agent.DefaultSessionCheckpointDir
-	}
-
-	var resumedCP *agent.SessionCheckpoint
-	if *af.resume != "" {
-		if !sessionDirExplicit {
-			if dir := filepath.Dir(*af.resume); dir != "." && dir != "" && dir != string(filepath.Separator) {
-				defaultSessionDir = dir
-			}
-		}
-		cp, err := agent.LoadSessionCheckpoint(*af.resume, defaultSessionDir)
-		must(err)
-		resumedCP = cp
-
-		if *af.session == "" {
-			*af.session = cp.SessionID
-		}
-		if !taskExplicit && cp.Task != "" {
-			*af.task = cp.Task
-		}
-		if !modelExplicit && cp.Model != "" {
-			*af.model = cp.Model
-		}
-		if !providerExplicit && cp.Provider != "" {
-			*af.provider = cp.Provider
-		}
-		if !baseURLExplicit && cp.BaseURL != "" {
-			*af.baseURL = cp.BaseURL
-		}
-	} else if sessionExplicit || *af.session != "" {
-		if *af.session == "" || strings.EqualFold(*af.session, "auto") {
-			*af.session = generateAgentSessionID()
-		}
-	}
-
-	rawPosture := *af.posture
-	if !postureExplicit {
-		if env := os.Getenv("FAK_AGENT_POSTURE"); env != "" {
-			rawPosture = env
-		} else if env := os.Getenv("FAK_GUARD_POSTURE"); env != "" {
-			rawPosture = env
-		}
-	}
-	switch strings.ToLower(strings.TrimSpace(rawPosture)) {
-	case "fail_closed", "strict":
-		agent.SetConfiguredPosture(adjudicator.PostureFailClosed)
-	case "admit_and_log":
-		agent.SetConfiguredPosture(adjudicator.PostureAdmitAndLog)
-	default:
-		agent.SetConfiguredPosture(adjudicator.PostureDefaultOpen)
-	}
-
+	resumedCP, defaultSessionDir := applyAgentResumeOrSession(af, exp)
+	configureAgentPosture(af, exp.posture)
 	isRaw, isNative, err := resolveAgentMode(*af.raw, *af.native, *af.mode)
 	must(err)
-	interactive := !taskExplicit && !modeExplicit && !rawExplicit && !nativeExplicit &&
-		!workflowExplicit && !resumeExplicit && !outExplicit && !logExplicit &&
+	interactive := !exp.task && !exp.mode && !exp.raw && !exp.native &&
+		!exp.workflow && !exp.resume && !exp.out && !exp.log &&
 		strings.TrimSpace(*af.resume) == "" && strings.TrimSpace(*af.workflow) == ""
 
 	if af.reasoningProfile != nil && *af.reasoningProfile != "" {
@@ -484,7 +360,6 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 			os.Exit(2)
 		}
 	}
-
 	if *af.workflow != "" {
 		if err := runWorkflowCLI(*af.workflow, *af.workflowStep, *af.workflowCheckpointDir); err != nil {
 			os.Exit(1)
@@ -506,22 +381,179 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		os.Exit(2)
 	}
 	*af.keepAwake = keepAwakeMode
-
-	processWakeReleaser, err := acquireProcessKeepAwake(*af.keepAwake, "fak agent (always)")
-	if err != nil {
+	if processWakeReleaser, err := acquireProcessKeepAwake(*af.keepAwake, "fak agent (always)"); err != nil {
 		fmt.Fprintf(os.Stderr, "fak agent: keep-awake: %v\n", err)
-	}
-	if processWakeReleaser != nil {
+	} else if processWakeReleaser != nil {
 		defer processWakeReleaser.Release()
 	}
 
-	outputStyleExplicit := false
+	preference, restoreStyle, restoreWork := applyAgentConsoleAndWorkProfiles(af, exp)
+	defer restoreStyle()
+	defer restoreWork()
+
+	if !isRaw {
+		applyPolicy(*af.policyPath)
+	}
+	runOpts, root := buildAgentBaseRunOpts(af, exp, preference, isRaw, resumedCP)
+	catalog, cleanupTools := armAgentToolCatalog(af, root)
+	defer cleanupTools()
+
+	runOpts = appendAgentCheckpointOpts(runOpts, af, exp, resumedCP, defaultSessionDir)
+	planner, effectiveBaseURL := resolveAgentPlanner(af, exp, plannerOverride, &runOpts)
+	var cleanupSubagents func()
+	catalog, runOpts, cleanupSubagents = configureAgentSubagents(af, planner, preference, effectiveBaseURL, isNative, interactive, catalog, runOpts)
+	defer cleanupSubagents()
+	if len(catalog) > 0 {
+		runOpts = append(runOpts, agent.WithToolCatalog(catalog))
+	}
+
+	auditJournal := openAgentAuditJournal(af, &runOpts)
+	if auditJournal != nil {
+		defer func() {
+			_ = auditJournal.Flush()
+			_ = auditJournal.Close()
+		}()
+	}
+
+	executeAgentMode(af, planner, isRaw, isNative, interactive, runOpts, auditJournal)
+}
+
+type agentExplicitFlags struct {
+	posture, task, model, provider, baseURL, apiKey, session, sessionDir bool
+	mode, raw, native, workflow, resume, out, log                        bool
+	outputStyle, workProfile                                             bool
+}
+
+func handleAgentEarlySubcommands(argv *[]string) bool {
+	args := *argv
+	if len(args) > 0 && (args[0] == "list" || args[0] == "descriptors" || args[0] == "declarative") {
+		code := runAgentsList(os.Stdout, os.Stderr, args[1:])
+		if code != 0 {
+			os.Exit(code)
+		}
+		return true
+	}
+	if len(args) > 0 && args[0] == "profiles" {
+		if err := printAgentOutputProfiles(os.Stdout, args[1:]); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(2)
+		}
+		return true
+	}
+	if len(args) > 0 && args[0] == "resume" {
+		if len(args) < 2 || strings.HasPrefix(args[1], "-") {
+			fmt.Fprintln(os.Stderr, "fak agent resume: requires a session ID or checkpoint path")
+			os.Exit(2)
+		}
+		*argv = append([]string{"--resume", args[1]}, args[2:]...)
+	}
+	return false
+}
+
+func collectAgentExplicitFlags(fs *flag.FlagSet, af *agentFlags) agentExplicitFlags {
+	var exp agentExplicitFlags
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "output-style" {
-			outputStyleExplicit = true
+		switch f.Name {
+		case "bash-command-timeout":
+			af.bashCommandTimeoutSet = true
+		case "posture":
+			exp.posture = true
+		case "task":
+			exp.task = true
+		case "model":
+			exp.model = true
+		case "provider":
+			exp.provider = true
+		case "base-url":
+			exp.baseURL = true
+		case "api-key-env":
+			exp.apiKey = true
+		case "session":
+			exp.session = true
+		case "session-dir":
+			exp.sessionDir = true
+		case "mode":
+			exp.mode = true
+		case "raw":
+			exp.raw = true
+		case "native":
+			exp.native = true
+		case "workflow":
+			exp.workflow = true
+		case "resume":
+			exp.resume = true
+		case "out":
+			exp.out = true
+		case "log":
+			exp.log = true
+		case "output-style":
+			exp.outputStyle = true
+		case "work-profile":
+			exp.workProfile = true
 		}
 	})
-	preference, err := resolveAgentOutputStylePreference(*af.outputStyle, outputStyleExplicit, *af.consoleConfig)
+	return exp
+}
+
+func applyAgentResumeOrSession(af *agentFlags, exp agentExplicitFlags) (*agent.SessionCheckpoint, string) {
+	defaultSessionDir := *af.sessionDir
+	if defaultSessionDir == "" {
+		defaultSessionDir = agent.DefaultSessionCheckpointDir
+	}
+	if *af.resume != "" {
+		if !exp.sessionDir {
+			if dir := filepath.Dir(*af.resume); dir != "." && dir != "" && dir != string(filepath.Separator) {
+				defaultSessionDir = dir
+			}
+		}
+		cp, err := agent.LoadSessionCheckpoint(*af.resume, defaultSessionDir)
+		must(err)
+		if *af.session == "" {
+			*af.session = cp.SessionID
+		}
+		if !exp.task && cp.Task != "" {
+			*af.task = cp.Task
+		}
+		if !exp.model && cp.Model != "" {
+			*af.model = cp.Model
+		}
+		if !exp.provider && cp.Provider != "" {
+			*af.provider = cp.Provider
+		}
+		if !exp.baseURL && cp.BaseURL != "" {
+			*af.baseURL = cp.BaseURL
+		}
+		return cp, defaultSessionDir
+	}
+	if exp.session || *af.session != "" {
+		if *af.session == "" || strings.EqualFold(*af.session, "auto") {
+			*af.session = generateAgentSessionID()
+		}
+	}
+	return nil, defaultSessionDir
+}
+
+func configureAgentPosture(af *agentFlags, postureExplicit bool) {
+	rawPosture := *af.posture
+	if !postureExplicit {
+		if env := os.Getenv("FAK_AGENT_POSTURE"); env != "" {
+			rawPosture = env
+		} else if env := os.Getenv("FAK_GUARD_POSTURE"); env != "" {
+			rawPosture = env
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(rawPosture)) {
+	case "fail_closed", "strict":
+		agent.SetConfiguredPosture(adjudicator.PostureFailClosed)
+	case "admit_and_log":
+		agent.SetConfiguredPosture(adjudicator.PostureAdmitAndLog)
+	default:
+		agent.SetConfiguredPosture(adjudicator.PostureDefaultOpen)
+	}
+}
+
+func applyAgentConsoleAndWorkProfiles(af *agentFlags, exp agentExplicitFlags) (agentOutputStylePreference, func(), func()) {
+	preference, err := resolveAgentOutputStylePreference(*af.outputStyle, exp.outputStyle, *af.consoleConfig)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -531,14 +563,7 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		fmt.Fprintf(os.Stderr, "agent: set --output-style: %v\n", err)
 		os.Exit(2)
 	}
-	defer restoreStyle()
-	workProfileExplicit := false
-	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "work-profile" {
-			workProfileExplicit = true
-		}
-	})
-	work, err := resolveAgentWorkProfilePreference(*af.workProfile, workProfileExplicit)
+	work, err := resolveAgentWorkProfilePreference(*af.workProfile, exp.workProfile)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(2)
@@ -548,16 +573,16 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		fmt.Fprintf(os.Stderr, "agent: set --work-profile: %v\n", err)
 		os.Exit(2)
 	}
-	defer restoreWork()
 	printAgentProfileValue(os.Stderr, preference, work)
-	if !isRaw {
-		applyPolicy(*af.policyPath)
-	}
+	return preference, restoreStyle, restoreWork
+}
+
+func buildAgentBaseRunOpts(af *agentFlags, exp agentExplicitFlags, preference agentOutputStylePreference, isRaw bool, resumedCP *agent.SessionCheckpoint) ([]agent.RunOption, string) {
 	loadedRoute, loadedAccounts, runOpts, err := loadAgentRouteOptionsWithAccounts(*af.routeManifest, *af.routeAccounts)
 	must(err)
 	if !isRaw && (*af.policyPath != "" || strings.TrimSpace(os.Getenv("FAK_PROFILE")) != "") {
 		snapshot := adjudicator.Default.PolicySnapshot()
-		if postureExplicit || os.Getenv("FAK_AGENT_POSTURE") != "" || os.Getenv("FAK_GUARD_POSTURE") != "" {
+		if exp.posture || os.Getenv("FAK_AGENT_POSTURE") != "" || os.Getenv("FAK_GUARD_POSTURE") != "" {
 			snapshot.Posture = agent.ConfiguredPosture()
 		}
 		runOpts = append(runOpts, agent.WithPolicySnapshot(snapshot))
@@ -577,25 +602,6 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 	if resumedCP == nil && *af.codeTools {
 		*af.task = prependTicketContextPacket(ctx(), root, af.ctxTargets, *af.task)
 	}
-	var catalog []agent.ToolDef
-	if *af.codeTools {
-		codeCatalog, armErr := armAgentCodeTools(root, af)
-		must(armErr)
-		defer agent.DisarmCodeTools()
-		catalog = append(catalog, codeCatalog...)
-	}
-	if *af.sysTools {
-		sysCatalog, sysErr := agent.ArmSysTools(systools.Config{})
-		must(sysErr)
-		defer agent.DisarmSysTools()
-		catalog = append(catalog, sysCatalog...)
-	}
-	if *af.mcpTools {
-		mcpCatalog, mcpErr := agent.ArmMCPTools()
-		must(mcpErr)
-		defer agent.DisarmMCPTools()
-		catalog = append(catalog, mcpCatalog...)
-	}
 	runOpts = append(runOpts, agentEffortRunOptions(af)...)
 	if opt := agentReasoningProfileRunOption(af); opt != nil {
 		runOpts = append(runOpts, opt)
@@ -603,23 +609,58 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 	if memOpt, _ := resolveAgentMemoryOption(*af.memory, *af.memoryStore, root); memOpt != nil {
 		runOpts = append(runOpts, memOpt)
 	}
+	return runOpts, root
+}
 
+func armAgentToolCatalog(af *agentFlags, root string) ([]agent.ToolDef, func()) {
+	var catalog []agent.ToolDef
+	var cleanups []func()
+	if *af.codeTools {
+		codeCatalog, armErr := armAgentCodeTools(root, af)
+		must(armErr)
+		cleanups = append(cleanups, agent.DisarmCodeTools)
+		catalog = append(catalog, codeCatalog...)
+	}
+	if *af.sysTools {
+		sysCatalog, sysErr := agent.ArmSysTools(systools.Config{})
+		must(sysErr)
+		cleanups = append(cleanups, agent.DisarmSysTools)
+		catalog = append(catalog, sysCatalog...)
+	}
+	if *af.mcpTools {
+		mcpCatalog, mcpErr := agent.ArmMCPTools()
+		must(mcpErr)
+		cleanups = append(cleanups, agent.DisarmMCPTools)
+		catalog = append(catalog, mcpCatalog...)
+	}
+	return catalog, func() {
+		for i := len(cleanups) - 1; i >= 0; i-- {
+			cleanups[i]()
+		}
+	}
+}
+
+func appendAgentCheckpointOpts(runOpts []agent.RunOption, af *agentFlags, exp agentExplicitFlags, resumedCP *agent.SessionCheckpoint, defaultSessionDir string) []agent.RunOption {
 	if resumedCP != nil {
 		runOpts = append(runOpts, agent.WithSessionCheckpointState(resumedCP, defaultSessionDir))
 		msgs := append([]agent.Message(nil), resumedCP.Messages...)
-		if taskExplicit && *af.task != "" && *af.task != resumedCP.Task {
+		if exp.task && *af.task != "" && *af.task != resumedCP.Task {
 			if len(msgs) > 0 && msgs[len(msgs)-1].Role == agent.RoleAssistant {
 				msgs = append(msgs, agent.Message{Role: agent.RoleUser, Content: *af.task})
 			}
 		}
-		runOpts = append(runOpts, agent.WithConversation(msgs))
-	} else if *af.session != "" {
-		runOpts = append(runOpts, agent.WithSessionCheckpoint(*af.session, defaultSessionDir))
+		return append(runOpts, agent.WithConversation(msgs))
 	}
+	if *af.session != "" {
+		return append(runOpts, agent.WithSessionCheckpoint(*af.session, defaultSessionDir))
+	}
+	return runOpts
+}
 
+func resolveAgentPlanner(af *agentFlags, exp agentExplicitFlags, plannerOverride agent.Planner, runOpts *[]agent.RunOption) (agent.Planner, string) {
 	endpoint := agentEndpoint{}
 	if plannerOverride == nil {
-		endpoint = agentEndpointResolver(af, baseURLExplicit, providerExplicit, modelExplicit, os.Stderr)
+		endpoint = agentEndpointResolver(af, exp.baseURL, exp.provider, exp.model, os.Stderr)
 		if endpoint.refusal != "" {
 			os.Exit(2)
 		}
@@ -629,78 +670,66 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		ensureAgentLocalEndpointDefaults(effectiveBaseURL, os.Stderr)
 	}
 	if *af.provider != "" {
-		runOpts = append(runOpts, agent.WithProvider(*af.provider))
+		*runOpts = append(*runOpts, agent.WithProvider(*af.provider))
 	}
 	if effectiveBaseURL != "" {
-		runOpts = append(runOpts, agent.WithBaseURL(effectiveBaseURL))
+		*runOpts = append(*runOpts, agent.WithBaseURL(effectiveBaseURL))
 	}
-
-	var planner agent.Planner
 	if plannerOverride != nil {
-		planner = plannerOverride
-	} else if effectiveBaseURL == "" {
-		// The native agent is a real agent: a run with no model endpoint resolvable
-		// fails loud rather than substituting a scripted planner.
+		return plannerOverride, effectiveBaseURL
+	}
+	if effectiveBaseURL == "" {
 		agentNoEndpointGuidance(os.Stderr, endpoint.routerProbed)
 		os.Exit(2)
-	} else {
-		key := resolveRouterAPIKey(*af.apiKeyEnv, apiKeyExplicit, false, effectiveBaseURL)
-		if endpoint.routerProbed && !apiKeyExplicit {
-			key = endpoint.routerKey
-		}
-		if key == "" {
-			if endpoint.routerProbed && !apiKeyExplicit {
-				fmt.Fprintln(os.Stderr, "fak agent: no verified gateway credential; if this gateway requires authentication, re-pair with `fak node use HOST[:PORT] --key KEY` or pass --api-key-env VAR")
-			} else {
-				// A local endpoint (e.g. the transformers shim) needs no key; a remote
-				// one will return 401, which the planner surfaces clearly. Warn, proceed.
-				fmt.Fprintf(os.Stderr, "fak agent: env %s is empty  -  proceeding with no auth header (fine for a local endpoint)\n", *af.apiKeyEnv)
-			}
-		}
-		p, err := agent.NewProviderHTTPPlanner(*af.provider, effectiveBaseURL, *af.model, key)
-		must(err)
-		if agent.IsLocalEndpoint(effectiveBaseURL) {
-			// Greedy local decode answers an identical re-send identically, and each costs minutes.
-			p.IdenticalRetryLimit = 1
-		}
-		scheme, ok := agent.ParseAnthropicAuthScheme(*af.anthropicAuth)
-		if !ok {
-			must(fmt.Errorf("--anthropic-auth %q: want auto, bearer, or x-api-key", *af.anthropicAuth))
-		}
-		p.AnthropicAuthScheme = scheme
-		planner = p
 	}
+	key := resolveRouterAPIKey(*af.apiKeyEnv, exp.apiKey, false, effectiveBaseURL)
+	if endpoint.routerProbed && !exp.apiKey {
+		key = endpoint.routerKey
+	}
+	if key == "" {
+		if endpoint.routerProbed && !exp.apiKey {
+			fmt.Fprintln(os.Stderr, "fak agent: no verified gateway credential; if this gateway requires authentication, re-pair with `fak node use HOST[:PORT] --key KEY` or pass --api-key-env VAR")
+		} else {
+			fmt.Fprintf(os.Stderr, "fak agent: env %s is empty  -  proceeding with no auth header (fine for a local endpoint)\n", *af.apiKeyEnv)
+		}
+	}
+	p, err := agent.NewProviderHTTPPlanner(*af.provider, effectiveBaseURL, *af.model, key)
+	must(err)
+	if agent.IsLocalEndpoint(effectiveBaseURL) {
+		p.IdenticalRetryLimit = 1
+	}
+	scheme, ok := agent.ParseAnthropicAuthScheme(*af.anthropicAuth)
+	if !ok {
+		must(fmt.Errorf("--anthropic-auth %q: want auto, bearer, or x-api-key", *af.anthropicAuth))
+	}
+	p.AnthropicAuthScheme = scheme
+	return p, effectiveBaseURL
+}
 
+func configureAgentSubagents(af *agentFlags, planner agent.Planner, preference agentOutputStylePreference, effectiveBaseURL string, isNative, interactive bool, catalog []agent.ToolDef, runOpts []agent.RunOption) ([]agent.ToolDef, []agent.RunOption, func()) {
+	cleanup := func() {}
 	prof := agent.ResolveSubagentEffortProfile(*af.effort)
 	var swarmRunner agent.ChildTaskRunner
-	if *af.subagents {
-		if prof.SubagentsEnabled {
-			if isNative || interactive {
-				childOpts := []agent.RunOption{
-					agent.WithProvider(*af.provider),
-					agent.WithResponseProfileSource(preference.Source),
-				}
-				if effectiveBaseURL != "" {
-					childOpts = append(childOpts, agent.WithBaseURL(effectiveBaseURL))
-				}
-				childOpts = append(childOpts, agentEffortRunOptions(af)...)
-				if opt := agentReasoningProfileRunOption(af); opt != nil {
-					childOpts = append(childOpts, opt)
-				}
-				swarmRunner = newNativeChildTaskRunner(
-					planner,
-					*af.maxTurns,
-					childOpts,
-					catalog,
-					adjudicator.Default.PolicySnapshot(),
-				)
-				runOpts = append(runOpts, agent.WithChildTaskRunner(prof.MaxActiveTasks, prof.MaxBacklogTasks, swarmRunner))
-			} else {
-				taskCatalog, taskErr := agent.ArmTaskToolsWithLimits(prof.MaxActiveTasks, prof.MaxBacklogTasks)
-				must(taskErr)
-				defer agent.DisarmTaskTools()
-				catalog = append(catalog, taskCatalog...)
+	if *af.subagents && prof.SubagentsEnabled {
+		if isNative || interactive {
+			childOpts := []agent.RunOption{
+				agent.WithProvider(*af.provider),
+				agent.WithResponseProfileSource(preference.Source),
 			}
+			if effectiveBaseURL != "" {
+				childOpts = append(childOpts, agent.WithBaseURL(effectiveBaseURL))
+			}
+			childOpts = append(childOpts, agentEffortRunOptions(af)...)
+			if opt := agentReasoningProfileRunOption(af); opt != nil {
+				childOpts = append(childOpts, opt)
+			}
+			swarmRunner = newNativeChildTaskRunner(planner, *af.maxTurns, childOpts, catalog, adjudicator.Default.PolicySnapshot())
+			runOpts = append(runOpts, agent.WithChildTaskRunner(prof.MaxActiveTasks, prof.MaxBacklogTasks, swarmRunner))
+		} else {
+			taskCatalog, taskErr := agent.ArmTaskToolsWithLimits(prof.MaxActiveTasks, prof.MaxBacklogTasks)
+			must(taskErr)
+			cleanup = agent.DisarmTaskTools
+			catalog = append(catalog, taskCatalog...)
 		}
 	}
 	if *af.swarm && (isNative || interactive) {
@@ -719,25 +748,23 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 			Runner:       swarmRunner,
 		}))
 	}
-	if len(catalog) > 0 {
-		runOpts = append(runOpts, agent.WithToolCatalog(catalog))
-	}
+	return catalog, runOpts, cleanup
+}
 
-	var auditJournal *journal.Journal
-	if *af.logOut != "" && agentLogIsAuditJournal(*af.logOut) {
-		if dir := filepath.Dir(*af.logOut); dir != "" && dir != "." {
-			_ = os.MkdirAll(dir, 0o755)
-		}
-		j, err := journal.Open(*af.logOut)
-		must(err)
-		defer func() {
-			_ = j.Flush()
-			_ = j.Close()
-		}()
-		auditJournal = j
-		runOpts = append(runOpts, agent.WithAuditJournal(j))
+func openAgentAuditJournal(af *agentFlags, runOpts *[]agent.RunOption) *journal.Journal {
+	if *af.logOut == "" || !agentLogIsAuditJournal(*af.logOut) {
+		return nil
 	}
+	if dir := filepath.Dir(*af.logOut); dir != "" && dir != "." {
+		_ = os.MkdirAll(dir, 0o755)
+	}
+	j, err := journal.Open(*af.logOut)
+	must(err)
+	*runOpts = append(*runOpts, agent.WithAuditJournal(j))
+	return j
+}
 
+func executeAgentMode(af *agentFlags, planner agent.Planner, isRaw, isNative, interactive bool, runOpts []agent.RunOption, auditJournal *journal.Journal) {
 	if interactive {
 		activeWakeReleaser, _ := acquireAgentRunKeepAwake(*af.keepAwake)
 		if activeWakeReleaser != nil {
@@ -746,7 +773,6 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		runChat(os.Stdin, os.Stdout, planner, *af.maxTurns, runOpts...)
 		return
 	}
-
 	if isRaw {
 		activeWakeReleaser, _ := acquireAgentRunKeepAwake(*af.keepAwake)
 		metrics, err := agent.RunArm(ctx(), planner, *af.task, false, *af.maxTurns, nil, runOpts...)
@@ -768,68 +794,15 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		}
 		return
 	}
-
 	if isNative {
-		// --graceful-drain applies to every native run: at the turn cap, one no-tools synthesis turn.
-		runOpts = append(runOpts, agent.WithGracefulDrain(*af.gracefulDrain))
-	}
-	if isNative && *af.codeTools {
-		// The native code-agent finish protocol (finish_protocol.go): empty-final synthesis with a
-		// deterministic fallback, budget note, verify-before-finish.
-		runOpts = append(runOpts, agent.WithFinishProtocol(true))
-	}
-	if isNative {
-		streamMode, err := resolveStreamMode(*af.stream)
-		must(err)
-		activeWakeReleaser, _ := acquireAgentRunKeepAwake(*af.keepAwake)
-		var metrics agent.ArmMetrics
-		var traceLog agent.TraceLog
-		if streamMode == streamOn || (streamMode == streamAuto && plannerSupportsStreaming(planner)) {
-			// Drive the native arm through RunArmStream so a stream-only upstream (one that
-			// rejects a buffered request) completes instead of retrying its refusal. Content
-			// is mirrored live to stderr; the final answer and receipt are unchanged. A planner
-			// that cannot stream falls back to the buffered arm for BOTH auto and on (RunArmStream
-			// would otherwise fail immediately with ErrStreamingUnsupported).
-			if plannerSupportsStreaming(planner) {
-				metrics, err = agent.RunArmStream(ctx(), planner, *af.task, true, *af.maxTurns, streamToStderr, traceLog.Events(), runOpts...)
-			} else {
-				if streamMode == streamOn {
-					must(errors.New("fak agent: --stream=on requires a streaming-capable planner (this provider/wire cannot stream)"))
-				}
-				metrics, err = agent.RunArm(ctx(), planner, *af.task, true, *af.maxTurns, traceLog.Events(), runOpts...)
-			}
-		} else {
-			metrics, err = agent.RunArm(ctx(), planner, *af.task, true, *af.maxTurns, traceLog.Events(), runOpts...)
-		}
-		if activeWakeReleaser != nil {
-			_ = activeWakeReleaser.Release()
-		}
-		if auditJournal != nil {
-			_ = auditJournal.Flush()
-		}
-		if *af.logOut != "" && auditJournal == nil {
-			_ = os.WriteFile(*af.logOut, traceLog.Render(), 0o644)
-		}
-		metrics.FailoverExhausted = agent.PlannerFailoverExhausted(planner)
-		receipt := newNativeAgentReceiptWithError(*af.task, planner.Model(), metrics, err)
-		if err != nil {
-			// A typed stop still leaves its receipt behind before the process exits.
-			_ = os.WriteFile(*af.out, jsonIndent(receipt), 0o644)
-			mustAgentRun(err)
-		}
-		must(os.WriteFile(*af.out, jsonIndent(receipt), 0o644))
-		fmt.Fprintln(os.Stdout, metrics.FinalAnswer)
-		announceAgentReport(os.Stderr, *af.out)
+		executeNativeAgentMode(af, planner, runOpts, auditJournal)
 		return
 	}
-
 	activeWakeReleaser, _ := acquireAgentRunKeepAwake(*af.keepAwake)
 	res, trace, err := agent.Run(ctx(), planner, *af.task, *af.maxTurns, runOpts...)
 	if activeWakeReleaser != nil {
 		_ = activeWakeReleaser.Release()
 	}
-	// The trace is written before the error exit: a run that ends on a typed stop is
-	// exactly the one that needs its per-call log to be replayed.
 	if *af.logOut != "" && auditJournal == nil {
 		_ = os.WriteFile(*af.logOut, agent.RenderTrace(trace), 0o644)
 	}
@@ -837,11 +810,50 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 	if auditJournal != nil {
 		_ = auditJournal.Flush()
 	}
-
 	must(os.WriteFile(*af.out, jsonIndent(res), 0o644))
 	agent.PrintReport(os.Stdout, res, trace, *af.out)
-	// The summary above names the file; this names the DIRECTORY it went to, so
-	// the first-run proof never leaves an unfindable artifact behind (#5473).
+	announceAgentReport(os.Stderr, *af.out)
+}
+
+func executeNativeAgentMode(af *agentFlags, planner agent.Planner, runOpts []agent.RunOption, auditJournal *journal.Journal) {
+	runOpts = append(runOpts, agent.WithGracefulDrain(*af.gracefulDrain))
+	if *af.codeTools {
+		runOpts = append(runOpts, agent.WithFinishProtocol(true))
+	}
+	streamMode, err := resolveStreamMode(*af.stream)
+	must(err)
+	activeWakeReleaser, _ := acquireAgentRunKeepAwake(*af.keepAwake)
+	var metrics agent.ArmMetrics
+	var traceLog agent.TraceLog
+	if streamMode == streamOn || (streamMode == streamAuto && plannerSupportsStreaming(planner)) {
+		if plannerSupportsStreaming(planner) {
+			metrics, err = agent.RunArmStream(ctx(), planner, *af.task, true, *af.maxTurns, streamToStderr, traceLog.Events(), runOpts...)
+		} else {
+			if streamMode == streamOn {
+				must(errors.New("fak agent: --stream=on requires a streaming-capable planner (this provider/wire cannot stream)"))
+			}
+			metrics, err = agent.RunArm(ctx(), planner, *af.task, true, *af.maxTurns, traceLog.Events(), runOpts...)
+		}
+	} else {
+		metrics, err = agent.RunArm(ctx(), planner, *af.task, true, *af.maxTurns, traceLog.Events(), runOpts...)
+	}
+	if activeWakeReleaser != nil {
+		_ = activeWakeReleaser.Release()
+	}
+	if auditJournal != nil {
+		_ = auditJournal.Flush()
+	}
+	if *af.logOut != "" && auditJournal == nil {
+		_ = os.WriteFile(*af.logOut, traceLog.Render(), 0o644)
+	}
+	metrics.FailoverExhausted = agent.PlannerFailoverExhausted(planner)
+	receipt := newNativeAgentReceiptWithError(*af.task, planner.Model(), metrics, err)
+	if err != nil {
+		_ = os.WriteFile(*af.out, jsonIndent(receipt), 0o644)
+		mustAgentRun(err)
+	}
+	must(os.WriteFile(*af.out, jsonIndent(receipt), 0o644))
+	fmt.Fprintln(os.Stdout, metrics.FinalAnswer)
 	announceAgentReport(os.Stderr, *af.out)
 }
 
