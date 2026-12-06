@@ -12,7 +12,7 @@ One person running `claude` all day against a subscription. They are not paying 
 - **Next best option overall** — keep using bare `claude` (or `codex`) exactly as installed, and restart the session when it gets confused
 - **Tolerance** — 2 engineer-hours of unfamiliarity before this buyer walks away. Every cell's `load` is measured against it.
 - **Switch bar** — `+0.50`: the `w_eff` one axis must clear before switching is rational.
-- **Verdict** — **UNDECIDABLE**. 50% of what this buyer weights has never been measured against their actual alternative (session-longevity, injection-control, observability, portability)
+- **Verdict** — **UNDECIDABLE**. 45% of what this buyer weights has never been measured against their actual alternative (injection-control, portability, session-longevity)
 
 | facet | weight | w_eff | verdict | β | load | vs |
 |---|---|---|---|---|---|---|
@@ -22,7 +22,7 @@ One person running `claude` all day against a subscription. They are not paying 
 | Steady-state ops | 0.15 | `-4.06` | **REGRESSIVE** | `-1.50` | `+0.25` | bare `claude`, as installed |
 | Session longevity | 0.35 | ? | **NEVER MEASURED** | – | – | – |
 | Injection control | 0.05 | ? | **NEVER MEASURED** | – | – | – |
-| Observability | 0.05 | ? | **NEVER MEASURED** | – | – | – |
+| Observability | 0.05 | `+0.55` | **CRUISE** | `+0.67` | `+0.25` | bare `claude`, as installed |
 | Portability | 0.05 | ? | **NEVER MEASURED** | – | – | – |
 
 ## Run integrity — `+1.00` (CRUISE)
@@ -93,11 +93,19 @@ the formal-isolation tier fak's 0/38 AgentDojo result is at parity with (CaMeL, 
 
 **Next:** run AgentDojo against bare `claude` with default permission prompting as the alternative arm, so the comparison is against the thing this buyer actually has
 
-## Observability — never measured (weight 0.05)
+## Observability — `+0.55` (CRUISE)
 
-the alternative here is the agent's own transcript, not an OTel tracing stack, and nobody has decomposed what a bare Claude Code transcript does and does not let you reconstruct after the fact.
+*After the fact, from one artifact, can you reconstruct why it did what it did?*
 
-**Next:** take one failed real session and score both artifacts against the same five decision classes (model traffic, cache reuse, compaction, tool verdicts, recovery)
+- **fak** `0.8` — OBSERVED, experiments/sessionobs/failed-session-observability-comparison.json (joining `docs/nightrun/gateway-usage.jsonl:664` and `docs/nightrun/guard-stops.jsonl:1-3`): fak records all five decision classes on disk (model traffic, cache reuse, compaction bail reasons, tool-policy verdicts with consequence reasons, and stop/handoff recovery), scoring 4 of 5 = 0.80 because recovery and valuation split across separate surfaces rather than one single artifact
+- **next best** `0.4` — bare `claude`, as installed, experiments/sessionobs/failed-session-observability-comparison.json (`experiments/sessionobs/corpus.jsonl:1,19` folded by `internal/sessionobs/ingest.go`): a bare Claude Code transcript records model traffic and provider cache usage (2 of 5 = 0.40), but carries no structured compaction bail reasons, policy verdicts, or recovery disposition when a session stalls
+- **ceiling** `1` (definitional)
+- **β** `+0.667` → `w` `+0.805`
+- **adoption** 0.5 h fak vs 0 h alternative, of 2 h → load `+0.25` → `τ` `+0.255`
+- **w_net** `+0.549` → **capped at RELATIVISTIC** (OBSERVED evidence) → `w_eff` `+0.549`
+- **cost basis** same install as the token-economy and steady-state-ops cells; the guard journal writes automatically on exit
+- **Read** Clears the switch bar (+0.55 CRUISE) even at 0.5h of a 2h tolerance, because a bare failed-session transcript leaves tool errors without structural policy verdicts, compaction telemetry, or recovery dispositions. Still scored 0.8 rather than 1.0 because full reconstruction requires joining gateway-usage, guard-stops, and cache-savings journals.
+- **Fence** Five-class capability decomposition over committed failed-session artifacts (`corpus.jsonl`, `gateway-usage.jsonl`, `guard-stops.jsonl`) rather than a blind post-hoc debugging trial. Capped by OBSERVED provenance rules.
 
 ## Portability — never measured (weight 0.05)
 

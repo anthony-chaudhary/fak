@@ -8,10 +8,26 @@
     "_doc": "Data for fak score lightgap. One concern per file: _meta (facets, segments, weights, tolerances), _ceilings (the c anchor and its derivation per facet), _alternatives (the next-best-option registry), cells-<segment>.json (the scored cells). Every fak value must trace to BENCHMARK-AUTHORITY.md or a committed generated artifact; every next-best value must carry a source; every adoption cost must carry a measured basis. Regenerate the doc: fak score lightgap --markdown-dir docs/lightgap-scorecard"
   },
   "bands": [
-    {"id": "economics", "name": "What it costs to run", "blurb": "tokens and wall-clock -- the bill and the wait"},
-    {"id": "continuity", "name": "Whether the work survives", "blurb": "long sessions and unattended runs that end in a true state"},
-    {"id": "trust", "name": "Whether you can defend it", "blurb": "hostile input, and reconstructing what happened afterwards"},
-    {"id": "freedom", "name": "What it costs to keep", "blurb": "what you can still swap out, and the recurring bill"}
+    {
+      "id": "economics",
+      "name": "What it costs to run",
+      "blurb": "tokens and wall-clock -- the bill and the wait"
+    },
+    {
+      "id": "continuity",
+      "name": "Whether the work survives",
+      "blurb": "long sessions and unattended runs that end in a true state"
+    },
+    {
+      "id": "trust",
+      "name": "Whether you can defend it",
+      "blurb": "hostile input, and reconstructing what happened afterwards"
+    },
+    {
+      "id": "freedom",
+      "name": "What it costs to keep",
+      "blurb": "what you can still swap out, and the recurring bill"
+    }
   ],
   "facets": [
     {
@@ -100,10 +116,6 @@
         "injection-control": {
           "why": "the formal-isolation tier fak's 0/38 AgentDojo result is at parity with (CaMeL, MELON) costs more to deploy than this buyer's entire tolerance, so it is not their next-best option -- and no ASR measurement exists against what they would actually use, which is the host agent's own permission prompts.",
           "next_action": "run AgentDojo against bare `claude` with default permission prompting as the alternative arm, so the comparison is against the thing this buyer actually has"
-        },
-        "observability": {
-          "why": "the alternative here is the agent's own transcript, not an OTel tracing stack, and nobody has decomposed what a bare Claude Code transcript does and does not let you reconstruct after the fact.",
-          "next_action": "take one failed real session and score both artifacts against the same five decision classes (model traffic, cache reuse, compaction, tool verdicts, recovery)"
         },
         "portability": {
           "why": "for this buyer portability means keeping their agent and their login, not the model x backend grid; there is no committed comparison of what bare Claude Code locks in versus what fak locks in.",

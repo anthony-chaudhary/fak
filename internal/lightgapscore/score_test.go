@@ -30,8 +30,8 @@ func card(t *testing.T) *Scorecard {
 
 func TestCommittedBoardContract(t *testing.T) {
 	s := card(t)
-	if got := s.Debt(); got != 9 {
-		t.Fatalf("debt=%d want 9", got)
+	if got := s.Debt(); got != 8 {
+		t.Fatalf("debt=%d want 8", got)
 	}
 	h := s.Hull()
 	if h["negative_cells"] == 0 || h["eccentricity"].(float64) <= 1 {

@@ -42,7 +42,7 @@ func TestLightgapJSONControlPaneContract(t *testing.T) {
 }
 func TestLightgapCheckRedsOnDebt(t *testing.T) {
 	code, out, _ := runLightgap(t, "--check")
-	if code != 1 || !strings.Contains(out, "lightgap_debt = 9") {
+	if code != 1 || !strings.Contains(out, "lightgap_debt = 8") {
 		t.Fatalf("code=%d out=%q", code, out)
 	}
 }

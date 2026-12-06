@@ -1,5 +1,5 @@
 {
-  "_about": "Solo developer on a flat-rate plan. Four of eight facets are scored; the other four are declared unrun in _meta.json because the deciding comparisons against THIS buyer's actual alternative have never been run. That is the headline finding for this segment, not an omission.",
+  "_about": "Solo developer on a flat-rate plan. Five of eight facets are scored; the other three are declared unrun in _meta.json because the deciding comparisons against THIS buyer's actual alternative have never been run.",
   "cells": [
     {
       "segment": "solo-max",
@@ -100,6 +100,30 @@
       },
       "note": "The worst cell on the board for this buyer, and the most important one. Because the ceiling is 0 hours/month, the denominator is -N: any layer costing more than double the incumbent's monthly attention falls straight to the display floor. Adding a management layer to a setup that already works more than doubles a solo developer's recurring burden, and no token or safety win on this board is currently measured well enough to pay for it.",
       "fence": "Both endpoints are authored estimates grounded in the measured surface, not timing studies. The RATIO is the claim, not the absolute hours: a 100-verb, 2M-word layer on top of a working single-binary CLI is not a wash, whatever the true hours are."
+    },
+    {
+      "segment": "solo-max",
+      "facet": "observability",
+      "shape": "wrapper",
+      "fak": {
+        "value": 0.8,
+        "provenance": "OBSERVED",
+        "source": "experiments/sessionobs/failed-session-observability-comparison.json (joining `docs/nightrun/gateway-usage.jsonl:664` and `docs/nightrun/guard-stops.jsonl:1-3`): fak records all five decision classes on disk (model traffic, cache reuse, compaction bail reasons, tool-policy verdicts with consequence reasons, and stop/handoff recovery), scoring 4 of 5 = 0.80 because recovery and valuation split across separate surfaces rather than one single artifact"
+      },
+      "alt": {
+        "id": "claude-code-bare",
+        "value": 0.4,
+        "source": "experiments/sessionobs/failed-session-observability-comparison.json (`experiments/sessionobs/corpus.jsonl:1,19` folded by `internal/sessionobs/ingest.go`): a bare Claude Code transcript records model traffic and provider cache usage (2 of 5 = 0.40), but carries no structured compaction bail reasons, policy verdicts, or recovery disposition when a session stalls"
+      },
+      "cost": {
+        "hours": 0.5,
+        "alt_hours": 0,
+        "basis": [
+          "same install as the token-economy and steady-state-ops cells; the guard journal writes automatically on exit"
+        ]
+      },
+      "note": "Clears the switch bar (+0.55 CRUISE) even at 0.5h of a 2h tolerance, because a bare failed-session transcript leaves tool errors without structural policy verdicts, compaction telemetry, or recovery dispositions. Still scored 0.8 rather than 1.0 because full reconstruction requires joining gateway-usage, guard-stops, and cache-savings journals.",
+      "fence": "Five-class capability decomposition over committed failed-session artifacts (`corpus.jsonl`, `gateway-usage.jsonl`, `guard-stops.jsonl`) rather than a blind post-hoc debugging trial. Capped by OBSERVED provenance rules."
     }
   ]
 }

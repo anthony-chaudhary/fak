@@ -1,0 +1,150 @@
+{
+  "schema": "fak-failed-session-observability/1",
+  "date": "2026-12-06",
+  "provenance": "OBSERVED",
+  "purpose": "Post-hoc five-class observability decomposition for solo-max/observability comparing a bare Claude Code failed/stopped session transcript against fak's guard/gateway journals.",
+  "decision_classes": [
+    "model_traffic",
+    "cache_reuse",
+    "context_compaction",
+    "tool_policy_verdicts",
+    "recovery_decisions"
+  ],
+  "artifacts": {
+    "claude_code_bare": {
+      "records": [
+        {
+          "source": "experiments/sessionobs/corpus.jsonl:19",
+          "session_id": "c18b4edc-90f0-437f-a98f-9a6f7ebb60ef",
+          "assistant_turns": 285,
+          "tool_calls": 34,
+          "read_only_calls": 6,
+          "output_tokens": 160155,
+          "outcome": "unknown (0)",
+          "signals": {
+            "tool_errors": 15
+          }
+        },
+        {
+          "source": "experiments/sessionobs/corpus.jsonl:1",
+          "session_id": "6f86790e-afb1-4c95-9146-fce972cbb1c1",
+          "assistant_turns": 58,
+          "tool_calls": 17,
+          "read_only_calls": 11,
+          "output_tokens": 41395,
+          "outcome": "stopped (3)",
+          "signals": {
+            "tool_errors": 2,
+            "stop_events": 1,
+            "goal_events": 1
+          }
+        }
+      ],
+      "fold_parser": "internal/sessionobs/ingest.go (FoldTranscript)",
+      "classes_reconstructable": {
+        "model_traffic": {
+          "present": true,
+          "evidence": "assistant message model, usage.input_tokens, usage.output_tokens, and stop_reason"
+        },
+        "cache_reuse": {
+          "present": true,
+          "evidence": "provider-level usage.cache_read_input_tokens and usage.cache_creation_input_tokens per turn (no vDSO or cross-session KV prefix split)"
+        },
+        "context_compaction": {
+          "present": false,
+          "evidence": "auto-compaction drops or summarizes history without structured bail reasons, budget threshold, or shed-token accounting"
+        },
+        "tool_policy_verdicts": {
+          "present": false,
+          "evidence": "records tool_use and tool_result.is_error, but carries no structural policy rule, consequence class, or permission-prompt audit decision"
+        },
+        "recovery_decisions": {
+          "present": false,
+          "evidence": "no structured stop-hook disposition, handoff block reason, or recovery token; session c18b4edc ends as outcome=unknown after 285 turns and 15 tool errors"
+        }
+      },
+      "score": 0.4,
+      "classes_covered": 2,
+      "classes_total": 5
+    },
+    "fak_guard_journal": {
+      "records": [
+        {
+          "source": "docs/nightrun/gateway-usage.jsonl:664",
+          "session_type": "guard",
+          "context": "claude",
+          "pid": 27800,
+          "generated_at": "2026-07-03T23:45:10Z",
+          "counters": {
+            "admitted": 707,
+            "total": 780,
+            "allowed": 36,
+            "denied": 2,
+            "transformed": 126,
+            "quarantined": 32,
+            "deferred": 581,
+            "escalated": 3,
+            "errored": 0,
+            "input_tokens": 7126,
+            "output_tokens": 38664,
+            "cached_prompt_tokens": 3671101,
+            "cached_turns": 37,
+            "cache_creation_tokens": 93208,
+            "compaction_fired": 0,
+            "compaction_bailed": 40,
+            "compaction_bail_reasons": {
+              "burst_unprofitable": 17,
+              "too_few_msgs": 2,
+              "under_budget": 21
+            },
+            "tool_prune_turns": 39,
+            "tool_prune_count": 897,
+            "deny_all_stops": 5,
+            "by_reason": {
+              "EGRESS_BLOCK": 2,
+              "SECRET_EXFIL": 32
+            }
+          }
+        },
+        {
+          "source": "docs/nightrun/guard-stops.jsonl:1-3",
+          "session": "e286b0fa-4e82-4685-8cce-e66d9a0cfa38",
+          "disposition": "handoff_block",
+          "kind": "continue",
+          "signal": "same-issue",
+          "mode": "enforce",
+          "exit": 2,
+          "blocked": true,
+          "bound": 6
+        }
+      ],
+      "classes_reconstructable": {
+        "model_traffic": {
+          "present": true,
+          "evidence": "admitted, total, input_tokens, output_tokens, and errored in gateway-usage.jsonl"
+        },
+        "cache_reuse": {
+          "present": true,
+          "evidence": "cached_prompt_tokens, cached_turns, cache_creation_tokens, kv_prefix_prompt_tokens, kv_prefix_reused_tokens, and vdso_hits"
+        },
+        "context_compaction": {
+          "present": true,
+          "evidence": "compaction_fired, compaction_bailed, compaction_bail_reasons, compaction_shed_tokens, tool_prune_turns, and tool_prune_count"
+        },
+        "tool_policy_verdicts": {
+          "present": true,
+          "evidence": "allowed, denied, transformed, quarantined, deferred, escalated, and by_reason (EGRESS_BLOCK, SECRET_EXFIL)"
+        },
+        "recovery_decisions": {
+          "present": false,
+          "evidence": "recorded across separate artifacts (deny_all_stops in gateway-usage.jsonl; handoff_block, signal, and bound in guard-stops.jsonl; valuation in cache-savings.jsonl), so single-artifact reconstruction scores 4 of 5"
+        }
+      },
+      "score": 0.8,
+      "classes_covered": 4,
+      "classes_total": 5
+    }
+  },
+  "fence": "Capability decomposition over real committed failed/stopped session artifacts; not a blind user debugging trial. Both arms preserve provenance limits (OBSERVED)."
+}
+
