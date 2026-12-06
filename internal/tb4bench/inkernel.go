@@ -92,8 +92,7 @@ func ParseToolCalls(text string) ([]ToolCallProposal, string) {
 	return calls, strings.TrimSpace(cleanedText)
 }
 
-// FormatQwenPrompt formats message history into Qwen's ChatML template.
-func FormatQwenPrompt(messages []Message) string {
+func FormatChatMLPrompt(messages []Message) string {
 	var sb strings.Builder
 	for _, msg := range messages {
 		sb.WriteString("<|im_start|>")
@@ -160,7 +159,7 @@ func (a *InKernelModelAdapter) Complete(ctx context.Context, req CompletionReque
 		return nil, fmt.Errorf("in-kernel adapter requires temperature=0.0 (greedy), got %f", req.Determinism.Temperature)
 	}
 
-	formattedPrompt := FormatQwenPrompt(req.Messages)
+	formattedPrompt := FormatChatMLPrompt(req.Messages)
 	promptTokens := int64(len(strings.Fields(formattedPrompt)))
 
 	// Track KV cache prefix hits

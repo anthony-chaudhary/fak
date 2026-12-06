@@ -1178,7 +1178,7 @@ func inspectUnitEvidence(dir, lane string, graph map[string]map[string]struct{},
 			ev.ModularityIssues = append(ev.ModularityIssues, fmt.Sprintf("god_file (%s: %d lines)", filepath.Base(fullPath), fileLines))
 		}
 
-		if !isModelExemptPackage(lane) {
+		if !isModelExemptPackage(lane) && !isDedicatedModelWireFile(d.Name()) {
 			ast.Inspect(node, func(n ast.Node) bool {
 				if n == nil {
 					return true
@@ -1186,18 +1186,18 @@ func inspectUnitEvidence(dir, lane string, graph map[string]map[string]struct{},
 				if _, ok := n.(*ast.ImportSpec); ok {
 					return false
 				}
-				var val string
+				var raw string
 				switch x := n.(type) {
 				case *ast.BasicLit:
 					if x.Kind == token.STRING {
-						val = strings.ToLower(x.Value)
+						raw = trimStringLiteralQuotes(x.Value)
 					}
 				case *ast.Ident:
-					val = strings.ToLower(x.Name)
+					raw = x.Name
 				}
-				if val != "" {
+				if raw != "" {
 					for _, kw := range modelFamilyKeywords {
-						if strings.Contains(val, kw) {
+						if containsModelFamilyToken(raw, kw) {
 							ev.ModelHardcodingCount++
 							ev.HasModelHardcoding = true
 							ev.ModularityIssues = append(ev.ModularityIssues, fmt.Sprintf("model_hardcoding (%s: %s)", filepath.Base(fullPath), kw))
@@ -1291,6 +1291,87 @@ func inspectUnitEvidence(dir, lane string, graph map[string]map[string]struct{},
 	ev.ModularityDeficit = ev.GodFilesCount > 0 || ev.GodFuncsCount > 0 || ev.HasModelHardcoding || ev.HighCoupling
 
 	return ev
+}
+
+func isDedicatedModelWireFile(fileName string) bool {
+	lower := strings.ToLower(strings.TrimSpace(filepath.Base(fileName)))
+	if !strings.HasSuffix(lower, ".go") || strings.HasSuffix(lower, "_test.go") {
+		return false
+	}
+	stem := strings.TrimSuffix(lower, ".go")
+	for _, kw := range modelFamilyKeywords {
+		if stem == kw || strings.HasPrefix(stem, kw+"_") {
+			return true
+		}
+	}
+	return false
+}
+
+func trimStringLiteralQuotes(lit string) string {
+	if len(lit) >= 2 && ((lit[0] == '"' && lit[len(lit)-1] == '"') || (lit[0] == '`' && lit[len(lit)-1] == '`')) {
+		return lit[1 : len(lit)-1]
+	}
+	return lit
+}
+
+func containsModelFamilyToken(raw, kw string) bool {
+	if raw == "" || kw == "" || len(raw) < len(kw) {
+		return false
+	}
+	lower := strings.ToLower(raw)
+	for offset := 0; offset <= len(lower)-len(kw); {
+		rel := strings.Index(lower[offset:], kw)
+		if rel < 0 {
+			return false
+		}
+		start := offset + rel
+		end := start + len(kw)
+		if hasModelTokenStart(raw, start) && hasModelTokenEnd(raw, end) {
+			return true
+		}
+		offset = start + 1
+	}
+	return false
+}
+
+func hasModelTokenStart(raw string, start int) bool {
+	if start <= 0 {
+		return true
+	}
+	prev, curr := raw[start-1], raw[start]
+	if !isASCIILetterByte(prev) {
+		return true
+	}
+	if isASCIILowerByte(prev) && isASCIIUpperByte(curr) {
+		return true
+	}
+	return isASCIIUpperByte(prev) && isASCIIUpperByte(curr) && start+1 < len(raw) && isASCIILowerByte(raw[start+1])
+}
+
+func hasModelTokenEnd(raw string, end int) bool {
+	if end >= len(raw) {
+		return true
+	}
+	prev, next := raw[end-1], raw[end]
+	if !isASCIILetterByte(next) {
+		return true
+	}
+	if isASCIILowerByte(prev) && isASCIIUpperByte(next) {
+		return true
+	}
+	return isASCIIUpperByte(prev) && isASCIIUpperByte(next) && end+1 < len(raw) && isASCIILowerByte(raw[end+1])
+}
+
+func isASCIILetterByte(b byte) bool {
+	return isASCIILowerByte(b) || isASCIIUpperByte(b)
+}
+
+func isASCIILowerByte(b byte) bool {
+	return b >= 'a' && b <= 'z'
+}
+
+func isASCIIUpperByte(b byte) bool {
+	return b >= 'A' && b <= 'Z'
 }
 
 func countNonEmptyLines(b []byte) int {
