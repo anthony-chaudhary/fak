@@ -1,11 +1,18 @@
 package main
 
 import (
+	"context"
+	"crypto/rand"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/url"
 	"os"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/gatewayauth"
 )
 
 // guard_router.go — the OPT-IN `fak guard --router` upstream: point a guarded Claude
@@ -29,12 +36,16 @@ const guardRouterKeyEnv = "FAK_GATEWAY_KEY"
 
 const guardRouterPairedKeySource = "paired node"
 
+const guardRouterAllowCleartextEnv = "FAK_ROUTER_ALLOW_CLEARTEXT"
+
 // guardRouterUpstream is the resolved --router target.
 type guardRouterUpstream struct {
-	origin    string // router origin, no trailing slash or /v1 (the Anthropic adapter appends /v1/messages)
-	provider  string
-	key       string // router gateway key; "" when the router runs keyless
-	keySource string // env var or paired node, for the banner ("" when keyless)
+	origin         string // router origin, no trailing slash or /v1 (the Anthropic adapter appends /v1/messages)
+	provider       string
+	key            string // router gateway key; "" when the router runs keyless
+	keySource      string // env var or paired node, for the banner ("" when keyless)
+	keyFromFlag    bool
+	allowCleartext bool
 }
 
 // guardRouterInputs are the flag values --router composes with.
@@ -46,6 +57,7 @@ type guardRouterInputs struct {
 	anthropicOAuth bool   // --anthropic-oauth (conflict)
 	localAuto      bool   // --local (conflict)
 	ggufPath       string // --gguf (conflict)
+	allowCleartext bool
 }
 
 // resolveGuardRouterUpstream validates the --router flag combination and resolves the
@@ -85,9 +97,13 @@ func resolveGuardRouterUpstream(in guardRouterInputs, getenv func(string) string
 	if !strings.HasPrefix(origin, "http://") && !strings.HasPrefix(origin, "https://") {
 		return guardRouterUpstream{}, fmt.Errorf("router origin %q must be an http:// or https:// URL", origin)
 	}
-	up := guardRouterUpstream{origin: origin, provider: resolvedProvider}
+	allowCleartext := in.allowCleartext || guardRouterAllowCleartextFromEnv(getenv)
+	if err := guardRouterCheckOriginTransport(origin, allowCleartext); err != nil {
+		return guardRouterUpstream{}, err
+	}
+	up := guardRouterUpstream{origin: origin, provider: resolvedProvider, allowCleartext: allowCleartext}
 	if env := strings.TrimSpace(in.apiKeyEnv); env != "" {
-		up.key, up.keySource = strings.TrimSpace(getenv(env)), env
+		up.key, up.keySource, up.keyFromFlag = strings.TrimSpace(getenv(env)), env, true
 		if up.key == "" {
 			return guardRouterUpstream{}, fmt.Errorf("--api-key-env %s is set but that env var is empty — export the router key or drop the flag", env)
 		}
@@ -168,11 +184,103 @@ func (u guardRouterUpstream) posture(p guardUpstreamPosture) guardUpstreamPostur
 	return p
 }
 
-// guardPreflightRouter fails loud before the gateway binds when the router is not
-// answering /healthz, instead of 502ing on the first real turn.
-func guardPreflightRouter(origin string) error {
-	_, err := claudeStatusFetcher(origin, 2*time.Second)
-	return err
+func guardRouterAllowCleartextFromEnv(getenv func(string) string) bool {
+	if getenv == nil {
+		return false
+	}
+	v := strings.ToLower(strings.TrimSpace(getenv(guardRouterAllowCleartextEnv)))
+	return v == "1" || v == "true" || v == "yes"
+}
+
+func guardRouterCheckOriginTransport(origin string, allowCleartext bool) error {
+	u, err := url.Parse(origin)
+	if err != nil || strings.TrimSpace(u.Host) == "" {
+		return fmt.Errorf("router origin %q must include a host", origin)
+	}
+	if strings.EqualFold(u.Scheme, "http") && !guardIsLoopbackHost(u.Host) && !allowCleartext {
+		return fmt.Errorf("--router: refusing cleartext http:// origin %s for non-loopback host — prefer https:// or pass --router-allow-cleartext (%s=1) to opt in", origin, guardRouterAllowCleartextEnv)
+	}
+	return nil
+}
+
+func (u guardRouterUpstream) keySourceLabel() string {
+	if u.keySource == guardRouterPairedKeySource {
+		return guardRouterPairedKeySource
+	}
+	if u.keyFromFlag && u.keySource != "" {
+		return fmt.Sprintf("--api-key-env %s ($%s)", u.keySource, u.keySource)
+	}
+	if u.keySource != "" {
+		return "$" + u.keySource
+	}
+	return "none"
+}
+
+func guardRouterRequiresKey(origin string) (bool, error) {
+	client := agentRouterProbeClient(origin)
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	probeClient := *client
+	probeClient.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	nonce := make([]byte, 32)
+	if _, err := rand.Read(nonce); err != nil {
+		return false, err
+	}
+	encoded := base64.StdEncoding.EncodeToString(nonce)
+	for i, path := range []string{gatewayauth.KeyProofPath, "/healthz"} {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, origin+path, nil)
+		if err != nil {
+			return false, err
+		}
+		req.Header.Set(routerAuthChallengeHeader, encoded)
+		resp, err := probeClient.Do(req)
+		if err != nil {
+			return false, err
+		}
+		proof := strings.TrimSpace(resp.Header.Get(routerAuthProofHeader))
+		_ = resp.Body.Close()
+		if i == 0 {
+			if resp.StatusCode == http.StatusServiceUnavailable {
+				return false, nil
+			}
+			if resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusMethodNotAllowed || resp.StatusCode == http.StatusNotImplemented {
+				continue
+			}
+			if resp.StatusCode != http.StatusOK {
+				return false, fmt.Errorf("key-proof returned HTTP %d", resp.StatusCode)
+			}
+			return proof != "", nil
+		}
+		if resp.StatusCode != http.StatusOK {
+			return false, fmt.Errorf("/healthz returned HTTP %d", resp.StatusCode)
+		}
+		return proof != "", nil
+	}
+	return false, nil
+}
+
+// guardPreflightRouter fails loud before the gateway binds if the router is unreachable or rejects the key.
+func guardPreflightRouter(u guardRouterUpstream) error {
+	if err := guardRouterCheckOriginTransport(u.origin, u.allowCleartext); err != nil {
+		return err
+	}
+	if _, err := claudeStatusFetcher(u.origin, 2*time.Second); err != nil {
+		return fmt.Errorf("--router: the fak router at %s is not reachable: %v\n  start it with `fak serve`, or point FAK_AGENT_ROUTER_ORIGIN or --base-url at it", u.origin, err)
+	}
+	holdsKey, err := guardRouterRequiresKey(u.origin)
+	if err != nil {
+		return fmt.Errorf("--router: the fak router at %s failed key-proof preflight: %v", u.origin, err)
+	}
+	if !holdsKey {
+		return nil
+	}
+	if strings.TrimSpace(u.key) == "" {
+		return fmt.Errorf("--router: the fak router at %s requires a key, but none was supplied — export %s or pass --api-key-env VAR", u.origin, guardRouterKeyEnv)
+	}
+	if verifiedRouterCredential(u.origin, u.key) == "" {
+		return fmt.Errorf("--router: the fak router at %s rejected the key from %s (key-possession proof failed); check %s or --api-key-env", u.origin, u.keySourceLabel(), guardRouterKeyEnv)
+	}
+	return nil
 }
 
 // guardRouterBanner is the one-line launch note naming where model traffic goes.

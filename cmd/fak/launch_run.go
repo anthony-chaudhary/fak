@@ -404,12 +404,13 @@ func (r *launchRun) resolveSources() {
 		ru, err := resolveGuardRouterUpstream(guardRouterInputs{
 			provider: routerProvider, baseURL: *gf.baseURL, remoteServe: *gf.remoteServe, apiKeyEnv: *gf.apiKeyEnv,
 			anthropicOAuth: *gf.anthropicOAuth, localAuto: *gf.localAuto, ggufPath: *gf.ggufPath,
+			allowCleartext: *gf.routerAllowCleartext,
 		}, os.Getenv)
 		if err != nil {
 			guardRouterFail(err)
 		}
-		if err := guardPreflightRouter(ru.origin); err != nil {
-			guardRouterFail(fmt.Errorf("--router: the fak router at %s is not reachable: %v\n  start it with `fak serve`, or point FAK_AGENT_ROUTER_ORIGIN or --base-url at it", ru.origin, err))
+		if err := guardPreflightRouter(ru); err != nil {
+			guardRouterFail(err)
 		}
 		r.routerUp = &ru
 		if !*gf.quiet {
