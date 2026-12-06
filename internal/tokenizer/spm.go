@@ -211,7 +211,7 @@ func (t *Tokenizer) spmEncodeSegments(segs []Segment, addSpecial, parseControl b
 		if prevSpecial && t.spm.options.AddSpacePrefix {
 			s = " " + s
 		}
-		part, err := t.spmOrdinary(metaspaceEncode(s))
+		part, err := t.spmOrdinaryFast(metaspaceEncode(s))
 		if err != nil {
 			return err
 		}
@@ -286,10 +286,20 @@ func (t *Tokenizer) EncodeSPM(text string, addSpecial, parseSpecial bool) ([]int
 }
 
 func (t *Tokenizer) spmNextMatch(text string, parseControl bool) (int, specialToken, bool) {
+	if parseControl {
+		if len(t.addedByContent) == 0 {
+			return -1, specialToken{}, false
+		}
+		at, sp := t.getAddedMatcher().find(text)
+		if at == len(text) {
+			return -1, specialToken{}, false
+		}
+		return at, sp, true
+	}
 	at := -1
 	var best specialToken
 	for _, sp := range t.addedByContent {
-		if !parseControl && t.spm.types[sp.id] != spmUserDefined {
+		if t.spm.types[sp.id] != spmUserDefined {
 			continue
 		}
 		i := strings.Index(text, sp.content)

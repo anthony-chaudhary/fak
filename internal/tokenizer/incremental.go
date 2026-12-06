@@ -37,7 +37,7 @@ func (d *IncrementalDecoder) Push(id int) (string, error) {
 	if d == nil || d.tok == nil {
 		return "", fmt.Errorf("tokenizer: nil incremental decoder")
 	}
-	decoded, err := d.tok.decodeTokenInto(d.pending, id)
+	decoded, err := d.tok.getDecodedVocab().decodeTokenIntoFast(d.tok, d.pending, id)
 	if err != nil {
 		return "", err
 	}

@@ -14,8 +14,12 @@ type addedMatch struct {
 }
 
 func (t *Tokenizer) nextAddedMatch(text string, bound, search, end int) (addedMatch, bool) {
+	if len(t.addedByContent) == 0 {
+		return addedMatch{}, false
+	}
+	matcher := t.getAddedMatcher()
 	for search < end {
-		at, chosen := t.findAddedLiteral(text[search:end])
+		at, chosen := matcher.find(text[search:end])
 		at += search
 		if at == end {
 			break

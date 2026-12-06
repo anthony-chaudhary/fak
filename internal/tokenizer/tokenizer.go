@@ -49,14 +49,41 @@ type Tokenizer struct {
 	// use ▁ (U+2581) for a space and store literal UTF-8 rather than the GPT-2 byte-level
 	// alphabet, so encode replaces spaces with ▁ (no byte-level remap) and decode maps ▁
 	// back to a space. false (default) keeps the GPT-2 ByteLevel path.
-	metaspace    bool
-	hfByteLevel  hfByteLevelMode
-	prefixSpace  bool
-	ignoreMerges bool // prefer complete encoded vocabulary pieces before BPE
-	byteIDsOnce  sync.Once
-	byteIDs      *[256]int
-	identityOnce sync.Once
-	identity     string
+	metaspace        bool
+	hfByteLevel      hfByteLevelMode
+	prefixSpace      bool
+	ignoreMerges     bool // prefer complete encoded vocabulary pieces before BPE
+	byteIDsOnce      sync.Once
+	byteIDs          *[256]int
+	identityOnce     sync.Once
+	identity         string
+	addedMatcherOnce sync.Once
+	addedMatcher     *addedMatcher
+	decodedVocabOnce sync.Once
+	decodedVocab     *decodedVocab
+	bpeEngineOnce    sync.Once
+	bpeEngine        *bpeEngine
+}
+
+func (t *Tokenizer) getAddedMatcher() *addedMatcher {
+	t.addedMatcherOnce.Do(func() {
+		t.addedMatcher = compileAddedMatcher(t.addedByContent, len(t.idToToken))
+	})
+	return t.addedMatcher
+}
+
+func (t *Tokenizer) getDecodedVocab() *decodedVocab {
+	t.decodedVocabOnce.Do(func() {
+		t.decodedVocab = compileDecodedVocab(t)
+	})
+	return t.decodedVocab
+}
+
+func (t *Tokenizer) getBPEEngine() *bpeEngine {
+	t.bpeEngineOnce.Do(func() {
+		t.bpeEngine = compileBPEEngine(t)
+	})
+	return t.bpeEngine
 }
 
 // metaspaceRune is SentencePiece's visible space marker U+2581 (▁).
@@ -444,6 +471,9 @@ func (t *Tokenizer) encode(text string, memo *encodeRunMemo) ([]int, error) {
 	}
 	var ids []int
 	end := len(text)
+	if end > 0 {
+		ids = make([]int, 0, end/3+8)
+	}
 	for run, search := 0, 0; run < end || search < end; {
 		match, found := t.nextAddedMatch(text, run, search, end)
 		chunk := text[run:end]
@@ -511,11 +541,14 @@ func (t *Tokenizer) EncodeSegments(segs []Segment) ([]int, error) {
 		trusted = append(trusted, span{start, full.Len()})
 	}
 	text := full.String()
-	added := make(map[int]bool, len(t.addedByContent))
-	for _, sp := range t.addedByContent {
-		added[sp.id] = true
+	var addedCheck func(int) bool
+	if len(t.addedByContent) > 0 {
+		addedCheck = t.getAddedMatcher().isAddedID
 	}
 	var ids []int
+	if len(text) > 0 {
+		ids = make([]int, 0, len(text)/3+8)
+	}
 	var err error
 	run := 0
 	for _, r := range trusted {
@@ -524,96 +557,82 @@ func (t *Tokenizer) EncodeSegments(segs []Segment) ([]int, error) {
 			if !found {
 				break
 			}
-			if ids, err = t.appendOrdinary(ids, text[run:match.start], added); err != nil {
+			if ids, err = t.appendOrdinary(ids, text[run:match.start], addedCheck); err != nil {
 				return nil, err
 			}
 			ids = append(ids, match.id)
 			run, pos = match.end, match.next
 		}
 	}
-	return t.appendOrdinary(ids, text[run:], added)
+	return t.appendOrdinary(ids, text[run:], addedCheck)
 }
 
-func (t *Tokenizer) appendOrdinary(ids []int, chunk string, added map[int]bool) ([]int, error) {
+func (t *Tokenizer) appendOrdinary(ids []int, chunk string, addedCheck func(int) bool) ([]int, error) {
 	if chunk == "" {
 		return ids, nil
 	}
-	pieces := t.ordinaryPieces(chunk)
-	for _, piece := range pieces {
-		var encoded string
-		if t.metaspace {
-			encoded = metaspaceEncode(piece)
-		} else {
-			encoded = byteLevelEncode(piece)
-		}
-		if t.ignoreMerges {
-			if id, ok := t.tokenToID[encoded]; ok && !added[id] {
-				ids = append(ids, id)
-				continue
-			}
-		}
-		syms, err := t.bpe(encoded)
+	engine := t.getBPEEngine()
+	if !t.metaspace {
+		err := t.forEachOrdinaryPiece(chunk, func(piece string) error {
+			var err error
+			ids, err = engine.appendByteLevelPiece(t, ids, piece, addedCheck)
+			return err
+		})
 		if err != nil {
 			return nil, err
+		}
+		return ids, nil
+	}
+	isAdded := func(id int) bool {
+		return addedCheck != nil && addedCheck(id)
+	}
+	err := t.forEachOrdinaryPiece(chunk, func(piece string) error {
+		encoded := metaspaceEncode(piece)
+		if t.ignoreMerges {
+			if id, ok := t.tokenToID[encoded]; ok && !isAdded(id) {
+				ids = append(ids, id)
+				return nil
+			}
+		}
+		syms, err := engine.bpeSymbols(t, encoded)
+		if err != nil {
+			return err
 		}
 		for _, sym := range syms {
 			id, ok := t.tokenToID[sym]
 			if !ok {
-				if !t.metaspace {
-					return nil, fmt.Errorf("tokenizer: token %q not in vocab", sym)
-				}
 				for i := 0; i < len(sym); i++ {
 					bid, found := t.metaspaceByteID(sym[i])
-					if !found || added[bid] {
-						return nil, fmt.Errorf("tokenizer: no byte fallback for %q", sym)
+					if !found || isAdded(bid) {
+						return fmt.Errorf("tokenizer: no byte fallback for %q", sym)
 					}
 					ids = append(ids, bid)
 				}
 				continue
 			}
-			if !added[id] {
+			if !isAdded(id) {
 				ids = append(ids, id)
 				continue
 			}
-			// GGML vocabs map raw added-token text in tokenToID, so a merge chain can
-			// rebuild a control spelling; emit its single-rune pieces instead.
 			for _, r := range sym {
 				rid, ok := t.tokenToID[string(r)]
-				if !ok || added[rid] {
-					return nil, fmt.Errorf("%w: %q", ErrOrdinaryAddedToken, sym)
+				if !ok || isAdded(rid) {
+					return fmt.Errorf("%w: %q", ErrOrdinaryAddedToken, sym)
 				}
 				ids = append(ids, rid)
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return ids, nil
 }
 
 // Decode converts ids to text using the ByteLevel byte-to-unicode inverse mapping.
 func (t *Tokenizer) Decode(ids []int) (string, error) {
-	var out []byte
-	var text string
-	flush := func() {
-		if len(out) == 0 {
-			return
-		}
-		text += string(out)
-		out = out[:0]
-	}
-	for _, id := range ids {
-		decoded, err := t.decodeToken(id)
-		if err != nil {
-			return "", err
-		}
-		if decoded.isSpecial {
-			flush()
-			text += decoded.special
-			continue
-		}
-		out = append(out, decoded.bytes...)
-	}
-	flush()
-	return text, nil
+	return t.getDecodedVocab().decodeFast(t, ids)
 }
 
 // TokenBytes returns the exact byte sequence token id decodes to, independent of
@@ -636,14 +655,7 @@ func (t *Tokenizer) Decode(ids []int) (string, error) {
 // Every real token yields at least one byte, so nil unambiguously means "not an
 // emittable token" (which the adapter masks out).
 func (t *Tokenizer) TokenBytes(id int) []byte {
-	decoded, err := t.decodeToken(id)
-	if err != nil {
-		return nil
-	}
-	if decoded.isSpecial {
-		return []byte(decoded.special)
-	}
-	return decoded.bytes
+	return t.getDecodedVocab().tokenBytesFast(id)
 }
 
 // Vocab returns the number of id slots in the tokenizer.
@@ -704,11 +716,7 @@ func makeByteLevelEncode() map[byte]rune {
 }
 
 func byteLevelEncode(s string) string {
-	var b strings.Builder
-	for _, bb := range []byte(s) {
-		b.WriteRune(byteLevelEncodeRune[bb])
-	}
-	return b.String()
+	return byteLevelEncodeFast(s)
 }
 
 // bpe (the incremental merge-frontier implementation) lives in bpe_merge.go (#4263).
