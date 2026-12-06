@@ -10,6 +10,7 @@ import (
 	"go/token"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -100,6 +101,7 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 	fns := []string{
 		"fcuda_hotreload_available",
 		"fcuda_hotreload_load_ptx",
+		"fcuda_hotreload_bind_slot",
 		"fcuda_hotreload_unload",
 		"fcuda_hotreload_launches",
 		"fcuda_hotreload_active",
@@ -146,6 +148,7 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 	for _, helper := range []string{
 		"fcuda_hotreload_available",
 		"fcuda_hotreload_load_ptx",
+		"fcuda_hotreload_bind_slot",
 		"fcuda_hotreload_unload",
 		"fcuda_hotreload_launches",
 		"fcuda_hotreload_active",
@@ -820,5 +823,91 @@ func TestCUDAKernelSlotUnifiedOnHotReloadDriverAPI(t *testing.T) {
 		if !strings.Contains(linuxSection, needle) {
 			t.Fatalf("cuda/kernel_slot.cuh linux section missing %q", needle)
 		}
+	}
+	if strings.Contains(linuxSection, "cudaLibraryLoadData") {
+		t.Fatal("cuda/kernel_slot.cuh linux section must not use separate cudaLibraryLoadData registry")
+	}
+
+	slotGo, err := os.ReadFile("cuda_kernel_slot.go")
+	if err != nil {
+		t.Fatalf("read cuda_kernel_slot.go: %v", err)
+	}
+	if !strings.Contains(string(slotGo), "fcuda_hotreload_bind_slot") {
+		t.Fatal("cuda_kernel_slot.go missing fcuda_hotreload_bind_slot synchronization")
+	}
+
+	lcudaRE := regexp.MustCompile(`(?m)^\s*#cgo\b.*LDFLAGS:.*-lcuda\b`)
+	for _, file := range []string{
+		"cuda.go",
+		"cuda_residency.go",
+		"cuda_specialized.go",
+		"cuda_upload.go",
+		"cuda_kernel_slot.go",
+		"cuda_hotreload_cuda.go",
+	} {
+		b, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatalf("read %s: %v", file, err)
+		}
+		if lcudaRE.Match(b) {
+			t.Fatalf("%s must not link -lcuda in default cuda build", file)
+		}
+	}
+}
+
+func TestCUDAHotReloadDecodeSlotsWiringAndParity(t *testing.T) {
+	checks := []struct {
+		file   string
+		needle string
+	}{
+		{filepath.Join("cuda", "spec_graph.cuh"), "fcuda_hotreload_try_argmax("},
+		{filepath.Join("cuda", "quant_matmul.cuh"), "fcuda_hotreload_try_q4k_gemv("},
+		{filepath.Join("cuda", "quant_matmul.cuh"), "fcuda_hotreload_try_q8_0_gemv("},
+		{filepath.Join("cuda", "transformer_ops.cuh"), "fcuda_hotreload_try_rope("},
+		{filepath.Join("cuda", "attention.cuh"), "fcuda_hotreload_try_flash_attention("},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotArgmax:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ4KGEMV:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ80GEMV:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotRoPE:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotFlashAttention:"},
+	}
+	for _, chk := range checks {
+		b, err := os.ReadFile(chk.file)
+		if err != nil {
+			t.Fatalf("read %s: %v", chk.file, err)
+		}
+		if !strings.Contains(string(b), chk.needle) {
+			t.Fatalf("%s missing %q", chk.file, chk.needle)
+		}
+	}
+
+	ops := []struct {
+		op   string
+		slot int
+		sym  string
+	}{
+		{"q4k_gemv", cudaHRSlotQ4KGEMV, "k_q4k_gemv"},
+		{"q8_0_gemv", cudaHRSlotQ80GEMV, "k_q8_0_gemv"},
+		{"rope", cudaHRSlotRoPE, "k_rope"},
+		{"flash_attention", cudaHRSlotFlashAttention, "k_flash_attention"},
+	}
+	for _, tc := range ops {
+		idx, name, err := parseCUDAHotReloadSlot(tc.op)
+		if err != nil || idx != tc.slot || name != tc.op {
+			t.Fatalf("parseCUDAHotReloadSlot(%q) = (%d, %q, %v)", tc.op, idx, name, err)
+		}
+		if sym := defaultCUDAHotReloadSymbol(name); sym != tc.sym {
+			t.Fatalf("defaultCUDAHotReloadSymbol(%q) = %q, want %q", name, sym, tc.sym)
+		}
+	}
+
+	if d, ok := compareFloatSlices([]float32{1, 2, 3}, []float32{1, 2.00005, 3}, 1e-4); !ok || d > 1e-4 {
+		t.Fatalf("expected parity pass, got diff=%g ok=%v", d, ok)
+	}
+	if _, ok := compareFloatSlices([]float32{1, 2, 3}, []float32{1, 2.01, 3}, 1e-4); ok {
+		t.Fatal("expected parity mismatch above tol")
+	}
+	if _, ok := compareFloatSlices([]float32{1, 2}, []float32{1, 2, 3}, 1e-4); ok {
+		t.Fatal("expected length mismatch to fail parity")
 	}
 }

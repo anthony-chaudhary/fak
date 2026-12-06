@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -665,4 +666,23 @@ func CompileCUDAHotReloadPTX(ctx context.Context, sourcePath, sourceCode, arch s
 		return nil, time.Since(start), call.err
 	}
 	return append([]byte(nil), call.ptx...), time.Since(start), nil
+}
+
+func compareFloatSlices(ref, cand []float32, tol float64) (float64, bool) {
+	if len(ref) != len(cand) {
+		return math.Inf(1), false
+	}
+	maxDiff := 0.0
+	for i := range ref {
+		a := float64(ref[i])
+		b := float64(cand[i])
+		if math.IsNaN(a) || math.IsInf(a, 0) || math.IsNaN(b) || math.IsInf(b, 0) {
+			return math.Inf(1), false
+		}
+		d := math.Abs(a - b)
+		if d > maxDiff {
+			maxDiff = d
+		}
+	}
+	return maxDiff, maxDiff <= tol
 }

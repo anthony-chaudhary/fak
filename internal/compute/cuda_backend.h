@@ -1275,6 +1275,7 @@ enum {
 int fcuda_hotreload_available(void);
 int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, const char *symbol,
                              int block_dim, int shared_mem_bytes, char *err_buf, int err_cap);
+int fcuda_hotreload_bind_slot(int slot, void *mod, void *fn, int block_dim, int shared_mem_bytes);
 int fcuda_hotreload_unload(int slot);
 uint64_t fcuda_hotreload_launches(int slot);
 int fcuda_hotreload_active(int slot);

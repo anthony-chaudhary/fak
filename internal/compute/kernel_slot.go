@@ -50,6 +50,7 @@ type HotKernelSlot struct {
 	unloads    atomic.Uint64
 	unloadErrs atomic.Uint64
 	rejected   atomic.Uint64
+	onSwap     func(HotKernelModule)
 }
 
 type HotKernelSlotStatus struct {
@@ -104,6 +105,9 @@ func (s *HotKernelSlot) swap(mod HotKernelModule, digest string) uint64 {
 		next = &hotKernelGen{gen: s.nextGen, mod: mod, digest: digest, slot: s}
 	}
 	old := s.active.Swap(next)
+	if s.onSwap != nil {
+		s.onSwap(mod)
+	}
 	if old != nil {
 		old.retired.Store(true)
 		if old.inflight.Load() == 0 {

@@ -61,6 +61,21 @@ func cudaPTXArgmaxLocked(m *cudaPTXModule, logits unsafe.Pointer, n int) (int, e
 	return idx, nil
 }
 
+func syncCUDAArgmaxSlotBinding(mod HotKernelModule) {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	C.fcuda_graph_reset()
+	if mod == nil {
+		_ = C.fcuda_hotreload_bind_slot(C.FCUDA_HR_ARGMAX, nil, nil, 0, 0)
+		atomic.AddUint64(&cudaHRGraphGeneration, 1)
+		return
+	}
+	if m, ok := mod.(*cudaPTXModule); ok {
+		_ = C.fcuda_hotreload_bind_slot(C.FCUDA_HR_ARGMAX, m.lib, m.kern, 256, 0)
+		atomic.AddUint64(&cudaHRGraphGeneration, 1)
+	}
+}
+
 func (c *cudaBackend) slotArgmaxLocked(logits Tensor) (int, bool) {
 	id := -1
 	var lerr error
@@ -117,5 +132,6 @@ func (cudaArgmaxStager) Stage(image []byte, entry string) (*HotKernelCandidate, 
 }
 
 func init() {
+	cudaArgmaxSlot.onSwap = syncCUDAArgmaxSlotBinding
 	RegisterHotKernelStager(HotKernelArgmaxF32, cudaArgmaxStager{})
 }

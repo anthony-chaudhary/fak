@@ -9,7 +9,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"math"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -125,6 +124,9 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 	digest := sha256Digest(ptx)
 
 	slotState := &cudaHRSlots[slotIdx]
+	if slotIdx == cudaHRSlotArgmax && cudaArgmaxSlot.Status().Armed {
+		cudaArgmaxSlot.Disarm()
+	}
 	slotState.mu.Lock()
 	defer slotState.mu.Unlock()
 
@@ -323,6 +325,9 @@ func HotReloadCUDABatch(ctx context.Context, req CUDAHotReloadBatchRequest) (CUD
 	}
 
 	slotState := &cudaHRSlots[slotIdx]
+	if slotIdx == cudaHRSlotArgmax && cudaArgmaxSlot.Status().Armed {
+		cudaArgmaxSlot.Disarm()
+	}
 	slotState.mu.Lock()
 	defer slotState.mu.Unlock()
 
@@ -541,6 +546,9 @@ func RollbackCUDAKernel(_ context.Context, op string, targetGen int) (CUDAHotRel
 		return CUDAHotReloadReceipt{Op: op, Status: "rejected", Reason: err.Error()}, err
 	}
 	slotState := &cudaHRSlots[slotIdx]
+	if slotIdx == cudaHRSlotArgmax && cudaArgmaxSlot.Status().Armed {
+		cudaArgmaxSlot.Disarm()
+	}
 	slotState.mu.Lock()
 	defer slotState.mu.Unlock()
 
@@ -602,14 +610,29 @@ func CUDAHotReloadStatus() (bool, []CUDAHotReloadSlotStatus) {
 		curr := s.history[len(s.history)-1]
 		s.mu.Unlock()
 		launches := uint64(C.fcuda_hotreload_launches(C.int(idx)))
+		symbol := curr.symbol
+		gen := curr.generation
+		digest := curr.digest
+		blockDim := curr.blockDim
+		if idx == cudaHRSlotArgmax && gen == 0 {
+			if slotSt := cudaArgmaxSlot.Status(); slotSt.Armed {
+				symbol = HotKernelArgmaxF32
+				gen = int(slotSt.Generation)
+				digest = slotSt.Digest
+				blockDim = 256
+				if slotSt.Launches > launches {
+					launches = slotSt.Launches
+				}
+			}
+		}
 		out = append(out, CUDAHotReloadSlotStatus{
 			Op:                    name,
 			Active:                C.fcuda_hotreload_active(C.int(idx)) != 0,
-			Symbol:                curr.symbol,
-			Generation:            curr.generation,
+			Symbol:                symbol,
+			Generation:            gen,
 			ActiveGraphGeneration: activeGraphGen,
-			ArtifactDigest:        curr.digest,
-			BlockDim:              curr.blockDim,
+			ArtifactDigest:        digest,
+			BlockDim:              blockDim,
 			NVRTCCompileMs:        curr.nvrtcCompileMs,
 			Launches:              launches,
 			LiveDecodeLaunches:    launches,
@@ -628,25 +651,6 @@ func restoreCUDAHotReloadSlotLocked(slot int, entry cudaHRSlotEntry) error {
 		return nil
 	}
 	return loadPTXIntoSlot(slot, entry.ptx, entry.symbol, entry.blockDim, entry.sharedMemBytes)
-}
-
-func compareFloatSlices(ref, cand []float32, tol float64) (float64, bool) {
-	if len(ref) != len(cand) {
-		return math.Inf(1), false
-	}
-	maxDiff := 0.0
-	for i := range ref {
-		a := float64(ref[i])
-		b := float64(cand[i])
-		if math.IsNaN(a) || math.IsInf(a, 0) || math.IsNaN(b) || math.IsInf(b, 0) {
-			return math.Inf(1), false
-		}
-		d := math.Abs(a - b)
-		if d > maxDiff {
-			maxDiff = d
-		}
-	}
-	return maxDiff, maxDiff <= tol
 }
 
 func runCUDAHotReloadOpBench(slotIdx, iters int) ([]float32, float64, error) {

@@ -43,6 +43,7 @@ struct fcuda_hr_slot {
   fcuda_hr_function_t fn;
   int block_dim;
   int shared_mem_bytes;
+  int owns_mod;
   uint64_t launches;
   uint64_t generation;
 };
@@ -90,6 +91,22 @@ static void fcuda_hr_write_err(char *buf, int cap, const char *msg, fcuda_hr_res
 
 extern "C" int fcuda_hotreload_available(void) {
   return fcuda_hr_ensure_loaded();
+}
+
+static void fcuda_hr_set_slot(
+    int slot, fcuda_hr_module_t mod, fcuda_hr_function_t fn,
+    int block_dim, int shared_mem_bytes, int owns_mod) {
+  if (g_hr_slots[slot].mod && g_hr_slots[slot].owns_mod && g_hr_api.module_unload) {
+    g_hr_api.module_unload(g_hr_slots[slot].mod);
+  }
+  g_hr_slots[slot].mod = mod;
+  g_hr_slots[slot].fn = fn;
+  g_hr_slots[slot].block_dim = block_dim;
+  g_hr_slots[slot].shared_mem_bytes = shared_mem_bytes;
+  g_hr_slots[slot].owns_mod = owns_mod;
+  g_hr_slots[slot].launches = 0;
+  g_hr_graph_generation++;
+  g_hr_slots[slot].generation = g_hr_graph_generation;
 }
 
 extern "C" int fcuda_hotreload_load_ptx(
@@ -158,16 +175,7 @@ extern "C" int fcuda_hotreload_load_ptx(
     return 1000 + (int)sync_err;
   }
 
-  if (g_hr_slots[slot].mod) {
-    g_hr_api.module_unload(g_hr_slots[slot].mod);
-  }
-  g_hr_slots[slot].mod = new_mod;
-  g_hr_slots[slot].fn = new_fn;
-  g_hr_slots[slot].block_dim = block_dim;
-  g_hr_slots[slot].shared_mem_bytes = shared_mem_bytes;
-  g_hr_slots[slot].launches = 0;
-  g_hr_graph_generation++;
-  g_hr_slots[slot].generation = g_hr_graph_generation;
+  fcuda_hr_set_slot(slot, new_mod, new_fn, block_dim, shared_mem_bytes, 1);
   return 0;
 }
 
@@ -175,16 +183,31 @@ extern "C" int fcuda_hotreload_unload(int slot) {
   if (slot < 0 || slot >= FCUDA_HR_SLOT_COUNT) return -1;
   if (g_capture_open) return -2;
   cudaStreamSynchronize(g_stream);
-  if (g_hr_slots[slot].mod && g_hr_api.module_unload) {
+  if (g_hr_slots[slot].mod && g_hr_slots[slot].owns_mod && g_hr_api.module_unload) {
     g_hr_api.module_unload(g_hr_slots[slot].mod);
   }
   g_hr_slots[slot].mod = nullptr;
   g_hr_slots[slot].fn = nullptr;
   g_hr_slots[slot].block_dim = 0;
   g_hr_slots[slot].shared_mem_bytes = 0;
+  g_hr_slots[slot].owns_mod = 0;
   g_hr_slots[slot].launches = 0;
   g_hr_graph_generation++;
   g_hr_slots[slot].generation = g_hr_graph_generation;
+  return 0;
+}
+
+extern "C" int fcuda_hotreload_bind_slot(
+    int slot, void *mod, void *fn, int block_dim, int shared_mem_bytes) {
+  if (slot < 0 || slot >= FCUDA_HR_SLOT_COUNT) return -1;
+  if (!fn) return fcuda_hotreload_unload(slot);
+  if (block_dim <= 0) block_dim = 256;
+  if (block_dim < 32 || block_dim > 1024 || shared_mem_bytes < 0) return -1;
+  if (g_capture_open) return -2;
+  if (!fcuda_hr_ensure_loaded()) return -3;
+  cudaError_t sync_err = cudaStreamSynchronize(g_stream);
+  if (sync_err != cudaSuccess) return 1000 + (int)sync_err;
+  fcuda_hr_set_slot(slot, (fcuda_hr_module_t)mod, (fcuda_hr_function_t)fn, block_dim, shared_mem_bytes, 0);
   return 0;
 }
 
@@ -469,6 +492,7 @@ extern "C" int fcuda_hotreload_load_ptx(
   return -3;
 }
 extern "C" int fcuda_hotreload_unload(int) { return -3; }
+extern "C" int fcuda_hotreload_bind_slot(int, void *, void *, int, int) { return -3; }
 extern "C" uint64_t fcuda_hotreload_launches(int) { return 0; }
 extern "C" int fcuda_hotreload_active(int) { return 0; }
 extern "C" uint64_t fcuda_hotreload_graph_generation(void) { return 0; }
