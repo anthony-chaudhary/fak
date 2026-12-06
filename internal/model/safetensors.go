@@ -29,51 +29,361 @@ type safetensorsFile struct {
 }
 
 func unmarshalUniqueJSON(raw []byte, dst any) error {
-	if !json.Valid(raw) {
-		return json.Unmarshal(raw, dst)
-	}
-	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
-	var value func() error
-	value = func() error {
-		token, err := d.Token()
+	hdrPtr, isRawMap := dst.(*map[string]json.RawMessage)
+	s := uniqueJSONScanner{raw: raw}
+	if isRawMap {
+		m, ok, err := s.parseTopRawMap()
 		if err != nil {
 			return err
 		}
-		switch token {
-		case json.Delim('{'):
-			seen := map[string]bool{}
-			for d.More() {
-				key, err := d.Token()
-				if err != nil {
-					return err
-				}
-				name, ok := key.(string)
-				if !ok || seen[name] {
-					return fmt.Errorf("duplicate or invalid field %v", key)
-				}
-				seen[name] = true
-				if err := value(); err != nil {
-					return err
-				}
-			}
-			_, err = d.Token()
-			return err
-		case json.Delim('['):
-			for d.More() {
-				if err := value(); err != nil {
-					return err
-				}
-			}
-			_, err = d.Token()
-			return err
+		if ok {
+			*hdrPtr = m
+			return nil
 		}
-		return nil
+		return json.Unmarshal(raw, dst)
 	}
-	if err := value(); err != nil {
+	ok, err := s.validate()
+	if err != nil {
 		return err
 	}
+	if !ok {
+		return json.Unmarshal(raw, dst)
+	}
 	return json.Unmarshal(raw, dst)
+}
+
+const jsonMaxNestingDepth = 10000
+
+type uniqueJSONScanner struct {
+	raw   []byte
+	pos   int
+	depth int
+}
+
+func (s *uniqueJSONScanner) skipWS() {
+	for s.pos < len(s.raw) {
+		switch s.raw[s.pos] {
+		case ' ', '\t', '\n', '\r':
+			s.pos++
+		default:
+			return
+		}
+	}
+}
+
+func (s *uniqueJSONScanner) parseTopRawMap() (map[string]json.RawMessage, bool, error) {
+	s.skipWS()
+	if s.pos >= len(s.raw) {
+		return nil, false, nil
+	}
+	if s.raw[s.pos] == 'n' {
+		if !s.scanLiteral("null") {
+			return nil, false, nil
+		}
+		s.skipWS()
+		if s.pos != len(s.raw) {
+			return nil, false, nil
+		}
+		return nil, true, nil
+	}
+	if s.raw[s.pos] != '{' {
+		return nil, false, nil
+	}
+	s.depth++
+	if s.depth > jsonMaxNestingDepth {
+		return nil, false, nil
+	}
+	s.pos++
+	s.skipWS()
+	m := make(map[string]json.RawMessage)
+	if s.pos < len(s.raw) && s.raw[s.pos] == '}' {
+		s.pos++
+		s.depth--
+		s.skipWS()
+		if s.pos != len(s.raw) {
+			return nil, false, nil
+		}
+		return m, true, nil
+	}
+	for {
+		s.skipWS()
+		key, ok := s.scanStringValue()
+		if !ok {
+			return nil, false, nil
+		}
+		if _, exists := m[key]; exists {
+			return nil, false, fmt.Errorf("duplicate or invalid field %v", key)
+		}
+		s.skipWS()
+		if s.pos >= len(s.raw) || s.raw[s.pos] != ':' {
+			return nil, false, nil
+		}
+		s.pos++
+		s.skipWS()
+		valStart := s.pos
+		ok, err := s.scanValue()
+		if err != nil {
+			return nil, false, err
+		}
+		if !ok {
+			return nil, false, nil
+		}
+		m[key] = json.RawMessage(s.raw[valStart:s.pos])
+		s.skipWS()
+		if s.pos >= len(s.raw) {
+			return nil, false, nil
+		}
+		switch s.raw[s.pos] {
+		case ',':
+			s.pos++
+		case '}':
+			s.pos++
+			s.depth--
+			s.skipWS()
+			if s.pos != len(s.raw) {
+				return nil, false, nil
+			}
+			return m, true, nil
+		default:
+			return nil, false, nil
+		}
+	}
+}
+
+func (s *uniqueJSONScanner) validate() (bool, error) {
+	s.skipWS()
+	ok, err := s.scanValue()
+	if err != nil || !ok {
+		return false, err
+	}
+	s.skipWS()
+	if s.pos != len(s.raw) {
+		return false, nil
+	}
+	return true, nil
+}
+
+func (s *uniqueJSONScanner) scanValue() (bool, error) {
+	s.skipWS()
+	if s.pos >= len(s.raw) {
+		return false, nil
+	}
+	switch s.raw[s.pos] {
+	case '{':
+		return s.scanObject()
+	case '[':
+		return s.scanArray()
+	case '"':
+		return s.scanString(), nil
+	case 't':
+		return s.scanLiteral("true"), nil
+	case 'f':
+		return s.scanLiteral("false"), nil
+	case 'n':
+		return s.scanLiteral("null"), nil
+	default:
+		return s.scanNumber(), nil
+	}
+}
+
+func (s *uniqueJSONScanner) scanObject() (bool, error) {
+	s.depth++
+	if s.depth > jsonMaxNestingDepth {
+		return false, nil
+	}
+	s.pos++
+	s.skipWS()
+	if s.pos < len(s.raw) && s.raw[s.pos] == '}' {
+		s.pos++
+		s.depth--
+		return true, nil
+	}
+	seen := make(map[string]struct{})
+	for {
+		s.skipWS()
+		key, ok := s.scanStringValue()
+		if !ok {
+			return false, nil
+		}
+		if _, exists := seen[key]; exists {
+			return false, fmt.Errorf("duplicate or invalid field %v", key)
+		}
+		seen[key] = struct{}{}
+		s.skipWS()
+		if s.pos >= len(s.raw) || s.raw[s.pos] != ':' {
+			return false, nil
+		}
+		s.pos++
+		ok, err := s.scanValue()
+		if err != nil || !ok {
+			return false, err
+		}
+		s.skipWS()
+		if s.pos >= len(s.raw) {
+			return false, nil
+		}
+		switch s.raw[s.pos] {
+		case ',':
+			s.pos++
+		case '}':
+			s.pos++
+			s.depth--
+			return true, nil
+		default:
+			return false, nil
+		}
+	}
+}
+
+func (s *uniqueJSONScanner) scanArray() (bool, error) {
+	s.depth++
+	if s.depth > jsonMaxNestingDepth {
+		return false, nil
+	}
+	s.pos++
+	s.skipWS()
+	if s.pos < len(s.raw) && s.raw[s.pos] == ']' {
+		s.pos++
+		s.depth--
+		return true, nil
+	}
+	for {
+		ok, err := s.scanValue()
+		if err != nil || !ok {
+			return false, err
+		}
+		s.skipWS()
+		if s.pos >= len(s.raw) {
+			return false, nil
+		}
+		switch s.raw[s.pos] {
+		case ',':
+			s.pos++
+		case ']':
+			s.pos++
+			s.depth--
+			return true, nil
+		default:
+			return false, nil
+		}
+	}
+}
+
+func (s *uniqueJSONScanner) scanStringValue() (string, bool) {
+	start := s.pos
+	if !s.scanString() {
+		return "", false
+	}
+	tok := s.raw[start:s.pos]
+	if bytes.IndexByte(tok, '\\') < 0 {
+		return string(tok[1 : len(tok)-1]), true
+	}
+	var out string
+	if err := json.Unmarshal(tok, &out); err != nil {
+		return "", false
+	}
+	return out, true
+}
+
+func (s *uniqueJSONScanner) scanString() bool {
+	if s.pos >= len(s.raw) || s.raw[s.pos] != '"' {
+		return false
+	}
+	s.pos++
+	for s.pos < len(s.raw) {
+		c := s.raw[s.pos]
+		if c == '"' {
+			s.pos++
+			return true
+		}
+		if c == '\\' {
+			s.pos++
+			if s.pos >= len(s.raw) {
+				return false
+			}
+			switch s.raw[s.pos] {
+			case '"', '\\', '/', 'b', 'f', 'n', 'r', 't':
+				s.pos++
+			case 'u':
+				if s.pos+5 > len(s.raw) {
+					return false
+				}
+				for i := 1; i <= 4; i++ {
+					if !isHexDigit(s.raw[s.pos+i]) {
+						return false
+					}
+				}
+				s.pos += 5
+			default:
+				return false
+			}
+			continue
+		}
+		if c < 0x20 {
+			return false
+		}
+		s.pos++
+	}
+	return false
+}
+
+func isHexDigit(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func (s *uniqueJSONScanner) scanLiteral(lit string) bool {
+	if s.pos+len(lit) > len(s.raw) {
+		return false
+	}
+	for i := 0; i < len(lit); i++ {
+		if s.raw[s.pos+i] != lit[i] {
+			return false
+		}
+	}
+	s.pos += len(lit)
+	return true
+}
+
+func (s *uniqueJSONScanner) scanNumber() bool {
+	start := s.pos
+	if s.pos < len(s.raw) && s.raw[s.pos] == '-' {
+		s.pos++
+	}
+	if s.pos >= len(s.raw) {
+		return false
+	}
+	if s.raw[s.pos] == '0' {
+		s.pos++
+	} else if s.raw[s.pos] >= '1' && s.raw[s.pos] <= '9' {
+		s.pos++
+		for s.pos < len(s.raw) && s.raw[s.pos] >= '0' && s.raw[s.pos] <= '9' {
+			s.pos++
+		}
+	} else {
+		return false
+	}
+	if s.pos < len(s.raw) && s.raw[s.pos] == '.' {
+		s.pos++
+		if s.pos >= len(s.raw) || s.raw[s.pos] < '0' || s.raw[s.pos] > '9' {
+			return false
+		}
+		for s.pos < len(s.raw) && s.raw[s.pos] >= '0' && s.raw[s.pos] <= '9' {
+			s.pos++
+		}
+	}
+	if s.pos < len(s.raw) && (s.raw[s.pos] == 'e' || s.raw[s.pos] == 'E') {
+		s.pos++
+		if s.pos < len(s.raw) && (s.raw[s.pos] == '+' || s.raw[s.pos] == '-') {
+			s.pos++
+		}
+		if s.pos >= len(s.raw) || s.raw[s.pos] < '0' || s.raw[s.pos] > '9' {
+			return false
+		}
+		for s.pos < len(s.raw) && s.raw[s.pos] >= '0' && s.raw[s.pos] <= '9' {
+			s.pos++
+		}
+	}
+	return s.pos > start
 }
 
 func openSafetensorsFile(path string) (*safetensorsFile, error) {
@@ -88,6 +398,8 @@ func openSafetensorsFileMmap(path string) (*safetensorsFile, error) {
 	if err != nil {
 		return nil, err
 	}
+	_ = adviseMmapHugepage(data)
+	_ = adviseMmapWillNeed(data)
 	return newSafetensorsFileMmap(data, closer)
 }
 
@@ -267,18 +579,28 @@ func decodeSafetensorF32(name string, e stEntry, src []byte) ([]byte, error) {
 }
 
 func LoadSafetensors(path string, cfg Config) (*Model, error) {
+	return LoadSafetensorsWithStartupProfile(path, cfg, nil)
+}
+
+func LoadSafetensorsWithStartupProfile(path string, cfg Config, prof *StartupProfile) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
+	manSpan := prof.StartPhase(StartupPhaseManifestParse)
 	sf, err := openSafetensorsFile(path)
+	manSpan.End(0)
 	if err != nil {
 		return nil, err
 	}
 	defer sf.Close()
-	return loadSafetensorsFile(sf, cfg)
+	return loadSafetensorsFileWithProfile(sf, cfg, prof)
 }
 
 func LoadSafetensorsDir(dir string, cfg Config) (*Model, error) {
+	return LoadSafetensorsDirWithStartupProfile(dir, cfg, nil)
+}
+
+func LoadSafetensorsDirWithStartupProfile(dir string, cfg Config, prof *StartupProfile) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
@@ -290,17 +612,21 @@ func LoadSafetensorsDir(dir string, cfg Config) (*Model, error) {
 			}
 		}
 		if len(wanted) > 0 {
-			return loadSafetensorsDirFiltered(dir, cfg, openSafetensorsFile, wanted)
+			return loadSafetensorsDirFilteredWithProfile(dir, cfg, openSafetensorsFile, wanted, prof)
 		}
 	}
-	return loadSafetensorsDir(dir, cfg, openSafetensorsFile)
+	return loadSafetensorsDirFilteredWithProfile(dir, cfg, openSafetensorsFile, nil, prof)
 }
 
 func LoadSafetensorsDirFiltered(dir string, cfg Config, wanted []string) (*Model, error) {
+	return LoadSafetensorsDirFilteredWithStartupProfile(dir, cfg, nil, wanted)
+}
+
+func LoadSafetensorsDirFilteredWithStartupProfile(dir string, cfg Config, prof *StartupProfile, wanted []string) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
-	return loadSafetensorsDirFiltered(dir, cfg, openSafetensorsFile, wanted)
+	return loadSafetensorsDirFilteredWithProfile(dir, cfg, openSafetensorsFile, wanted, prof)
 }
 
 func safetensorsIndexShards(idxPath string) (shards []string, weightMap map[string]string, err error) {
@@ -371,22 +697,29 @@ func selectSafetensorsShards(weightMap map[string]string, wanted []string) safet
 }
 
 func loadSafetensorsDir(dir string, cfg Config, open safetensorsFileOpener) (*Model, error) {
-	return loadSafetensorsDirFiltered(dir, cfg, open, nil)
+	return loadSafetensorsDirFilteredWithProfile(dir, cfg, open, nil, nil)
 }
 
 func loadSafetensorsDirFiltered(dir string, cfg Config, open safetensorsFileOpener, wanted []string) (*Model, error) {
+	return loadSafetensorsDirFilteredWithProfile(dir, cfg, open, wanted, nil)
+}
+
+func loadSafetensorsDirFilteredWithProfile(dir string, cfg Config, open safetensorsFileOpener, wanted []string, prof *StartupProfile) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
 	idxPath := filepath.Join(dir, "model.safetensors.index.json")
 	if _, err := os.Stat(idxPath); err != nil {
-		return loadSafetensorsFilePath(filepath.Join(dir, "model.safetensors"), cfg, open)
+		return loadSafetensorsFilePathWithProfile(filepath.Join(dir, "model.safetensors"), cfg, open, prof)
 	}
+	idxSpan := prof.StartPhase(StartupPhaseManifestParse)
 	shards, weightMap, err := safetensorsIndexShards(idxPath)
 	if err != nil {
+		idxSpan.End(0)
 		return nil, err
 	}
 	sel := selectSafetensorsShards(weightMap, wanted)
+	idxSpan.End(0)
 	if len(sel.Missing) > 0 {
 		return nil, fmt.Errorf("safetensors: wanted keys absent from index: %s", strings.Join(sel.Missing, ", "))
 	}
@@ -396,44 +729,75 @@ func loadSafetensorsDirFiltered(dir string, cfg Config, open safetensorsFileOpen
 	var raw []byte
 	off := 0
 	for _, shard := range shards {
+		manSpan := prof.StartPhase(StartupPhaseManifestParse)
 		sf, err := open(filepath.Join(dir, shard))
+		manSpan.End(0)
 		if err != nil {
 			return nil, fmt.Errorf("shard %s: %w", shard, err)
 		}
 		err = func() error {
 			defer sf.Close()
-			return appendSafetensorsFileInto(sf, man, &raw, &off, cfg)
+			before := len(raw)
+			ioSpan := prof.StartPhase(StartupPhaseIORead)
+			appendErr := appendSafetensorsFileInto(sf, man, &raw, &off, cfg)
+			ioSpan.End(int64(len(raw) - before))
+			return appendErr
 		}()
 		if err != nil {
 			return nil, fmt.Errorf("shard %s: %w", shard, err)
 		}
 	}
-	return newHFCheckpointModel(cfg, man, raw)
+	repackSpan := prof.StartPhase(StartupPhaseGPURepack)
+	m, err := newHFCheckpointModel(cfg, man, raw)
+	repackSpan.End(int64(len(raw)))
+	if err == nil && m != nil {
+		attachModelStartupProfile(m, prof)
+	}
+	return m, err
 }
 
 func loadSafetensorsFilePath(path string, cfg Config, open safetensorsFileOpener) (*Model, error) {
+	return loadSafetensorsFilePathWithProfile(path, cfg, open, nil)
+}
+
+func loadSafetensorsFilePathWithProfile(path string, cfg Config, open safetensorsFileOpener, prof *StartupProfile) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
+	manSpan := prof.StartPhase(StartupPhaseManifestParse)
 	sf, err := open(path)
+	manSpan.End(0)
 	if err != nil {
 		return nil, err
 	}
 	defer sf.Close()
-	return loadSafetensorsFile(sf, cfg)
+	return loadSafetensorsFileWithProfile(sf, cfg, prof)
 }
 
 func loadSafetensorsFile(sf *safetensorsFile, cfg Config) (*Model, error) {
+	return loadSafetensorsFileWithProfile(sf, cfg, nil)
+}
+
+func loadSafetensorsFileWithProfile(sf *safetensorsFile, cfg Config, prof *StartupProfile) (*Model, error) {
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return nil, err
 	}
 	man := map[string]tensorMeta{}
 	var raw []byte
 	off := 0
-	if err := appendSafetensorsFileInto(sf, man, &raw, &off, cfg); err != nil {
+	ioSpan := prof.StartPhase(StartupPhaseIORead)
+	err := appendSafetensorsFileInto(sf, man, &raw, &off, cfg)
+	ioSpan.End(int64(len(raw)))
+	if err != nil {
 		return nil, err
 	}
-	return newHFCheckpointModel(cfg, man, raw)
+	repackSpan := prof.StartPhase(StartupPhaseGPURepack)
+	m, err := newHFCheckpointModel(cfg, man, raw)
+	repackSpan.End(int64(len(raw)))
+	if err == nil && m != nil {
+		attachModelStartupProfile(m, prof)
+	}
+	return m, err
 }
 
 var RetainMTP bool

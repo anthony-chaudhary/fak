@@ -247,3 +247,179 @@ extern "C" int fcuda_offload_refill_copy(void *d, const void *h, size_t n) {
   }
 }
 // END checked expert-ring refill.
+
+#define FCUDA_PINNED_RING_MAX_SLOTS 16
+#define FCUDA_PINNED_RING_MAX_BYTES ((size_t)512 << 20)
+#define FCUDA_PINNED_RING_MAX_STREAMS 4
+
+struct fcuda_pinned_ring_slot {
+  void *host = nullptr;
+  size_t cap = 0;
+  cudaEvent_t done = nullptr;
+  uint64_t gen = 0;
+  int stream_idx = 0;
+  bool acquired = false;
+  bool inflight = false;
+};
+
+static int g_ring_slot_count = FCUDA_ASYNC_SLOTS;
+static size_t g_ring_slot_cap = FCUDA_ASYNC_SLOT_CAP;
+static int g_ring_stream_count = 2;
+static int g_ring_next_stream = 0;
+static cudaStream_t g_ring_streams[FCUDA_PINNED_RING_MAX_STREAMS] = {};
+static cudaEvent_t g_ring_order = nullptr;
+static fcuda_pinned_ring_slot g_ring_slots[FCUDA_PINNED_RING_MAX_SLOTS];
+static uint64_t g_ring_issued = 0, g_ring_busy = 0;
+static size_t g_ring_pinned_bytes = 0;
+
+static int fcuda_pinned_ring_init(void) {
+  if (!g_ring_order) {
+    int st = fcuda_async_status(cudaEventCreateWithFlags(&g_ring_order, cudaEventDisableTiming), "ring order");
+    if (st) return st;
+  }
+  for (int i = 0; i < g_ring_stream_count; i++) {
+    if (!g_ring_streams[i]) {
+      int st = fcuda_async_status(cudaStreamCreateWithFlags(&g_ring_streams[i], cudaStreamNonBlocking), "ring stream");
+      if (st) { g_ring_streams[i] = nullptr; return st; }
+    }
+  }
+  for (int i = 0; i < g_ring_slot_count; i++) {
+    if (!g_ring_slots[i].done) {
+      int st = fcuda_async_status(cudaEventCreateWithFlags(&g_ring_slots[i].done, cudaEventDisableTiming), "ring event");
+      if (st) return st;
+    }
+  }
+  return 0;
+}
+
+extern "C" int fcuda_pinned_ring_configure(int slots, size_t slot_cap, int streams) {
+  if (slots < 1 || slots > FCUDA_PINNED_RING_MAX_SLOTS) return -1;
+  if (slot_cap == 0 || (size_t)slots > FCUDA_PINNED_RING_MAX_BYTES / slot_cap) return -1;
+  if (streams < 1 || streams > FCUDA_PINNED_RING_MAX_STREAMS) return -1;
+  g_ring_slot_count = slots;
+  g_ring_slot_cap = slot_cap;
+  g_ring_stream_count = streams;
+  return 0;
+}
+
+extern "C" int fcuda_pinned_ring_acquire(size_t n, int *slot, uint64_t *gen, void **host_out, size_t *cap_out) {
+  if (!slot || !gen || !host_out || !cap_out) return -1;
+  *slot = -1;
+  *gen = 0;
+  *host_out = nullptr;
+  *cap_out = 0;
+  if (g_cuda_cleanup_status != 0) return 1000 + g_cuda_cleanup_status;
+  if (n == 0 || n > g_ring_slot_cap || g_capture_open) { g_ring_busy++; return 1; }
+  int st = fcuda_pinned_ring_init();
+  if (st) return st;
+  int pick = -1;
+  for (int i = 0; i < g_ring_slot_count && pick < 0; i++) {
+    fcuda_pinned_ring_slot &s = g_ring_slots[i];
+    if (s.acquired) continue;
+    if (!s.inflight) { pick = i; break; }
+    cudaError_t q = cudaEventQuery(s.done);
+    if (q == cudaSuccess) { s.inflight = false; pick = i; }
+    else if (q != cudaErrorNotReady) return fcuda_async_status(q, "ring query");
+  }
+  if (pick < 0) { g_ring_busy++; return 1; }
+  fcuda_pinned_ring_slot &s = g_ring_slots[pick];
+  if (s.cap < n) {
+    size_t want = (n + ((size_t)1 << 20) - 1) & ~(((size_t)1 << 20) - 1);
+    if (want > g_ring_slot_cap) want = g_ring_slot_cap;
+    size_t other_bytes = g_ring_pinned_bytes - s.cap;
+    if (want > FCUDA_PINNED_RING_MAX_BYTES - other_bytes) {
+      g_ring_busy++;
+      return 1;
+    }
+    if (s.host) {
+      cudaFreeHost(s.host);
+      g_ring_pinned_bytes -= s.cap;
+      s.host = nullptr;
+      s.cap = 0;
+    }
+    if (cudaHostAlloc(&s.host, want, cudaHostAllocPortable) != cudaSuccess) {
+      cudaGetLastError();
+      s.host = nullptr;
+      g_ring_busy++;
+      return 1;
+    }
+    s.cap = want;
+    g_ring_pinned_bytes += want;
+  }
+  s.acquired = true;
+  s.gen++;
+  *slot = pick;
+  *gen = s.gen;
+  *host_out = s.host;
+  *cap_out = s.cap;
+  return 0;
+}
+
+extern "C" int fcuda_pinned_ring_release(int slot, uint64_t gen) {
+  if (g_cuda_cleanup_status != 0) return 1000 + g_cuda_cleanup_status;
+  if (slot < 0 || slot >= g_ring_slot_count) return -1;
+  fcuda_pinned_ring_slot &s = g_ring_slots[slot];
+  if (!s.acquired || s.gen != gen) return -1;
+  s.acquired = false;
+  return 0;
+}
+
+extern "C" int fcuda_pinned_ring_submit(int slot, uint64_t gen, void *d, size_t n) {
+  if (g_cuda_cleanup_status != 0) return 1000 + g_cuda_cleanup_status;
+  if (slot < 0 || slot >= g_ring_slot_count || !d || n == 0) return -1;
+  fcuda_pinned_ring_slot &s = g_ring_slots[slot];
+  if (!s.acquired || s.gen != gen || n > s.cap || !s.host) return -1;
+  if (g_capture_open) {
+    s.acquired = false;
+    g_ring_busy++;
+    return 1;
+  }
+  int stream_idx = g_ring_next_stream % g_ring_stream_count;
+  g_ring_next_stream = (stream_idx + 1) % g_ring_stream_count;
+  cudaStream_t cs = g_ring_streams[stream_idx];
+  int st = fcuda_async_status(cudaEventRecord(g_ring_order, g_stream), "ring order record");
+  if (!st) st = fcuda_async_status(cudaStreamWaitEvent(cs, g_ring_order, 0), "ring order wait");
+  fcuda_ts_untimed_transfer();
+  bool copy_attempted = false;
+  if (!st) {
+    copy_attempted = true;
+    st = fcuda_async_status(cudaMemcpyAsync(d, s.host, n, cudaMemcpyHostToDevice, cs), "ring memcpy");
+  }
+  if (!st) st = fcuda_async_status(cudaEventRecord(s.done, cs), "ring done record");
+  if (st) {
+    s.acquired = false;
+    if (copy_attempted) {
+      const cudaError_t drain = cudaStreamSynchronize(cs);
+      if (drain != cudaSuccess && !g_cuda_cleanup_status)
+        g_cuda_cleanup_status = (int)drain;
+    }
+    return st;
+  }
+  s.acquired = false;
+  s.inflight = true;
+  s.stream_idx = stream_idx;
+  g_h2d_bytes += n;
+  g_ring_issued++;
+  return 0;
+}
+
+extern "C" int fcuda_pinned_ring_fence(int slot, uint64_t gen, int block) {
+  if (g_cuda_cleanup_status != 0) return 1000 + g_cuda_cleanup_status;
+  if (slot < 0 || slot >= g_ring_slot_count) return 1;
+  fcuda_pinned_ring_slot &s = g_ring_slots[slot];
+  if (s.gen != gen || !s.inflight) return 1;
+  cudaError_t e = block ? cudaEventSynchronize(s.done) : cudaEventQuery(s.done);
+  if (e == cudaErrorNotReady) return 0;
+  int st = fcuda_async_status(e, block ? "ring fence wait" : "ring fence query");
+  if (st) return st;
+  s.inflight = false;
+  return 1;
+}
+
+extern "C" void fcuda_pinned_ring_stats(uint64_t *issued, uint64_t *busy, size_t *pinned, int *slots, int *streams) {
+  if (issued) *issued = g_ring_issued;
+  if (busy) *busy = g_ring_busy;
+  if (pinned) *pinned = g_ring_pinned_bytes;
+  if (slots) *slots = g_ring_slot_count;
+  if (streams) *streams = g_ring_stream_count;
+}

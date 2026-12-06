@@ -2,12 +2,11 @@
 
 package compute
 
-/*
-#include "cuda_backend.h"
-*/
+// #include "cuda_pinned_ring.h"
 import "C"
 
 import (
+	"fmt"
 	"strconv"
 	"unsafe"
 )
@@ -208,4 +207,162 @@ func cudaAsyncUploadStats() (issued, fallback uint64, pinned int) {
 	var p C.size_t
 	C.fcuda_upload_async_stats(&i, &f, &p)
 	return uint64(i), uint64(f), int(p)
+}
+
+type cudaPinnedRingFence struct {
+	slot   C.int
+	gen    C.uint64_t
+	landed bool
+}
+
+func (f *cudaPinnedRingFence) Done() bool {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return f.pollLocked(false)
+}
+
+func (f *cudaPinnedRingFence) Wait() {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	f.pollLocked(true)
+}
+
+func (f *cudaPinnedRingFence) pollLocked(block bool) bool {
+	if f.landed {
+		return true
+	}
+	b := C.int(0)
+	if block {
+		b = 1
+	}
+	switch st := int(C.fcuda_pinned_ring_fence(f.slot, f.gen, b)); st {
+	case 1:
+		f.landed = true
+		for ptr, pending := range cudaPinnedRingPending {
+			if pending == f {
+				delete(cudaPinnedRingPending, ptr)
+			}
+		}
+		return true
+	case 0:
+		return false
+	default:
+		panic(&CUDAOpError{
+			Op: "UploadAsync", Site: "pinned-ring-fence", Code: st - 1000,
+			Msg:   "cuda pinned ring fence failed (status " + strconv.Itoa(st) + ")",
+			Class: MemoryOffload,
+		})
+	}
+}
+
+var cudaPinnedRingPending = map[unsafe.Pointer]*cudaPinnedRingFence{}
+
+type CUDAPinnedSlot struct {
+	slot   C.int
+	gen    C.uint64_t
+	host   unsafe.Pointer
+	reqLen int
+	capLen int
+	closed bool
+}
+
+func (s *CUDAPinnedSlot) Bytes() []byte {
+	if s == nil || s.closed || s.host == nil || s.reqLen <= 0 {
+		return nil
+	}
+	return unsafe.Slice((*byte)(s.host), s.reqLen)
+}
+
+func (s *CUDAPinnedSlot) Release() error {
+	if s == nil || s.closed {
+		return nil
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	if s.closed {
+		return nil
+	}
+	s.closed = true
+	if rc := int(C.fcuda_pinned_ring_release(s.slot, s.gen)); rc != 0 {
+		return fmt.Errorf("cuda pinned ring release: status %d", rc)
+	}
+	return nil
+}
+
+func (s *CUDAPinnedSlot) SubmitAsyncH2D(dst unsafe.Pointer, n int) (Fence, error) {
+	if s == nil || s.closed || dst == nil || n <= 0 || n > s.capLen {
+		return nil, fmt.Errorf("cuda pinned ring submit: invalid slot or size %d", n)
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	if s.closed {
+		return nil, fmt.Errorf("cuda pinned ring submit: slot already closed")
+	}
+	switch st := int(C.fcuda_pinned_ring_submit(s.slot, s.gen, dst, C.size_t(n))); st {
+	case 0:
+		s.closed = true
+		f := &cudaPinnedRingFence{slot: s.slot, gen: s.gen}
+		cudaPinnedRingPending[dst] = f
+		return f, nil
+	case 1:
+		s.closed = true
+		C.fcuda_h2d(dst, s.host, C.size_t(n))
+		return cudaLandedFence, nil
+	default:
+		s.closed = true
+		return nil, &CUDAOpError{
+			Op: "UploadAsync", Site: "pinned-ring-submit", Code: st - 1000,
+			Msg:   "cuda pinned ring submit failed (status " + strconv.Itoa(st) + ")",
+			Class: MemoryOffload,
+		}
+	}
+}
+
+func (c *cudaBackend) ConfigurePinnedRing(cfg CUDAPinnedRingConfig) error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	if rc := int(C.fcuda_pinned_ring_configure(C.int(cfg.Slots), C.size_t(cfg.SlotCapBytes), C.int(cfg.Streams))); rc != 0 {
+		return fmt.Errorf("cuda pinned ring configure: invalid config %+v", cfg)
+	}
+	return nil
+}
+
+func (c *cudaBackend) AcquirePinnedSlot(n int) (*CUDAPinnedSlot, error) {
+	if n <= 0 {
+		return nil, fmt.Errorf("cuda pinned ring acquire: invalid size %d", n)
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	var slot C.int
+	var gen C.uint64_t
+	var host unsafe.Pointer
+	var capBytes C.size_t
+	switch st := int(C.fcuda_pinned_ring_acquire(C.size_t(n), &slot, &gen, &host, &capBytes)); st {
+	case 0:
+		return &CUDAPinnedSlot{slot: slot, gen: gen, host: host, reqLen: n, capLen: int(capBytes)}, nil
+	case 1:
+		return nil, ErrPinnedRingBusy
+	default:
+		return nil, &CUDAOpError{
+			Op: "UploadAsync", Site: "pinned-ring-acquire", Code: st - 1000,
+			Msg:   "cuda pinned ring acquire failed (status " + strconv.Itoa(st) + ")",
+			Class: MemoryOffload,
+		}
+	}
+}
+
+func (c *cudaBackend) UploadTensorFromPinnedSlot(slot *CUDAPinnedSlot, shape []int, dt Dtype, lo Layout, q *QuantSpec, class MemoryClass, site string) (Tensor, Fence, error) {
+	if slot == nil || slot.closed || slot.reqLen <= 0 {
+		return Tensor{}, nil, fmt.Errorf("cuda pinned ring: invalid slot")
+	}
+	cudaMu.Lock()
+	buf := c.dallocClass(slot.reqLen, class, site)
+	cudaMu.Unlock()
+	t := makeTensor(c, dt, lo, append([]int(nil), shape...), q, buf)
+	fence, err := slot.SubmitAsyncH2D(buf.ptr, slot.reqLen)
+	if err != nil {
+		c.Free(t)
+		return Tensor{}, nil, err
+	}
+	return t, fence, nil
 }

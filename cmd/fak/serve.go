@@ -66,6 +66,7 @@ type serveFlags struct {
 	launchEvidencePath           *string
 	startupConfigSHA256          string
 	printFeatures                *bool
+	startupProfile               *bool
 	addr                         *string
 	stdio                        *bool
 	provider                     *string
@@ -285,6 +286,7 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 	sf.launchEvidencePath = fs.String("launch-evidence", "", "write private process-bound startup evidence to a new absolute JSON path after model setup; existing files refuse startup")
 	sf.printEffectiveConfig = fs.Bool("print-effective-config", false, "print supported effective serve configuration with value provenance, then exit without binding a listener")
 	sf.printFeatures = fs.Bool("print-features", false, "print the evaluated feature matrix and provenance before initialization, then exit without model I/O")
+	sf.startupProfile = fs.Bool("startup-profile", false, "emit deterministic machine-readable JSON startup waterfall receipt to stderr after boot")
 	sf.addr = fs.String("addr", "127.0.0.1:8080", "HTTP listen address (OpenAI + fak + /mcp surface); ignored with --stdio")
 	sf.workspaceAdmission = fs.String("workspace-admission", os.Getenv("FAK_WORKSPACE_ADMISSION"), "gateway lease-admission posture: open|permissive|strict (default: open — the gateway's own floor admits refused writes with would_deny forensic records after a kernel allow; permissive is the legacy lever (DEFAULT_DENY-class only, LEASE_HELD enforced); strict is the legacy shipped default where every lease-admission refusal stands. Kernel policy denials are never affected. env: FAK_WORKSPACE_ADMISSION)")
 	sf.workspaceAdmissionPermissive = fs.Bool("workspace-admission-permissive", rwEnvBool("FAK_WORKSPACE_ADMISSION_PERMISSIVE"), "legacy compat lever superseded by --workspace-admission (default open); true resolves the mode to permissive when no explicit mode is set (env: FAK_WORKSPACE_ADMISSION_PERMISSIVE)")
@@ -542,7 +544,14 @@ func cmdServe(argv []string) {
 		defer rt.stopQwen38Delegation()
 	}
 
+	var waterfall *fakmodel.StartupProfile
+	if sf.startupProfile != nil && *sf.startupProfile {
+		waterfall = fakmodel.NewStartupProfile()
+	}
+
+	ctxSpan := waterfall.StartPhase(fakmodel.StartupPhaseCUDACtxInit)
 	rt.resolveCompute(sf)
+	ctxSpan.End(0)
 	gatewayPrebuilt, standbySwappable, closeControlIngress := rt.maybePrebuildWarmStandbyGateway(sf, manifest, explicit, featureExplicit)
 	if closeControlIngress != nil {
 		defer closeControlIngress()
@@ -565,6 +574,7 @@ func cmdServe(argv []string) {
 		}
 	}
 	releaseVulkanResidency, releaseMetalResidency := loadServeWeightsWithLeases(sf, rt, gatewayPrebuilt)
+	foldServeStartupWaterfall(waterfall, rt)
 	defer releaseVulkanResidency()
 	if releaseMetalResidency != nil {
 		defer releaseMetalResidency()
@@ -605,6 +615,7 @@ func cmdServe(argv []string) {
 		}
 	}
 	rt.addStartupMessage(serveDurabilityStartupMessage(durability))
+	emitServeStartupWaterfall(waterfall, os.Stderr)
 	exitCode = rt.run(sf)
 }
 
@@ -1053,5 +1064,64 @@ func resolveServeEngine(sf *serveFlags, explicit map[string]bool, inKernelLoaded
 	}
 	if (sf.ggufPath != nil && *sf.ggufPath != "") || inKernelLoaded {
 		*sf.engineID = "inkernel"
+	}
+}
+
+func foldServeStartupWaterfall(waterfall *fakmodel.StartupProfile, rt *serveRuntime) {
+	if waterfall == nil || rt == nil {
+		return
+	}
+	if rt.inKernelModel != nil {
+		if mp := fakmodel.ModelStartupProfile(rt.inKernelModel); mp != nil {
+			snap := mp.Snapshot()
+			for _, ph := range snap.Phases {
+				if ph.Calls > 0 {
+					waterfall.RecordPhase(ph.Name, time.Duration(ph.DurationMS*float64(time.Millisecond)), ph.Bytes)
+				}
+			}
+		}
+	}
+	if rt.loadProfile != nil {
+		for _, ph := range rt.loadProfile.Phases {
+			dur := time.Duration(ph.Seconds * float64(time.Second))
+			waterfall.RecordPhase(classifyServeStartupPhase(ph.Phase), dur, ph.Bytes)
+		}
+	}
+	if rt.strixKVAllocation.AllocatedBytes > 0 {
+		waterfall.RecordPhase(fakmodel.StartupPhaseKVAlloc, 0, rt.strixKVAllocation.AllocatedBytes)
+	}
+}
+
+func classifyServeStartupPhase(name string) string {
+	lower := strings.ToLower(name)
+	switch {
+	case strings.Contains(lower, "ctx") || strings.Contains(lower, "init"):
+		return fakmodel.StartupPhaseCUDACtxInit
+	case strings.Contains(lower, "module") || strings.Contains(lower, "cubin") || strings.Contains(lower, "ptx"):
+		return fakmodel.StartupPhaseModuleLoad
+	case strings.Contains(lower, "manifest") || strings.Contains(lower, "header") || strings.Contains(lower, "parse") || strings.Contains(lower, "index"):
+		return fakmodel.StartupPhaseManifestParse
+	case strings.Contains(lower, "h2d") || strings.Contains(lower, "dma") || strings.Contains(lower, "upload"):
+		return fakmodel.StartupPhaseH2DDMA
+	case strings.Contains(lower, "repack") || strings.Contains(lower, "dequant") || strings.Contains(lower, "quant") || strings.Contains(lower, "pack"):
+		return fakmodel.StartupPhaseGPURepack
+	case strings.Contains(lower, "kv"):
+		return fakmodel.StartupPhaseKVAlloc
+	case strings.Contains(lower, "graph"):
+		return fakmodel.StartupPhaseGraphCapture
+	case strings.Contains(lower, "read") || strings.Contains(lower, "io") || strings.Contains(lower, "mmap") || strings.Contains(lower, "load"):
+		return fakmodel.StartupPhaseIORead
+	default:
+		return name
+	}
+}
+
+func emitServeStartupWaterfall(waterfall *fakmodel.StartupProfile, w io.Writer) {
+	if waterfall == nil || w == nil {
+		return
+	}
+	waterfall.Finish()
+	if err := waterfall.WriteJSON(w); err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: startup-profile: %v\n", err)
 	}
 }

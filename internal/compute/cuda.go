@@ -108,6 +108,7 @@ func init() { registerDeferred(startCUDABackend) }
 // startCUDABackend brings the device up and returns the backend to register, or nil when
 // no CUDA device is reachable so cpu-ref stays the only backend.
 func startCUDABackend() Backend {
+	ApplyCUDAFastInitEnv()
 	var name [256]C.char
 	var sm C.int
 	var total C.size_t
@@ -148,6 +149,7 @@ func startCUDABackend() Backend {
 	// via EnableCUDATF32().
 	tf32Enabled = os.Getenv("FAK_CUDA_TF32") == "1"
 	applyCUDATF32()
+	_ = cudaDev.ConfigurePinnedRing(ResolveCUDAPinnedRingConfig(int(sm), os.Getenv))
 	return cudaDev
 }
 
