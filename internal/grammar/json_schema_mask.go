@@ -323,11 +323,11 @@ func (m *JSONSchemaMask) ForcedTokens(history []int, vocabSize, maxTokens int) [
 	m.cacheDecoded(vocabSize)
 	forced := m.ForcedBytes(history, 0)
 	if len(forced) == 0 {
-		return m.FindJumpForwardTokens(history, vocabSize, maxTokens)
+		return nil
 	}
 	t := m.ensureTrie(vocabSize)
 	if t.maxLen <= 0 || len(t.pieces) == 0 {
-		return m.FindJumpForwardTokens(history, vocabSize, maxTokens)
+		return nil
 	}
 	var tokens []int
 	rem := forced
@@ -357,9 +357,6 @@ func (m *JSONSchemaMask) ForcedTokens(history []int, vocabSize, maxTokens int) [
 		}
 		tokens = append(tokens, matched)
 		rem = rem[matchedLen:]
-	}
-	if len(tokens) == 0 {
-		return m.FindJumpForwardTokens(history, vocabSize, maxTokens)
 	}
 	return tokens
 }
