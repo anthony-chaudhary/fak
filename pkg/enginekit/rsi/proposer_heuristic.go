@@ -204,7 +204,7 @@ type leverWeights struct {
 	pin    float64
 }
 
-func deriveLeverWeights(rounds []RoundReceipt) leverWeights {
+func deriveLeverWeights(rounds []RoundReceipt, failureLessons []string) leverWeights {
 	w := leverWeights{
 		batch:  make(map[int]float64),
 		draft:  make(map[int]float64),
@@ -231,38 +231,46 @@ func deriveLeverWeights(rounds []RoundReceipt) leverWeights {
 		default:
 			continue
 		}
-		for _, tok := range strings.Fields(r.Hypothesis) {
-			k, v, ok := strings.Cut(tok, "=")
-			if !ok || v == "" {
-				continue
-			}
-			switch k {
-			case "batch":
-				if n, err := strconv.Atoi(v); err == nil {
-					w.batch[n] += delta
-				}
-			case "draft":
-				if n, err := strconv.Atoi(v); err == nil {
-					w.draft[n] += delta
-				}
-			case "kv":
-				w.kvTier[v] += delta
-			case "conc":
-				if n, err := strconv.Atoi(v); err == nil {
-					w.conc[n] += delta
-				}
-			case "pin":
-				if v == "true" {
-					w.pin += delta
-				} else if v == "false" {
-					w.pin -= delta
-				}
-			case "evict":
-				w.evict[v] += delta
-			}
-		}
+		applyLeverTokens(&w, r.Hypothesis, delta)
+	}
+	for _, lesson := range failureLessons {
+		applyLeverTokens(&w, lesson, -2.5)
 	}
 	return w
+}
+
+func applyLeverTokens(w *leverWeights, text string, delta float64) {
+	for _, tok := range strings.Fields(text) {
+		tok = strings.Trim(tok, ".,;:()[]{}\"'")
+		k, v, ok := strings.Cut(tok, "=")
+		if !ok || v == "" {
+			continue
+		}
+		switch k {
+		case "batch":
+			if n, err := strconv.Atoi(v); err == nil {
+				w.batch[n] += delta
+			}
+		case "draft":
+			if n, err := strconv.Atoi(v); err == nil {
+				w.draft[n] += delta
+			}
+		case "kv":
+			w.kvTier[v] += delta
+		case "conc":
+			if n, err := strconv.Atoi(v); err == nil {
+				w.conc[n] += delta
+			}
+		case "pin":
+			if v == "true" {
+				w.pin += delta
+			} else if v == "false" {
+				w.pin -= delta
+			}
+		case "evict":
+			w.evict[v] += delta
+		}
+	}
 }
 
 func armFromPolicy(pol enginekit.ExternalPolicy) heuristicArm {
@@ -368,7 +376,7 @@ func buildAdaptiveCandidates(author string, input ProposalInput) []rankedCandida
 		hints[h] = true
 	}
 
-	weights := deriveLeverWeights(input.PriorRounds)
+	weights := deriveLeverWeights(input.PriorRounds, input.FailureLessons)
 
 	arms := []heuristicArm{
 		{batchSize: 1, draftDepth: 2, kvTier: "fp8", maxConcurrency: 2, shedPressure: 0.65, prefixPin: true, kvEviction: "lru-pinned"},

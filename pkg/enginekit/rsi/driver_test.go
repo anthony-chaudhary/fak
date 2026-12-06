@@ -882,3 +882,68 @@ func (b *batchCaptureProposer) ProposeBatch(_ context.Context, input ProposalInp
 	}
 	return b.batches[idx], nil
 }
+
+func TestDeriveLeverWeightsFromFailureLessons(t *testing.T) {
+	lessons := []string{
+		"round 0 rejected: batch=8, draft=0, kv=fp16, conc=4, pin=false, evict=fifo.",
+		"prior run reverted: batch=8; evict=fifo",
+	}
+	w := deriveLeverWeights(nil, lessons)
+
+	if w.batch[8] != -5.0 {
+		t.Fatalf("expected batch[8] weight -5.0, got %v", w.batch[8])
+	}
+	if w.draft[0] != -2.5 {
+		t.Fatalf("expected draft[0] weight -2.5, got %v", w.draft[0])
+	}
+	if w.kvTier["fp16"] != -2.5 {
+		t.Fatalf("expected kvTier[fp16] weight -2.5, got %v", w.kvTier["fp16"])
+	}
+	if w.conc[4] != -2.5 {
+		t.Fatalf("expected conc[4] weight -2.5, got %v", w.conc[4])
+	}
+	if w.pin != 2.5 {
+		t.Fatalf("expected pin weight 2.5 (penalizing pin=false), got %v", w.pin)
+	}
+	if w.evict["fifo"] != -5.0 {
+		t.Fatalf("expected evict[fifo] weight -5.0, got %v", w.evict["fifo"])
+	}
+}
+
+func TestAdaptiveHeuristicProposerFailureLessonsDownRankRound1(t *testing.T) {
+	p := &AdaptiveHeuristicProposer{}
+
+	baseline, err := p.ProposeBatch(context.Background(), ProposalInput{
+		Round:     1,
+		Objective: Objective{Name: "minimize_ttft"},
+	}, 1)
+	if err != nil {
+		t.Fatalf("baseline ProposeBatch: %v", err)
+	}
+	if len(baseline) != 1 {
+		t.Fatalf("expected 1 baseline proposal, got %d", len(baseline))
+	}
+	baseCtrl := baseline[0].Policy.ControlOverrides
+	if baseCtrl == nil || baseCtrl.BatchSize != 1 || baseCtrl.DraftDepth != 2 {
+		t.Fatalf("expected baseline top arm batch=1 draft=2, got %+v", baseCtrl)
+	}
+
+	penalized, err := p.ProposeBatch(context.Background(), ProposalInput{
+		Round:          1,
+		Objective:      Objective{Name: "minimize_ttft"},
+		FailureLessons: []string{"prior session rejected: batch=1 draft=2 kv=fp8 conc=2 pin=true evict=lru-pinned"},
+	}, 1)
+	if err != nil {
+		t.Fatalf("penalized ProposeBatch: %v", err)
+	}
+	if len(penalized) != 1 {
+		t.Fatalf("expected 1 penalized proposal, got %d", len(penalized))
+	}
+	if canonicalPolicyDigest(penalized[0].Policy) == canonicalPolicyDigest(baseline[0].Policy) {
+		t.Fatalf("expected FailureLessons to alter Round 1 top proposal away from %s", baseline[0].Hypothesis)
+	}
+	penCtrl := penalized[0].Policy.ControlOverrides
+	if penCtrl != nil && penCtrl.BatchSize == 1 && penCtrl.DraftDepth == 2 {
+		t.Fatalf("expected known-failing batch=1 draft=2 arm to be down-ranked, got %s", penalized[0].Hypothesis)
+	}
+}
