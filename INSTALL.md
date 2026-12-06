@@ -385,10 +385,12 @@ fak backends   # lists cuda when the driver sees the GPU
 the `...@latest` pseudo-path resolves directly — no clone needed. You can equally use the
 prebuilt-binary download (sections 1 and 2 above) or the build-from-source fallback.
 
-The Go module proxy and GitHub's Latest release both serve v0.60.0, which
+The Go module proxy and GitHub's Latest release both serve v0.62.0, which
 includes Inkling-2-Mini. Use `@v0.62.0` with Go or set `FAK_VERSION=0.62.0`
 with the prebuilt installer to pin that version. For CUDA, use the
-`ghcr.io/anthony-chaudhary/fak:0.60.0-cuda` image or follow the
+`ghcr.io/anthony-chaudhary/fak:0.62.0-cuda` image, check the
+[v0.62.0 release](https://github.com/anthony-chaudhary/fak/releases/tag/v0.62.0)
+(prebuilt CUDA release archives are tracked in #12792), or follow the
 [source build instructions](#build-from-source).
 
 ---
