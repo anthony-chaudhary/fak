@@ -98,7 +98,6 @@ var guardFlagGroups = []guardFlagGroup{
 	}},
 	{"Local in-kernel model", []string{
 		"gguf", "local", "alongside", "backend", "metal", "tokenizer", "remote-serve", "speculative",
-		"gpudirect-overflow",
 		"native-admission-token-budget", "kv-precision",
 		"native-qwen-q4k-prefill-chunk-tokens", "native-qwen35-metal-gdn-sequence",
 		"native-q4k-gateup-slab", "native-v41-prefill-sum-readback", "native-prefix-profile", "vulkan-q4k-profile", "vulkan-stage-q4k",

@@ -97,7 +97,6 @@ type manageFlagSet struct {
 	localAuto                    *bool
 	gpuBackend                   *string
 	metalFlag                    *bool
-	gpudirectOverflow            *bool
 	guardNativeFlags             nativeControlFlags
 	tokPath                      *string
 	nativeAdmissionTokenBudget   *int
@@ -213,8 +212,6 @@ func defineManageFlags(fs *flag.FlagSet) *manageFlagSet {
 	gf.localAuto = fs.Bool("local", false, "auto-detect a local OpenAI-compatible model server you are ALREADY running (Ollama, LM Studio, Qwen3.6 dogfood, or llama.cpp) and wire guard's upstream to it with zero flags — `fak guard --local -- codex` becomes a governed local coding loop with no base-URL hunting. Probes, fail-soft (~300ms each), Ollama (127.0.0.1:11434, honors OLLAMA_HOST), then LM Studio (127.0.0.1:1234), then Qwen3.6 dogfood (127.0.0.1:8131), then llama.cpp (127.0.0.1:8080); the first live one wins and a coding-tuned served model is preferred. If --gguf is ALSO passed it wins (that is the no-server in-kernel path); if nothing is detected and no --gguf, fak fails loud with how to start a server. Mutually exclusive with --base-url / --remote-serve.")
 	gf.gpuBackend = fs.String("backend", "", "with --gguf: compute backend for in-kernel decode; --backend overrides FAK_BACKEND. Use 'auto', 'cpu', or a registered name. Omitted/auto selects CUDA on Linux/Windows when this build's cubins/PTX cover the detected device arch, else usable Vulkan, preserves registered Metal auto-selection on Darwin, and otherwise uses CPU. An unavailable named backend fails loud.")
 	gf.metalFlag = fs.Bool("metal", false, "with --gguf: require the Apple-Silicon Metal GPU session forward (the same seam fak serve --metal uses, NOT a compute --backend). Mutually exclusive with --backend. Auto-selected on darwin/arm64+cgo when no --backend is given.")
-	gf.gpudirectOverflow = fs.Bool("gpudirect-overflow", false, "reserved compatibility flag; GPU Direct overflow is not implemented on this command (default off)")
-	_ = gf.gpudirectOverflow
 	gf.guardNativeFlags = registerGuardNativeControlFlags(fs)
 	gf.tokPath = fs.String("tokenizer", "", "with --gguf: OPTIONAL tokenizer override (a tokenizer.json or its directory); default uses the GGUF's EMBEDDED tokenizer. Pass this only for a checkpoint with no embedded BPE tokenizer or a custom vocab.")
 	gf.nativeAdmissionTokenBudget = registerGuardAdmissionFlag(fs)
