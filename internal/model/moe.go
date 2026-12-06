@@ -386,50 +386,89 @@ type moeFFN struct{}
 
 func (moeFFN) apply(m *Model, layer int, xn any, mat matKernel) []float32 {
 	H := m.Cfg.HiddenSize
-	delta := make([]float32, H)
 	picks := route(m, layer, xn, mat)
 	if sk, ok := mat.(sessionQ4KKernel); ok {
 		sk.s.recordQ4KExpertRoute(len(picks))
-	}
-	prefetchActivatedExperts(m, layer, picks, mat)
-	crossLayerGatePrefetch(m, layer, picks, xn, mat)
-	batched := false
-	if !m.Cfg.isGPTOSS() {
-		if xf, ok := xn.([]float32); ok {
-			batched = m.moeHybridRoutedDelta(layer, xf, delta, picks)
-			if !batched {
-				switch k := mat.(type) {
-				case sessionQ4KKernel:
-					batched = m.batchedMetalExperts(k.s, layer, xf, delta, picks)
-				case residentKernel:
-					batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
-				case splitKernel:
-					if splitHostResidentExperts(mat, layer, picks) {
-						batched = m.hostBatchedGLMExperts(layer, xf, delta, picks)
-					}
-				default:
-					// Unknown kernel: no batched host primitive models it, so take the proven loop.
+		delta := make([]float32, H)
+		prefetchActivatedExperts(m, layer, picks, mat)
+		crossLayerGatePrefetch(m, layer, picks, xn, mat)
+		batched := false
+		if !m.Cfg.isGPTOSS() {
+			if xf, ok := xn.([]float32); ok {
+				batched = m.moeHybridRoutedDelta(layer, xf, delta, picks)
+				if !batched {
+					batched = m.batchedMetalExperts(sk.s, layer, xf, delta, picks)
 				}
 			}
 		}
-	}
-	if !batched {
-		for _, pk := range picks {
-			var out []float32
-			if m.Cfg.isGPTOSS() {
-				out = expertGPTOSS(m, layer, pk.expert, xn, mat)
-			} else {
-				out = expertSwiGLU(m, layer, pk.expert, xn, mat)
+		if !batched {
+			for _, pk := range picks {
+				var out []float32
+				if m.Cfg.isGPTOSS() {
+					out = expertGPTOSS(m, layer, pk.expert, xn, mat)
+				} else {
+					out = expertSwiGLU(m, layer, pk.expert, xn, mat)
+				}
+				_ = ffn.AddScaled(delta, out, pk.weight)
 			}
-			_ = ffn.AddScaled(delta, out, pk.weight)
 		}
+		if m.has(qwen35SharedExpertName(layer, "gate.weight")) {
+			shared := qwen35SharedExpert(m, layer, xn, mat)
+			for i := 0; i < H; i++ {
+				delta[i] += shared[i]
+			}
+		}
+		return delta
+	}
+	prefetchActivatedExperts(m, layer, picks, mat)
+	crossLayerGatePrefetch(m, layer, picks, xn, mat)
+	routedWork := func() ([]float32, error) {
+		localDelta := make([]float32, H)
+		batched := false
+		if !m.Cfg.isGPTOSS() {
+			if xf, ok := xn.([]float32); ok {
+				batched = m.moeHybridRoutedDelta(layer, xf, localDelta, picks)
+				if !batched {
+					switch mat.(type) {
+					case residentKernel:
+						batched = m.hostBatchedGLMExperts(layer, xf, localDelta, picks)
+					case splitKernel:
+						if splitHostResidentExperts(mat, layer, picks) {
+							batched = m.hostBatchedGLMExperts(layer, xf, localDelta, picks)
+						}
+					default:
+						// Unknown kernel: no batched host primitive models it, so take the proven loop.
+					}
+				}
+			}
+		}
+		if !batched {
+			for _, pk := range picks {
+				var out []float32
+				if m.Cfg.isGPTOSS() {
+					out = expertGPTOSS(m, layer, pk.expert, xn, mat)
+				} else {
+					out = expertSwiGLU(m, layer, pk.expert, xn, mat)
+				}
+				_ = ffn.AddScaled(localDelta, out, pk.weight)
+			}
+		}
+		return localDelta, nil
 	}
 	if m.has(qwen35SharedExpertName(layer, "gate.weight")) {
+		if overlapped, _, err := OverlappedMoeExecution(routedWork, func() ([]float32, error) {
+			return qwen35SharedExpert(m, layer, xn, mat), nil
+		}, H); err == nil {
+			return overlapped
+		}
+		delta, _ := routedWork()
 		shared := qwen35SharedExpert(m, layer, xn, mat)
 		for i := 0; i < H; i++ {
 			delta[i] += shared[i]
 		}
+		return delta
 	}
+	delta, _ := routedWork()
 	return delta
 }
 

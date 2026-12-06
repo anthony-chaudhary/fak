@@ -97,7 +97,10 @@ func (m *Model) expertParallelReference(layer int, xn any, mat matKernel, picks 
 
 func (m *Model) expertParallelGLMMoEDelta(layer int, xn any, mat matKernel, picks []routePick, plan TPPlan, coll Collective) ([]float32, error) {
 	if m.has(qwen35SharedExpertName(layer, "gate.weight")) {
-		return nil, fmt.Errorf("model: expertParallelGLMMoEDelta is the glmMoeFFN twin and does not add the qwen3.5 singular gated shared expert; use ExpertParallelDelta for the routed part")
+		return m.overlapQwen35SharedExpertEP(
+			func() ([]float32, error) { return m.ExpertParallelDelta(layer, xn, mat, picks, plan, coll) },
+			layer, xn, mat,
+		)
 	}
 	delta, err := m.ExpertParallelDelta(layer, xn, mat, picks, plan, coll)
 	if err != nil {
@@ -118,7 +121,19 @@ func (m *Model) addGLMSharedExpertsOnce(layer int, xn any, mat matKernel, delta 
 
 func (m *Model) expertParallelRankLocalGLMMoEDelta(layer int, xn any, mat matKernel, picks []routePick, plan TPPlan, rank int, coll Collective) ([]float32, error) {
 	if m.has(qwen35SharedExpertName(layer, "gate.weight")) {
-		return nil, fmt.Errorf("model: expertParallelRankLocalGLMMoEDelta is the glmMoeFFN twin and does not add the qwen3.5 singular gated shared expert")
+		return m.overlapQwen35SharedExpertEP(
+			func() ([]float32, error) {
+				part, err := m.expertParallelRankPartial(layer, xn, mat, picks, plan, rank)
+				if err != nil {
+					return nil, err
+				}
+				if coll == nil {
+					coll = LocalCollective{}
+				}
+				return coll.AllReduceSum([][]float32{part})
+			},
+			layer, xn, mat,
+		)
 	}
 	part, err := m.expertParallelRankPartial(layer, xn, mat, picks, plan, rank)
 	if err != nil {
@@ -132,6 +147,14 @@ func (m *Model) expertParallelRankLocalGLMMoEDelta(layer int, xn any, mat matKer
 		return nil, err
 	}
 	return m.addGLMSharedExpertsOnce(layer, xn, mat, delta), nil
+}
+
+func (m *Model) overlapQwen35SharedExpertEP(routedFn func() ([]float32, error), layer int, xn any, mat matKernel) ([]float32, error) {
+	sharedFn := func() ([]float32, error) {
+		return qwen35SharedExpert(m, layer, xn, mat), nil
+	}
+	out, _, err := OverlappedMoeExecution(routedFn, sharedFn, m.Cfg.HiddenSize)
+	return out, err
 }
 
 func (m *Model) SetExpertParallelRanks(ranks int) { m.epRanks = ranks }
