@@ -217,9 +217,9 @@ func mcpToolMeta(tool string) (map[string]string, bool) {
 	}
 	norm := normalizeMCPTool(tool)
 	switch norm {
-	case "fak_read", "fak_tools_search", "fak_adjudicate", "fak_capabilities", "fak_self_query", "sandbox_read":
+	case "fak_read", "fak_adjudicate", "fak_capabilities", "fak_self_query", "sandbox_read":
 		return map[string]string{"readOnlyHint": "true", "idempotentHint": "true"}, true
-	case "fak_syscall", "sandbox_exec", "sandbox_write", "sandbox_reset":
+	case "fak_tools_search", "fak_syscall", "sandbox_exec", "sandbox_write", "sandbox_reset":
 		return map[string]string{"readOnlyHint": "false", "idempotentHint": "false"}, true
 	default:
 		return nil, false
