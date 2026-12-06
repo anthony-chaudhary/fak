@@ -42,6 +42,20 @@ func (e *sessionEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Res
 		out, _ := json.Marshal(map[string]any{"error": "session tools are unarmed"})
 		return engineResult(ctx, c, body, out, true, EngineSession), nil
 	}
+	if c.Tool == ToolAgentStatus {
+		sessionID, argErr := ValidateAgentStatusToolArgs(m)
+		if argErr != nil {
+			out, _ := json.Marshal(map[string]any{"error": argErr.Error()})
+			return engineResult(ctx, c, body, out, true, EngineSession), nil
+		}
+		rep, err := InspectAgentStatus(AgentStatusOptions{SessionID: sessionID})
+		if err != nil {
+			out, _ := json.Marshal(map[string]any{"error": err.Error()})
+			return engineResult(ctx, c, body, out, true, EngineSession), nil
+		}
+		out, _ := json.Marshal(rep)
+		return engineResult(ctx, c, body, out, false, EngineSession), nil
+	}
 	if c.Tool != ToolAgentInspect {
 		out, _ := json.Marshal(map[string]any{"error": fmt.Sprintf("unknown session tool %q", c.Tool)})
 		return engineResult(ctx, c, body, out, true, EngineSession), nil
@@ -157,7 +171,7 @@ func (sessionToolGate) Adjudicate(_ context.Context, c *abi.ToolCall) abi.Verdic
 	if !armedSessionTools.Load() {
 		return abi.Verdict{Kind: abi.VerdictDefer, By: RungNameSession}
 	}
-	if c.Tool == ToolAgentInspect {
+	if c.Tool == ToolAgentInspect || c.Tool == ToolAgentStatus {
 		c.Engine = EngineSession
 		return abi.Verdict{Kind: abi.VerdictAllow, By: RungNameSession}
 	}
@@ -205,6 +219,22 @@ func SessionToolCatalog() []ToolDef {
 }`),
 			},
 		},
+		{
+			Type: "function",
+			Function: ToolDefFunction{
+				Name:        ToolAgentStatus,
+				Description: "Read authoritative, public-safe lifecycle, liveness, budget, tool-handle, and monotonic witness facts for self-monitoring.",
+				Parameters: rawSchema(`{
+  "type": "object",
+  "properties": {
+    "session_id": {
+      "type": "string",
+      "description": "Optional logical session ID to query (defaults to current session)"
+    }
+  }
+}`),
+			},
+		},
 	}
 }
 
@@ -212,14 +242,14 @@ func sessionToolAllow() []string {
 	if !armedSessionTools.Load() {
 		return nil
 	}
-	return []string{ToolAgentInspect}
+	return []string{ToolAgentInspect, ToolAgentStatus}
 }
 
 func sessionToolMeta(tool string) (map[string]string, bool) {
 	if !armedSessionTools.Load() {
 		return nil, false
 	}
-	if tool == ToolAgentInspect {
+	if tool == ToolAgentInspect || tool == ToolAgentStatus {
 		return map[string]string{
 			"readOnlyHint":   "true",
 			"idempotentHint": "false",

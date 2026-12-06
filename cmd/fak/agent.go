@@ -431,6 +431,12 @@ type agentExplicitFlags struct {
 
 func handleAgentEarlySubcommands(argv *[]string) bool {
 	args := *argv
+	if len(args) > 0 && args[0] == "status" {
+		if code := runAgentStatusCLI(os.Stdout, os.Stderr, args[1:]); code != 0 {
+			os.Exit(code)
+		}
+		return true
+	}
 	if len(args) > 0 && (args[0] == "list" || args[0] == "descriptors" || args[0] == "declarative") {
 		code := runAgentsList(os.Stdout, os.Stderr, args[1:])
 		if code != 0 {

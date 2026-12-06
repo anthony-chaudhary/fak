@@ -34,11 +34,11 @@ func TestSessionToolsArmDisarm(t *testing.T) {
 	}
 	t.Cleanup(DisarmSessionTools)
 
-	if len(cat) != 1 || cat[0].Function.Name != ToolAgentInspect {
+	if len(cat) != 2 || cat[0].Function.Name != ToolAgentInspect || cat[1].Function.Name != ToolAgentStatus {
 		t.Fatalf("unexpected catalog: %+v", cat)
 	}
 	allow := sessionToolAllow()
-	if len(allow) != 1 || allow[0] != ToolAgentInspect {
+	if len(allow) != 2 || allow[0] != ToolAgentInspect || allow[1] != ToolAgentStatus {
 		t.Fatalf("unexpected allow: %v", allow)
 	}
 	meta, ok := sessionToolMeta(ToolAgentInspect)
