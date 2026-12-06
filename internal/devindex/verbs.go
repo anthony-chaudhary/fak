@@ -419,6 +419,7 @@ var verbManifest = []Verb{
 	{Name: "runtime-capabilities", Synopsis: "report the capabilities exposed by the current runtime build", Lane: "cmd"},
 	{Name: "runtime-mem", Synopsis: "scrape a serve /debug/vars go_runtime receipt as a bounded RSS/GC table and delta", Lane: "cmd"},
 	{Name: "rungstats", Synopsis: "stats over the verification-ladder rungs", Lane: "cmd"},
+	{Name: "sass-corpus", Synopsis: "query and validate the structured SASS, cubin, PTX-to-SASS, and cross-vendor ISA datasets", Lane: "cmd", Doc: "docs/data/sass/README.md"},
 	{Name: "savings", Synopsis: "audit, gate, and lint the Track-2 OBSERVED-$ cache-savings ledger", Lane: "cmd"},
 	{Name: "savings-vector", Synopsis: "the savings-vector report: realized token/cost savings by lever", Lane: "cmd"},
 	{Name: "schedscan", Synopsis: "fleet scheduled-task health: decode each Windows LastTaskResult to meaning + fix; surface failing tasks first", Lane: "cmd"},

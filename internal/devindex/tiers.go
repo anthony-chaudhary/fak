@@ -440,6 +440,7 @@ var verbTiers = map[string]VerbTier{
 	"routebench":                    TierDev,
 	"router":                        TierDev,
 	"rungstats":                     TierDev,
+	"sass-corpus":                   TierDev,
 	"savings":                       TierDev,
 	"savings-vector":                TierDev,
 	"schedscan":                     TierDev,

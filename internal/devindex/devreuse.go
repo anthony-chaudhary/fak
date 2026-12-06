@@ -370,6 +370,7 @@ var maintainerDevCommands = []string{
 	// Bounded reader for a serve's go_runtime receipt: fak's own runtime diagnostics.
 	"runtime-mem",
 	"rungstats",
+	"sass-corpus",
 	"savings",
 	"savings-vector",
 	"schedscan",
