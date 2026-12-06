@@ -25,6 +25,7 @@ import (
 const (
 	inkling2PrefixSlotsMax            = 8
 	inkling2PrefixCacheMiBDefault     = 4096
+	inkling2PrefixCacheMiBFloor       = 1024
 	inkling2HostSnapshotCapMiBDefault = 4096
 	inkling2ParkIdleDefault           = 10 * time.Minute
 	inkling2ParkDiscardDefault        = 2 * time.Hour
@@ -166,8 +167,33 @@ func (e *inkling2LoopEngine) matchKeyFor(ctx context.Context) inkling2PrefixMatc
 // inkling2PrefixCacheFromEnv reads FAK_INKLING2_PREFIX_SLOTS (resident sessions,
 // default 1) and FAK_INKLING2_PREFIX_CACHE_MIB (what more than one slot may hold
 // together, default 4096); an unparsable or out-of-range value keeps its default.
+func AdaptiveResidentPrefixCapBytes(deviceBytes int64) int64 {
+	if deviceBytes <= 0 {
+		return int64(inkling2PrefixCacheMiBDefault) << 20
+	}
+	capBytes := deviceBytes / 4
+	floor := int64(inkling2PrefixCacheMiBFloor) << 20
+	if capBytes < floor {
+		return floor
+	}
+	return capBytes
+}
+
+func inkling2BackendDeviceBytes(be any) int64 {
+	if dm, ok := be.(interface{ DeviceMemory() (int64, int64, bool) }); ok {
+		if total, _, ok := dm.DeviceMemory(); ok && total > 0 {
+			return total
+		}
+	}
+	return 0
+}
+
 func inkling2PrefixCacheFromEnv(lookup func(string) (string, bool)) (slots int, capBytes int64) {
-	slots, capBytes = 1, int64(inkling2PrefixCacheMiBDefault)<<20
+	return inkling2PrefixCacheFromEnvWithDevice(lookup, 0)
+}
+
+func inkling2PrefixCacheFromEnvWithDevice(lookup func(string) (string, bool), deviceBytes int64) (slots int, capBytes int64) {
+	slots, capBytes = 1, AdaptiveResidentPrefixCapBytes(deviceBytes)
 	if v, ok := lookup("FAK_INKLING2_PREFIX_SLOTS"); ok {
 		if n, err := strconv.Atoi(strings.TrimSpace(v)); err == nil && n >= 1 {
 			slots = min(n, inkling2PrefixSlotsMax)

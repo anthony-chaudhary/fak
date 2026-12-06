@@ -894,7 +894,7 @@ func newServeInkling2GeneratorWithContext(m *ggufload.Inkling2LoopModel, be comp
 		log.Printf("fak serve: %s", w)
 	}
 	scalar.prefixReuse = mode
-	scalar.slots, scalar.capBytes = inkling2PrefixCacheFromEnv(lookup)
+	scalar.slots, scalar.capBytes = inkling2PrefixCacheFromEnvWithDevice(lookup, inkling2BackendDeviceBytes(be))
 	kvDtype, _ := ggufload.Inkling2KVDTypeFrom(lookup)
 	scalar.setPrefixMaterialization(inkling2PrefixMaterialization{
 		PositionConfig:    inkling2PositionConfig(m, contextTokens, fmt.Sprint(kvDtype)),

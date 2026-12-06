@@ -240,6 +240,49 @@ func TestInkling2PrefixCacheEnvKnobs(t *testing.T) {
 	}
 }
 
+func TestAdaptiveResidentPrefixCap(t *testing.T) {
+	const mib = int64(1 << 20)
+	const gib = int64(1 << 30)
+	cases := []struct {
+		name        string
+		deviceBytes int64
+		want        int64
+	}{
+		{"unknown_zero", 0, 4096 * mib},
+		{"unknown_negative", -1, 4096 * mib},
+		{"floor_2gib", 2 * gib, 1024 * mib},
+		{"exact_floor_4gib", 4 * gib, 1024 * mib},
+		{"gpu_16gib", 16 * gib, 4 * gib},
+		{"gpu_96gib", 96 * gib, 24 * gib},
+		{"uma_128gib", 128 * gib, 32 * gib},
+		{"uma_512gib", 512 * gib, 128 * gib},
+	}
+	for _, tc := range cases {
+		if got := AdaptiveResidentPrefixCapBytes(tc.deviceBytes); got != tc.want {
+			t.Fatalf("%s: AdaptiveResidentPrefixCapBytes(%d)=%d, want %d", tc.name, tc.deviceBytes, got, tc.want)
+		}
+	}
+	noop := func(string) (string, bool) { return "", false }
+	if slots, capBytes := inkling2PrefixCacheFromEnvWithDevice(noop, 96*gib); slots != 1 || capBytes != 24*gib {
+		t.Fatalf("96GiB default: slots=%d cap=%d, want 1 %d", slots, capBytes, 24*gib)
+	}
+	override := func(k string) (string, bool) {
+		if k == "FAK_INKLING2_PREFIX_CACHE_MIB" {
+			return "2048", true
+		}
+		return "", false
+	}
+	if _, capBytes := inkling2PrefixCacheFromEnvWithDevice(override, 96*gib); capBytes != 2048*mib {
+		t.Fatalf("env override: cap=%d, want %d", capBytes, 2048*mib)
+	}
+	if got := inkling2BackendDeviceBytes(inkling2ServeMemBackend{total: 96 * gib, free: 80 * gib}); got != 96*gib {
+		t.Fatalf("inkling2BackendDeviceBytes=%d, want %d", got, 96*gib)
+	}
+	if got := inkling2BackendDeviceBytes(nil); got != 0 {
+		t.Fatalf("inkling2BackendDeviceBytes(nil)=%d, want 0", got)
+	}
+}
+
 func TestInkling2WarmUpHonoursContext(t *testing.T) {
 	eng, opened := inkling2FakeEngine([]int{0})
 	ctx, cancel := context.WithCancel(context.Background())

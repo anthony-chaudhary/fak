@@ -730,7 +730,7 @@ func newInkling2LoopBatchEngine(scalar inkling2ScalarGenerate, model *ggufload.I
 	e.holBackfillMax = inkling2HoLBackfillMax(lookup)
 	e.specContendedCohort = inkling2SpecContendedCohort(lookup)
 	e.asyncEmit = inkling2AsyncEmitEnabled(lookup)
-	_, capBytes := inkling2PrefixCacheFromEnv(lookup)
+	_, capBytes := inkling2PrefixCacheFromEnvWithDevice(lookup, inkling2BackendDeviceBytes(backend))
 	e.ledger = newInkling2ByteLedger(capBytes)
 	e.releaseArenas = cohorts.ReleaseArenas
 	e.cohortArenaBytes = cohorts.ArenaBytes
