@@ -34,6 +34,7 @@ func TestMCPArmDisarmCatalog(t *testing.T) {
 		"fak_adjudicate":   false,
 		"fak_syscall":      false,
 		"fak_capabilities": false,
+		"fak_self_query":   false,
 		"sandbox_exec":     false,
 		"sandbox_read":     false,
 		"sandbox_write":    false,
@@ -476,6 +477,9 @@ func TestMCPGatePrefixes(t *testing.T) {
 		{"fak_capabilities", "inprocess_mcp", abi.VerdictAllow},
 		{"mcp__fak__fak_capabilities", "inprocess_mcp", abi.VerdictAllow},
 		{"mcp__fak_guard__fak_capabilities", "inprocess_mcp", abi.VerdictAllow},
+		{"fak_self_query", "inprocess_mcp", abi.VerdictAllow},
+		{"mcp__fak__fak_self_query", "inprocess_mcp", abi.VerdictAllow},
+		{"mcp__fak_guard__fak_self_query", "inprocess_mcp", abi.VerdictAllow},
 		{"sandbox_exec", "inprocess_mcp", abi.VerdictAllow},
 		{"mcp__fak__sandbox_exec", "inprocess_mcp", abi.VerdictAllow},
 		{"mcp__fak_guard__sandbox_exec", "inprocess_mcp", abi.VerdictAllow},
@@ -1209,4 +1213,158 @@ func TestMCPTransform_NonExecutableOutcomeRefusal(t *testing.T) {
 			t.Errorf("reason should not be empty: %v", resp["reason"])
 		}
 	})
+}
+
+type stubProgressiveSurface struct {
+	active     map[string]bool
+	candidates []ToolSearchCandidate
+}
+
+func (s *stubProgressiveSurface) IsActive(name string) bool {
+	return s.active[name]
+}
+
+func (s *stubProgressiveSurface) Promote(names ...string) ([]string, []string) {
+	var promoted, unknown []string
+	known := make(map[string]bool, len(s.candidates))
+	for _, c := range s.candidates {
+		known[c.Def.Function.Name] = true
+	}
+	for _, name := range names {
+		if !known[name] {
+			unknown = append(unknown, name)
+			continue
+		}
+		if !s.active[name] {
+			s.active[name] = true
+			promoted = append(promoted, name)
+		}
+	}
+	return promoted, unknown
+}
+
+func (s *stubProgressiveSurface) SearchCandidates() []ToolSearchCandidate {
+	out := make([]ToolSearchCandidate, len(s.candidates))
+	for i, c := range s.candidates {
+		c.Active = s.active[c.Def.Function.Name]
+		out[i] = c
+	}
+	return out
+}
+
+func TestMCPToolsSearchPromoteAndLevels(t *testing.T) {
+	_, err := ArmMCPTools()
+	if err != nil {
+		t.Fatalf("ArmMCPTools failed: %v", err)
+	}
+	defer DisarmMCPTools()
+
+	surf := &stubProgressiveSurface{
+		active:     map[string]bool{"fak_read": true},
+		candidates: sampleToolSearchCandidates(),
+	}
+	prevHook := progressiveSearchSurfaceHook
+	progressiveSearchSurfaceHook = func(context.Context) progressiveSearchSurface { return surf }
+	defer func() { progressiveSearchSurfaceHook = prevHook }()
+
+	ctx := context.Background()
+	eng := abi.Engine("inprocess_mcp")
+	if eng == nil {
+		t.Fatalf("inprocess_mcp engine is nil")
+	}
+
+	t.Run("categories_level", func(t *testing.T) {
+		argsJSON, _ := json.Marshal(map[string]any{"detail_level": "categories"})
+		res, err := eng.Complete(ctx, &abi.ToolCall{Tool: "fak_tools_search", Args: putBytes(ctx, argsJSON)})
+		if err != nil {
+			t.Fatalf("Complete error = %v", err)
+		}
+		var resp struct {
+			DetailLevel string                `json:"detail_level"`
+			Categories  []ToolCategorySummary `json:"categories"`
+		}
+		if err := json.Unmarshal(refutil.Bytes(ctx, res.Payload), &resp); err != nil {
+			t.Fatalf("Unmarshal error = %v", err)
+		}
+		if resp.DetailLevel != "categories" || len(resp.Categories) == 0 {
+			t.Fatalf("expected non-empty categories, got %+v", resp)
+		}
+	})
+
+	t.Run("stub_level_and_promote", func(t *testing.T) {
+		argsJSON, _ := json.Marshal(map[string]any{
+			"query":        "archive_bundle",
+			"detail_level": "stub",
+			"promote":      true,
+		})
+		res, err := eng.Complete(ctx, &abi.ToolCall{Tool: "fak_tools_search", Args: putBytes(ctx, argsJSON)})
+		if err != nil {
+			t.Fatalf("Complete error = %v", err)
+		}
+		var resp struct {
+			DetailLevel string                 `json:"detail_level"`
+			Promoted    []string               `json:"promoted"`
+			Tools       []ToolSearchResultItem `json:"tools"`
+		}
+		if err := json.Unmarshal(refutil.Bytes(ctx, res.Payload), &resp); err != nil {
+			t.Fatalf("Unmarshal error = %v", err)
+		}
+		if resp.DetailLevel != "stub" || len(resp.Tools) == 0 {
+			t.Fatalf("expected stub tools, got %+v", resp)
+		}
+		if resp.Tools[0].Name != "archive_bundle" || !resp.Tools[0].Active {
+			t.Fatalf("expected archive_bundle promoted and active, got %+v", resp.Tools[0])
+		}
+		if len(resp.Promoted) != 1 || resp.Promoted[0] != "archive_bundle" {
+			t.Fatalf("expected promoted=[archive_bundle], got %+v", resp.Promoted)
+		}
+		if !surf.IsActive("archive_bundle") {
+			t.Fatalf("expected surface to mark archive_bundle active")
+		}
+	})
+}
+
+func TestMCPToolsSelfQuery(t *testing.T) {
+	_, err := ArmMCPTools()
+	if err != nil {
+		t.Fatalf("ArmMCPTools failed: %v", err)
+	}
+	defer DisarmMCPTools()
+
+	meta, ok := mcpToolMeta("fak_self_query")
+	if !ok || meta["readOnlyHint"] != "true" || meta["idempotentHint"] != "true" {
+		t.Fatalf("unexpected mcpToolMeta for fak_self_query: ok=%v meta=%+v", ok, meta)
+	}
+
+	ctx := context.Background()
+	c := &abi.ToolCall{
+		Tool: "fak_self_query",
+		Args: putBytes(ctx, []byte(`{"query":"fak_read","limit":5}`)),
+	}
+	v := (mcpToolGate{}).Adjudicate(ctx, c)
+	if v.Kind != abi.VerdictAllow || c.Engine != "inprocess_mcp" {
+		t.Fatalf("unexpected adjudicate result: verdict=%+v engine=%q", v, c.Engine)
+	}
+
+	eng := abi.Engine(c.Engine)
+	res, err := eng.Complete(ctx, c)
+	if err != nil {
+		t.Fatalf("Complete error = %v", err)
+	}
+	var resp struct {
+		Status       string   `json:"status"`
+		Query        string   `json:"query"`
+		Capabilities []string `json:"capabilities"`
+		ToolCount    int      `json:"tool_count"`
+		Cards        []any    `json:"cards"`
+	}
+	if err := json.Unmarshal(refutil.Bytes(ctx, res.Payload), &resp); err != nil {
+		t.Fatalf("Unmarshal error = %v", err)
+	}
+	if resp.Status != "ok" || resp.Query != "fak_read" || len(resp.Capabilities) == 0 || resp.ToolCount == 0 {
+		t.Fatalf("unexpected fak_self_query response: %+v", resp)
+	}
+	if len(resp.Cards) == 0 {
+		t.Fatalf("expected at least 1 card for fak_read self-query, got 0")
+	}
 }
