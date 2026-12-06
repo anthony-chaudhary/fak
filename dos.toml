@@ -457,7 +457,7 @@ concurrent = [
   "issuepolicy", "kquantbits", "kvint2eval", "kvquantquality", "kvvectoreval", "lanebeat",
   "launchshim", "learningmesh", "learningobservation", "lifecycleadapter", "lightgapscore", "lightroteval",
   "linefmt", "llamacppinterop", "localadmission", "localappcert", "localappcontract", "localapphelper",
-  "localappmetrics", "managedinventory", "markerblock",
+  "localappmetrics", "magicnum", "managedinventory", "markerblock",
   "memoryindex", "modelloadplan", "nativefirst",
   "nativeperf", "nativeperfartifact", "nativeperfbackend", "nativeperfcorrelation", "nativeperfcoverage",
   "nativeperfslo", "numbermap", "orchestration", "orientation",
@@ -1677,6 +1677,7 @@ localappcert = ["internal/localappcert/**"]
 localappcontract = ["internal/localappcontract/**"]
 localapphelper = ["internal/localapphelper/**"]
 localappmetrics = ["internal/localappmetrics/**"]
+magicnum = ["internal/magicnum/**"]
 managedinventory = ["internal/managedinventory/**"]
 markerblock = ["internal/markerblock/**"]
 memoryindex = ["internal/memoryindex/**"]
