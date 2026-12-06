@@ -76,7 +76,7 @@ Recheck these seams at the revision being shipped:
 
 | Surface | Observed state | Source |
 |---|---|---|
-| Local startup and backend choice | `fak up` targets Apple Silicon with model/context memory sizing; Metal can be selected automatically. CUDA/Vulkan selection is not a universal automatic default. | [up](../cmd/fak/up.go), [model/backend selection](../cmd/fak/serve_model_load.go) |
+| Local startup and backend choice | `fak up` auto-selects Metal on Apple Silicon and auto-selects CUDA on Linux/Windows when compiled cubins/PTX cover the detected GPU arch (falling through to Vulkan/CPU with a typed skip reason when uncovered). | [up](../cmd/fak/up.go), [model/backend selection](../cmd/fak/serve_model_load.go) |
 | In-kernel prefix reuse | Default-on for eligible architecture/backend snapshot combinations. Device paths need compatible state; reuse is not universal. | [planner configuration](../internal/agent/inkernel_planner_config.go) |
 | Speculative decoding | Metal hybrid-model MTP requires explicit configuration such as `FAK_SPECULATIVE=mtp`. Default-on speculation is still a milestone requirement. | [MTP eligibility](../internal/gateway/chat_completions.go), [MTP claim status](claims/qwen38-native-mtp-speculative-decode.md) |
 | GPU Direct overflow | A true-valued CLI flag does not establish execution: the serve field has no runtime consumer in this snapshot. The claim ledger labels NVIDIA BaM NVMe evidence simulated. | [serve flags](../cmd/fak/serve.go), [claim ledger](../CLAIMS.md) |
