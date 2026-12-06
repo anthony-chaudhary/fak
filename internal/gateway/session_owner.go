@@ -24,3 +24,11 @@ func (s *Server) foreignTraceRefused(r *http.Request, trace string) bool {
 	owner, _ := s.traceOwnerOf(trace)
 	return !s.sessionOwnerAdmitted(caller, owner)
 }
+
+func (s *Server) SessionPrincipal(trace string) string {
+	if s == nil || s.keyset == nil || trace == "" {
+		return ""
+	}
+	owner, _ := s.traceOwnerOf(trace)
+	return owner
+}

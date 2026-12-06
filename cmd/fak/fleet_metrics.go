@@ -1114,6 +1114,7 @@ type fleetUsageFold struct {
 	Total           fleetUsageAgg
 	ByType          map[string]*fleetUsageAgg
 	BySession       map[string]*fleetUsageAgg
+	ByPrincipal     map[string]*fleetUsageAgg
 	Identified      int
 	Unidentified    int
 	FirstUnixMillis int64
@@ -1131,8 +1132,9 @@ type fleetUsageFold struct {
 // a charted number.
 func foldFleetUsage(rows []gatewayusageledger.Row) fleetUsageFold {
 	f := fleetUsageFold{
-		ByType:    map[string]*fleetUsageAgg{},
-		BySession: map[string]*fleetUsageAgg{},
+		ByType:      map[string]*fleetUsageAgg{},
+		BySession:   map[string]*fleetUsageAgg{},
+		ByPrincipal: map[string]*fleetUsageAgg{},
 	}
 	for _, r := range rows {
 		f.Rows++
@@ -1155,6 +1157,13 @@ func foldFleetUsage(rows []gatewayusageledger.Row) fleetUsageFold {
 			f.BySession[id].add(r)
 		} else {
 			f.Unidentified++
+		}
+
+		if principal := strings.TrimSpace(r.Principal); principal != "" {
+			if f.ByPrincipal[principal] == nil {
+				f.ByPrincipal[principal] = &fleetUsageAgg{SessionType: typ}
+			}
+			f.ByPrincipal[principal].add(r)
 		}
 
 		if r.UnixMillis > 0 {
@@ -1190,6 +1199,14 @@ func renderFleetUsageExposition(w *promWriter, f fleetUsageFold, maxSessions, du
 		byType = append(byType, fleetUsageSeries{labels: []string{"session_type", typ}, agg: f.ByType[typ]})
 	}
 	emitFleetUsageFamilies(w, "fak_fleet_usage_by_type_", "HISTORICAL (per session_type)", byType)
+
+	if len(f.ByPrincipal) > 0 {
+		byPrincipal := make([]fleetUsageSeries, 0, len(f.ByPrincipal))
+		for _, principal := range fleetSortedKeys(f.ByPrincipal) {
+			byPrincipal = append(byPrincipal, fleetUsageSeries{labels: []string{"principal", principal}, agg: f.ByPrincipal[principal]})
+		}
+		emitFleetUsageFamilies(w, "fak_fleet_usage_by_principal_", "HISTORICAL (per principal)", byPrincipal)
+	}
 
 	if maxSessions <= 0 || len(f.BySession) == 0 {
 		w.gauge("fak_fleet_usage_sessions_truncated", "HISTORICAL: identified sessions the --max-sessions bound kept OUT of the per-session usage families.", float64(boundedDrop(len(f.BySession), maxSessions)))

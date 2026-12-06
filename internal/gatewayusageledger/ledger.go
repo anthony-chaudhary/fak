@@ -289,6 +289,7 @@ type Row struct {
 	SessionType string      `json:"session_type"`      // "serve" | "guard"
 	Context     string      `json:"context,omitempty"` // free-form label, e.g. transport (http/stdio)
 	SessionID   string      `json:"session_id,omitempty"`
+	Principal   string      `json:"principal,omitempty"`
 	PID         int         `json:"pid"`
 	UnixMillis  int64       `json:"unix_millis"`
 	UptimeSecs  float64     `json:"uptime_seconds,omitempty"`

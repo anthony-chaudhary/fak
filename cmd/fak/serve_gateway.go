@@ -517,6 +517,9 @@ func persistGatewayUsageObservation(srv *gateway.Server, sessionType, context st
 		_ = cachevalueledger.AppendSession(sessionType, context, sessionID, nightrunLedgerPath(cachevalueledger.DefaultLedgerRel), stats)
 	}
 	row := gatewayusageledger.NewRow("exit", sessionType, context, sessionID, uptime, gatewayUsageProvenance(srv), gatewayUsageCounters(srv), time.Now())
+	if srv != nil && sessionID != "" {
+		row.Principal = srv.SessionPrincipal(sessionID)
+	}
 	if err := gatewayusageledger.Append(nightrunLedgerPath(gatewayusageledger.DefaultLedgerRel), row); err != nil {
 		fmt.Fprintf(os.Stderr, "fak: gateway-usage ledger append failed (non-fatal): %v\n", err)
 	}
