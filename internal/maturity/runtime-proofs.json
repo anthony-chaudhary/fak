@@ -3822,8 +3822,10 @@
             "lane": "wiki"
         },
         {
-            "command": "fak version modules",
-            "output_contains": "internal/windowgate",
+            "command": "fak windowgate --json",
+            "output_contains": "\"schema\": \"fak-windowgate/1\"",
+            "default_on": true,
+            "default_reason": "fak windowgate scans the workspace by default without opt-in flags, and internal/windowgate suppresses and audits helper process spawns on default CLI and dispatch paths",
             "lane": "windowgate"
         },
         {

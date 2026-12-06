@@ -841,6 +841,27 @@ func TestHilRuntimeProofRecorded(t *testing.T) {
 	}
 }
 
+func TestWindowgateRuntimeProofRecorded(t *testing.T) {
+	root := filepath.Clean(filepath.Join("..", ".."))
+	proofs, err := loadRuntimeProofs(root)
+	if err != nil {
+		t.Fatalf("loadRuntimeProofs: %v", err)
+	}
+	proof, ok := proofs["windowgate"]
+	if !ok {
+		t.Fatalf("missing windowgate runtime proof in runtime-proofs.json")
+	}
+	if proof.Command != "fak windowgate --json" {
+		t.Fatalf("unexpected command for windowgate: %q", proof.Command)
+	}
+	if proof.OutputContains != `"schema": "fak-windowgate/1"` {
+		t.Fatalf("unexpected output_contains for windowgate: %q", proof.OutputContains)
+	}
+	if !proof.DefaultOn || strings.TrimSpace(proof.DefaultReason) == "" {
+		t.Fatalf("windowgate runtime proof must declare default_on=true with a concrete default_reason: %+v", proof)
+	}
+}
+
 // fak-test:runtime medium est=1s lane=default
 func TestRuntimeModuleInventoryIsOneNamedObservation(t *testing.T) {
 	root := initRuntimeProofGitRepo(t)
