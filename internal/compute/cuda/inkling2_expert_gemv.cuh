@@ -384,6 +384,9 @@ static bool ink2_expert_nvfp4_v2(const uint8_t *W, const uint8_t *scales, const 
                                  double beta, double lb) {
   const int kb = ((in >> 4) + 31) / 32;
   if (!ink2_nv2_enabled() || kb < 1 || kb > INK2_NV2_MAX_KB) return false;
+  if (fcuda_hotreload_try_routed_expert_gemv(W, scales, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) {
+    return true;
+  }
   const dim3 grid(ink2_nv2_blocks_per_slot(rows, k), k);
   const size_t smem = (size_t)in * sizeof(float);
   const bool slab = (rows % 128 == 0 && in % 128 == 0 && ink2p_nvfp4_is_slab(W));

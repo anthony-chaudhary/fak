@@ -199,6 +199,19 @@ extern "C" int fak_qwen35_vllm_qk_f32(
       if (a < b + sizes[other] && b < a + sizes[out]) return -4;
     }
   }
+  if (fcuda_hotreload_try_qknorm_rope_cache(
+          Q, K, V, QW, KW, QOut, KRawCache, KCache, VCache,
+          row, position, nq, nk, hd, rotary / 2, eps, theta)) {
+    cudaError_t e = cudaGetLastError();
+    if (e != cudaSuccess) {
+      const cudaError_t drained = cudaStreamSynchronize(g_stream);
+      if (drained != cudaSuccess && g_cuda_cleanup_status == 0)
+        g_cuda_cleanup_status = (int)drained;
+      return 15000 + (int)e;
+    }
+    ++g_qwen35_vllm_qk_launches;
+    return 0;
+  }
 #define FAK_VLLM_QK_LAUNCH(HD, WIDE) do { \
     constexpr int threads = WIDE ? 32 : (HD <= 64 ? 8 : (HD <= 192 ? 16 : 32)); \
     constexpr int heads = 128 / threads; \

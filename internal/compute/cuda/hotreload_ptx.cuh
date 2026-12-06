@@ -353,6 +353,113 @@ static inline int fcuda_hotreload_try_flash_attention(
   return 1;
 }
 
+static inline int fcuda_hotreload_try_gdn_decode(
+    const float *mixed, const float *a, const float *b,
+    const float *aLog, const float *dtBias, float *state,
+    const float *z, const float *norm, float *core,
+    int tokens, int nK, int nV, int convDim, float eps) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_GDN_DECODE];
+  if (!s->fn || nV <= 0 || tokens <= 0) return 0;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : 256u;
+  void *params[] = {(void *)&mixed, (void *)&a, (void *)&b, (void *)&aLog,
+                    (void *)&dtBias, (void *)&state, (void *)&z, (void *)&norm,
+                    (void *)&core, &tokens, &nK, &nV, &convDim, &eps};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, (unsigned int)nV, 1, 1, bdim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload gdn_decode launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_routed_expert_gemv(
+    const uint8_t *W, const uint8_t *scales, const int *ids, const float *X,
+    int xStride, float *Y, int k, int rows, int in, const float *escale,
+    int situW, double beta, double lb) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_ROUTED_EXPERT_GEMV];
+  if (!s->fn || k <= 0 || rows <= 0 || in <= 0) return 0;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : 256u;
+  unsigned int warps = bdim >= 32u ? (bdim / 32u) : 1u;
+  unsigned int grid_x = ((unsigned int)rows + warps - 1u) / warps;
+  unsigned int shmem = s->shared_mem_bytes > 0
+      ? (unsigned int)s->shared_mem_bytes
+      : (unsigned int)((size_t)in * sizeof(float));
+  void *params[] = {(void *)&W, (void *)&scales, (void *)&ids, (void *)&X,
+                    &xStride, (void *)&Y, &rows, &in, (void *)&escale,
+                    &situW, &beta, &lb};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, grid_x, (unsigned int)k, 1, bdim, 1, 1,
+      shmem, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload routed_expert_gemv launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_qknorm_rope_cache(
+    const float *Q, const float *K, const float *V,
+    const float *QW, const float *KW, float *QOut,
+    float *KRawCache, float *KCache, float *VCache,
+    int row, int position, int nq, int nk, int hd, int rotary_pairs,
+    float eps, double theta) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_QKNORM_ROPE_CACHE];
+  if (!s->fn || nq <= 0 || nk <= 0 || hd <= 0) return 0;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : 128u;
+  int threads_per_head = (hd == 192 && rotary_pairs * 2 > 128) ? 32 :
+      (hd <= 64 ? 8 : (hd <= 192 ? 16 : 32));
+  int heads_per_block = (int)bdim / threads_per_head;
+  if (heads_per_block <= 0) heads_per_block = 1;
+  unsigned int blocks = (unsigned int)(((long long)nq + 2LL * nk + heads_per_block - 1) / heads_per_block);
+  unsigned int shmem = s->shared_mem_bytes > 0
+      ? (unsigned int)s->shared_mem_bytes
+      : (unsigned int)((size_t)heads_per_block * (size_t)hd * sizeof(float));
+  void *params[] = {(void *)&Q, (void *)&K, (void *)&V, (void *)&QW, (void *)&KW,
+                    (void *)&QOut, (void *)&KRawCache, (void *)&KCache, (void *)&VCache,
+                    &row, &position, &nq, &nk, &hd, &rotary_pairs, &eps, &theta};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, blocks, 1, 1, bdim, 1, 1,
+      shmem, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload qknorm_rope_cache launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+extern "C" int fcuda_hotreload_try_ple_hash(
+    const int64_t *input_ids, const int64_t *ngram_context,
+    const int32_t *cu_seqlens, const int64_t *multipliers,
+    const int64_t *vocab_sizes, const int64_t *offsets, int64_t *rows,
+    int tokens, int requests, int context_len, int ngram_size,
+    int heads_per_ngram, int num_heads, int64_t boundary_token) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_PLE_HASH];
+  if (!s->fn || !input_ids || !ngram_context || !cu_seqlens || !multipliers ||
+      !vocab_sizes || !offsets || !rows || tokens <= 0 || requests <= 0 ||
+      num_heads <= 0) return 0;
+  int threads = 32;
+  while (threads < num_heads) threads <<= 1;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : (unsigned int)threads;
+  void *params[] = {(void *)&input_ids, (void *)&ngram_context, (void *)&cu_seqlens,
+                    (void *)&multipliers, (void *)&vocab_sizes, (void *)&offsets,
+                    (void *)&rows, &tokens, &requests, &context_len, &ngram_size,
+                    &heads_per_ngram, &num_heads, &boundary_token};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, (unsigned int)tokens, 1, 1, bdim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload ple_hash launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
 #else
 
 extern "C" int fcuda_hotreload_available(void) { return 0; }
@@ -374,6 +481,10 @@ static inline int fcuda_hotreload_try_q4k_gemv(const unsigned char *, const floa
 static inline int fcuda_hotreload_try_q8_0_gemv(const signed char *, const float *, const signed char *, const float *, float *, int, int, int, int) { return 0; }
 static inline int fcuda_hotreload_try_rope(float *, int, int, int, double) { return 0; }
 static inline int fcuda_hotreload_try_flash_attention(const float *, const float *, const float *, float *, int, int, int, int, float) { return 0; }
+static inline int fcuda_hotreload_try_gdn_decode(const float *, const float *, const float *, const float *, const float *, float *, const float *, const float *, float *, int, int, int, int, float) { return 0; }
+static inline int fcuda_hotreload_try_routed_expert_gemv(const uint8_t *, const uint8_t *, const int *, const float *, int, float *, int, int, int, const float *, int, double, double) { return 0; }
+static inline int fcuda_hotreload_try_qknorm_rope_cache(const float *, const float *, const float *, const float *, const float *, float *, float *, float *, float *, int, int, int, int, int, int, float, double) { return 0; }
+extern "C" int fcuda_hotreload_try_ple_hash(const int64_t *, const int64_t *, const int32_t *, const int64_t *, const int64_t *, const int64_t *, int64_t *, int, int, int, int, int, int, int64_t) { return 0; }
 
 #endif
 #endif

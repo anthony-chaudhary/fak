@@ -1266,7 +1266,11 @@ enum {
   FCUDA_HR_Q8_0_GEMV = 5,
   FCUDA_HR_ROPE = 6,
   FCUDA_HR_FLASH_ATTENTION = 7,
-  FCUDA_HR_SLOT_COUNT = 8
+  FCUDA_HR_GDN_DECODE = 8,
+  FCUDA_HR_ROUTED_EXPERT_GEMV = 9,
+  FCUDA_HR_QKNORM_ROPE_CACHE = 10,
+  FCUDA_HR_PLE_HASH = 11,
+  FCUDA_HR_SLOT_COUNT = 12
 };
 int fcuda_hotreload_available(void);
 int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, const char *symbol,
@@ -1274,6 +1278,18 @@ int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, co
 int fcuda_hotreload_unload(int slot);
 uint64_t fcuda_hotreload_launches(int slot);
 int fcuda_hotreload_active(int slot);
+int fcuda_hotreload_try_ple_hash(
+    const int64_t *input_ids, const int64_t *ngram_context,
+    const int32_t *cu_seqlens, const int64_t *multipliers,
+    const int64_t *vocab_sizes, const int64_t *offsets, int64_t *rows,
+    int tokens, int requests, int context_len, int ngram_size,
+    int heads_per_ngram, int num_heads, int64_t boundary_token);
+int fak_qwen35_vllm_qk_f32(
+    const float *Q, const float *K, const float *V,
+    const float *QW, const float *KW, float *QOut,
+    float *KRawCache, float *KCache, float *VCache,
+    int row, int position, int nq, int nk, int hd, int rotary,
+    float eps, double theta);
 int fcuda_nvrtc_init(void);
 int fcuda_nvrtc_compile(const char *src, const char *arch_opt, char **out_ptx, size_t *out_ptx_len, char **out_log);
 void fcuda_nvrtc_free(void *p);

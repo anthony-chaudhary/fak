@@ -33,10 +33,15 @@ func TestCUDAHotReloadSlotParsingAndDefaults(t *testing.T) {
 		{"q8_0_gemv", cudaHRSlotQ80GEMV, "q8_0_gemv", false},
 		{"rope", cudaHRSlotRoPE, "rope", false},
 		{"flash_attention", cudaHRSlotFlashAttention, "flash_attention", false},
+		{"gdn_decode", cudaHRSlotGDNDecode, "gdn_decode", false},
+		{"GDN_DECODE", cudaHRSlotGDNDecode, "gdn_decode", false},
+		{"routed_expert_gemv", cudaHRSlotRoutedExpertGEMV, "routed_expert_gemv", false},
+		{"qknorm_rope_cache", cudaHRSlotQKNormRoPECache, "qknorm_rope_cache", false},
+		{"ple_hash", cudaHRSlotPLEHash, "ple_hash", false},
 		{"unknown", -1, "", true},
 	}
-	if len(cudaHROpNames) != cudaHRSlotCount || cudaHRSlotCount != 8 {
-		t.Fatalf("cudaHROpNames len=%d count=%d, want 8", len(cudaHROpNames), cudaHRSlotCount)
+	if len(cudaHROpNames) != cudaHRSlotCount || cudaHRSlotCount != 12 {
+		t.Fatalf("cudaHROpNames len=%d count=%d, want 12", len(cudaHROpNames), cudaHRSlotCount)
 	}
 	for _, tc := range cases {
 		idx, name, err := parseCUDAHotReloadSlot(tc.in)
@@ -115,7 +120,12 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"FCUDA_HR_Q8_0_GEMV = 5",
 		"FCUDA_HR_ROPE = 6",
 		"FCUDA_HR_FLASH_ATTENTION = 7",
-		"FCUDA_HR_SLOT_COUNT = 8",
+		"FCUDA_HR_GDN_DECODE = 8",
+		"FCUDA_HR_ROUTED_EXPERT_GEMV = 9",
+		"FCUDA_HR_QKNORM_ROPE_CACHE = 10",
+		"FCUDA_HR_PLE_HASH = 11",
+		"FCUDA_HR_SLOT_COUNT = 12",
+		"fcuda_hotreload_try_ple_hash",
 	}
 	for _, sym := range enums {
 		if !strings.Contains(string(hdr), sym) {
@@ -147,6 +157,10 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"fcuda_hotreload_try_q8_0_gemv",
 		"fcuda_hotreload_try_rope",
 		"fcuda_hotreload_try_flash_attention",
+		"fcuda_hotreload_try_gdn_decode",
+		"fcuda_hotreload_try_routed_expert_gemv",
+		"fcuda_hotreload_try_qknorm_rope_cache",
+		"fcuda_hotreload_try_ple_hash",
 	} {
 		if !strings.Contains(linuxSection, helper) {
 			t.Fatalf("cuda/hotreload_ptx.cuh linux section missing %s", helper)
@@ -691,6 +705,31 @@ func TestCUDAHotReloadSlotStatusTelemetry(t *testing.T) {
 	} {
 		if !strings.Contains(cudaText, required) {
 			t.Fatalf("cuda_hotreload_cuda.go missing %q", required)
+		}
+	}
+}
+
+func TestCUDAHotReloadHybridSlotsWiring(t *testing.T) {
+	checks := []struct {
+		file   string
+		needle string
+	}{
+		{filepath.Join("cuda", "gdn_decode_vllm.cuh"), "fcuda_hotreload_try_gdn_decode("},
+		{filepath.Join("cuda", "inkling2_expert_gemv.cuh"), "fcuda_hotreload_try_routed_expert_gemv("},
+		{filepath.Join("cuda", "qwen35_qknorm_rope_cache_vllm.cuh"), "fcuda_hotreload_try_qknorm_rope_cache("},
+		{"cuda_qwen4exp_ple_hash_cuda.go", "C.fcuda_hotreload_try_ple_hash("},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotGDNDecode:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotRoutedExpertGEMV:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotQKNormRoPECache:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotPLEHash:"},
+	}
+	for _, chk := range checks {
+		b, err := os.ReadFile(chk.file)
+		if err != nil {
+			t.Fatalf("read %s: %v", chk.file, err)
+		}
+		if !strings.Contains(string(b), chk.needle) {
+			t.Fatalf("%s missing %q", chk.file, chk.needle)
 		}
 	}
 }

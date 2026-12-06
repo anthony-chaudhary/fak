@@ -136,16 +136,30 @@ func (p *cudaQwen4ExpPLEHashPlan) Dispatch() (Qwen4ExpPLEHashDispatchReceipt, er
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	beforeLaunches := uint64(C.fcuda_qwen4exp_ple_hash_launches())
+	beforeHRLaunches := uint64(C.fcuda_hotreload_launches(C.int(cudaHRSlotPLEHash)))
 	beforeH2D := uint64(C.fcuda_h2dxfer_bytes())
 	beforeD2H := uint64(C.fcuda_hostxfer_bytes())
-	status := int(C.fcuda_qwen4exp_ple_hash_i64(
+	status := 0
+	hotReloaded := C.fcuda_hotreload_try_ple_hash(
 		(*C.int64_t)(p.inputIDs), (*C.int64_t)(p.context), (*C.int32_t)(p.cuSeqLens),
 		(*C.int64_t)(p.multipliers), (*C.int64_t)(p.vocabSizes), (*C.int64_t)(p.offsets),
 		(*C.int64_t)(p.rows), C.int(p.tokens), C.int(p.requests), C.int(p.contextLen),
 		C.int(p.ngramSize), C.int(p.headsPerNGram), C.int(p.heads), C.int64_t(p.boundary),
-	))
+	)
+	if hotReloaded == 0 {
+		status = int(C.fcuda_qwen4exp_ple_hash_i64(
+			(*C.int64_t)(p.inputIDs), (*C.int64_t)(p.context), (*C.int32_t)(p.cuSeqLens),
+			(*C.int64_t)(p.multipliers), (*C.int64_t)(p.vocabSizes), (*C.int64_t)(p.offsets),
+			(*C.int64_t)(p.rows), C.int(p.tokens), C.int(p.requests), C.int(p.contextLen),
+			C.int(p.ngramSize), C.int(p.headsPerNGram), C.int(p.heads), C.int64_t(p.boundary),
+		))
+	}
+	launches := uint64(C.fcuda_qwen4exp_ple_hash_launches()) - beforeLaunches
+	if hotReloaded != 0 {
+		launches = uint64(C.fcuda_hotreload_launches(C.int(cudaHRSlotPLEHash))) - beforeHRLaunches
+	}
 	receipt := Qwen4ExpPLEHashDispatchReceipt{
-		KernelLaunches:    uint64(C.fcuda_qwen4exp_ple_hash_launches()) - beforeLaunches,
+		KernelLaunches:    launches,
 		HostToDeviceBytes: uint64(C.fcuda_h2dxfer_bytes()) - beforeH2D,
 		DeviceToHostBytes: uint64(C.fcuda_hostxfer_bytes()) - beforeD2H,
 	}

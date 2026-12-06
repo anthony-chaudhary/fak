@@ -84,15 +84,19 @@ type CUDAHotReloadSlotStatus struct {
 }
 
 const (
-	cudaHRSlotRMSNorm        = 0
-	cudaHRSlotSwiGLU         = 1
-	cudaHRSlotAdd            = 2
-	cudaHRSlotArgmax         = 3
-	cudaHRSlotQ4KGEMV        = 4
-	cudaHRSlotQ80GEMV        = 5
-	cudaHRSlotRoPE           = 6
-	cudaHRSlotFlashAttention = 7
-	cudaHRSlotCount          = 8
+	cudaHRSlotRMSNorm          = 0
+	cudaHRSlotSwiGLU           = 1
+	cudaHRSlotAdd              = 2
+	cudaHRSlotArgmax           = 3
+	cudaHRSlotQ4KGEMV          = 4
+	cudaHRSlotQ80GEMV          = 5
+	cudaHRSlotRoPE             = 6
+	cudaHRSlotFlashAttention   = 7
+	cudaHRSlotGDNDecode        = 8
+	cudaHRSlotRoutedExpertGEMV = 9
+	cudaHRSlotQKNormRoPECache  = 10
+	cudaHRSlotPLEHash          = 11
+	cudaHRSlotCount            = 12
 )
 
 var cudaHROpNames = [cudaHRSlotCount]string{
@@ -104,6 +108,10 @@ var cudaHROpNames = [cudaHRSlotCount]string{
 	"q8_0_gemv",
 	"rope",
 	"flash_attention",
+	"gdn_decode",
+	"routed_expert_gemv",
+	"qknorm_rope_cache",
+	"ple_hash",
 }
 
 func parseCUDAHotReloadSlot(op string) (int, string, error) {
@@ -124,8 +132,16 @@ func parseCUDAHotReloadSlot(op string) (int, string, error) {
 		return cudaHRSlotRoPE, "rope", nil
 	case "flash_attention":
 		return cudaHRSlotFlashAttention, "flash_attention", nil
+	case "gdn_decode":
+		return cudaHRSlotGDNDecode, "gdn_decode", nil
+	case "routed_expert_gemv":
+		return cudaHRSlotRoutedExpertGEMV, "routed_expert_gemv", nil
+	case "qknorm_rope_cache":
+		return cudaHRSlotQKNormRoPECache, "qknorm_rope_cache", nil
+	case "ple_hash":
+		return cudaHRSlotPLEHash, "ple_hash", nil
 	default:
-		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, or flash_attention)", op)
+		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, flash_attention, gdn_decode, routed_expert_gemv, qknorm_rope_cache, or ple_hash)", op)
 	}
 }
 

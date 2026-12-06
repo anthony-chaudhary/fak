@@ -285,6 +285,10 @@ static int dispatch(const float* mixed, const float* a, const float* b,
                     const float* aLog, const float* dtBias, float* state,
                     const float* z, const float* norm, float* core,
                     int tokens, int nK, int nV, int convDim, float eps) {
+  if (fcuda_hotreload_try_gdn_decode(mixed, a, b, aLog, dtBias, state, z, norm, core,
+                                     tokens, nK, nV, convDim, eps)) {
+    return 0;
+  }
 #define FAK_GDN_VLLM_CASE(ratio) case ratio: return launch<ratio>( \
     mixed, a, b, aLog, dtBias, state, z, norm, core, tokens, nK, nV, convDim, eps)
   switch (nV / nK) {
