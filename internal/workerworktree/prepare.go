@@ -72,7 +72,7 @@ func PrepareOwnedBoundedWithOptions(root, lane, key, baseSHA, wtRoot string, own
 		base = strings.TrimSpace(out)
 	}
 	res := prepareOwnedLockedWithOptions(ctx, root, lane, key, base, wtRoot, git, defaultIsolationBackend, owner, true, opts)
-	if ctx.Err() != nil && !res.OK && res.Code != PrepareCodeBusy {
+	if ctx.Err() != nil && !res.OK && res.Code != PrepareCodeBusy && res.Code != "PREPARE_TIMEOUT" {
 		out := prepareTimeoutResult(res.Path, base, "materialization/readiness", budget, ctx.Err())
 		out.Reused = res.Reused
 		out.Preserved = res.Reused

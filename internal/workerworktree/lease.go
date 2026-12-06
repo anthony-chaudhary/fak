@@ -241,8 +241,18 @@ func sweepRemoveCheckout(wtPath string, git GitRunner, remove func()) bool {
 // death; unknown owners are kept. Active processes and dirty worktrees, including
 // any whose status cannot be read, are always preserved.
 func SweepDeadWorktrees(root, wtRoot string, git GitRunner) DeadWorktreeSweepReport {
+	return SweepDeadWorktreesContext(context.Background(), root, wtRoot, git)
+}
+
+func SweepDeadWorktreesContext(parent context.Context, root, wtRoot string, git GitRunner) DeadWorktreeSweepReport {
 	var report DeadWorktreeSweepReport
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
+		return report
+	}
+	ctx, cancel := context.WithTimeout(parent, 5*time.Second)
 	defer cancel()
 
 	cleanupGit := git
@@ -257,6 +267,9 @@ func SweepDeadWorktrees(root, wtRoot string, git GitRunner) DeadWorktreeSweepRep
 	if entries, err := os.ReadDir(worktreesDir); err == nil {
 		now := time.Now()
 		for _, entry := range entries {
+			if ctx.Err() != nil {
+				return report
+			}
 			if !entry.IsDir() {
 				continue
 			}
@@ -435,8 +448,38 @@ func hasForeignPlatformRegistration(gitCommon string) bool {
 	return worktreeprune.GuardBroadPrune(gitCommon) != nil
 }
 
+var prepareCleanupHook = func(ctx context.Context, root, wtRoot string, git GitRunner) {
+	if ctx == nil {
+		_ = DebouncedSweepDeadWorktrees(root, wtRoot, git)
+		return
+	}
+	_ = SweepDeadWorktreesContext(ctx, root, wtRoot, git)
+}
+
 func sweepDeadWorktrees(root, wtRoot string, git GitRunner) {
 	_ = DebouncedSweepDeadWorktrees(root, wtRoot, git)
+}
+
+func runPrepareCleanup(ctx context.Context, root, wtRoot string, git GitRunner) error {
+	hook := prepareCleanupHook
+	if ctx == nil {
+		hook(nil, root, wtRoot, git)
+		return nil
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		hook(ctx, root, wtRoot, git)
+	}()
+	select {
+	case <-done:
+		return ctx.Err()
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 // isForeignPlatformRegistration reports whether rawGitdir or wtPath represents a
