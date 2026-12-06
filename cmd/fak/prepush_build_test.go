@@ -1722,23 +1722,7 @@ func prepushRetentionFixture(t *testing.T, mode string) (string, string) {
 		name += ".exe"
 	}
 	target := filepath.Join(bin, name)
-	if err := os.Link(self, target); err != nil {
-		// Cross-device temp roots cannot hardlink the running test executable.
-		in, err := os.Open(self)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer in.Close()
-		out, err := os.OpenFile(target, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0700)
-		if err != nil {
-			t.Fatal(err)
-		}
-		_, copyErr := io.Copy(out, in)
-		closeErr := out.Close()
-		if copyErr != nil || closeErr != nil {
-			t.Fatalf("copy helper: %v; close: %v", copyErr, closeErr)
-		}
-	}
+	focusedLinkExecutable(t, self, target)
 	trace := filepath.Join(root, "trace.jsonl")
 	t.Setenv("PATH", bin)
 	t.Setenv("GOFLAGS", "-p=1 -tags=retention_fixture")
