@@ -164,6 +164,7 @@ type fleetMetricsSources struct {
 	maxSessions           int
 	goalCoverageThreshold float64
 	stderr                io.Writer
+	cache                 *fleetMetricsCache
 }
 
 // render re-reads the registry and the ledger from disk and returns the exposition text.
@@ -178,11 +179,14 @@ func (s fleetMetricsSources) render(now time.Time) string {
 	renderFleetLiveExposition(w, inv, byID, s.maxSessions)
 	writeFleetCommitThroughputMetrics(w, fleetmetrics.MeasureCommitThroughput(repoRoot(), now), inv.Count)
 
-	// Dedupe BEFORE folding: a retried exit flush (or a periodic and an exit flush of one
-	// snapshot landing in the same millisecond) writes the same row key twice, and a
-	// double-counted session would inflate every historical panel by a silent amount.
-	usageRows, dupDropped := gatewayusageledger.DedupeByKey(filterGatewayUsageSince(gatewayusageledger.ReadLedgerFile(s.usagePath()), s.since))
-	usageFold := foldFleetUsage(usageRows)
+	var usageFold fleetUsageFold
+	var dupDropped int
+	if s.cache != nil {
+		usageFold, dupDropped = s.cache.gatewayUsage(s.usagePath(), s.since)
+	} else {
+		usageRows, dropped := gatewayusageledger.DedupeByKey(filterGatewayUsageSince(gatewayusageledger.ReadLedgerFile(s.usagePath()), s.since))
+		usageFold, dupDropped = foldFleetUsage(usageRows), dropped
+	}
 	renderFleetUsageExposition(w, usageFold, s.maxSessions, dupDropped)
 
 	registrations, registrationReadable := s.registrationInventory()
@@ -204,6 +208,9 @@ func (s fleetMetricsSources) render(now time.Time) string {
 	w.gauge("fak_fleet_registry_readable", "1 when the durable session registry was read successfully; 0 when it could not be read (every live family then reads an honest zero, which is NOT the same as an empty fleet).", boolGauge(readable))
 	// The fak_cli_* CLI-invocation families (fleet_metrics_cli.go) ride the same
 	// scrape so the fak-cli-invocation-telemetry board reads one exporter.
+	if s.cache != nil {
+		return w.String() + s.cache.cliUsageExposition(usageLogPath(), now)
+	}
 	return w.String() + renderFleetCLIUsageExposition(usageLogPath(), now)
 }
 
@@ -211,6 +218,9 @@ func (s fleetMetricsSources) render(now time.Time) string {
 // dispatchworker child starts. Missing is an honest empty graph; malformed or unreadable
 // data flips the readability gauge so absence is never mistaken for "no goals".
 func (s fleetMetricsSources) registrationInventory() ([]sessionregistry.Record, bool) {
+	if s.cache != nil {
+		return s.cache.registrationInventory(s)
+	}
 	path := strings.TrimSpace(s.registrationLedger)
 	if path == "" {
 		return nil, true
@@ -733,7 +743,12 @@ func (s fleetMetricsSources) guardLiveRows(now time.Time) ([]sessionInventoryRow
 	if dir == "" {
 		return nil, nil
 	}
-	rows := guardsessions.Load(pathutil.ExpandTilde(dir))
+	var rows []guardsessions.Row
+	if s.cache != nil {
+		rows = s.cache.guardSessionRows(dir)
+	} else {
+		rows = guardsessions.Load(pathutil.ExpandTilde(dir))
+	}
 	if len(rows) == 0 {
 		return nil, nil
 	}
@@ -1317,10 +1332,17 @@ func emitFleetUsageFamilies(w *promWriter, prefix, tier string, series []fleetUs
 // appearing or dying between scrapes is visible), and the root points a browser at it.
 // Split from serveFleetMetrics so a test can exercise the handler without binding a port.
 func fleetMetricsMux(src fleetMetricsSources) *http.ServeMux {
+	if src.cache == nil {
+		src.cache = newFleetMetricsCache()
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		io.WriteString(w, src.render(time.Now()))
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")

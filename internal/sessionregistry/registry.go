@@ -181,7 +181,10 @@ func registrationCarry(r Record) sessionjournal.RegistrationCarry {
 }
 
 func recordsFromJournal(events []sessionjournal.Event) []Record {
-	sessions := sessionjournal.FoldEvents(events)
+	return RecordsFromJournalSessions(sessionjournal.FoldEvents(events))
+}
+
+func RecordsFromJournalSessions(sessions []sessionjournal.Session) []Record {
 	out := make([]Record, 0, len(sessions))
 	for _, folded := range sessions {
 		if folded.Registration == nil {
