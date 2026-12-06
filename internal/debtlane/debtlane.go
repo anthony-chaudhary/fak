@@ -225,26 +225,35 @@ type HealthSummary struct {
 	AverageScore  float64 `json:"average_score"`
 }
 
+type CheckoutStaleness struct {
+	HeadSHA       string `json:"head_sha,omitempty"`
+	OriginMainSHA string `json:"origin_main_sha,omitempty"`
+	CommitsBehind int    `json:"commits_behind"`
+	Stale         bool   `json:"stale"`
+	Warning       string `json:"warning,omitempty"`
+}
+
 // Report is the top-level scorecard payload for dedicated maturity debt lanes.
 type Report struct {
-	Schema          string           `json:"schema"`
-	OK              bool             `json:"ok"`
-	Verdict         string           `json:"verdict"` // OK or ACTION.
-	Finding         string           `json:"finding"`
-	Reason          string           `json:"reason"`
-	NextAction      string           `json:"next_action"`
-	Workspace       string           `json:"workspace"`
-	TargetRepo      string           `json:"target_repo,omitempty"` // "fak", "fak-private", "both"
-	EvaluatedAt     string           `json:"evaluated_at"`
-	Corpus          map[string]any   `json:"corpus"`
-	ProductionGrade ProductionGrade  `json:"production_grade"`
-	InterestSummary InterestSummary  `json:"interest_summary"`
-	HealthSummary   HealthSummary    `json:"health_summary"`
-	Lanes           []DebtLane       `json:"lanes"`
-	Hotspots        []DebtLane       `json:"hotspots"` // Top debt lanes ranked worst-first.
-	WavePlan        *WavePlan        `json:"wave_plan,omitempty"`
-	Coverage        *CoverageReceipt `json:"coverage,omitempty"`       // 3x discovery breadth & detector depth receipt (#12318).
-	CriticalPaths   CriticalPathMap  `json:"critical_paths,omitempty"` // Production critical path map (#12361).
+	Schema            string             `json:"schema"`
+	OK                bool               `json:"ok"`
+	Verdict           string             `json:"verdict"` // OK or ACTION.
+	Finding           string             `json:"finding"`
+	Reason            string             `json:"reason"`
+	NextAction        string             `json:"next_action"`
+	Workspace         string             `json:"workspace"`
+	TargetRepo        string             `json:"target_repo,omitempty"` // "fak", "fak-private", "both"
+	EvaluatedAt       string             `json:"evaluated_at"`
+	CheckoutStaleness *CheckoutStaleness `json:"checkout_staleness,omitempty"`
+	Corpus            map[string]any     `json:"corpus"`
+	ProductionGrade   ProductionGrade    `json:"production_grade"`
+	InterestSummary   InterestSummary    `json:"interest_summary"`
+	HealthSummary     HealthSummary      `json:"health_summary"`
+	Lanes             []DebtLane         `json:"lanes"`
+	Hotspots          []DebtLane         `json:"hotspots"` // Top debt lanes ranked worst-first.
+	WavePlan          *WavePlan          `json:"wave_plan,omitempty"`
+	Coverage          *CoverageReceipt   `json:"coverage,omitempty"`       // 3x discovery breadth & detector depth receipt (#12318).
+	CriticalPaths     CriticalPathMap    `json:"critical_paths,omitempty"` // Production critical path map (#12361).
 }
 
 // Options parameters for scanning and evaluating debt lanes.

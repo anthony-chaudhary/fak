@@ -11,6 +11,9 @@ import (
 func Render(r Report) string {
 	var b strings.Builder
 	b.WriteString(fmt.Sprintf("=== FAK MATURITY DEBT LANES (%s) ===\n", r.Verdict))
+	if r.CheckoutStaleness != nil && r.CheckoutStaleness.Stale && r.CheckoutStaleness.Warning != "" {
+		b.WriteString("WARNING: " + r.CheckoutStaleness.Warning + "\n")
+	}
 	b.WriteString(fmt.Sprintf("Production Grade: %s (%.1f%%) · Realized: %.1f / Denominator: %.1f pts · WIP Dilution: %.1f%%\n",
 		r.ProductionGrade.GradeLetter,
 		r.ProductionGrade.GradePercent,
@@ -120,6 +123,9 @@ func Markdown(r Report) string {
 		r.ProductionGrade.DenominatorPoints,
 		r.Corpus["debt"],
 	))
+	if r.CheckoutStaleness != nil && r.CheckoutStaleness.Stale && r.CheckoutStaleness.Warning != "" {
+		b.WriteString("> **WARNING:** " + r.CheckoutStaleness.Warning + "\n\n")
+	}
 
 	b.WriteString("## Production Grade & WIP Dilution\n\n")
 	b.WriteString("Adding new units of work expands the denominator of production grade immediately. Incomplete WIP carries principal debt and relative interest until matured.\n\n")

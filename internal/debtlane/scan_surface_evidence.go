@@ -90,6 +90,11 @@ func inspectCmdEvidence(cmdDir, unitOfWork, laneName string) (Evidence, []Findin
 		ev.FilesCount++
 		ev.CodeLines += countNonEmptyLines(data)
 		ev.HasCode = true
+		if node, parseErr := parser.ParseFile(fset, path, data, parser.ParseComments); parseErr == nil {
+			inspectGoModularity(fset, path, data, node, laneName, &ev)
+		} else {
+			inspectGoModularity(fset, path, data, nil, laneName, &ev)
+		}
 		stubs := countStubMarkers(path)
 		if stubs > 0 {
 			findings = append(findings, FindingProvenance{
@@ -105,6 +110,9 @@ func inspectCmdEvidence(cmdDir, unitOfWork, laneName string) (Evidence, []Findin
 		return nil
 	})
 
+	if ev.GodFilesCount > 0 || ev.GodFuncsCount > 0 || ev.HasModelHardcoding {
+		ev.ModularityDeficit = true
+	}
 	if ev.HasCode {
 		ev.Integrated = true
 		if ev.HasTests {
@@ -196,6 +204,11 @@ func inspectToolEvidence(toolsDir, unitOfWork, laneName string) (Evidence, []Fin
 			ev.FilesCount++
 			ev.CodeLines += countNonEmptyLines(data)
 			ev.HasCode = true
+			if node, parseErr := parser.ParseFile(fset, path, data, parser.ParseComments); parseErr == nil {
+				inspectGoModularity(fset, path, data, node, laneName, &ev)
+			} else {
+				inspectGoModularity(fset, path, data, nil, laneName, &ev)
+			}
 			stubs := countStubMarkers(path)
 			if stubs > 0 {
 				hasStubs = true
@@ -238,6 +251,9 @@ func inspectToolEvidence(toolsDir, unitOfWork, laneName string) (Evidence, []Fin
 		return nil
 	})
 
+	if ev.GodFilesCount > 0 || ev.GodFuncsCount > 0 || ev.HasModelHardcoding {
+		ev.ModularityDeficit = true
+	}
 	if ev.HasCode {
 		if ev.HasTests && !hasStubs {
 			ev.Integrated = true

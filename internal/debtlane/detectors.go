@@ -6,6 +6,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -164,10 +165,51 @@ func inspectGoASTDetectors(lane *DebtLane, unitDir string, surface SurfaceClass)
 	var findings []FindingProvenance
 	fset := token.NewFileSet()
 
-	entries, err := os.ReadDir(unitDir)
-	if err != nil {
+	if info, err := os.Stat(unitDir); err != nil || !info.IsDir() {
 		return findings
 	}
+
+	type unitGoFile struct {
+		absPath   string
+		relToUnit string
+		relPath   string
+		baseName  string
+		content   []byte
+	}
+	var goFiles []unitGoFile
+	_ = filepath.WalkDir(unitDir, func(path string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if d.IsDir() {
+			if path != unitDir && shouldSkipDir(d.Name()) {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if !strings.HasSuffix(d.Name(), ".go") {
+			return nil
+		}
+		content, readErr := os.ReadFile(path)
+		if readErr != nil {
+			return nil
+		}
+		if isGeneratedArtifact(path, content) {
+			return nil
+		}
+		relToUnit, relErr := filepath.Rel(unitDir, path)
+		if relErr != nil {
+			relToUnit = d.Name()
+		}
+		goFiles = append(goFiles, unitGoFile{
+			absPath:   path,
+			relToUnit: relToUnit,
+			relPath:   filepath.Join(lane.UnitOfWork, relToUnit),
+			baseName:  d.Name(),
+			content:   content,
+		})
+		return nil
+	})
 
 	hasFuzzOrRace := false
 	isProtocolOrConcurrency := strings.Contains(lane.Lane, "gateway") ||
@@ -177,19 +219,19 @@ func inspectGoASTDetectors(lane *DebtLane, unitDir string, surface SurfaceClass)
 		strings.Contains(lane.Lane, "protocol") ||
 		strings.Contains(lane.Lane, "ctxmmu")
 
-	// Pre-scan test files in unitDir to discover local test helper functions
 	localTestHelpers := make(map[string]bool)
 	testFiles := make(map[string]*ast.File)
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), "_test.go") {
+	testParseErrs := make(map[string]error)
+	for _, gf := range goFiles {
+		if !strings.HasSuffix(gf.baseName, "_test.go") {
 			continue
 		}
-		path := filepath.Join(unitDir, e.Name())
-		fileNode, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+		fileNode, err := parser.ParseFile(fset, gf.absPath, gf.content, parser.ParseComments)
 		if err != nil {
+			testParseErrs[gf.relToUnit] = err
 			continue
 		}
-		testFiles[e.Name()] = fileNode
+		testFiles[gf.relToUnit] = fileNode
 		for _, decl := range fileNode.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
 			if !ok || fn.Body == nil {
@@ -202,7 +244,6 @@ func inspectGoASTDetectors(lane *DebtLane, unitDir string, surface SurfaceClass)
 			}
 		}
 	}
-	// Second pass: resolve helpers that call other helpers
 	for _, fileNode := range testFiles {
 		for _, decl := range fileNode.Decls {
 			fn, ok := decl.(*ast.FuncDecl)
@@ -217,27 +258,28 @@ func inspectGoASTDetectors(lane *DebtLane, unitDir string, surface SurfaceClass)
 		}
 	}
 
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
-			continue
-		}
-		path := filepath.Join(unitDir, e.Name())
-		relPath := filepath.Join(lane.UnitOfWork, e.Name())
+	for _, gf := range goFiles {
+		relPath := gf.relPath
 
-		// Check for fuzz test files
-		if strings.Contains(e.Name(), "fuzz") || strings.Contains(e.Name(), "race") {
+		if strings.Contains(gf.baseName, "fuzz") || strings.Contains(gf.baseName, "race") {
 			hasFuzzOrRace = true
 		}
 
-		// 9. Thin test detection: inspect test files for real assertions
-		if strings.HasSuffix(e.Name(), "_test.go") {
-			fileNode := testFiles[e.Name()]
+		if strings.HasSuffix(gf.baseName, "_test.go") {
+			if parseErr, failed := testParseErrs[gf.relToUnit]; failed {
+				findings = append(findings, FindingProvenance{
+					Dimension: string(DimCoverageDebt),
+					Surface:   string(surface),
+					Lane:      lane.Lane,
+					Path:      filepath.ToSlash(relPath),
+					Severity:  "warning",
+					Message:   fmt.Sprintf("unparseable Go file: %v", parseErr),
+				})
+				continue
+			}
+			fileNode := testFiles[gf.relToUnit]
 			if fileNode == nil {
-				var err error
-				fileNode, err = parser.ParseFile(fset, path, nil, parser.ParseComments)
-				if err != nil {
-					continue
-				}
+				continue
 			}
 			for _, decl := range fileNode.Decls {
 				fn, ok := decl.(*ast.FuncDecl)
@@ -278,9 +320,16 @@ func inspectGoASTDetectors(lane *DebtLane, unitDir string, surface SurfaceClass)
 			continue
 		}
 
-		// Non-test Go files
-		fileNode, err := parser.ParseFile(fset, path, nil, parser.ParseComments)
+		fileNode, err := parser.ParseFile(fset, gf.absPath, gf.content, parser.ParseComments)
 		if err != nil {
+			findings = append(findings, FindingProvenance{
+				Dimension: string(DimCoverageDebt),
+				Surface:   string(surface),
+				Lane:      lane.Lane,
+				Path:      filepath.ToSlash(relPath),
+				Severity:  "warning",
+				Message:   fmt.Sprintf("unparseable Go file: %v", err),
+			})
 			continue
 		}
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -451,9 +452,18 @@ func TestDebtLanesCLIQuery(t *testing.T) {
 		t.Fatalf("expected at least 1 lane matching query 'gateway', got 0")
 	}
 	for _, l := range report.Lanes {
-		if !strings.Contains(strings.ToLower(l.Lane), "gateway") &&
-			!strings.Contains(strings.ToLower(l.UnitOfWork), "gateway") &&
-			!strings.Contains(strings.ToLower(l.Related.CompanionLane), "gateway") {
+		matched := strings.Contains(strings.ToLower(l.Lane), "gateway") ||
+			strings.Contains(strings.ToLower(l.UnitOfWork), "gateway") ||
+			strings.Contains(strings.ToLower(l.Related.CompanionLane), "gateway")
+		if !matched {
+			for _, m := range l.Evidence.ModularityIssues {
+				if strings.Contains(strings.ToLower(m), "gateway") {
+					matched = true
+					break
+				}
+			}
+		}
+		if !matched {
 			t.Errorf("lane %q does not match query 'gateway'", l.Lane)
 		}
 	}
@@ -668,5 +678,63 @@ func TestDebtLanesCLIExpandedSurfaces(t *testing.T) {
 	}
 	if foundCmdOptOut {
 		t.Errorf("expected cmd_fakecmd to be excluded when --no-expanded-surfaces is passed")
+	}
+}
+
+func TestDebtLanesStaleCheckoutWarning(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not available")
+	}
+	tmp := setupDebtLaneWorkspace(t, "gateway")
+	runGit := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", append([]string{"-C", tmp}, args...)...)
+		cmd.Env = append(os.Environ(),
+			"GIT_AUTHOR_NAME=Test",
+			"GIT_AUTHOR_EMAIL=test@example.com",
+			"GIT_COMMITTER_NAME=Test",
+			"GIT_COMMITTER_EMAIL=test@example.com",
+		)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v failed: %v\n%s", args, err, string(out))
+		}
+	}
+
+	runGit("init", "-b", "main")
+	runGit("add", ".")
+	runGit("commit", "-m", "base")
+	baseSHA, err := exec.Command("git", "-C", tmp, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("rev-parse HEAD: %v", err)
+	}
+	for i := 1; i <= 2; i++ {
+		p := filepath.Join(tmp, "note.txt")
+		if err := os.WriteFile(p, []byte(strings.Repeat("x", i)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		runGit("add", "note.txt")
+		runGit("commit", "-m", "ahead")
+	}
+	headAhead, err := exec.Command("git", "-C", tmp, "rev-parse", "HEAD").Output()
+	if err != nil {
+		t.Fatalf("rev-parse ahead HEAD: %v", err)
+	}
+	runGit("update-ref", "refs/remotes/origin/main", strings.TrimSpace(string(headAhead)))
+	runGit("reset", "--hard", strings.TrimSpace(string(baseSHA)))
+
+	var stdout, stderr bytes.Buffer
+	code := runDebtLanes(&stdout, &stderr, []string{"--workspace", tmp, "--json"})
+	if code != 0 {
+		t.Fatalf("runDebtLanes failed: code=%d stderr=%s", code, stderr.String())
+	}
+	var report debtlane.Report
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode JSON: %v", err)
+	}
+	if report.CheckoutStaleness == nil || !report.CheckoutStaleness.Stale || report.CheckoutStaleness.CommitsBehind != 2 {
+		t.Fatalf("expected stale checkout 2 commits behind, got %+v", report.CheckoutStaleness)
+	}
+	if !strings.Contains(stderr.String(), "stale checkout") {
+		t.Fatalf("expected stale checkout warning on stderr, got %q", stderr.String())
 	}
 }

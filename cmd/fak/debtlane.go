@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/debtlane"
@@ -120,6 +123,11 @@ func runDebtLanesInternal(stdout, stderr io.Writer, flagSetName string, defaultP
 		return 2
 	}
 
+	if staleness := detectCheckoutStaleness(root); staleness != nil {
+		report.CheckoutStaleness = staleness
+		fmt.Fprintf(stderr, "%s: warning: %s\n", flagSetName, staleness.Warning)
+	}
+
 	if *comparePath != "" {
 		baseBytes, err := os.ReadFile(*comparePath)
 		if err != nil {
@@ -210,4 +218,35 @@ func runDebtLanesInternal(stdout, stderr io.Writer, flagSetName string, defaultP
 		return 1
 	}
 	return 0
+}
+
+func detectCheckoutStaleness(root string) *debtlane.CheckoutStaleness {
+	if root == "" {
+		return nil
+	}
+	if _, err := os.Stat(filepath.Join(root, ".git")); err != nil {
+		return nil
+	}
+	countOut, err := exec.Command("git", "-C", root, "rev-list", "--count", "HEAD..origin/main").Output()
+	if err != nil {
+		return nil
+	}
+	behind, err := strconv.Atoi(strings.TrimSpace(string(countOut)))
+	if err != nil || behind <= 0 {
+		return nil
+	}
+	headOut, _ := exec.Command("git", "-C", root, "rev-parse", "--short", "HEAD").Output()
+	originOut, _ := exec.Command("git", "-C", root, "rev-parse", "--short", "origin/main").Output()
+	headSHA := strings.TrimSpace(string(headOut))
+	originSHA := strings.TrimSpace(string(originOut))
+	return &debtlane.CheckoutStaleness{
+		HeadSHA:       headSHA,
+		OriginMainSHA: originSHA,
+		CommitsBehind: behind,
+		Stale:         true,
+		Warning: fmt.Sprintf(
+			"stale checkout: HEAD (%s) is %d commit(s) behind origin/main (%s); debt scan may miss recent trunk changes",
+			headSHA, behind, originSHA,
+		),
+	}
 }

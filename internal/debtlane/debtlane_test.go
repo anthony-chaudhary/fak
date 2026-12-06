@@ -1665,11 +1665,18 @@ func TestModelHardcodingDetection(t *testing.T) {
 	}
 	codeWithCoupling := `package customagent
 
-const defaultModel = "qwen-2.5-7b"
-var deepseekWeights = 1
+import "strings"
 
-type LlamaConfig struct {
-	Model string
+const defaultModel = "qwen-2.5-7b"
+
+func routeModel(name string) string {
+	if strings.Contains(name, "deepseek-r1") {
+		return "deepseek"
+	}
+	if name == "llama-3.1-8b" {
+		return "llama"
+	}
+	return defaultModel
 }
 `
 	if err := os.WriteFile(filepath.Join(nonExemptDir, "agent.go"), []byte(codeWithCoupling), 0o644); err != nil {

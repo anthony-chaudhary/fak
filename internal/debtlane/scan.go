@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,7 +37,93 @@ var (
 		string([]byte{'c', 'o', 'h', 'e', 'r', 'e'}),
 		string([]byte{'m', 'i', 's', 't', 'r', 'a', 'l'}),
 	}
+	modelFamilyKeywordRe = buildModelFamilyKeywordRe(modelFamilyKeywords)
 )
+
+func buildModelFamilyKeywordRe(keywords []string) []*regexp.Regexp {
+	out := make([]*regexp.Regexp, len(keywords))
+	for i, kw := range keywords {
+		out[i] = regexp.MustCompile(`(?:^|[^a-z])` + regexp.QuoteMeta(kw) + `(?:[^a-z]|$)`)
+	}
+	return out
+}
+
+func matchModelFamilyLiteral(raw string) (string, bool) {
+	s, err := strconv.Unquote(raw)
+	if err != nil {
+		s = raw
+	}
+	lower := strings.ToLower(s)
+	for i, kw := range modelFamilyKeywords {
+		if modelFamilyKeywordRe[i].MatchString(lower) {
+			return kw, true
+		}
+	}
+	return "", false
+}
+
+func inspectGoModularity(fset *token.FileSet, fullPath string, content []byte, node *ast.File, lane string, ev *Evidence) {
+	fileLines := strings.Count(string(content), "\n") + 1
+	if node != nil {
+		if f := fset.File(node.Pos()); f != nil {
+			fileLines = f.LineCount()
+		}
+	}
+	if fileLines > ev.MaxFileLines {
+		ev.MaxFileLines = fileLines
+	}
+	if fileLines > 1500 {
+		ev.GodFilesCount++
+		ev.ModularityIssues = append(ev.ModularityIssues, fmt.Sprintf("god_file (%s: %d lines)", filepath.Base(fullPath), fileLines))
+	}
+	if node == nil {
+		return
+	}
+
+	if !isModelExemptPackage(lane) && !isDedicatedModelWireFile(filepath.Base(fullPath)) {
+		tagLits := make(map[*ast.BasicLit]struct{})
+		ast.Inspect(node, func(n ast.Node) bool {
+			if field, ok := n.(*ast.Field); ok && field.Tag != nil {
+				tagLits[field.Tag] = struct{}{}
+			}
+			return true
+		})
+		ast.Inspect(node, func(n ast.Node) bool {
+			if n == nil {
+				return true
+			}
+			if _, ok := n.(*ast.ImportSpec); ok {
+				return false
+			}
+			lit, ok := n.(*ast.BasicLit)
+			if !ok || lit.Kind != token.STRING {
+				return true
+			}
+			if _, isTag := tagLits[lit]; isTag {
+				return true
+			}
+			if kw, matched := matchModelFamilyLiteral(lit.Value); matched {
+				ev.ModelHardcodingCount++
+				ev.HasModelHardcoding = true
+				ev.ModularityIssues = append(ev.ModularityIssues, fmt.Sprintf("model_hardcoding (%s: %s)", filepath.Base(fullPath), kw))
+			}
+			return true
+		})
+	}
+
+	for _, decl := range node.Decls {
+		if d, ok := decl.(*ast.FuncDecl); ok {
+			fnLines := fset.Position(d.End()).Line - fset.Position(d.Pos()).Line + 1
+			if fnLines > ev.MaxFuncLines {
+				ev.MaxFuncLines = fnLines
+			}
+			if fnLines > 200 {
+				ev.GodFuncsCount++
+				ev.ModularityIssues = append(ev.ModularityIssues, fmt.Sprintf("god_func (%s: %d lines)", d.Name.Name, fnLines))
+			}
+		}
+	}
+}
 
 func isModelExemptPackage(lane string) bool {
 	lower := strings.ToLower(strings.TrimSpace(lane))
@@ -399,6 +486,7 @@ func Scan(opts Options) (Report, error) {
 	var allFindings []FindingProvenance
 	allFindings = append(allFindings, expandedFindings...)
 	scannedFiles := 0
+	astDetectorsRan := false
 	for i := range allLanes {
 		unitDir := ""
 		laneRoot := absRoot
@@ -409,6 +497,9 @@ func Scan(opts Options) (Report, error) {
 		}
 		if len(opts.Facts) == 0 {
 			unitDir = filepath.Join(laneRoot, allLanes[i].UnitOfWork)
+			if info, statErr := os.Stat(unitDir); statErr == nil && info.IsDir() {
+				astDetectorsRan = true
+			}
 		}
 		if unitDir != "" {
 			_ = filepath.WalkDir(unitDir, func(p string, d fs.DirEntry, err error) error {
@@ -459,7 +550,33 @@ func Scan(opts Options) (Report, error) {
 	}
 	allFindings = dedupeFindings(allFindings)
 
-	coverage := BuildCoverageReceipt(absRoot, targetRepo, allLanes, allFindings, scannedFiles)
+	var coverageOpts []CoverageOption
+	if len(allLanes) > 0 {
+		executedDims := []DetectorDimension{
+			DimTestStatus,
+			DimCommentHygiene,
+			DimWiringStatus,
+			DimProofStatus,
+			DimBenchmarkStatus,
+			DimModularityDeficit,
+			DimModelCoupling,
+			DimBlastRadius,
+			DimStalePerfProof,
+		}
+		if astDetectorsRan {
+			executedDims = append(executedDims,
+				DimThinTests,
+				DimStubDebt,
+				DimUndocumentedExports,
+				DimUnsafeUsage,
+				DimSubprocessExec,
+				DimRaceFuzzStatus,
+				DimUngatedPerformanceBenchmark,
+			)
+		}
+		coverageOpts = append(coverageOpts, WithExecutedDimensions(executedDims...))
+	}
+	coverage := BuildCoverageReceipt(absRoot, targetRepo, allLanes, allFindings, scannedFiles, coverageOpts...)
 
 	return Report{
 		Schema:          Schema,
@@ -1163,51 +1280,11 @@ func inspectUnitEvidence(dir, lane string, graph map[string]map[string]struct{},
 
 		node, err := parser.ParseFile(fset, fullPath, content, parser.ParseComments)
 		if err != nil {
+			inspectGoModularity(fset, fullPath, content, nil, lane, &ev)
 			return nil
 		}
 
-		fileLines := strings.Count(string(content), "\n") + 1
-		if f := fset.File(node.Pos()); f != nil {
-			fileLines = f.LineCount()
-		}
-		if fileLines > ev.MaxFileLines {
-			ev.MaxFileLines = fileLines
-		}
-		if fileLines > 1500 {
-			ev.GodFilesCount++
-			ev.ModularityIssues = append(ev.ModularityIssues, fmt.Sprintf("god_file (%s: %d lines)", filepath.Base(fullPath), fileLines))
-		}
-
-		if !isModelExemptPackage(lane) && !isDedicatedModelWireFile(d.Name()) {
-			ast.Inspect(node, func(n ast.Node) bool {
-				if n == nil {
-					return true
-				}
-				if _, ok := n.(*ast.ImportSpec); ok {
-					return false
-				}
-				var raw string
-				switch x := n.(type) {
-				case *ast.BasicLit:
-					if x.Kind == token.STRING {
-						raw = trimStringLiteralQuotes(x.Value)
-					}
-				case *ast.Ident:
-					raw = x.Name
-				}
-				if raw != "" {
-					for _, kw := range modelFamilyKeywords {
-						if containsModelFamilyToken(raw, kw) {
-							ev.ModelHardcodingCount++
-							ev.HasModelHardcoding = true
-							ev.ModularityIssues = append(ev.ModularityIssues, fmt.Sprintf("model_hardcoding (%s: %s)", filepath.Base(fullPath), kw))
-							break
-						}
-					}
-				}
-				return true
-			})
-		}
+		inspectGoModularity(fset, fullPath, content, node, lane, &ev)
 
 		for _, cg := range node.Comments {
 			for _, c := range cg.List {
@@ -1225,14 +1302,6 @@ func inspectUnitEvidence(dir, lane string, graph map[string]map[string]struct{},
 		for _, decl := range node.Decls {
 			switch d := decl.(type) {
 			case *ast.FuncDecl:
-				fnLines := fset.Position(d.End()).Line - fset.Position(d.Pos()).Line + 1
-				if fnLines > ev.MaxFuncLines {
-					ev.MaxFuncLines = fnLines
-				}
-				if fnLines > 200 {
-					ev.GodFuncsCount++
-					ev.ModularityIssues = append(ev.ModularityIssues, fmt.Sprintf("god_func (%s: %d lines)", d.Name.Name, fnLines))
-				}
 				if ast.IsExported(d.Name.Name) {
 					ev.ExportedSymbols++
 					if isSubstantiveDoc(d.Name.Name, d.Doc) {
