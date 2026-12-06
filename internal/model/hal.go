@@ -273,6 +273,11 @@ func (s *Session) cachedImmutableWeight(sessionKey, residencyKey string, stage f
 }
 
 func (s *Session) weightHAL(name string) compute.Tensor {
+	if s.halW != nil {
+		if t, ok := s.halW[name]; ok {
+			return t
+		}
+	}
 	stage := func() compute.Tensor {
 		meta, ok := s.M.manifest[name]
 		if !ok {
