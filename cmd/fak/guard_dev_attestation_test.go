@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
@@ -90,4 +91,93 @@ func TestInstallGuardDevAttestationRejectsMismatchedWorktreeAndOwner(t *testing.
 	if err := installGuardDevAttestation("trace-9850", ""); err == nil {
 		t.Fatal("expected owner/lane mismatch refusal")
 	}
+}
+
+func TestInstallGuardDevAttestationBindsExactLeaseUnderConcurrentPeers(t *testing.T) {
+	setup := func(t *testing.T, leaseID string, ownerPID int) string {
+		t.Helper()
+		oldDefault := adjudicator.Default
+		adjudicator.Default = adjudicator.New(adjudicator.DevAgentPolicy())
+		t.Cleanup(func() { adjudicator.Default = oldDefault })
+		root := t.TempDir()
+		wt := filepath.Join(root, "fak-worker-wt-codex-9851")
+		if err := os.MkdirAll(wt, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		ownerDir := filepath.Join(root, ".fak-worker-owners")
+		if err := os.MkdirAll(ownerDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stamp := `{"schema":"fak-worker-worktree-owner/1","pid":` + strconv.Itoa(ownerPID) + `,"lease_id":"` + leaseID + `"}`
+		if err := os.WriteFile(filepath.Join(ownerDir, filepath.Base(wt)+".json"), []byte(stamp), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Chdir(wt)
+		t.Setenv("DISPATCH_LANE", "codex")
+		t.Setenv("DISPATCH_ISSUE", "9851")
+		t.Setenv("FLEET_WORKER_WORKTREE_DIR", wt)
+		oldWorkspace := guardDevWorkspaceForWorktree
+		guardDevWorkspaceForWorktree = func(string) string { return root }
+		t.Cleanup(func() { guardDevWorkspaceForWorktree = oldWorkspace })
+		return root
+	}
+
+	t.Run("disambiguates concurrent leases by holder", func(t *testing.T) {
+		setup(t, "resolve-codex-9851", 4001)
+		t.Setenv("FAK_LEASE_OWNER", "worker-codex-9851")
+		oldLive := guardDevLeaseLive
+		guardDevLeaseLive = func(context.Context, string) ([]byte, error) {
+			return []byte(`[
+				{"lane":"codex","holder":"peer-other","pid":3001,"mode":"exclusive","tree":["other/**"]},
+				{"lane":"codex","holder":"worker-codex-9851","pid":4001,"mode":"exclusive","tree":["cmd/fak/guard_dev_attestation.go"]}
+			]`), nil
+		}
+		t.Cleanup(func() { guardDevLeaseLive = oldLive })
+		if err := installGuardDevAttestation("trace-11398-holder", ""); err != nil {
+			t.Fatalf("installGuardDevAttestation: %v", err)
+		}
+		call := guardToolCall(t, "write_file", map[string]any{"path": "cmd/fak/guard_dev_attestation.go"})
+		call.TraceID = "trace-11398-holder"
+		if v := adjudicator.Default.Adjudicate(context.Background(), call); v.Kind != abi.VerdictAllow {
+			t.Fatalf("got %v/%s, want ALLOW", v.Kind, abi.ReasonName(v.Reason))
+		}
+	})
+
+	t.Run("disambiguates concurrent leases by lease id", func(t *testing.T) {
+		setup(t, "resolve-codex-9851", 4002)
+		t.Setenv("FAK_LEASE_ID", "resolve-codex-9851")
+		oldLive := guardDevLeaseLive
+		guardDevLeaseLive = func(context.Context, string) ([]byte, error) {
+			return []byte(`[
+				{"id":"resolve-codex-9000","lane":"codex","holder":"same-host","pid":4002,"mode":"exclusive","tree":["other/**"]},
+				{"id":"resolve-codex-9851","lane":"codex","holder":"same-host","pid":4002,"mode":"exclusive","tree":["cmd/fak/dispatch_tick.go"]}
+			]`), nil
+		}
+		t.Cleanup(func() { guardDevLeaseLive = oldLive })
+		if err := installGuardDevAttestation("trace-11398-id", ""); err != nil {
+			t.Fatalf("installGuardDevAttestation: %v", err)
+		}
+		call := guardToolCall(t, "write_file", map[string]any{"path": "cmd/fak/dispatch_tick.go"})
+		call.TraceID = "trace-11398-id"
+		if v := adjudicator.Default.Adjudicate(context.Background(), call); v.Kind != abi.VerdictAllow {
+			t.Fatalf("got %v/%s, want ALLOW", v.Kind, abi.ReasonName(v.Reason))
+		}
+	})
+
+	t.Run("truly ambiguous concurrent leases fail closed", func(t *testing.T) {
+		setup(t, "resolve-codex", 4003)
+		t.Setenv("FAK_LEASE_OWNER", "same-host")
+		oldLive := guardDevLeaseLive
+		guardDevLeaseLive = func(context.Context, string) ([]byte, error) {
+			return []byte(`[
+				{"lane":"codex","holder":"same-host","pid":4003,"mode":"exclusive","tree":["a/**"]},
+				{"lane":"codex","holder":"same-host","pid":4003,"mode":"exclusive","tree":["b/**"]}
+			]`), nil
+		}
+		t.Cleanup(func() { guardDevLeaseLive = oldLive })
+		err := installGuardDevAttestation("trace-11398-ambig", "")
+		if err == nil || !strings.Contains(err.Error(), "ambiguous live lane") {
+			t.Fatalf("err = %v, want ambiguous live lane", err)
+		}
+	})
 }

@@ -853,7 +853,7 @@ func prepareDispatchWorkerWorktree(root, spawnCWD, lane, key, baseSHA string, en
 		return spawnCWD, env, true
 	}
 
-	res := prepareManagedWorkerWorktreeFunc(root, lane, key, baseSHA, "", nil)
+	res := prepareManagedWorkerWorktreeFunc(root, lane, key, baseSHA, strings.TrimSpace(env["FAK_LEASE_ID"]), nil)
 	if !res.OK {
 		reason := strings.TrimSpace(res.Reason)
 		if reason == "" {
@@ -1003,6 +1003,16 @@ func dispatchTickLiveSpawn(root, runsDir string, opts dispatchTickOptions, pick 
 		env[agentQueueStatePathEnv] = opts.AgentQueueState
 		env[agentQueueAttemptIDEnv] = opts.AgentQueueAttempt
 		env[agentQueueNonceEnv] = opts.AgentQueueNonce
+	}
+	if acquired, _ := lease["acquired"].(bool); acquired {
+		if strings.TrimSpace(env["FAK_LEASE_ID"]) == "" && strings.TrimSpace(leaseID) != "" {
+			env["FAK_LEASE_ID"] = strings.TrimSpace(leaseID)
+		}
+		if strings.TrimSpace(env["FAK_LEASE_OWNER"]) == "" {
+			if holder := strings.TrimSpace(dispatchMapString(lease, "holder")); holder != "" {
+				env["FAK_LEASE_OWNER"] = holder
+			}
+		}
 	}
 	spawnCWD := firstString(grant.CWD, root)
 
