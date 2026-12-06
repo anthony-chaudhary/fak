@@ -1,6 +1,6 @@
 ---
 name: reap-20
-description: Run fak reap-census --json, enforce shift-left bloat/orphan birth gates, and execute witness-backed R0/R1/R2 codebase reaping. Use when auditing or retiring dead code, duplicate docs, or orphaned packages.
+description: Run fak reap-census, enforce bloat/orphan gates, and execute witness-backed R0/R1/R2 codebase reaping.
 disable-model-invocation: false
 user-invocable: true
 allowed-tools: Read, Bash, Write, Edit, Grep, Glob
