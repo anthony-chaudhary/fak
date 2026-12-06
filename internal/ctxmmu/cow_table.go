@@ -458,41 +458,60 @@ func (t *COWPageTable) MutateToken(sessionID string, tokenIndex int, newToken in
 	sess.mu.Lock()
 	defer sess.mu.Unlock()
 
-	currIdx := 0
-	for i, blk := range sess.Blocks {
-		if tokenIndex >= currIdx && tokenIndex < currIdx+blk.TokenCount {
-			offset := tokenIndex - currIdx
+	blockIdx, offset := locateTokenBlock(sess.Blocks, t.blockCapacity, tokenIndex, sess.TokenCount)
+	if blockIdx < 0 {
+		return ErrIndexOutOfBounds
+	}
+	blk := sess.Blocks[blockIdx]
 
-			// If block is shared, trigger Copy-On-Write
-			if blk.RefCount() > 1 || blk.immutable.Load() {
-				newBlock := t.allocBlockLocked()
+	if blk.RefCount() > 1 || blk.immutable.Load() {
+		newBlock := t.allocBlockLocked()
 
-				blk.mu.RLock()
-				newBlock.Tokens = append(newBlock.Tokens[:0], blk.Tokens...)
-				newBlock.TokenCount = len(newBlock.Tokens)
-				copy(newBlock.Buffer, blk.Buffer)
-				blk.mu.RUnlock()
-				newBlock.immutable.Store(false)
+		blk.mu.RLock()
+		newBlock.Tokens = append(newBlock.Tokens[:0], blk.Tokens...)
+		newBlock.TokenCount = len(newBlock.Tokens)
+		copy(newBlock.Buffer, blk.Buffer)
+		blk.mu.RUnlock()
+		newBlock.immutable.Store(false)
 
-				t.releaseBlockLocked(blk)
-				sess.Blocks[i] = newBlock
-				blk = newBlock
-			}
-
-			// Mutate token in private block
-			blk.mu.Lock()
-			blk.Tokens[offset] = newToken
-			off := offset * t.bytesPerToken
-			if off+8 <= len(blk.Buffer) {
-				binary.LittleEndian.PutUint64(blk.Buffer[off:], uint64(newToken))
-			}
-			blk.mu.Unlock()
-			return nil
-		}
-		currIdx += blk.TokenCount
+		t.releaseBlockLocked(blk)
+		sess.Blocks[blockIdx] = newBlock
+		blk = newBlock
 	}
 
-	return ErrIndexOutOfBounds
+	blk.mu.Lock()
+	blk.Tokens[offset] = newToken
+	off := offset * t.bytesPerToken
+	if off+8 <= len(blk.Buffer) {
+		binary.LittleEndian.PutUint64(blk.Buffer[off:], uint64(newToken))
+	}
+	blk.mu.Unlock()
+	return nil
+}
+
+func locateTokenBlock(blocks []*PageBlock, blockCapacity, tokenIndex, totalTokens int) (int, int) {
+	if blockCapacity > 0 && tokenIndex >= 0 && tokenIndex < totalTokens && len(blocks) > 0 {
+		last := len(blocks) - 1
+		lastBlk := blocks[last]
+		if lastBlk != nil && totalTokens-lastBlk.TokenCount == last*blockCapacity {
+			idx := tokenIndex / blockCapacity
+			off := tokenIndex % blockCapacity
+			if idx >= 0 && idx < len(blocks) {
+				blk := blocks[idx]
+				if blk != nil && off < blk.TokenCount {
+					return idx, off
+				}
+			}
+		}
+	}
+	curr := 0
+	for i, blk := range blocks {
+		if tokenIndex >= curr && tokenIndex < curr+blk.TokenCount {
+			return i, tokenIndex - curr
+		}
+		curr += blk.TokenCount
+	}
+	return -1, -1
 }
 
 func (t *COWPageTable) ReleaseSession(sessionID string) error {

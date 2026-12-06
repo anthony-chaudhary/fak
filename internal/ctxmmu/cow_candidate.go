@@ -224,40 +224,36 @@ func (c *ForkedCandidate) MutateToken(tokenIndex int, newToken int) error {
 	}
 
 	t := c.table
-	currIdx := 0
-	for i, blk := range c.Blocks {
-		if tokenIndex >= currIdx && tokenIndex < currIdx+blk.TokenCount {
-			offset := tokenIndex - currIdx
+	blockIdx, offset := locateTokenBlock(c.Blocks, t.blockCapacity, tokenIndex, c.TokenCount)
+	if blockIdx < 0 {
+		return ErrIndexOutOfBounds
+	}
+	blk := c.Blocks[blockIdx]
 
-			if blk.RefCount() > 1 || blk.immutable.Load() {
-				newBlock := t.allocBlockLockFree()
+	if blk.RefCount() > 1 || blk.immutable.Load() {
+		newBlock := t.allocBlockLockFree()
 
-				blk.mu.RLock()
-				newBlock.Tokens = append(newBlock.Tokens[:0], blk.Tokens...)
-				newBlock.TokenCount = len(newBlock.Tokens)
-				copy(newBlock.Buffer, blk.Buffer)
-				blk.mu.RUnlock()
-				newBlock.immutable.Store(false)
+		blk.mu.RLock()
+		newBlock.Tokens = append(newBlock.Tokens[:0], blk.Tokens...)
+		newBlock.TokenCount = len(newBlock.Tokens)
+		copy(newBlock.Buffer, blk.Buffer)
+		blk.mu.RUnlock()
+		newBlock.immutable.Store(false)
 
-				t.releaseBlockLockFree(blk)
-				c.Blocks[i] = newBlock
-				blk = newBlock
-			}
-
-			blk.mu.Lock()
-			blk.Tokens[offset] = newToken
-			off := offset * t.bytesPerToken
-			if off+8 <= len(blk.Buffer) {
-				binary.LittleEndian.PutUint64(blk.Buffer[off:], uint64(newToken))
-			}
-			blk.mu.Unlock()
-			c.SyncUMA()
-			return nil
-		}
-		currIdx += blk.TokenCount
+		t.releaseBlockLockFree(blk)
+		c.Blocks[blockIdx] = newBlock
+		blk = newBlock
 	}
 
-	return ErrIndexOutOfBounds
+	blk.mu.Lock()
+	blk.Tokens[offset] = newToken
+	off := offset * t.bytesPerToken
+	if off+8 <= len(blk.Buffer) {
+		binary.LittleEndian.PutUint64(blk.Buffer[off:], uint64(newToken))
+	}
+	blk.mu.Unlock()
+	c.SyncUMA()
+	return nil
 }
 
 // Squash squashes this candidate branch in <20µs, returning unshared blocks to the pool.
