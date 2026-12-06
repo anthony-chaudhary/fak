@@ -3553,7 +3553,9 @@
         {
             "command": "fak dev devindex leaf toolcatalog",
             "output_contains": "toolcatalog",
-            "lane": "toolcatalog"
+            "lane": "toolcatalog",
+            "default_on": true,
+            "default_reason": "internal/gateway, internal/agent, internal/ctxmmu, and fak skill invoke internal/toolcatalog on default tool-catalog resolution and audit paths without opt-in flags"
         },
         {
             "command": "fak dev devindex leaf toollint",
