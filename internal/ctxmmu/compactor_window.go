@@ -269,6 +269,9 @@ func (sw *SlidingWindow) EnforceHeadroom(maxCapacity int, policy HeadroomPolicy)
 				sum := sha256.Sum256(p.Content)
 				origBytes := len(p.Content)
 				origTok := p.Tokens
+				if origTok <= 0 {
+					origTok = EstimateTokens(p.Content)
+				}
 				var casRef string
 				if sw.compactor.config.CASPageOut {
 					casRef, err = sw.compactor.pageOutToCAS(p.Content)
@@ -290,7 +293,8 @@ func (sw *SlidingWindow) EnforceHeadroom(maxCapacity int, policy HeadroomPolicy)
 				p.Tokens = EstimateTokens(p.Content)
 				p.Resident = false
 				report.TombstonesCreated++
-				afterTok, afterBytes = sumTotals(sw.pages)
+				afterTok += p.Tokens - origTok
+				afterBytes += len(p.Content) - origBytes
 				if afterTok <= targetBudget {
 					break
 				}

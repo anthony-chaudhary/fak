@@ -255,64 +255,79 @@ func (p *ExpertResidencyPolicy) stageTransient(key expertResidencyKey, d ExpertD
 	}
 }
 
+type expertLRUNode struct {
+	key  expertResidencyKey
+	desc ExpertDescriptor
+	prev int
+	next int
+}
+
 type expertLRURing struct {
 	budget int64
 	used   int64
-	items  map[expertResidencyKey]ExpertDescriptor
-	order  []expertResidencyKey
+	index  map[expertResidencyKey]int
+	nodes  []expertLRUNode
+	free   []int
+	head   int
+	tail   int
 }
 
 func newExpertLRURing(budget int64) *expertLRURing {
-	return &expertLRURing{budget: budget, items: map[expertResidencyKey]ExpertDescriptor{}}
+	return &expertLRURing{
+		budget: budget,
+		index:  map[expertResidencyKey]int{},
+		head:   -1,
+		tail:   -1,
+	}
 }
 
-func (r *expertLRURing) len() int { return len(r.items) }
+func (r *expertLRURing) len() int { return len(r.index) }
 
 func (r *expertLRURing) has(key expertResidencyKey) bool {
-	_, ok := r.items[key]
+	_, ok := r.index[key]
 	return ok
 }
 
 func (r *expertLRURing) evictsOnInsert(bytes int64) (victim expertResidencyKey, ok bool) {
-	if bytes > r.budget || len(r.order) == 0 {
+	if bytes > r.budget || r.head == -1 {
 		return expertResidencyKey{}, false
 	}
 	if r.used+bytes <= r.budget {
 		return expertResidencyKey{}, false
 	}
-	return r.order[0], true
+	return r.nodes[r.head].key, true
 }
 
 // get returns a copy without changing recency.
 func (r *expertLRURing) get(key expertResidencyKey) (ExpertDescriptor, bool) {
-	d, ok := r.items[key]
-	return d, ok
+	idx, ok := r.index[key]
+	if !ok {
+		return ExpertDescriptor{}, false
+	}
+	return r.nodes[idx].desc, true
 }
 
 // touch returns a copy and marks the entry most-recently-used.
 func (r *expertLRURing) touch(key expertResidencyKey) (ExpertDescriptor, bool) {
-	d, ok := r.items[key]
+	idx, ok := r.index[key]
 	if !ok {
 		return ExpertDescriptor{}, false
 	}
-	r.bump(key)
-	return d, true
+	r.moveToTail(idx)
+	return r.nodes[idx].desc, true
 }
 
 // remove returns and drops an entry (used by promotion to move it between rings).
 func (r *expertLRURing) remove(key expertResidencyKey) (ExpertDescriptor, bool) {
-	d, ok := r.items[key]
+	idx, ok := r.index[key]
 	if !ok {
 		return ExpertDescriptor{}, false
 	}
-	delete(r.items, key)
+	d := r.nodes[idx].desc
+	delete(r.index, key)
 	r.used -= d.Bytes
-	for i, k := range r.order {
-		if k == key {
-			r.order = append(r.order[:i], r.order[i+1:]...)
-			break
-		}
-	}
+	r.unlink(idx)
+	r.releaseNode(idx)
 	return d, true
 }
 
@@ -322,31 +337,77 @@ func (r *expertLRURing) insert(key expertResidencyKey, d ExpertDescriptor) []exp
 		return nil
 	}
 	var evicted []expertResidencyKey
-	if prior, ok := r.items[key]; ok {
-		r.used -= prior.Bytes
-		delete(r.items, key)
+	if idx, ok := r.index[key]; ok {
+		r.used -= r.nodes[idx].desc.Bytes
+		delete(r.index, key)
+		r.unlink(idx)
+		r.releaseNode(idx)
 	}
-	for r.used+d.Bytes > r.budget && len(r.order) > 0 {
-		victim := r.order[0]
-		v := r.items[victim]
-		r.order = r.order[1:]
-		delete(r.items, victim)
-		r.used -= v.Bytes
+	for r.used+d.Bytes > r.budget && r.head != -1 {
+		vIdx := r.head
+		victim := r.nodes[vIdx].key
+		vBytes := r.nodes[vIdx].desc.Bytes
+		r.unlink(vIdx)
+		r.releaseNode(vIdx)
+		delete(r.index, victim)
+		r.used -= vBytes
 		evicted = append(evicted, victim)
 	}
-	r.items[key] = d
+	idx := r.allocNode(key, d)
+	r.appendTail(idx)
+	r.index[key] = idx
 	r.used += d.Bytes
-	r.order = append(r.order, key)
 	return evicted
 }
 
-// bump moves key to most-recently-used.
-func (r *expertLRURing) bump(key expertResidencyKey) {
-	for i, k := range r.order {
-		if k == key {
-			r.order = append(r.order[:i], r.order[i+1:]...)
-			break
-		}
+func (r *expertLRURing) allocNode(key expertResidencyKey, d ExpertDescriptor) int {
+	if n := len(r.free); n > 0 {
+		idx := r.free[n-1]
+		r.free = r.free[:n-1]
+		r.nodes[idx] = expertLRUNode{key: key, desc: d, prev: -1, next: -1}
+		return idx
 	}
-	r.order = append(r.order, key)
+	r.nodes = append(r.nodes, expertLRUNode{key: key, desc: d, prev: -1, next: -1})
+	return len(r.nodes) - 1
+}
+
+func (r *expertLRURing) releaseNode(idx int) {
+	r.nodes[idx] = expertLRUNode{prev: -1, next: -1}
+	r.free = append(r.free, idx)
+}
+
+func (r *expertLRURing) unlink(idx int) {
+	p := r.nodes[idx].prev
+	n := r.nodes[idx].next
+	if p != -1 {
+		r.nodes[p].next = n
+	} else {
+		r.head = n
+	}
+	if n != -1 {
+		r.nodes[n].prev = p
+	} else {
+		r.tail = p
+	}
+	r.nodes[idx].prev = -1
+	r.nodes[idx].next = -1
+}
+
+func (r *expertLRURing) appendTail(idx int) {
+	r.nodes[idx].prev = r.tail
+	r.nodes[idx].next = -1
+	if r.tail != -1 {
+		r.nodes[r.tail].next = idx
+	} else {
+		r.head = idx
+	}
+	r.tail = idx
+}
+
+func (r *expertLRURing) moveToTail(idx int) {
+	if idx == r.tail {
+		return
+	}
+	r.unlink(idx)
+	r.appendTail(idx)
 }
