@@ -492,6 +492,11 @@ func (t *Tokenizer) encode(text string, memo *encodeRunMemo) ([]int, error) {
 	if t.mergeRank == nil {
 		return nil, ErrEncodeUnsupported
 	}
+	if memo == nil && len(text) > parallelEncodeMinBytes && !t.metaspace {
+		if ids, err := t.encodeParallel(text); err != nil || ids != nil {
+			return ids, err
+		}
+	}
 	var ids []int
 	end := len(text)
 	if end > 0 {
@@ -600,11 +605,27 @@ func (t *Tokenizer) appendOrdinary(ids []int, chunk string, addedCheck func(int)
 	if chunk == "" {
 		return ids, nil
 	}
+	if !t.metaspace && len(chunk) > parallelEncodeMinBytes {
+		return t.appendOrdinaryParallel(ids, chunk, addedCheck)
+	}
+	return t.appendOrdinarySerial(ids, chunk, addedCheck)
+}
+
+func (t *Tokenizer) appendOrdinarySerial(ids []int, chunk string, addedCheck func(int) bool) ([]int, error) {
+	if chunk == "" {
+		return ids, nil
+	}
 	engine := t.getBPEEngine()
+	sc := engine.getScratch()
+	defer engine.putScratch(sc)
+	return t.appendOrdinarySerialScratch(engine, sc, ids, chunk, addedCheck)
+}
+
+func (t *Tokenizer) appendOrdinarySerialScratch(engine *bpeEngine, sc *bpeScratch, ids []int, chunk string, addedCheck func(int) bool) ([]int, error) {
 	if !t.metaspace {
 		err := t.forEachOrdinaryPiece(chunk, func(piece string) error {
 			var err error
-			ids, err = engine.appendByteLevelPiece(t, ids, piece, addedCheck)
+			ids, err = engine.appendByteLevelPieceScratch(t, ids, piece, addedCheck, sc)
 			return err
 		})
 		if err != nil {
@@ -623,7 +644,7 @@ func (t *Tokenizer) appendOrdinary(ids []int, chunk string, addedCheck func(int)
 				return nil
 			}
 		}
-		syms, err := engine.bpeSymbols(t, encoded)
+		syms, err := engine.bpeSymbolsScratch(t, encoded, sc)
 		if err != nil {
 			return err
 		}

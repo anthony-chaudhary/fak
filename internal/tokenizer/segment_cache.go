@@ -2,26 +2,33 @@ package tokenizer
 
 import (
 	"container/list"
-	"crypto/sha256"
+	"hash/maphash"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 )
 
-// SegmentCache is a content-addressed, bounded LRU of ordinary-run encodings that
-// many EncodeMemo instances (one per conversation) can share, so a conversation
-// chunk is encoded once per process instead of once per conversation. Keys are the
-// SHA-256 of the run text; a hit also compares the stored text, so a hash
-// collision can never return another run's IDs. A cache binds to the first
-// Tokenizer that uses it and bypasses any other, so IDs never cross vocabularies.
-// Entries are immutable: callers receive the retained slice and must not modify it
-// (the encoder only appends from it). Zero maxBytes/maxEntries select defaults.
-// Scope is one process; a cross-process store is out of scope here.
+const (
+	defaultSegmentCacheBytes   = 64 << 20
+	defaultSegmentCacheEntries = 65536
+	segmentCacheShards         = 32
+)
+
 type SegmentCache struct {
+	initOnce   sync.Once
+	tokenizer  atomic.Pointer[Tokenizer]
+	seed       maphash.Seed
+	shardMask  uint64
+	maxBytes   int
+	maxEntries int
+	shards     [segmentCacheShards]segmentShard
+}
+
+type segmentShard struct {
 	mu         sync.Mutex
-	tokenizer  *Tokenizer
-	entries    map[[sha256.Size]byte]*list.Element
-	lru        *list.List // front = most recently used
+	entries    map[uint64]*list.Element
+	lru        list.List
 	bytes      int
 	maxBytes   int
 	maxEntries int
@@ -31,54 +38,86 @@ type SegmentCache struct {
 }
 
 type segmentEntry struct {
-	key  [sha256.Size]byte
+	key  uint64
 	text string
 	ids  []int
 }
 
-const (
-	defaultSegmentCacheBytes   = 64 << 20
-	defaultSegmentCacheEntries = 65536
-)
-
-// SegmentCacheStats is a point-in-time snapshot of a SegmentCache.
 type SegmentCacheStats struct {
 	Hits, Misses, Evictions int
 	Entries, PayloadBytes   int
 }
 
-// NewSegmentCache returns an empty shared cache; non-positive bounds use defaults.
 func NewSegmentCache(maxBytes, maxEntries int) *SegmentCache {
-	if maxBytes <= 0 {
-		maxBytes = defaultSegmentCacheBytes
-	}
-	if maxEntries <= 0 {
-		maxEntries = defaultSegmentCacheEntries
-	}
-	return &SegmentCache{
-		entries:    make(map[[sha256.Size]byte]*list.Element),
-		lru:        list.New(),
+	c := &SegmentCache{
 		maxBytes:   maxBytes,
 		maxEntries: maxEntries,
 	}
+	c.ensureInit()
+	return c
 }
 
-// Stats reports hit/miss/eviction counters and current residency.
+func (c *SegmentCache) ensureInit() {
+	c.initOnce.Do(func() {
+		if c.maxBytes <= 0 {
+			c.maxBytes = defaultSegmentCacheBytes
+		}
+		if c.maxEntries <= 0 {
+			c.maxEntries = defaultSegmentCacheEntries
+		}
+		c.seed = maphash.MakeSeed()
+		numShards := 1
+		if c.maxEntries >= segmentCacheShards {
+			numShards = segmentCacheShards
+		}
+		c.shardMask = uint64(numShards - 1)
+		perBytes := c.maxBytes / numShards
+		if perBytes <= 0 {
+			perBytes = 1
+		}
+		perEntries := c.maxEntries / numShards
+		if perEntries <= 0 {
+			perEntries = 1
+		}
+		for i := 0; i < numShards; i++ {
+			c.shards[i].maxBytes = perBytes
+			c.shards[i].maxEntries = perEntries
+		}
+	})
+}
+
 func (c *SegmentCache) Stats() SegmentCacheStats {
 	if c == nil {
 		return SegmentCacheStats{}
 	}
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return SegmentCacheStats{Hits: c.hits, Misses: c.misses, Evictions: c.evictions, Entries: len(c.entries), PayloadBytes: c.bytes}
+	c.ensureInit()
+	var st SegmentCacheStats
+	n := int(c.shardMask) + 1
+	for i := 0; i < n; i++ {
+		s := &c.shards[i]
+		s.mu.Lock()
+		st.Hits += s.hits
+		st.Misses += s.misses
+		st.Evictions += s.evictions
+		st.Entries += len(s.entries)
+		st.PayloadBytes += s.bytes
+		s.mu.Unlock()
+	}
+	return st
 }
 
-// bind attaches the cache to t on first use and reports whether t may use it.
 func (c *SegmentCache) bind(t *Tokenizer) bool {
-	if c.tokenizer == nil {
-		c.tokenizer = t
+	cur := c.tokenizer.Load()
+	if cur == t {
+		return true
 	}
-	return c.tokenizer == t
+	if cur != nil {
+		return false
+	}
+	if c.tokenizer.CompareAndSwap(nil, t) {
+		return true
+	}
+	return c.tokenizer.Load() == t
 }
 
 func (c *SegmentCache) get(t *Tokenizer, text string) ([]int, bool) {
@@ -90,20 +129,25 @@ func (c *SegmentCache) getEntry(t *Tokenizer, text string) (string, []int, bool)
 	if c == nil {
 		return "", nil, false
 	}
-	key := sha256.Sum256([]byte(text))
-	c.mu.Lock()
-	defer c.mu.Unlock()
+	c.ensureInit()
 	if !c.bind(t) {
 		return "", nil, false
 	}
-	if el, ok := c.entries[key]; ok {
-		if e := el.Value.(*segmentEntry); e.text == text {
-			c.lru.MoveToFront(el)
-			c.hits++
-			return e.text, e.ids, true
+	key := maphash.String(c.seed, text)
+	s := &c.shards[key&c.shardMask]
+	s.mu.Lock()
+	if s.entries != nil {
+		if el, ok := s.entries[key]; ok {
+			if e := el.Value.(*segmentEntry); e.text == text {
+				s.lru.MoveToFront(el)
+				s.hits++
+				s.mu.Unlock()
+				return e.text, e.ids, true
+			}
 		}
 	}
-	c.misses++
+	s.misses++
+	s.mu.Unlock()
 	return "", nil, false
 }
 
@@ -111,27 +155,41 @@ func (c *SegmentCache) put(t *Tokenizer, text string, ids []int) {
 	if c == nil {
 		return
 	}
+	c.ensureInit()
+	if !c.bind(t) {
+		return
+	}
 	size := len(text) + len(ids)*(strconv.IntSize/8)
-	key := sha256.Sum256([]byte(text))
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if !c.bind(t) || size > c.maxBytes {
+	key := maphash.String(c.seed, text)
+	s := &c.shards[key&c.shardMask]
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if size > s.maxBytes {
 		return
 	}
-	if _, ok := c.entries[key]; ok {
-		return
+	if s.entries == nil {
+		s.entries = make(map[uint64]*list.Element)
 	}
-	c.entries[key] = c.lru.PushFront(&segmentEntry{key: key, text: strings.Clone(text), ids: append([]int(nil), ids...)})
-	c.bytes += size
-	for c.bytes > c.maxBytes || len(c.entries) > c.maxEntries {
-		oldest := c.lru.Back()
+	if el, ok := s.entries[key]; ok {
+		e := el.Value.(*segmentEntry)
+		if e.text == text {
+			return
+		}
+		s.lru.Remove(el)
+		s.bytes -= len(e.text) + len(e.ids)*(strconv.IntSize/8)
+		s.evictions++
+	}
+	s.entries[key] = s.lru.PushFront(&segmentEntry{key: key, text: strings.Clone(text), ids: append([]int(nil), ids...)})
+	s.bytes += size
+	for s.bytes > s.maxBytes || len(s.entries) > s.maxEntries {
+		oldest := s.lru.Back()
 		if oldest == nil {
 			break
 		}
 		e := oldest.Value.(*segmentEntry)
-		c.lru.Remove(oldest)
-		delete(c.entries, e.key)
-		c.bytes -= len(e.text) + len(e.ids)*(strconv.IntSize/8)
-		c.evictions++
+		s.lru.Remove(oldest)
+		delete(s.entries, e.key)
+		s.bytes -= len(e.text) + len(e.ids)*(strconv.IntSize/8)
+		s.evictions++
 	}
 }

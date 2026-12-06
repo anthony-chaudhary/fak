@@ -4,14 +4,15 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"sync/atomic"
 	"unicode/utf8"
 )
 
 const (
 	bpeNoSymbol       = uint32(math.MaxUint32)
 	bpeSmallCap       = 32
-	bpePieceCacheSize = 1024
-	bpePieceCacheMask = bpePieceCacheSize - 1
+	bpePieceCacheSets = 2048
+	bpePieceCacheMask = bpePieceCacheSets - 1
 	bpePieceMaxKey    = 32
 	bpePieceMaxIDs    = 16
 	bpeMaxPoolCap     = 65536
@@ -37,13 +38,16 @@ type bpePieceCacheEntry struct {
 	ids    [bpePieceMaxIDs]uint32
 	keyLen uint8
 	idsLen uint8
-	valid  bool
 }
 
 type bpeScratch struct {
 	nodes []bpeNodeID
 	heap  mergeHeap
-	cache [bpePieceCacheSize]bpePieceCacheEntry
+}
+
+type bpePieceCacheSet struct {
+	s0 atomic.Pointer[bpePieceCacheEntry]
+	s1 atomic.Pointer[bpePieceCacheEntry]
 }
 
 type bpeEngine struct {
@@ -54,6 +58,24 @@ type bpeEngine struct {
 	asciiToID   [128]uint32
 	runeToID    map[rune]uint32
 	scratchPool sync.Pool
+	pieceCache  [bpePieceCacheSets]bpePieceCacheSet
+}
+
+func (s *bpePieceCacheSet) lookup(piece string) *bpePieceCacheEntry {
+	if e := s.s0.Load(); e != nil && int(e.keyLen) == len(piece) && string(e.key[:e.keyLen]) == piece {
+		return e
+	}
+	if e := s.s1.Load(); e != nil && int(e.keyLen) == len(piece) && string(e.key[:e.keyLen]) == piece {
+		return e
+	}
+	return nil
+}
+
+func (s *bpePieceCacheSet) store(e *bpePieceCacheEntry) {
+	if old := s.s0.Load(); old != nil {
+		s.s1.Store(old)
+	}
+	s.s0.Store(e)
 }
 
 func hashMergeKey(k uint64) uint64 {
@@ -349,6 +371,10 @@ func (e *bpeEngine) mergeLargeNodes(sc *bpeScratch) {
 }
 
 func (e *bpeEngine) bpeSymbols(t *Tokenizer, encoded string) ([]string, error) {
+	return e.bpeSymbolsScratch(t, encoded, nil)
+}
+
+func (e *bpeEngine) bpeSymbolsScratch(t *Tokenizer, encoded string, sc *bpeScratch) ([]string, error) {
 	if len(encoded) == 0 {
 		return nil, nil
 	}
@@ -381,7 +407,10 @@ func (e *bpeEngine) bpeSymbols(t *Tokenizer, encoded string) ([]string, error) {
 		return out, nil
 	}
 
-	sc := e.getScratch()
+	owned := sc == nil
+	if owned {
+		sc = e.getScratch()
+	}
 	nodes := sc.nodes[:0]
 	for i := 0; i < n; i++ {
 		nodes = append(nodes, bpeNodeID{
@@ -406,7 +435,9 @@ func (e *bpeEngine) bpeSymbols(t *Tokenizer, encoded string) ([]string, error) {
 	for i := int32(0); i >= 0; i = sc.nodes[i].next {
 		out = append(out, encoded[sc.nodes[i].start:sc.nodes[i].end])
 	}
-	e.putScratch(sc)
+	if owned {
+		e.putScratch(sc)
+	}
 	return out, nil
 }
 
@@ -427,6 +458,10 @@ func (e *bpeEngine) lookupIgnoreMerges(t *Tokenizer, piece string, addedCheck fu
 }
 
 func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, addedCheck func(int) bool) ([]int, error) {
+	return e.appendByteLevelPieceScratch(t, ids, piece, addedCheck, nil)
+}
+
+func (e *bpeEngine) appendByteLevelPieceScratch(t *Tokenizer, ids []int, piece string, addedCheck func(int) bool, sc *bpeScratch) ([]int, error) {
 	if len(piece) == 0 {
 		return ids, nil
 	}
@@ -440,26 +475,24 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 
 	if len(piece) <= bpeSmallCap {
 		if addedCheck == nil {
-			sc := e.getScratch()
-			idx := hashPieceBytes(piece) & bpePieceCacheMask
-			entry := &sc.cache[idx]
-			if entry.valid && int(entry.keyLen) == len(piece) && string(entry.key[:entry.keyLen]) == piece {
+			set := &e.pieceCache[hashPieceBytes(piece)&bpePieceCacheMask]
+			if entry := set.lookup(piece); entry != nil {
 				for i := 0; i < int(entry.idsLen); i++ {
 					ids = append(ids, int(entry.ids[i]))
 				}
-				e.putScratch(sc)
 				return ids, nil
 			}
 			if t.ignoreMerges {
 				if id, ok := e.lookupIgnoreMerges(t, piece, nil); ok {
 					if id >= 0 {
+						entry := &bpePieceCacheEntry{
+							keyLen: uint8(len(piece)),
+							idsLen: 1,
+						}
 						copy(entry.key[:], piece)
-						entry.keyLen = uint8(len(piece))
 						entry.ids[0] = uint32(id)
-						entry.idsLen = 1
-						entry.valid = true
+						set.store(entry)
 					}
-					e.putScratch(sc)
 					return append(ids, id), nil
 				}
 			}
@@ -467,7 +500,6 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 			for i := 0; i < len(piece); i++ {
 				id := e.byteToID[piece[i]]
 				if id < 0 {
-					e.putScratch(sc)
 					return e.appendByteLevelPieceSlow(t, ids, piece, addedCheck)
 				}
 				syms[i] = uint32(id)
@@ -475,18 +507,18 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 			n := e.mergeSmallIDs(syms[:len(piece)])
 			for i := 0; i < n; i++ {
 				if syms[i] >= e.vocabLen {
-					e.putScratch(sc)
 					return e.appendByteLevelPieceSlow(t, ids, piece, addedCheck)
 				}
 			}
 			if n <= bpePieceMaxIDs {
+				entry := &bpePieceCacheEntry{
+					keyLen: uint8(len(piece)),
+					idsLen: uint8(n),
+				}
 				copy(entry.key[:], piece)
-				entry.keyLen = uint8(len(piece))
 				copy(entry.ids[:], syms[:n])
-				entry.idsLen = uint8(n)
-				entry.valid = true
+				set.store(entry)
 			}
-			e.putScratch(sc)
 			for i := 0; i < n; i++ {
 				ids = append(ids, int(syms[i]))
 			}
@@ -517,12 +549,17 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 		}
 	}
 
-	sc := e.getScratch()
+	owned := sc == nil
+	if owned {
+		sc = e.getScratch()
+	}
 	nodes := sc.nodes[:0]
 	for i := 0; i < len(piece); i++ {
 		id := e.byteToID[piece[i]]
 		if id < 0 {
-			e.putScratch(sc)
+			if owned {
+				e.putScratch(sc)
+			}
 			return e.appendByteLevelPieceSlow(t, ids, piece, addedCheck)
 		}
 		nodes = append(nodes, bpeNodeID{
@@ -538,21 +575,29 @@ func (e *bpeEngine) appendByteLevelPiece(t *Tokenizer, ids []int, piece string, 
 	for i := int32(0); i >= 0; i = sc.nodes[i].next {
 		uid := sc.nodes[i].id
 		if uid >= e.vocabLen {
-			e.putScratch(sc)
+			if owned {
+				e.putScratch(sc)
+			}
 			return e.appendByteLevelPieceSlow(t, ids[:origLen], piece, addedCheck)
 		}
 		var err error
 		ids, err = e.appendCheckedVocabID(t, ids, uid, addedCheck)
 		if err != nil {
 			if err == errBPEFallbackSlow {
-				e.putScratch(sc)
+				if owned {
+					e.putScratch(sc)
+				}
 				return e.appendByteLevelPieceSlow(t, ids[:origLen], piece, addedCheck)
 			}
-			e.putScratch(sc)
+			if owned {
+				e.putScratch(sc)
+			}
 			return nil, err
 		}
 	}
-	e.putScratch(sc)
+	if owned {
+		e.putScratch(sc)
+	}
 	return ids, nil
 }
 
