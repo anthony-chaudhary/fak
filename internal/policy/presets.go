@@ -1,9 +1,16 @@
 package policy
 
 import (
+	"bytes"
 	"embed"
 	"fmt"
-	"strings"
+	"maps"
+	"os"
+	"regexp"
+	"slices"
+	"sync"
+
+	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 )
 
 // The least-agency preset ladder (issue #3276).
@@ -73,6 +80,148 @@ var presetLadder = []string{
 	PresetAutonomous,
 }
 
+const presetValidRungsStr = PresetReadOnly + ", " + PresetProposeOnly + ", " + PresetBoundedWrite + ", " + PresetAutonomous
+
+type cachedPreset struct {
+	manifest []byte
+	rt       Runtime
+	err      error
+}
+
+var (
+	presetCacheOnce sync.Once
+	presetCache     map[string]cachedPreset
+)
+
+func initPresetCache() {
+	presetCacheOnce.Do(func() {
+		presetCache = make(map[string]cachedPreset, len(presetLadder))
+		for _, rung := range presetLadder {
+			b, err := presetFS.ReadFile("presets/" + rung + ".json")
+			if err != nil {
+				presetCache[rung] = cachedPreset{
+					err: fmt.Errorf("policy: preset %q is a ladder rung but has no embedded manifest: %w", rung, err),
+				}
+				continue
+			}
+			rt, err := ParseRuntime(b)
+			if err != nil {
+				presetCache[rung] = cachedPreset{
+					manifest: b,
+					err:      fmt.Errorf("policy preset %q: %w", rung, err),
+				}
+				continue
+			}
+			presetCache[rung] = cachedPreset{
+				manifest: b,
+				rt:       rt,
+			}
+		}
+	})
+}
+
+func cloneAdjudicatorPolicy(p adjudicator.Policy) adjudicator.Policy {
+	if p.Allow != nil {
+		p.Allow = maps.Clone(p.Allow)
+	}
+	if p.AllowPrefix != nil {
+		p.AllowPrefix = slices.Clone(p.AllowPrefix)
+	}
+	if p.Deny != nil {
+		p.Deny = maps.Clone(p.Deny)
+	}
+	if p.SelfModifyGlobs != nil {
+		p.SelfModifyGlobs = slices.Clone(p.SelfModifyGlobs)
+	}
+	if p.BlockedPathGlobs != nil {
+		p.BlockedPathGlobs = slices.Clone(p.BlockedPathGlobs)
+	}
+	if p.RedactFields != nil {
+		p.RedactFields = slices.Clone(p.RedactFields)
+	}
+	if p.ArgPredicates != nil {
+		p.ArgPredicates = slices.Clone(p.ArgPredicates)
+	}
+	if p.Profile != nil {
+		prof := *p.Profile
+		p.Profile = &prof
+	}
+	if p.Complain != nil {
+		p.Complain = maps.Clone(p.Complain)
+	}
+	if p.AdvisoryReasons != nil {
+		p.AdvisoryReasons = maps.Clone(p.AdvisoryReasons)
+	}
+	if p.OperatorApprovals != nil {
+		p.OperatorApprovals = maps.Clone(p.OperatorApprovals)
+	}
+	if p.SecretPatterns != nil {
+		p.SecretPatterns = append([]*regexp.Regexp(nil), p.SecretPatterns...)
+	}
+	if p.InlineEval != nil {
+		p.InlineEval = slices.Clone(p.InlineEval)
+	}
+	if p.EgressExtraDenyHosts != nil {
+		p.EgressExtraDenyHosts = slices.Clone(p.EgressExtraDenyHosts)
+	}
+	if p.ResearchEgressAllowHosts != nil {
+		p.ResearchEgressAllowHosts = slices.Clone(p.ResearchEgressAllowHosts)
+	}
+	if p.EgressBlockHosts != nil {
+		p.EgressBlockHosts = slices.Clone(p.EgressBlockHosts)
+	}
+	if p.EgressAllowHosts != nil {
+		p.EgressAllowHosts = slices.Clone(p.EgressAllowHosts)
+	}
+	if p.EgressBlockLists != nil {
+		p.EgressBlockLists = slices.Clone(p.EgressBlockLists)
+	}
+	if p.TestLanes != nil {
+		p.TestLanes = slices.Clone(p.TestLanes)
+	}
+	if p.ExemptLanes != nil {
+		p.ExemptLanes = slices.Clone(p.ExemptLanes)
+	}
+	return p
+}
+
+func cloneRuntime(rt Runtime) Runtime {
+	rt.Adjudicator = cloneAdjudicatorPolicy(rt.Adjudicator)
+	if rt.Sources != nil {
+		rt.Sources = maps.Clone(rt.Sources)
+	}
+	if rt.SafeSinks != nil {
+		rt.SafeSinks = slices.Clone(rt.SafeSinks)
+	}
+	if rt.AuthorizeRules != nil {
+		rt.AuthorizeRules = slices.Clone(rt.AuthorizeRules)
+	}
+	if rt.RateLimit != nil {
+		rl := *rt.RateLimit
+		rt.RateLimit = &rl
+	}
+	if rt.Isolation != nil {
+		iso := *rt.Isolation
+		rt.Isolation = &iso
+	}
+	if rt.ToolRuntime != nil {
+		tr := *rt.ToolRuntime
+		rt.ToolRuntime = &tr
+	}
+	if rt.InheritedCapabilities != nil {
+		ic := *rt.InheritedCapabilities
+		rt.InheritedCapabilities = &ic
+	}
+	if rt.SubagentDepth != nil {
+		sd := *rt.SubagentDepth
+		rt.SubagentDepth = &sd
+	}
+	if rt.GatedSinks != nil {
+		rt.GatedSinks = maps.Clone(rt.GatedSinks)
+	}
+	return rt
+}
+
 // isLadderRung reports whether name is one of the four reviewed rungs.
 func isLadderRung(name string) bool {
 	for _, rung := range presetLadder {
@@ -106,13 +255,17 @@ func PresetNames() []string {
 func PresetManifest(name string) ([]byte, error) {
 	if !isLadderRung(name) {
 		return nil, fmt.Errorf("policy: unknown preset %q; valid rungs (ascending write agency): %s",
-			name, strings.Join(PresetNames(), ", "))
+			name, presetValidRungsStr)
 	}
-	b, err := presetFS.ReadFile("presets/" + name + ".json")
-	if err != nil { // a ladder rung with no embedded file: a build-time breakage, not operator error
-		return nil, fmt.Errorf("policy: preset %q is a ladder rung but has no embedded manifest: %w", name, err)
+	initPresetCache()
+	entry, ok := presetCache[name]
+	if !ok || entry.manifest == nil {
+		if entry.err != nil {
+			return nil, entry.err
+		}
+		return nil, fmt.Errorf("policy: preset %q is a ladder rung but has no embedded manifest", name)
 	}
-	return b, nil
+	return bytes.Clone(entry.manifest), nil
 }
 
 // LoadPreset resolves a built-in least-agency preset by name into the full
@@ -120,13 +273,28 @@ func PresetManifest(name string) ([]byte, error) {
 // Callers wanting only the name-level capability floor take rt.Adjudicator, as
 // Load does.
 func LoadPreset(name string) (Runtime, error) {
-	b, err := PresetManifest(name)
-	if err != nil {
-		return Runtime{}, err
+	if !isLadderRung(name) {
+		return Runtime{}, fmt.Errorf("policy: unknown preset %q; valid rungs (ascending write agency): %s",
+			name, presetValidRungsStr)
 	}
-	rt, err := ParseRuntime(b)
-	if err != nil {
-		return Runtime{}, fmt.Errorf("policy preset %q: %w", name, err)
+	if os.Getenv(AdvisoryEnv) != "" || os.Getenv(AutoRepairEnv) != "" || os.Getenv("FAK_POLICY_PERM_RULESET") != "" {
+		b, err := PresetManifest(name)
+		if err != nil {
+			return Runtime{}, err
+		}
+		rt, err := ParseRuntime(b)
+		if err != nil {
+			return Runtime{}, fmt.Errorf("policy preset %q: %w", name, err)
+		}
+		return rt, nil
 	}
-	return rt, nil
+	initPresetCache()
+	entry, ok := presetCache[name]
+	if !ok {
+		return Runtime{}, fmt.Errorf("policy: preset %q is a ladder rung but has no embedded manifest", name)
+	}
+	if entry.err != nil {
+		return Runtime{}, entry.err
+	}
+	return cloneRuntime(entry.rt), nil
 }

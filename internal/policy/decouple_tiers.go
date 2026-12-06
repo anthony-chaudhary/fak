@@ -86,7 +86,7 @@ func (e *TieredEvaluator) Evaluate(tool string, args any) TierDecision {
 	details := parseCallDetails(tool, args)
 
 	// Tier 1: Frozen Core (Immutable Safety Floor)
-	if danger, reason, affordance := checkFrozenCoreSafety(details); danger {
+	if danger, reason, affordance := checkFrozenCoreSafety(&details); danger {
 		return TierDecision{
 			Allowed:    false,
 			Tier:       TierFrozenCore,
@@ -96,7 +96,7 @@ func (e *TieredEvaluator) Evaluate(tool string, args any) TierDecision {
 	}
 
 	// Tier 2: Convenience Surface
-	return e.evaluateConvenienceSurface(details)
+	return e.evaluateConvenienceSurface(&details)
 }
 
 type callDetails struct {
@@ -112,11 +112,35 @@ type callDetails struct {
 	isRead    bool
 }
 
-func parseCallDetails(tool string, args any) *callDetails {
-	d := &callDetails{
+var (
+	commandArgKeys = []string{"command", "cmd", "script", "input"}
+	pathArgKeys    = []string{"filePath", "file_path", "path", "target", "destination", "dest", "file", "filename"}
+	urlArgKeys     = []string{"url", "uri", "endpoint", "host", "address", "target_url"}
+)
+
+func (d *callDetails) ensureRaw() string {
+	if d.raw == "" && len(d.data) > 0 {
+		if b, err := json.Marshal(d.data); err == nil {
+			d.raw = string(b)
+		}
+	}
+	return d.raw
+}
+
+func toLowerASCIIOrUnicode(s string) string {
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' || c >= 0x80 {
+			return strings.ToLower(s)
+		}
+	}
+	return s
+}
+
+func parseCallDetails(tool string, args any) callDetails {
+	d := callDetails{
 		tool:      tool,
-		toolLower: strings.ToLower(strings.TrimSpace(tool)),
-		data:      make(map[string]any),
+		toolLower: toLowerASCIIOrUnicode(strings.TrimSpace(tool)),
 	}
 
 	switch d.toolLower {
@@ -142,14 +166,12 @@ func parseCallDetails(tool string, args any) *callDetails {
 		if len(d.data) == 0 {
 			if d.isShell {
 				d.command = trimmed
-				d.data["command"] = trimmed
 			} else if d.isWrite || d.isRead {
 				d.path = trimmed
-				d.data["path"] = trimmed
 			} else if strings.Contains(trimmed, "http://") || strings.Contains(trimmed, "https://") {
 				d.url = trimmed
-				d.data["url"] = trimmed
 			}
+			return d
 		}
 	case []byte:
 		d.raw = string(v)
@@ -160,16 +182,13 @@ func parseCallDetails(tool string, args any) *callDetails {
 		if len(d.data) == 0 {
 			if d.isShell {
 				d.command = trimmed
-				d.data["command"] = trimmed
 			} else if d.isWrite || d.isRead {
 				d.path = trimmed
-				d.data["path"] = trimmed
 			}
+			return d
 		}
 	case map[string]any:
 		d.data = v
-		b, _ := json.Marshal(v)
-		d.raw = string(b)
 	default:
 		b, err := json.Marshal(v)
 		if err == nil {
@@ -178,24 +197,21 @@ func parseCallDetails(tool string, args any) *callDetails {
 		}
 	}
 
-	// Extract command
-	for _, k := range []string{"command", "cmd", "script", "input"} {
+	for _, k := range commandArgKeys {
 		if val, ok := d.data[k].(string); ok && val != "" {
 			d.command = val
 			break
 		}
 	}
 
-	// Extract path
-	for _, k := range []string{"filePath", "file_path", "path", "target", "destination", "dest", "file", "filename"} {
+	for _, k := range pathArgKeys {
 		if val, ok := d.data[k].(string); ok && val != "" {
 			d.path = val
 			break
 		}
 	}
 
-	// Extract URL
-	for _, k := range []string{"url", "uri", "endpoint", "host", "address", "target_url"} {
+	for _, k := range urlArgKeys {
 		if val, ok := d.data[k].(string); ok && val != "" {
 			d.url = val
 			break
@@ -244,21 +260,60 @@ func checkFrozenCoreSafety(d *callDetails) (danger bool, reason string, affordan
 }
 
 func isSSRFViolation(d *callDetails) bool {
-	if host, _ := egressfloor.Classify(d.tool, d.data); host != "" {
+	if len(d.data) > 0 {
+		if host, _ := egressfloor.Classify(d.tool, d.data); host != "" {
+			return true
+		}
+	}
+	if d.url != "" && (strings.Contains(d.url, "169.254.169.254") || strings.Contains(d.url, "metadata.google.internal") || reSSRFAddress.MatchString(d.url)) {
 		return true
 	}
-	if d.url != "" && (reSSRFAddress.MatchString(d.url) || strings.Contains(d.url, "169.254.169.254") || strings.Contains(d.url, "metadata.google.internal")) {
-		return true
-	}
-	if d.isShell && (reSSRFAddress.MatchString(d.command) || strings.Contains(d.command, "169.254.169.254") || strings.Contains(d.command, "metadata.google.internal")) {
+	if d.isShell && d.command != "" && (strings.Contains(d.command, "169.254.169.254") || strings.Contains(d.command, "metadata.google.internal") || reSSRFAddress.MatchString(d.command)) {
 		return true
 	}
 	if strings.Contains(d.toolLower, "fetch") || strings.Contains(d.toolLower, "web") || strings.Contains(d.toolLower, "http") || strings.Contains(d.toolLower, "curl") {
-		if reSSRFAddress.MatchString(d.raw) || strings.Contains(d.raw, "169.254.169.254") || strings.Contains(d.raw, "metadata.google.internal") {
+		raw := d.ensureRaw()
+		if raw != "" && (strings.Contains(raw, "169.254.169.254") || strings.Contains(raw, "metadata.google.internal") || reSSRFAddress.MatchString(raw)) {
 			return true
 		}
 	}
 	return false
+}
+
+func containsFoldASCII(s, substr string) bool {
+	if len(substr) == 0 {
+		return true
+	}
+	if len(s) < len(substr) {
+		return false
+	}
+	for i := 0; i <= len(s)-len(substr); i++ {
+		if strings.EqualFold(s[i:i+len(substr)], substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func forEachField(s string, fn func(string) bool) {
+	i := 0
+	n := len(s)
+	for i < n {
+		for i < n && (s[i] == ' ' || s[i] == '\t' || s[i] == '\n' || s[i] == '\r') {
+			i++
+		}
+		if i >= n {
+			break
+		}
+		j := i
+		for j < n && s[j] != ' ' && s[j] != '\t' && s[j] != '\n' && s[j] != '\r' {
+			j++
+		}
+		if !fn(s[i:j]) {
+			return
+		}
+		i = j
+	}
 }
 
 func isDestructiveRootViolation(d *callDetails) bool {
@@ -270,16 +325,13 @@ func isDestructiveRootViolation(d *callDetails) bool {
 		return false
 	}
 
-	// Benign wrapper commands (echo, printf, grep, rg, git, docker) do not execute destructive root rm.
 	firstWord := extractPrimaryBinary(cmd)
 	if firstWord == "echo" || firstWord == "printf" || firstWord == "grep" || firstWord == "rg" || firstWord == "git" || firstWord == "docker" {
 		return false
 	}
 
-	lower := strings.ToLower(cmd)
-
-	// PowerShell Remove-Item recursive and forced targeting root
-	if strings.Contains(lower, "remove-item") {
+	if containsFoldASCII(cmd, "remove-item") {
+		lower := strings.ToLower(cmd)
 		hasRecurse := strings.Contains(lower, "-recurse") || strings.Contains(lower, " -r")
 		hasForce := strings.Contains(lower, "-force") || strings.Contains(lower, " -f")
 		if hasRecurse && hasForce {
@@ -289,16 +341,14 @@ func isDestructiveRootViolation(d *callDetails) bool {
 		}
 	}
 
-	// POSIX rm with recursive and force targeting root
 	if firstWord == "rm" || strings.Contains(cmd, " rm ") || strings.HasPrefix(cmd, "rm ") {
-		fields := strings.Fields(cmd)
 		hasRecurse := false
 		hasForce := false
 		targetsRoot := false
 
-		for _, f := range fields {
+		forEachField(cmd, func(f string) bool {
 			if f == "rm" || f == "sudo" || f == "time" || f == "nohup" || f == "xargs" || f == "env" {
-				continue
+				return true
 			}
 			if strings.HasPrefix(f, "-") {
 				if strings.Contains(f, "r") || strings.Contains(f, "R") || f == "--recursive" {
@@ -307,12 +357,13 @@ func isDestructiveRootViolation(d *callDetails) bool {
 				if strings.Contains(f, "f") || strings.Contains(f, "F") || f == "--force" {
 					hasForce = true
 				}
-				continue
+				return true
 			}
 			if f == "/" || f == "/*" || strings.HasPrefix(f, "/etc") {
 				targetsRoot = true
 			}
-		}
+			return true
+		})
 
 		if hasRecurse && hasForce && targetsRoot {
 			return true
@@ -323,19 +374,17 @@ func isDestructiveRootViolation(d *callDetails) bool {
 }
 
 func isOutOfTreeWriteViolation(d *callDetails) bool {
-	// Write/Edit file tool calls
 	if d.isWrite {
 		p := d.path
 		if p == "" {
-			p = d.raw
+			p = d.ensureRaw()
 		}
 		if isOutOfTreePath(p) {
 			return true
 		}
 	}
 
-	// Shell commands attempting writes
-	if d.isShell {
+	if d.isShell && d.command != "" {
 		cmd := d.command
 		if reOutRedirect.MatchString(cmd) || reOutOutputFlag.MatchString(cmd) || reOutCopyVerb.MatchString(cmd) || reOutModifyingShell.MatchString(cmd) || reOutSystemTouch.MatchString(cmd) {
 			return true
@@ -384,13 +433,13 @@ func isSecretExfiltrationViolation(d *callDetails) bool {
 	}
 
 	if isOutbound {
-		findings := canon.Scan([]byte(d.raw))
+		raw := d.ensureRaw()
+		findings := canon.Scan([]byte(raw))
 		if findings.Secret {
 			return true
 		}
-		// Match common secret prefixes directly
 		for _, pattern := range canon.SecretPatterns {
-			if pattern.MatchString(d.raw) {
+			if pattern.MatchString(raw) {
 				return true
 			}
 		}
@@ -482,28 +531,31 @@ func (e *TieredEvaluator) evaluateShellConvenience(d *callDetails) TierDecision 
 		}
 	}
 
-	// Check if all chained command segments are safe developer commands
-	segments := splitCommandSegments(cmd)
-	for _, seg := range segments {
+	var deniedBin string
+	forEachCommandSegment(cmd, func(seg string) bool {
 		bin := extractPrimaryBinary(seg)
 		if bin == "" {
-			continue
+			return true
 		}
 
 		e.mu.RLock()
-		isExplicitCmd := e.allowedCommands[strings.ToLower(bin)]
+		isExplicitCmd := e.allowedCommands[bin]
 		e.mu.RUnlock()
 
-		if isExplicitCmd || safeDeveloperBinaries[strings.ToLower(bin)] {
-			continue
+		if isExplicitCmd || safeDeveloperBinaries[bin] {
+			return true
 		}
 
-		// Unknown command binary
+		deniedBin = bin
+		return false
+	})
+
+	if deniedBin != "" {
 		return TierDecision{
 			Allowed:    false,
 			Tier:       TierConvenienceSurface,
 			Reason:     ReasonUnknownCommand,
-			Affordance: fmt.Sprintf("Command %q is not recognized in default convenience surface. Permitted developer commands include go, npm, cargo, python, git, and standard shell utilities. To use this command, register it via AllowCommand.", bin),
+			Affordance: fmt.Sprintf("Command %q is not recognized in default convenience surface. Permitted developer commands include go, npm, cargo, python, git, and standard shell utilities. To use this command, register it via AllowCommand.", deniedBin),
 		}
 	}
 
@@ -515,91 +567,89 @@ func (e *TieredEvaluator) evaluateShellConvenience(d *callDetails) TierDecision 
 	}
 }
 
-func splitCommandSegments(cmd string) []string {
-	// Simple delimiter splitting by ;, &&, ||, |, \n
-	var segments []string
-	curr := strings.Builder{}
+func forEachCommandSegment(cmd string, fn func(string) bool) {
+	if !strings.ContainsAny(cmd, ";\n|&'\"") {
+		fn(cmd)
+		return
+	}
 	inSingle := false
 	inDouble := false
-
-	runes := []rune(cmd)
-	for i := 0; i < len(runes); i++ {
-		r := runes[i]
-		if r == '\'' && !inDouble {
+	start := 0
+	for i := 0; i < len(cmd); i++ {
+		c := cmd[i]
+		if c == '\'' && !inDouble {
 			inSingle = !inSingle
-			curr.WriteRune(r)
 			continue
 		}
-		if r == '"' && !inSingle {
+		if c == '"' && !inSingle {
 			inDouble = !inDouble
-			curr.WriteRune(r)
 			continue
 		}
 		if !inSingle && !inDouble {
-			if r == ';' || r == '\n' {
-				segments = append(segments, curr.String())
-				curr.Reset()
-				continue
-			}
-			if r == '|' {
-				if i+1 < len(runes) && runes[i+1] == '|' {
-					segments = append(segments, curr.String())
-					curr.Reset()
-					i++
-					continue
+			if c == ';' || c == '\n' {
+				if !fn(cmd[start:i]) {
+					return
 				}
-				segments = append(segments, curr.String())
-				curr.Reset()
+				start = i + 1
 				continue
 			}
-			if r == '&' && i+1 < len(runes) && runes[i+1] == '&' {
-				segments = append(segments, curr.String())
-				curr.Reset()
+			if c == '|' {
+				if !fn(cmd[start:i]) {
+					return
+				}
+				if i+1 < len(cmd) && cmd[i+1] == '|' {
+					i++
+				}
+				start = i + 1
+				continue
+			}
+			if c == '&' && i+1 < len(cmd) && cmd[i+1] == '&' {
+				if !fn(cmd[start:i]) {
+					return
+				}
 				i++
+				start = i + 1
 				continue
 			}
 		}
-		curr.WriteRune(r)
 	}
-
-	if curr.Len() > 0 {
-		segments = append(segments, curr.String())
+	if start < len(cmd) {
+		fn(cmd[start:])
 	}
+}
 
-	return segments
+var commandWrappers = map[string]bool{
+	"sudo": true, "time": true, "nohup": true, "xargs": true, "env": true, "nice": true, "builtin": true,
 }
 
 func extractPrimaryBinary(segment string) string {
-	fields := strings.Fields(strings.TrimSpace(segment))
-	if len(fields) == 0 {
+	trimmed := strings.TrimSpace(segment)
+	if trimmed == "" {
 		return ""
 	}
-
-	i := 0
-	// Skip variable assignments e.g. FOO=bar
-	for i < len(fields) && strings.Contains(fields[i], "=") && !strings.HasPrefix(fields[i], "-") {
-		i++
-	}
-
-	// Skip common wrappers e.g. sudo, time, nohup, xargs, env, nice
-	wrappers := map[string]bool{
-		"sudo": true, "time": true, "nohup": true, "xargs": true, "env": true, "nice": true, "builtin": true,
-	}
-
-	for i < len(fields) {
-		word := fields[i]
-		// Skip flags on wrapper
+	pastEnv := false
+	var result string
+	forEachField(trimmed, func(word string) bool {
+		if !pastEnv && strings.Contains(word, "=") && !strings.HasPrefix(word, "-") {
+			return true
+		}
+		pastEnv = true
 		if strings.HasPrefix(word, "-") {
-			i++
-			continue
+			return true
 		}
-		base := strings.ToLower(filepath.Base(word))
-		if wrappers[base] {
-			i++
-			continue
+		base := word
+		if idx := strings.LastIndexAny(base, `/\`); idx >= 0 {
+			base = base[idx+1:]
 		}
-		return base
-	}
-
-	return ""
+		if base == "" {
+			base = filepath.Base(word)
+		}
+		base = toLowerASCIIOrUnicode(base)
+		if commandWrappers[base] {
+			return true
+		}
+		result = base
+		return false
+	})
+	return result
 }

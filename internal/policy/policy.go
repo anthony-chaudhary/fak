@@ -564,7 +564,7 @@ func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
 			return TierDecision{Allowed: false, Tier: TierFrozenCore, Reason: "denied by permission ruleset"}
 		}
 	}
-	rawArgs := marshalTierCallArgs(args, details)
+	rawArgs := marshalTierCallArgs(args, &details)
 	v := adjudicator.New(p).Adjudicate(context.Background(), &abi.ToolCall{
 		Tool: tool,
 		Args: abi.Ref{Kind: abi.RefInline, Inline: rawArgs},

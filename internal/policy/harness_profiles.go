@@ -1,10 +1,15 @@
 package policy
 
 import (
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
+	"sync"
+
+	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 )
 
 //go:embed harness-profiles.json
@@ -165,61 +170,164 @@ func shellRuleArg(alias harnessShellAlias, set harnessRuleSet) string {
 	return set.Arg
 }
 
-// ShellDangerRuleSetsFor returns the inherited danger classes for a shell-like
-// tool name. It recognizes committed aliases plus namespaced dot and MCP `__`
-// forms whose final segment is an unambiguous shell program.
-func ShellDangerRuleSetsFor(tool string) []string {
-	tool = strings.TrimSpace(tool)
-	if tool == "" {
-		return nil
-	}
-	var prof harnessProfilesDoc
-	if err := json.Unmarshal(harnessProfilesJSON, &prof); err != nil {
-		return nil // embedded data is CI-linted; fail closed at its callers
-	}
-	for _, alias := range prof.ShellAliases {
-		if strings.EqualFold(alias.Name, tool) {
-			return append([]string(nil), alias.Inherits...)
-		}
-	}
-	switch shellToolSegment(tool) {
-	case "powershell", "pwsh":
-		return []string{"windows_shell"}
-	case "bash", "sh", "zsh", "fish", "ksh", "csh", "tcsh":
-		return []string{"posix_shell"}
-	default:
-		return nil
-	}
+type compiledShellAlias struct {
+	nameExact  string
+	inherits   []string
+	rules      []ArgRule
+	predicates []adjudicator.ArgPredicate
 }
 
-// ShellDangerRulesFor materializes the shared danger classes for tool as
-// manifest rules. The returned rules are fresh values and can be compiled into
-// a live Runtime without mutating the embedded profile data.
-func ShellDangerRulesFor(tool string) ([]ArgRule, bool) {
-	var prof harnessProfilesDoc
-	if err := json.Unmarshal(harnessProfilesJSON, &prof); err != nil {
-		return nil, false
-	}
-	sets := ShellDangerRuleSetsFor(tool)
-	if len(sets) == 0 {
-		return nil, false
-	}
-	alias, declared := shellAliasFor(prof, tool)
-	var out []ArgRule
+type compiledHarnessProfiles struct {
+	doc            harnessProfilesDoc
+	aliasesByLower map[string]compiledShellAlias
+	aliasesByExact map[string]harnessShellAlias
+	windowsSets    []string
+	posixSets      []string
+	windowsRules   []ArgRule
+	posixRules     []ArgRule
+	windowsPreds   []adjudicator.ArgPredicate
+	posixPreds     []adjudicator.ArgPredicate
+	err            error
+}
+
+type compiledCodexSchema struct {
+	doc capturedToolSchemaDoc
+	err error
+}
+
+var (
+	compiledProfilesOnce sync.Once
+	compiledProfilesData compiledHarnessProfiles
+
+	compiledSchemaOnce sync.Once
+	compiledSchemaData compiledCodexSchema
+
+	lintHarnessCacheMu sync.RWMutex
+	lintHarnessCache   = make(map[[32]byte][]string)
+)
+
+func buildCompiledRulesAndPreds(doc harnessProfilesDoc, tool string, sets []string, alias harnessShellAlias, declared bool) ([]ArgRule, []adjudicator.ArgPredicate, bool) {
+	var rules []ArgRule
 	for _, setName := range sets {
-		set, ok := prof.ShellRuleSets[setName]
+		set, ok := doc.ShellRuleSets[setName]
 		if !ok {
-			return nil, false
+			return nil, nil, false
 		}
 		arg := set.Arg
 		if declared {
 			arg = shellRuleArg(alias, set)
 		}
 		for _, entry := range set.Rules {
-			out = append(out, ArgRule{Tool: tool, Arg: arg, DenyRegex: entry.DenyRegex})
+			rules = append(rules, ArgRule{Tool: tool, Arg: arg, DenyRegex: entry.DenyRegex})
 		}
 	}
-	return out, len(out) > 0
+	if len(rules) == 0 {
+		return nil, nil, false
+	}
+	preds, err := compileArgRules(rules)
+	if err != nil {
+		return rules, nil, true
+	}
+	return rules, preds, true
+}
+
+func getCompiledHarnessProfiles() *compiledHarnessProfiles {
+	compiledProfilesOnce.Do(func() {
+		var prof harnessProfilesDoc
+		if err := json.Unmarshal(harnessProfilesJSON, &prof); err != nil {
+			compiledProfilesData.err = err
+			return
+		}
+		compiledProfilesData.doc = prof
+		compiledProfilesData.aliasesByLower = make(map[string]compiledShellAlias, len(prof.ShellAliases))
+		compiledProfilesData.aliasesByExact = make(map[string]harnessShellAlias, len(prof.ShellAliases))
+		for _, alias := range prof.ShellAliases {
+			compiledProfilesData.aliasesByExact[alias.Name] = alias
+			rules, preds, _ := buildCompiledRulesAndPreds(prof, alias.Name, alias.Inherits, alias, true)
+			compiledProfilesData.aliasesByLower[strings.ToLower(alias.Name)] = compiledShellAlias{
+				nameExact:  alias.Name,
+				inherits:   slices.Clone(alias.Inherits),
+				rules:      rules,
+				predicates: preds,
+			}
+		}
+		compiledProfilesData.windowsSets = []string{"windows_shell"}
+		compiledProfilesData.posixSets = []string{"posix_shell"}
+		compiledProfilesData.windowsRules, compiledProfilesData.windowsPreds, _ = buildCompiledRulesAndPreds(prof, "", compiledProfilesData.windowsSets, harnessShellAlias{}, false)
+		compiledProfilesData.posixRules, compiledProfilesData.posixPreds, _ = buildCompiledRulesAndPreds(prof, "", compiledProfilesData.posixSets, harnessShellAlias{}, false)
+	})
+	return &compiledProfilesData
+}
+
+func getCompiledCodexSchema() *compiledCodexSchema {
+	compiledSchemaOnce.Do(func() {
+		var captured capturedToolSchemaDoc
+		if err := json.Unmarshal(codexToolSchemaJSON, &captured); err != nil {
+			compiledSchemaData.err = err
+			return
+		}
+		compiledSchemaData.doc = captured
+	})
+	return &compiledSchemaData
+}
+
+func (c *compiledHarnessProfiles) lookupShell(tool string) (sets []string, rules []ArgRule, preds []adjudicator.ArgPredicate, exactName string, ok bool) {
+	if c.err != nil {
+		return nil, nil, nil, "", false
+	}
+	trimmed := strings.TrimSpace(tool)
+	if trimmed == "" {
+		return nil, nil, nil, "", false
+	}
+	if alias, found := c.aliasesByLower[strings.ToLower(trimmed)]; found {
+		return alias.inherits, alias.rules, alias.predicates, alias.nameExact, true
+	}
+	switch shellToolSegment(trimmed) {
+	case "powershell", "pwsh":
+		return c.windowsSets, c.windowsRules, c.windowsPreds, "", true
+	case "bash", "sh", "zsh", "fish", "ksh", "csh", "tcsh":
+		return c.posixSets, c.posixRules, c.posixPreds, "", true
+	default:
+		return nil, nil, nil, "", false
+	}
+}
+
+// ShellDangerRuleSetsFor returns the inherited danger classes for a shell-like
+// tool name. It recognizes committed aliases plus namespaced dot and MCP `__`
+// forms whose final segment is an unambiguous shell program.
+func ShellDangerRuleSetsFor(tool string) []string {
+	sets, _, _, _, ok := getCompiledHarnessProfiles().lookupShell(tool)
+	if !ok || len(sets) == 0 {
+		return nil
+	}
+	return slices.Clone(sets)
+}
+
+// ShellDangerRulesFor materializes the shared danger classes for tool as
+// manifest rules. The returned rules are fresh values and can be compiled into
+// a live Runtime without mutating the embedded profile data.
+func ShellDangerRulesFor(tool string) ([]ArgRule, bool) {
+	_, rules, _, exactName, ok := getCompiledHarnessProfiles().lookupShell(tool)
+	if !ok || len(rules) == 0 {
+		return nil, false
+	}
+	out := make([]ArgRule, len(rules))
+	copy(out, rules)
+	if exactName != tool {
+		for i := range out {
+			out[i].Tool = tool
+		}
+	}
+	return out, true
+}
+
+func isDuplicatePredicate(existing []adjudicator.ArgPredicate, candidate adjudicator.ArgPredicate) bool {
+	for _, ex := range existing {
+		if strings.EqualFold(ex.Tool, candidate.Tool) && ex.Arg == candidate.Arg && ex.Kind == candidate.Kind && ex.Re != nil && candidate.Re != nil && ex.Re.String() == candidate.Re.String() {
+			return true
+		}
+	}
+	return false
 }
 
 // AttachShellDangerRules compiles and appends the inherited danger rules for a
@@ -228,34 +336,62 @@ func AttachShellDangerRules(rt *Runtime, tool string) []string {
 	if rt == nil {
 		return nil
 	}
-	rules, ok := ShellDangerRulesFor(tool)
-	if !ok {
+	sets, _, preds, exactName, ok := getCompiledHarnessProfiles().lookupShell(tool)
+	if !ok || len(preds) == 0 {
 		return nil
 	}
-	preds, err := compileArgRules(rules)
-	if err != nil {
-		return nil // embedded patterns are compile-tested by the profile lint
-	}
+	needToolOverride := exactName != tool
+	existingLen := len(rt.Adjudicator.ArgPredicates)
+	missing := 0
 	for _, candidate := range preds {
-		duplicate := false
-		for _, existing := range rt.Adjudicator.ArgPredicates {
-			if strings.EqualFold(existing.Tool, candidate.Tool) && existing.Arg == candidate.Arg && existing.Kind == candidate.Kind && existing.Re != nil && candidate.Re != nil && existing.Re.String() == candidate.Re.String() {
-				duplicate = true
-				break
+		if needToolOverride {
+			candidate.Tool = tool
+		}
+		if !isDuplicatePredicate(rt.Adjudicator.ArgPredicates[:existingLen], candidate) {
+			missing++
+		}
+	}
+	if missing > 0 {
+		grown := make([]adjudicator.ArgPredicate, existingLen, existingLen+missing)
+		copy(grown, rt.Adjudicator.ArgPredicates)
+		for _, candidate := range preds {
+			if needToolOverride {
+				candidate.Tool = tool
+			}
+			if !isDuplicatePredicate(grown[:existingLen], candidate) {
+				grown = append(grown, candidate)
 			}
 		}
-		if !duplicate {
-			rt.Adjudicator.ArgPredicates = append(rt.Adjudicator.ArgPredicates, candidate)
-		}
+		rt.Adjudicator.ArgPredicates = grown
 	}
-	return ShellDangerRuleSetsFor(tool)
+	return slices.Clone(sets)
 }
 
 // LintHarnessProfiles compares a guard-floor manifest against the committed
 // harness-profile data source and returns one human-readable defect string per
 // problem (nil/empty = clean).
 func LintHarnessProfiles(floorJSON []byte) []string {
-	return lintHarnessProfilesInputs(floorJSON, harnessProfilesJSON, codexToolSchemaJSON)
+	sum := sha256.Sum256(floorJSON)
+	lintHarnessCacheMu.RLock()
+	cached, ok := lintHarnessCache[sum]
+	lintHarnessCacheMu.RUnlock()
+	if ok {
+		if len(cached) == 0 {
+			return nil
+		}
+		return slices.Clone(cached)
+	}
+	problems := lintHarnessProfilesInputs(floorJSON, harnessProfilesJSON, codexToolSchemaJSON)
+	lintHarnessCacheMu.Lock()
+	if len(lintHarnessCache) < 256 {
+		if len(problems) == 0 {
+			lintHarnessCache[sum] = nil
+		} else {
+			lintHarnessCache[sum] = slices.Clone(problems)
+		}
+	}
+	lintHarnessCacheMu.Unlock()
+	return problems
 }
 
 // lintHarnessProfilesDoc is the pure, testable core: both inputs are parameters
@@ -265,6 +401,10 @@ func lintHarnessProfilesDoc(floorJSON, profilesJSON []byte) []string {
 	return lintHarnessProfilesInputs(floorJSON, profilesJSON, nil)
 }
 
+func isSameEmbeddedSlice(a, b []byte) bool {
+	return len(a) == len(b) && len(a) > 0 && &a[0] == &b[0]
+}
+
 func lintHarnessProfilesInputs(floorJSON, profilesJSON, schemaJSON []byte) []string {
 	var floor Manifest
 	var prof harnessProfilesDoc
@@ -272,11 +412,23 @@ func lintHarnessProfilesInputs(floorJSON, profilesJSON, schemaJSON []byte) []str
 	if err := json.Unmarshal(floorJSON, &floor); err != nil {
 		return []string{fmt.Sprintf("guard floor is not valid JSON: %v", err)}
 	}
-	if err := json.Unmarshal(profilesJSON, &prof); err != nil {
+	if isSameEmbeddedSlice(profilesJSON, harnessProfilesJSON) {
+		c := getCompiledHarnessProfiles()
+		if c.err != nil {
+			return []string{fmt.Sprintf("harness profiles are not valid JSON: %v", c.err)}
+		}
+		prof = c.doc
+	} else if err := json.Unmarshal(profilesJSON, &prof); err != nil {
 		return []string{fmt.Sprintf("harness profiles are not valid JSON: %v", err)}
 	}
 	if len(schemaJSON) != 0 {
-		if err := json.Unmarshal(schemaJSON, &captured); err != nil {
+		if isSameEmbeddedSlice(schemaJSON, codexToolSchemaJSON) {
+			s := getCompiledCodexSchema()
+			if s.err != nil {
+				return []string{fmt.Sprintf("captured Codex tool schema is not valid JSON: %v", s.err)}
+			}
+			captured = s.doc
+		} else if err := json.Unmarshal(schemaJSON, &captured); err != nil {
 			return []string{fmt.Sprintf("captured Codex tool schema is not valid JSON: %v", err)}
 		}
 	}
