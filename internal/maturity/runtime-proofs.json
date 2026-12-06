@@ -3491,7 +3491,9 @@
         {
             "command": "fak dev devindex leaf terminalbench",
             "output_contains": "terminalbench",
-            "lane": "terminalbench"
+            "lane": "terminalbench",
+            "default_on": true,
+            "default_reason": "cmd/terminalbench runs the Terminal-Bench command-boundary suite by default without opt-in flags, and fak dev devindex leaf terminalbench queries the lane by default"
         },
         {
             "command": "fak version modules",
