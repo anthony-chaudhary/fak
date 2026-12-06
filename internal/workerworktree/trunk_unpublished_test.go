@@ -31,9 +31,32 @@ func TestCheckTrunkUnpublishedOrDiverged(t *testing.T) {
 
 	t.Run("in-sync trunk passes without fetch", func(t *testing.T) {
 		fg := newFakeGit()
-		fg.reply("rev-list", 0, "0\t3\n")
+		fg.reply("rev-list", 0, "0\t0\n")
 		if res := checkTrunkUnpublishedOrDiverged("/repo", trunkMainRef, "/wt", fg.run); res != nil {
-			t.Fatalf("expected nil when ahead=0, got %+v", res)
+			t.Fatalf("expected nil when ahead=0 behind=0, got %+v", res)
+		}
+	})
+
+	t.Run("behind-only trunk refuses with ERR_FLOW_TRUNK_UNPUBLISHED", func(t *testing.T) {
+		fg := newFakeGit()
+		fg.reply("rev-list", 0, "0\t3\n")
+		fg.reply("fetch", 0, "")
+		res := checkTrunkUnpublishedOrDiverged("/repo", trunkMainRef, "/wt", fg.run)
+		if res == nil || res.OK || res.Code != LandResultTrunkUnpublished || !res.Preserved {
+			t.Fatalf("expected ERR_FLOW_TRUNK_UNPUBLISHED refusal on behind-only trunk, got %+v", res)
+		}
+		if !strings.Contains(res.Reason, "behind") {
+			t.Fatalf("expected behind reason, got %q", res.Reason)
+		}
+	})
+
+	t.Run("fetch clearing behind-only trunk unblocks land", func(t *testing.T) {
+		fg := newFakeGit()
+		fg.replyOnce("rev-list", 0, "0\t3\n")
+		fg.replyOnce("fetch", 0, "")
+		fg.replyOnce("rev-list", 0, "0\t0\n")
+		if res := checkTrunkUnpublishedOrDiverged("/repo", trunkMainRef, "/wt", fg.run); res != nil {
+			t.Fatalf("expected nil after fetch cleared behind-only trunk, got %+v", res)
 		}
 	})
 

@@ -28,7 +28,7 @@ func checkTrunkUnpublishedOrDiverged(root, target, wtPath string, git GitRunner)
 		return nil
 	}
 	ahead, behind, ok := trunkAheadBehind(root, git)
-	if !ok || ahead == 0 {
+	if !ok || (ahead == 0 && behind == 0) {
 		return nil
 	}
 	refuse, age := shouldRefuseTrunkStacking(root, ahead, behind, git)
@@ -40,7 +40,7 @@ func checkTrunkUnpublishedOrDiverged(root, target, wtPath string, git GitRunner)
 	if fetchRC, _ := run(git, root, []string{"fetch", "--quiet", "origin", "main"}); fetchRC == 0 {
 		if a2, b2, ok2 := trunkAheadBehind(root, git); ok2 {
 			ahead, behind = a2, b2
-			if ahead == 0 {
+			if ahead == 0 && behind == 0 {
 				return nil
 			}
 			refuse, age = shouldRefuseTrunkStacking(root, ahead, behind, git)
@@ -50,12 +50,18 @@ func checkTrunkUnpublishedOrDiverged(root, target, wtPath string, git GitRunner)
 		}
 	}
 	var reason string
-	if behind > 0 {
+	switch {
+	case ahead > 0 && behind > 0:
 		reason = fmt.Sprintf(
 			"trunk %s is diverged from %s (ahead %d, behind %d); refusing to stack more commits via plumbing — reconcile with fak-sync repo converge-diverged --apply before landing",
 			trunkMainRef, trunkOriginMainRef, ahead, behind,
 		)
-	} else {
+	case behind > 0:
+		reason = fmt.Sprintf(
+			"trunk %s is behind %s (behind %d); refusing to commit onto stale trunk via plumbing — fast-forward trunk before landing",
+			trunkMainRef, trunkOriginMainRef, behind,
+		)
+	default:
 		reason = fmt.Sprintf(
 			"trunk %s has %d unpublished commit(s) older than %s (oldest %s); refusing to stack more commits via plumbing — publish trunk before landing",
 			trunkMainRef, ahead, trunkUnpublishedGrace, age.Round(time.Second),
@@ -87,11 +93,11 @@ func trunkAheadBehind(root string, git GitRunner) (ahead, behind int, ok bool) {
 }
 
 func shouldRefuseTrunkStacking(root string, ahead, behind int, git GitRunner) (bool, time.Duration) {
-	if ahead <= 0 {
-		return false, 0
-	}
 	if behind > 0 {
 		return true, 0
+	}
+	if ahead <= 0 {
+		return false, 0
 	}
 	rc, out := run(git, root, []string{"log", "--reverse", "--format=%ct", "-n", "1", trunkOriginMainRef + ".." + trunkMainRef})
 	if rc != 0 {
