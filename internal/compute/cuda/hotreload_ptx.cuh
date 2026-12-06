@@ -258,6 +258,101 @@ static inline int fcuda_hotreload_try_add(float *dDst, const float *dSrc, int n)
   return 1;
 }
 
+static inline int fcuda_hotreload_try_argmax(const float *dLogits, int n, int *outIdx) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_ARGMAX];
+  if (!s->fn || !dLogits || n <= 0 || !outIdx) return 0;
+  void *params[] = {(void *)&dLogits, &n, (void *)&outIdx};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, 1, 1, 1, (unsigned int)s->block_dim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload argmax launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_q4k_gemv(
+    const unsigned char *Q4K, const float2 *coeff, const float *X, float *Y, int out, int in, int P) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_Q4K_GEMV];
+  if (!s->fn || out <= 0 || in <= 0 || P <= 0) return 0;
+  unsigned int bdim = (unsigned int)s->block_dim;
+  unsigned int rows_per_block = bdim >= 128u ? (bdim / 128u) : 1u;
+  unsigned int grid_x = ((unsigned int)out + rows_per_block - 1u) / rows_per_block;
+  void *params[] = {(void *)&Q4K, (void *)&coeff, (void *)&X, (void *)&Y, &out, &in, &P};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, grid_x, (unsigned int)P, 1, bdim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload q4k_gemv launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_q8_0_gemv(
+    const signed char *W, const float *Wscale, const signed char *qX, const float *xScale,
+    float *Y, int out, int in, int P, int block) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_Q8_0_GEMV];
+  if (!s->fn || out <= 0 || in <= 0 || P <= 0) return 0;
+  unsigned int bdim = (unsigned int)s->block_dim;
+  unsigned int warps = bdim >= 32u ? (bdim / 32u) : 1u;
+  unsigned int grid_x = ((unsigned int)out + warps - 1u) / warps;
+  void *params[] = {(void *)&W, (void *)&Wscale, (void *)&qX, (void *)&xScale, (void *)&Y, &out, &in, &P, &block};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, grid_x, (unsigned int)P, 1, bdim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload q8_0_gemv launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_rope(float *dX, int pos, int nHeads, int headDim, double theta) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_ROPE];
+  int total = nHeads * (headDim / 2);
+  if (!s->fn || total <= 0) return 0;
+  unsigned int bdim = (unsigned int)s->block_dim;
+  unsigned int grid = ((unsigned int)total + bdim - 1u) / bdim;
+  const int *pos_ptr = nullptr;
+  void *params[] = {(void *)&dX, &pos, &nHeads, &headDim, &theta, (void *)&pos_ptr};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, grid, 1, 1, bdim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload rope launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_flash_attention(
+    const float *dQ, const float *dK, const float *dV, float *dOut,
+    int nPos, int nH, int nKV, int hd, float scale) {
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_FLASH_ATTENTION];
+  if (!s->fn || nPos <= 0 || nH <= 0 || nKV <= 0 || hd <= 0) return 0;
+  unsigned int bdim = (unsigned int)s->block_dim;
+  unsigned int shmem = s->shared_mem_bytes > 0
+      ? (unsigned int)s->shared_mem_bytes
+      : (unsigned int)(((size_t)hd + (size_t)bdim) * sizeof(float));
+  const int *pos_ptr = nullptr;
+  void *params[] = {(void *)&dQ, (void *)&dK, (void *)&dV, (void *)&dOut, &nPos, &nH, &nKV, &hd, &scale, (void *)&pos_ptr};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, (unsigned int)nH, 1, 1, bdim, 1, 1,
+      shmem, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    fprintf(stderr, "fak-cuda: hotreload flash_attention launch failed (%d)\n", rc);
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
 #else
 
 extern "C" int fcuda_hotreload_available(void) { return 0; }
@@ -274,6 +369,11 @@ extern "C" uint64_t fcuda_hotreload_slot_generation(int) { return 0; }
 static inline int fcuda_hotreload_try_rmsnorm(const float *, const float *, float *, int, int, float) { return 0; }
 static inline int fcuda_hotreload_try_swiglu(const float *, const float *, float *, int) { return 0; }
 static inline int fcuda_hotreload_try_add(float *, const float *, int) { return 0; }
+static inline int fcuda_hotreload_try_argmax(const float *, int, int *) { return 0; }
+static inline int fcuda_hotreload_try_q4k_gemv(const unsigned char *, const float2 *, const float *, float *, int, int, int) { return 0; }
+static inline int fcuda_hotreload_try_q8_0_gemv(const signed char *, const float *, const signed char *, const float *, float *, int, int, int, int) { return 0; }
+static inline int fcuda_hotreload_try_rope(float *, int, int, int, double) { return 0; }
+static inline int fcuda_hotreload_try_flash_attention(const float *, const float *, const float *, float *, int, int, int, int, float) { return 0; }
 
 #endif
 #endif

@@ -28,7 +28,15 @@ func TestCUDAHotReloadSlotParsingAndDefaults(t *testing.T) {
 		{"RMSNORM", cudaHRSlotRMSNorm, "rmsnorm", false},
 		{"swiglu", cudaHRSlotSwiGLU, "swiglu", false},
 		{"add", cudaHRSlotAdd, "add", false},
+		{"argmax", cudaHRSlotArgmax, "argmax", false},
+		{"q4k_gemv", cudaHRSlotQ4KGEMV, "q4k_gemv", false},
+		{"q8_0_gemv", cudaHRSlotQ80GEMV, "q8_0_gemv", false},
+		{"rope", cudaHRSlotRoPE, "rope", false},
+		{"flash_attention", cudaHRSlotFlashAttention, "flash_attention", false},
 		{"unknown", -1, "", true},
+	}
+	if len(cudaHROpNames) != cudaHRSlotCount || cudaHRSlotCount != 8 {
+		t.Fatalf("cudaHROpNames len=%d count=%d, want 8", len(cudaHROpNames), cudaHRSlotCount)
 	}
 	for _, tc := range cases {
 		idx, name, err := parseCUDAHotReloadSlot(tc.in)
@@ -95,6 +103,78 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		}
 		if !strings.Contains(string(cuh), fn) {
 			t.Fatalf("cuda/hotreload_ptx.cuh missing %s", fn)
+		}
+	}
+
+	enums := []string{
+		"FCUDA_HR_RMSNORM = 0",
+		"FCUDA_HR_SWIGLU = 1",
+		"FCUDA_HR_ADD = 2",
+		"FCUDA_HR_ARGMAX = 3",
+		"FCUDA_HR_Q4K_GEMV = 4",
+		"FCUDA_HR_Q8_0_GEMV = 5",
+		"FCUDA_HR_ROPE = 6",
+		"FCUDA_HR_FLASH_ATTENTION = 7",
+		"FCUDA_HR_SLOT_COUNT = 8",
+	}
+	for _, sym := range enums {
+		if !strings.Contains(string(hdr), sym) {
+			t.Fatalf("cuda_backend.h missing enum %q", sym)
+		}
+	}
+
+	cuhStr := string(cuh)
+	ifdefIdx := strings.Index(cuhStr, "#ifdef __linux__")
+	elseIdx := strings.Index(cuhStr, "#else")
+	if ifdefIdx < 0 || elseIdx <= ifdefIdx {
+		t.Fatalf("cuda/hotreload_ptx.cuh missing #ifdef __linux__ / #else structure")
+	}
+	linuxSection := cuhStr[ifdefIdx:elseIdx]
+	stubSection := cuhStr[elseIdx:]
+	for _, helper := range []string{
+		"fcuda_hotreload_available",
+		"fcuda_hotreload_load_ptx",
+		"fcuda_hotreload_unload",
+		"fcuda_hotreload_launches",
+		"fcuda_hotreload_active",
+		"fcuda_hotreload_graph_generation",
+		"fcuda_hotreload_slot_generation",
+		"fcuda_hotreload_try_rmsnorm",
+		"fcuda_hotreload_try_swiglu",
+		"fcuda_hotreload_try_add",
+		"fcuda_hotreload_try_argmax",
+		"fcuda_hotreload_try_q4k_gemv",
+		"fcuda_hotreload_try_q8_0_gemv",
+		"fcuda_hotreload_try_rope",
+		"fcuda_hotreload_try_flash_attention",
+	} {
+		if !strings.Contains(linuxSection, helper) {
+			t.Fatalf("cuda/hotreload_ptx.cuh linux section missing %s", helper)
+		}
+		if !strings.Contains(stubSection, helper) {
+			t.Fatalf("cuda/hotreload_ptx.cuh stub section missing %s", helper)
+		}
+	}
+}
+
+func TestNVRTCArchFlagNormalization(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", ""},
+		{"  ", ""},
+		{"sm_89", "--gpu-architecture=compute_89"},
+		{"sm_103", "--gpu-architecture=compute_103"},
+		{"sm_103a", "--gpu-architecture=compute_103a"},
+		{" SM_103A ", "--gpu-architecture=compute_103a"},
+		{"sm_120", "--gpu-architecture=compute_120"},
+		{"compute_103", "--gpu-architecture=compute_103"},
+		{"compute_103a", "--gpu-architecture=compute_103a"},
+	}
+	for _, tc := range cases {
+		if got := nvrtcArchFlag(tc.in); got != tc.want {
+			t.Fatalf("nvrtcArchFlag(%q) = %q, want %q", tc.in, got, tc.want)
 		}
 	}
 }
@@ -594,8 +674,8 @@ func TestCUDAHotReloadSlotStatusTelemetry(t *testing.T) {
 	}
 
 	_, slots := CUDAHotReloadStatus()
-	if len(slots) != 3 {
-		t.Fatalf("CUDAHotReloadStatus len = %d, want 3", len(slots))
+	if len(slots) != cudaHRSlotCount {
+		t.Fatalf("CUDAHotReloadStatus len = %d, want %d", len(slots), cudaHRSlotCount)
 	}
 
 	cudaSrc, err := os.ReadFile("cuda_hotreload_cuda.go")

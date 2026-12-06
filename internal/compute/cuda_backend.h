@@ -1261,7 +1261,12 @@ enum {
   FCUDA_HR_RMSNORM = 0,
   FCUDA_HR_SWIGLU = 1,
   FCUDA_HR_ADD = 2,
-  FCUDA_HR_SLOT_COUNT = 3
+  FCUDA_HR_ARGMAX = 3,
+  FCUDA_HR_Q4K_GEMV = 4,
+  FCUDA_HR_Q8_0_GEMV = 5,
+  FCUDA_HR_ROPE = 6,
+  FCUDA_HR_FLASH_ATTENTION = 7,
+  FCUDA_HR_SLOT_COUNT = 8
 };
 int fcuda_hotreload_available(void);
 int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, const char *symbol,

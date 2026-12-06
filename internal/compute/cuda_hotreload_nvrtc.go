@@ -14,17 +14,6 @@ import (
 
 var nvrtcInitMu sync.Mutex
 
-func nvrtcArchFlag(arch string) string {
-	arch = strings.TrimSpace(arch)
-	if arch == "" {
-		return ""
-	}
-	if strings.HasPrefix(arch, "sm_") {
-		arch = "compute_" + strings.TrimPrefix(arch, "sm_")
-	}
-	return "--gpu-architecture=" + arch
-}
-
 func compilePTXViaNVRTC(src []byte, arch string) ([]byte, error) {
 	nvrtcInitMu.Lock()
 	avail := C.fcuda_nvrtc_init()

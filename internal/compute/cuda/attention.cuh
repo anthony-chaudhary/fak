@@ -169,6 +169,7 @@ __global__ void k_flash_attention(const float *Q, const float *K, const float *V
 extern "C" void fcuda_flash_attention_f32(const float *dQ, const float *dK, const float *dV, float *dOut,
                                           int nPos, int maxPos, int nH, int nKV, int hd, float scale) {
   (void)maxPos;
+  if (fcuda_hotreload_try_flash_attention(dQ, dK, dV, dOut, nPos, nH, nKV, hd, scale)) return;
   if (attn_generic_launch(dQ, dK, dV, dOut, 1, nPos - 1, nH, nKV, hd, scale, 0) != -2) return;
   size_t shmem = ((size_t)hd + FLASH_THREADS) * sizeof(float);
   FCUDA_TS("k_flash_attention", nH, k_flash_attention<false><<<nH, FLASH_THREADS, shmem, g_stream>>>(dQ, dK, dV, dOut, nPos, nH, nKV, hd, scale));

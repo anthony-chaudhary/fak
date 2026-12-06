@@ -862,7 +862,9 @@ static bool ensure_argmax_idx(void) {
 extern "C" int fcuda_argmax_f32(const float *dLogits, int n) {
   int hIdx = 0;
   if (!ensure_argmax_idx()) return -1; // no-op after the first call; never allocates inside a capture
-  FCUDA_TS("k_argmax", 1, k_argmax<<<1, 256, 0, g_stream>>>(dLogits, n, g_argmax_idx));
+  if (!fcuda_hotreload_try_argmax(dLogits, n, g_argmax_idx)) {
+    FCUDA_TS("k_argmax", 1, k_argmax<<<1, 256, 0, g_stream>>>(dLogits, n, g_argmax_idx));
+  }
   fcuda_ts_untimed_transfer();
   CK(cudaMemcpy(&hIdx, g_argmax_idx, sizeof(int), cudaMemcpyDeviceToHost));
   g_host_bytes += sizeof(int); // only the token id crosses host-ward — the #482 witness

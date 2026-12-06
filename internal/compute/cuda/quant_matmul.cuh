@@ -395,6 +395,10 @@ static int q8_rows_matmul(const int8_t *dCodes, const float *dScales, const floa
                           float *dY, int out, int in, int P, int block) {
   int rc = q8_quant_rows(dX, in, P, block);
   if (rc != 0) return rc;
+  if (P == 1 && fcuda_hotreload_try_q8_0_gemv(
+      (const signed char *)dCodes, dScales, g_q8_qX, g_q8_xScale, dY, out, in, P, block)) {
+    return 0;
+  }
   FCUDA_TS("k_q8_gemm", dim3((out + 7) / 8, P), k_q8_gemm<<<dim3((out + 7) / 8, P), 256, 0, g_stream>>>((const signed char *)dCodes, dScales, g_q8_qX, g_q8_xScale,
                                                 dY, out, in, P, block));
   return (int)cudaGetLastError();
@@ -783,6 +787,13 @@ extern "C" int fcuda_q4k_matmul_f32(const uint8_t *dQ4K, const float *dX, float 
     if (status != FCUDA_Q4K_MMQ_REFUSED) return status;
   }
   if (P < 4) {
+    if (P == 1 && fcuda_hotreload_active(FCUDA_HR_Q4K_GEMV)) {
+      float2 *coeff = q4_coeffs_for(dQ4K, out, in);
+      if (!coeff) return FCUDA_SCRATCH_ALLOC_FAILED;
+      if (fcuda_hotreload_try_q4k_gemv((const unsigned char *)dQ4K, coeff, dX, dY, out, in, P)) {
+        return 0;
+      }
+    }
     if (g_q4k_decode_arm == 1) return fcuda_q4k_mmvq_matmul(dQ4K, dX, dY, out, in, P);
     float2 *coeff = q4_coeffs_for(dQ4K, out, in);
     if (!coeff) return FCUDA_SCRATCH_ALLOC_FAILED;

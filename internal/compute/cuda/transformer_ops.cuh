@@ -158,6 +158,7 @@ __global__ void k_rope(float *X, int pos, int nHeads, int headDim, double theta,
   hv[j + half] = x1 * c + x0 * s;
 }
 extern "C" void fcuda_rope_f32(float *dX, int pos, int nHeads, int headDim, double theta) {
+  if (fcuda_hotreload_try_rope(dX, pos, nHeads, headDim, theta)) return;
   int total = nHeads * (headDim / 2);
   FCUDA_TS("k_rope", (total + 127) / 128, k_rope<false><<<(total + 127) / 128, 128, 0, g_stream>>>(dX, pos, nHeads, headDim, theta));
 }

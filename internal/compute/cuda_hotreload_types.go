@@ -84,12 +84,27 @@ type CUDAHotReloadSlotStatus struct {
 }
 
 const (
-	cudaHRSlotRMSNorm = 0
-	cudaHRSlotSwiGLU  = 1
-	cudaHRSlotAdd     = 2
+	cudaHRSlotRMSNorm        = 0
+	cudaHRSlotSwiGLU         = 1
+	cudaHRSlotAdd            = 2
+	cudaHRSlotArgmax         = 3
+	cudaHRSlotQ4KGEMV        = 4
+	cudaHRSlotQ80GEMV        = 5
+	cudaHRSlotRoPE           = 6
+	cudaHRSlotFlashAttention = 7
+	cudaHRSlotCount          = 8
 )
 
-var cudaHROpNames = [3]string{"rmsnorm", "swiglu", "add"}
+var cudaHROpNames = [cudaHRSlotCount]string{
+	"rmsnorm",
+	"swiglu",
+	"add",
+	"argmax",
+	"q4k_gemv",
+	"q8_0_gemv",
+	"rope",
+	"flash_attention",
+}
 
 func parseCUDAHotReloadSlot(op string) (int, string, error) {
 	switch strings.ToLower(strings.TrimSpace(op)) {
@@ -99,9 +114,30 @@ func parseCUDAHotReloadSlot(op string) (int, string, error) {
 		return cudaHRSlotSwiGLU, "swiglu", nil
 	case "add":
 		return cudaHRSlotAdd, "add", nil
+	case "argmax":
+		return cudaHRSlotArgmax, "argmax", nil
+	case "q4k_gemv":
+		return cudaHRSlotQ4KGEMV, "q4k_gemv", nil
+	case "q8_0_gemv":
+		return cudaHRSlotQ80GEMV, "q8_0_gemv", nil
+	case "rope":
+		return cudaHRSlotRoPE, "rope", nil
+	case "flash_attention":
+		return cudaHRSlotFlashAttention, "flash_attention", nil
 	default:
-		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, or add)", op)
+		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, or flash_attention)", op)
 	}
+}
+
+func nvrtcArchFlag(arch string) string {
+	arch = strings.ToLower(strings.TrimSpace(arch))
+	if arch == "" {
+		return ""
+	}
+	if strings.HasPrefix(arch, "sm_") {
+		arch = "compute_" + strings.TrimPrefix(arch, "sm_")
+	}
+	return "--gpu-architecture=" + arch
 }
 
 func defaultCUDAHotReloadSymbol(op string) string {
