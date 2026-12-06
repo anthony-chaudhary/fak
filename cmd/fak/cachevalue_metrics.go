@@ -104,15 +104,28 @@ type cachevalueMetricsSources struct {
 	ablationDir   string
 	ablationFiles []string
 	stderr        io.Writer
+	cache         *cachevalueMetricsCache
 }
 
 // render re-reads every ledger + ablate report from disk and returns the exposition
 // text. Re-reading per call is what makes the --serve endpoint reflect ledger appends
 // live; the fold itself is pure given the rows and the clock.
 func (s cachevalueMetricsSources) render() string {
-	track1 := filterTrack1Since(cachevalueledger.ReadLedgerFile(s.ledger), s.since)
-	track2 := filterTrack2Since(cachevaluereport.ReadSavingsLedgerFile(s.savingsLedger), s.since)
-	usage := filterGatewayUsageSince(gatewayusageledger.ReadLedgerFile(s.usageLedger), s.since)
+	var rawTrack1 []cachevalueledger.Row
+	var rawTrack2 []cachevaluereport.SavingsRow
+	var rawUsage []gatewayusageledger.Row
+	if s.cache != nil {
+		rawTrack1 = s.cache.track1Rows(s.ledger)
+		rawTrack2 = s.cache.track2Rows(s.savingsLedger)
+		rawUsage = s.cache.usageRows(s.usageLedger)
+	} else {
+		rawTrack1 = cachevalueledger.ReadLedgerFile(s.ledger)
+		rawTrack2 = cachevaluereport.ReadSavingsLedgerFile(s.savingsLedger)
+		rawUsage = gatewayusageledger.ReadLedgerFile(s.usageLedger)
+	}
+	track1 := filterTrack1Since(rawTrack1, s.since)
+	track2 := filterTrack2Since(rawTrack2, s.since)
+	usage := filterGatewayUsageSince(rawUsage, s.since)
 
 	now := cachevalueReportNow()
 	report := cachevaluereport.FoldTwoTrackWithUsage(track1, track2, usage, now, cachevaluereport.FleetBenefitOptions{
@@ -137,6 +150,9 @@ func (s cachevalueMetricsSources) render() string {
 // aborting the exposition — an unreadable ablate snapshot must not blind the cache-value
 // panels next to it.
 func (s cachevalueMetricsSources) loadAblationReports() []ablate.Report {
+	if s.cache != nil {
+		return s.cache.ablationReports(s)
+	}
 	var paths []string
 	if s.ablationDir != "" {
 		globbed, _ := filepath.Glob(filepath.Join(s.ablationDir, "*.json"))
@@ -180,10 +196,17 @@ func (s cachevalueMetricsSources) note(format string, args ...any) {
 // Split from serveCachevalueMetrics so a test can exercise the handler without binding a
 // port.
 func cachevalueMetricsMux(src cachevalueMetricsSources) *http.ServeMux {
+	if src.cache == nil {
+		src.cache = newCachevalueMetricsCache()
+	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		io.WriteString(w, src.render())
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+		io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
