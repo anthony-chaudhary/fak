@@ -115,30 +115,6 @@ func ParityGuidance(root string) ([]GuidanceReceipt, error) {
 // whether anything changed. An unmarked file is refused unless adopt is true
 // (explicit operator opt-in once its pre-image is recoverable).
 func SyncGuidance(root string, adopt bool) (bool, error) {
-	p, err := LoadGuidance(root)
-	if err != nil {
-		return false, err
-	}
-	rs, err := ParityGuidance(root)
-	if err != nil {
-		return false, err
-	}
-	changed := false
-	for _, r := range rs {
-		if r.Status == "ok" {
-			continue
-		}
-		if r.Status == "unowned" && !adopt {
-			return changed, fmt.Errorf("%s exists without the generated marker; refusing to overwrite", r.Path)
-		}
-		want, _, err := guidanceExpected(root, p, r.Host)
-		if err != nil {
-			return changed, err
-		}
-		if err := os.WriteFile(filepath.Join(root, filepath.FromSlash(r.Path)), want, 0o644); err != nil {
-			return changed, err
-		}
-		changed = true
-	}
-	return changed, nil
+	res, err := SyncGuidanceWithOptions(root, GuidanceSyncOptions{Adopt: adopt})
+	return res.Changed, err
 }

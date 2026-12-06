@@ -984,3 +984,4 @@ rust/*/target/
 
 # Rust build artifacts for pure-Rust agent UI
 rust/*/target/
+.claude/project-assets-snapshots/
