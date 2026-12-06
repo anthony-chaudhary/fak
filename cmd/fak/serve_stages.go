@@ -25,12 +25,14 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	computestrix "github.com/anthony-chaudhary/fak/internal/compute/strix"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
 	"github.com/anthony-chaudhary/fak/internal/hfhub"
+	"github.com/anthony-chaudhary/fak/internal/journal"
 	"github.com/anthony-chaudhary/fak/internal/l3kv"
 	fakmodel "github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/modelreg"
@@ -835,6 +837,9 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 	stopAllowWatcher := startServerOperatorApprovalWatcherWithInitialRefresh(ctx, serveOperatorApprovalReloader(), rt.srv)
 	defer stopAllowWatcher()
 
+	stopPolicyWatcher := armServePolicyHotReload(ctx, rt.srv, *sf.policyPath, *sf.profile, 0)
+	defer stopPolicyWatcher()
+
 	// Hot-reload the routing policy (#842): when a manifest is installed, follow the
 	// file and atomically swap the live policy on a validated edit — no restart. A
 	// malformed edit is rejected and the last-good policy is kept (the fail-loud
@@ -1201,4 +1206,85 @@ func (rt *serveRuntime) releaseServeAgentWarm() {
 		return
 	}
 	releaseServeAgentWarmOnce(&rt.agentWarmReleaseOnce, rt.srv.Planner())
+}
+
+func armServePolicyHotReload(ctx context.Context, srv *gateway.Server, policyPath, profile string, interval time.Duration) context.CancelFunc {
+	if strings.TrimSpace(policyPath) == "" {
+		return func() {}
+	}
+	w := policy.NewPolicyWatcher(policyPath, adjudicator.Default, interval, func(ev policy.ReloadEvent) {
+		digest := configFileDigest(ev.Path)
+		if ev.Err != nil {
+			fmt.Fprintf(os.Stderr, "fak: capability floor reload REJECTED: %v\n", ev.Err)
+			journal.Active().AppendConfigSwap(journal.ConfigSwapFloor, ev.Path, digest, journal.ConfigSwapRejected, ev.Err.Error())
+			if srv != nil {
+				srv.PublishWatcherEvent(gateway.WatcherEvent{
+					Subsystem:         "policy",
+					Status:            "rejected",
+					Path:              ev.Path,
+					Digest:            digest,
+					Error:             ev.Err.Error(),
+					LastGoodPreserved: true,
+					Reloads:           ev.Reloads,
+					Rejects:           ev.Rejects,
+				})
+			}
+			return
+		}
+		if ev.Reloaded {
+			fmt.Fprintf(os.Stderr, "fak: capability floor hot-reloaded from %s (reload #%d)\n", ev.Path, ev.Reloads)
+			journal.Active().AppendConfigSwap(journal.ConfigSwapFloor, ev.Path, digest, journal.ConfigSwapOK, "")
+			if srv != nil {
+				srv.PublishWatcherEvent(gateway.WatcherEvent{
+					Subsystem:         "policy",
+					Status:            "reloaded",
+					Path:              ev.Path,
+					Digest:            digest,
+					LastGoodPreserved: true,
+					Reloads:           ev.Reloads,
+					Rejects:           ev.Rejects,
+				})
+			}
+		}
+	})
+	w.SetPrepare(func(rt policy.Runtime) (policy.Runtime, error) {
+		return prepareServePolicyRuntime(rt, policyPath, profile)
+	})
+	w.SetApply(func(rt policy.Runtime) {
+		policyReloadMu.Lock()
+		defer policyReloadMu.Unlock()
+		adjudicator.Default.SetPolicy(rt.Adjudicator)
+		applyRuntime(rt)
+	})
+	wctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = w.Run(wctx)
+	}()
+	return func() {
+		cancel()
+		<-done
+	}
+}
+
+func prepareServePolicyRuntime(rt policy.Runtime, path, profile string) (policy.Runtime, error) {
+	if profile != "" {
+		prof, err := policy.ParseProfile(profile)
+		if err != nil {
+			return policy.Runtime{}, err
+		}
+		prof.Apply(&rt)
+	}
+	denyPath := guardDenyOverlayPath()
+	if ov, _, ovErr := loadGuardAllowOverlayLayers(); ovErr == nil {
+		guardApplyAllowOverlay(&rt, ov)
+	}
+	applyLaunchToolGrant(&rt)
+	if ov, ovErr := loadGuardDenyOverlay(denyPath); ovErr == nil {
+		guardApplyDenyOverlay(&rt, ov)
+	}
+	rt = protectGuardPolicyConfig(rt, append(guardAllowOverlayLayerPaths(), denyPath, path)...)
+	rt = protectRemoteMaintenanceAuthority(rt)
+	return rt, nil
 }

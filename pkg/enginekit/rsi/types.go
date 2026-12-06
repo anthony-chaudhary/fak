@@ -198,3 +198,28 @@ type JointLoopReport struct {
 	Passed              bool                `json:"passed"`
 	Rounds              []JointRoundReceipt `json:"rounds"`
 }
+
+type TraceEvaluator interface {
+	EvaluateTraces(ctx context.Context, client *Client, obj Objective, traces []WorkloadProbe) (EvalResult, error)
+}
+
+type ExperimentRecord struct {
+	RecordDigest         string   `json:"record_digest"`
+	Signature            string   `json:"signature,omitempty"`
+	CandidateDigest      string   `json:"candidate_digest,omitempty"`
+	BaselineDigest       string   `json:"baseline_digest,omitempty"`
+	Direction            string   `json:"direction,omitempty"`
+	MinImprovementPct    float64  `json:"min_improvement_pct,omitempty"`
+	BaselineTrainScore   float64  `json:"baseline_train_score"`
+	TrainScore           float64  `json:"train_score"`
+	TrainDeltaPct        float64  `json:"train_delta_pct"`
+	BaselineHeldOutScore float64  `json:"baseline_held_out_score"`
+	HeldOutScore         float64  `json:"held_out_score"`
+	NetGainPct           float64  `json:"net_gain_pct"`
+	GateFailures         []string `json:"gate_failures,omitempty"`
+	SafetyRefused        bool     `json:"safety_refused,omitempty"`
+	PolicyRejected       bool     `json:"policy_rejected,omitempty"`
+	Promoted             bool     `json:"promoted"`
+	RolledBack           bool     `json:"rolled_back"`
+	Reason               string   `json:"reason"`
+}

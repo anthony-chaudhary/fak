@@ -101,6 +101,7 @@ type Hooks struct {
 	DecodeStream func(context.Context, EngineSpec, TurnRequest, ScheduleDecision, ControlState, func(StreamChunk) error) (DecodeResult, error)
 	ControlTick  func(context.Context, EngineSpec, SensorReading, ControlState) (ControlAction, error)
 	CountTokens  func(string) int
+	BillingSink  BillingSink
 }
 
 type runnerSnapshot struct {
@@ -126,6 +127,7 @@ type Runner struct {
 	snapshots      []runnerSnapshot
 	baselineCache  map[string]cachedBaselineProbe
 	metrics        runnerMetrics
+	metering       runnerMetering
 	activePolicy   ExternalPolicy
 	policyHistory  []ExternalPolicy
 	stateHistory   []ControlState
@@ -187,6 +189,7 @@ func NewRunner(engine Engine, hooks Hooks) *Runner {
 		loaders:    make(map[EnginePlane]ComponentLoader),
 		components: compStates,
 		snapshots:  []runnerSnapshot{snap},
+		metering:   newRunnerMetering(spec, hooks.BillingSink),
 	}
 }
 
@@ -331,7 +334,7 @@ func (r *Runner) executeTurn(ctx context.Context, req TurnRequest, emit func(str
 		}
 	}
 
-	receipt, nextState, err := runTurnWithStreaming(ctx, eng, hooks, state, step, gen, req, emit, onChunk, &r.metrics)
+	receipt, nextState, err := runTurnWithStreaming(ctx, eng, hooks, state, step, gen, req, emit, onChunk, &r.metrics, &r.metering)
 	if err != nil {
 		var kerr *Error
 		if errors.As(err, &kerr) {
@@ -367,7 +370,7 @@ func runTurnWithSnapshot(
 	req TurnRequest,
 	emit func(string, any),
 ) (TurnReceipt, ControlState, error) {
-	return runTurnWithStreaming(ctx, eng, hooks, state, step, gen, req, emit, nil, nil)
+	return runTurnWithStreaming(ctx, eng, hooks, state, step, gen, req, emit, nil, nil, nil)
 }
 
 func runTurnWithStreaming(
@@ -381,6 +384,7 @@ func runTurnWithStreaming(
 	emit func(string, any),
 	onChunk func(StreamChunk) error,
 	metrics *runnerMetrics,
+	metering *runnerMetering,
 ) (TurnReceipt, ControlState, error) {
 	if err := ctx.Err(); err != nil {
 		return TurnReceipt{}, ControlState{}, err
@@ -484,6 +488,34 @@ func runTurnWithStreaming(
 	}
 	if metrics != nil {
 		metrics.record(dec, decodeElapsed)
+	}
+	if metering != nil {
+		prefillMs, decodeMs, hostRate := metering.recordTurn(dec, decodeElapsed)
+		if sink := metering.billingSink(); sink != nil {
+			totalTok := dec.PromptTokens + dec.Tokens
+			turnActiveHours := (prefillMs + decodeMs) / (1000.0 * 3600.0)
+			turnCost := turnActiveHours * hostRate
+			for _, c := range spec.Components {
+				_, _, cCost := componentUnitsAndCost(c, 1, int64(totalTok), turnActiveHours, turnActiveHours)
+				turnCost += cCost
+			}
+			_ = sink.RecordUsage(ctx, UsageEvent{
+				EngineID:         spec.ID,
+				SpecDigest:       eng.SpecDigest(),
+				Generation:       gen,
+				SessionID:        req.SessionID,
+				TenantID:         req.TenantID,
+				PromptTokens:     dec.PromptTokens,
+				CompletionTokens: dec.Tokens,
+				TotalTokens:      totalTok,
+				PrefillMs:        prefillMs,
+				DecodeMs:         decodeMs,
+				CostUSD:          turnCost,
+				Allowed:          cyber.Allowed,
+				Admitted:         sched.Admitted,
+				Timestamp:        time.Now().UTC(),
+			})
+		}
 	}
 	if emit != nil {
 		emit("decode.step", dec)

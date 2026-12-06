@@ -413,3 +413,75 @@ func TestHTTPHandlerEventsSnapshotAndSSE(t *testing.T) {
 		t.Fatalf("snapshot events = %d, want >= 4", len(snap.Events))
 	}
 }
+
+func TestHTTPHandlerUsageEndpoint(t *testing.T) {
+	eng, err := New("http-usage-engine", "0.1.0").
+		WithHardware(HardwareTarget{
+			Backend:  "cuda",
+			Device:   "workstation",
+			VRAMGB:   16,
+			Count:    1,
+			Metadata: map[string]string{"cost_per_hour_usd": "1.80"},
+		}).
+		WithModel(ModelTarget{ID: "qwen3.8-8b", Family: "qwen3.8", Format: "gguf", ContextWindow: 32768}).
+		WithComponent(Component{
+			ID:    "usage-comp",
+			Plane: PlaneDecoding,
+			Commercial: &ComponentCommercial{
+				Tier:           TierMetered,
+				UnitBasis:      "turns",
+				RatePerUnitUSD: 0.01,
+			},
+		}).
+		Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+
+	r := NewRunner(eng, Hooks{})
+	if _, err := r.ExecuteTurn(context.Background(), TurnRequest{
+		SessionID: "u-1",
+		TenantID:  "t-1",
+		Prompt:    "ping",
+		MaxTokens: 8,
+	}); err != nil {
+		t.Fatalf("ExecuteTurn: %v", err)
+	}
+
+	h := NewHTTPHandler(r)
+	req := httptest.NewRequest(http.MethodGet, "/v1/engine/usage", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Fak-Engine-ID") != "http-usage-engine" || rec.Header().Get("X-Fak-Spec-Digest") != eng.SpecDigest() {
+		t.Fatalf("missing engine headers: %v", rec.Header())
+	}
+
+	var usage MeteringSnapshot
+	if err := json.Unmarshal(rec.Body.Bytes(), &usage); err != nil {
+		t.Fatalf("decode usage: %v", err)
+	}
+	if usage.TotalTurns != 1 || usage.TotalTokens != 8 || usage.HostHourlyRateUSD != 1.80 {
+		t.Fatalf("unexpected usage snapshot: %+v", usage)
+	}
+	if usage.TierBreakdown[TierMetered].CostUSD != 0.01 {
+		t.Fatalf("metered tier cost = %v, want 0.01", usage.TierBreakdown[TierMetered].CostUSD)
+	}
+
+	badMethodReq := httptest.NewRequest(http.MethodPost, "/v1/engine/usage", nil)
+	badMethodRec := httptest.NewRecorder()
+	h.ServeHTTP(badMethodRec, badMethodReq)
+	if badMethodRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST status = %d, want 405", badMethodRec.Code)
+	}
+
+	nilHandler := NewHTTPHandler(nil)
+	nilReq := httptest.NewRequest(http.MethodGet, "/v1/engine/usage", nil)
+	nilRec := httptest.NewRecorder()
+	nilHandler.ServeHTTP(nilRec, nilReq)
+	if nilRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil runner status = %d, want 503", nilRec.Code)
+	}
+}

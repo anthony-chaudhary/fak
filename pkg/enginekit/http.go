@@ -192,6 +192,20 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		writeJSON(w, http.StatusOK, r.Metrics())
 	})
 
+	mux.HandleFunc("/v1/engine/usage", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet {
+			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
+			return
+		}
+		if r == nil {
+			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
+			return
+		}
+		usage := r.Metering()
+		setEngineHeaders(w, usage.EngineID, usage.SpecDigest, usage.Generation)
+		writeJSON(w, http.StatusOK, usage)
+	})
+
 	mux.HandleFunc("/v1/chat/completions", func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodPost {
 			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
