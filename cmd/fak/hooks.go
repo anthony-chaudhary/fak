@@ -294,7 +294,12 @@ func runHooksPreCommit(stdout, stderr io.Writer, argv []string) int {
 	fs.SetOutput(stderr)
 	root := fs.String("root", "", "repo root (default: git toplevel from cwd)")
 	asJSON := fs.Bool("json", false, "emit findings as JSON")
+	buildCheckTimeout := fs.Duration("build-check-timeout", defaultValidateTimeout, "maximum duration for prospective validation (default 4m)")
 	if !parseFlags(fs, argv) {
+		return 2
+	}
+	if *buildCheckTimeout <= 0 {
+		fmt.Fprintln(stderr, "fak hooks pre-commit: --build-check-timeout must be greater than zero")
 		return 2
 	}
 	// The whole hook — prologue AND gates — runs inside one wall clock (#5335), so a wedged
@@ -430,7 +435,7 @@ func runHooksPreCommit(stdout, stderr io.Writer, argv []string) int {
 		}
 	}
 
-	runCommitBuildCheckGate(stderr, r, d.StagedPaths, *asJSON, &allFindings, &blocked)
+	runCommitBuildCheckGate(stderr, r, d.StagedPaths, *asJSON, *buildCheckTimeout, &allFindings, &blocked)
 
 	// The count, once, at the end of the human report: the per-gate lines above scroll away in a
 	// noisy commit, and "how much of the gate set actually ran" is the one number that separates
@@ -470,7 +475,7 @@ func runHooksPreCommit(stdout, stderr io.Writer, argv []string) int {
 	return 0
 }
 
-func runCommitBuildCheckGate(stderr io.Writer, r string, stagedPaths []string, asJSON bool, allFindings *[]hooks.Finding, blocked *bool) {
+func runCommitBuildCheckGate(stderr io.Writer, r string, stagedPaths []string, asJSON bool, buildCheckTimeout time.Duration, allFindings *[]hooks.Finding, blocked *bool) {
 	buildcheckMode, buildcheckEscaped := gateModeDefault("FLEET_BUILDCHECK_GUARD", "ALLOW_COMMITTED_RED", "block")
 	if buildcheckMode == "off" || buildcheckEscaped {
 		return
@@ -485,7 +490,7 @@ func runCommitBuildCheckGate(stderr io.Writer, r string, stagedPaths []string, a
 	if !hasGoFiles {
 		return
 	}
-	outcome, detail := commitBuildCheckGate(stderr, r, stagedPaths)
+	outcome, detail := executeCommitBuildCheck(stderr, r, stagedPaths, buildCheckTimeout)
 	buildCheck, admitBuild, buildReason := safecommit.DecideBuildCheck(outcome, detail, os.Getenv("FAK_COMMIT_BUILD_CHECK") == "allow-timeout")
 	if admitBuild {
 		return
