@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 )
 
@@ -417,5 +419,131 @@ func TestEngineClimbRemoteTournamentBatchEndpoint(t *testing.T) {
 	want, _ := os.ReadFile(fastPath)
 	if string(promoted) != string(want) {
 		t.Fatalf("promoted winner mismatch")
+	}
+}
+
+func TestEngineClimbRemoteFakAPIFallbackAndBatch(t *testing.T) {
+	srcDir := t.TempDir()
+	basePath := writeCLIKernelSource(t, srcDir, "base.go", "ok:", 10.0)
+	fastPath := writeCLIKernelSource(t, srcDir, "fast.go", "ok:", 2.5)
+	slowPath := writeCLIKernelSource(t, srcDir, "slow.go", "ok:", 12.0)
+
+	var fakHits int
+	var gotBatch bool
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/v1/fak/components/reload" {
+			http.NotFound(w, r)
+			return
+		}
+		fakHits++
+		var body struct {
+			ComponentID string          `json:"component_id"`
+			Payload     json.RawMessage `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var probe struct {
+			Candidates []compute.CUDAHotReloadRequest `json:"candidates"`
+		}
+		_ = json.Unmarshal(body.Payload, &probe)
+		if len(probe.Candidates) > 0 {
+			gotBatch = true
+			batchRec := compute.CUDAHotReloadBatchReceipt{
+				Op:               "rmsnorm",
+				WinnerIndex:      0,
+				WinnerGeneration: 3,
+				TotalWallMs:      15.0,
+				CompileWallMs:    9.0,
+				Results: []compute.CUDAHotReloadReceipt{
+					{
+						Op:                 "rmsnorm",
+						Symbol:             "k_rmsnorm",
+						Generation:         3,
+						PreviousGeneration: 2,
+						Status:             "applied",
+						ParityChecked:      true,
+						ParityPassed:       true,
+						BaselineUs:         10000.0,
+						SwappedUs:          2500.0,
+						SpeedupX:           4.0,
+					},
+					{
+						Op:                 "rmsnorm",
+						Symbol:             "k_rmsnorm",
+						Generation:         2,
+						PreviousGeneration: 2,
+						Status:             "rolled_back",
+						ParityChecked:      true,
+						ParityPassed:       true,
+						BaselineUs:         10000.0,
+						SwappedUs:          12000.0,
+						SpeedupX:           0.83,
+					},
+				},
+			}
+			summary, _ := json.Marshal(batchRec)
+			_ = json.NewEncoder(w).Encode(gateway.ComponentReloadResult{
+				ComponentID: body.ComponentID,
+				Plane:       "hardware",
+				Generation:  3,
+				Reloaded:    true,
+				Summary:     string(summary),
+			})
+			return
+		}
+		singleRec := compute.CUDAHotReloadReceipt{
+			Op:                 "rmsnorm",
+			Symbol:             "k_rmsnorm",
+			Generation:         2,
+			PreviousGeneration: 1,
+			Status:             "applied",
+			ParityChecked:      true,
+			ParityPassed:       true,
+			BaselineUs:         10000.0,
+			SwappedUs:          10000.0,
+			SpeedupX:           1.0,
+		}
+		summary, _ := json.Marshal(singleRec)
+		_ = json.NewEncoder(w).Encode(gateway.ComponentReloadResult{
+			ComponentID: body.ComponentID,
+			Plane:       "hardware",
+			Generation:  2,
+			Reloaded:    true,
+			Summary:     string(summary),
+		})
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	code := runEngineCommand(&out, &errOut, []string{
+		"climb",
+		"--url", srv.URL,
+		"--component", "cuda-kernel",
+		"--baseline", basePath,
+		"--candidates", strings.Join([]string{fastPath, slowPath}, ","),
+		"--tournament",
+		"--timeout", "10s",
+		"--json",
+	})
+	if code != 0 {
+		t.Fatalf("fak fallback tournament climb code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
+	}
+	if !gotBatch || fakHits != 2 {
+		t.Fatalf("expected /v1/fak/components/reload fallback for baseline+batch, got hits=%d batch=%v", fakHits, gotBatch)
+	}
+	var report struct {
+		EngineID        string  `json:"engine_id"`
+		KeptRungs       int     `json:"kept_rungs"`
+		RolledBackRungs int     `json:"rolled_back_rungs"`
+		BestGeneration  int     `json:"best_generation"`
+		OverallSpeedupX float64 `json:"overall_speedup_x"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode report: %v", err)
+	}
+	if report.EngineID != "fak-serve" || report.KeptRungs != 1 || report.RolledBackRungs != 1 || report.BestGeneration != 3 || report.OverallSpeedupX < 3.5 {
+		t.Fatalf("unexpected fak fallback report: %+v", report)
 	}
 }

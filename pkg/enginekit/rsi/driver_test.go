@@ -3,8 +3,10 @@ package rsi
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 
@@ -713,4 +715,170 @@ func TestOpenAICompatProposerBatchAndFallback(t *testing.T) {
 	if len(fallback) != 1 || fallback[0].Hypothesis != "fallback-single" {
 		t.Fatalf("unexpected fallback: %+v", fallback)
 	}
+}
+
+func TestAdaptiveHeuristicProposerPriorOutcomesAndPerturbations(t *testing.T) {
+	p := &AdaptiveHeuristicProposer{}
+	batchWithFeedback, err := p.ProposeBatch(context.Background(), ProposalInput{
+		Round:     3,
+		Objective: Objective{Name: "minimize_ttft"},
+		PriorRounds: []RoundReceipt{
+			{Round: 1, Decision: "revert", Hypothesis: "adaptive batch=1 draft=2 kv=fp8 conc=2 pin=true shed=0.65 evict=lru-pinned"},
+			{Round: 2, Decision: "keep", DeltaPct: 25.0, Hypothesis: "adaptive batch=4 draft=1 kv=fp8 conc=4 pin=true shed=0.80 evict=lru-pinned"},
+		},
+	}, 2)
+	if err != nil {
+		t.Fatalf("ProposeBatch with feedback: %v", err)
+	}
+	if len(batchWithFeedback) == 0 || batchWithFeedback[0].Policy.ControlOverrides.BatchSize != 4 {
+		t.Fatalf("expected prior keep outcome to boost batch=4, got %+v", batchWithFeedback[0])
+	}
+
+	allBase, err := p.ProposeBatch(context.Background(), ProposalInput{
+		Round:     1,
+		Objective: Objective{Name: "minimize_ttft"},
+	}, 32)
+	if err != nil {
+		t.Fatalf("ProposeBatch all base: %v", err)
+	}
+	seen := make([]string, 0, len(allBase)+1)
+	seenMap := make(map[string]bool, len(allBase)+1)
+	for _, prop := range allBase {
+		d := canonicalPolicyDigest(prop.Policy)
+		seen = append(seen, d)
+		seenMap[d] = true
+	}
+	bestPol := allBase[0].Policy
+	perturbed, err := p.ProposeBatch(context.Background(), ProposalInput{
+		Round:       20,
+		Objective:   Objective{Name: "minimize_ttft"},
+		BestPolicy:  bestPol,
+		SeenDigests: seen,
+	}, 3)
+	if err != nil {
+		t.Fatalf("ProposeBatch perturbed: %v", err)
+	}
+	if len(perturbed) == 0 {
+		t.Fatal("expected perturbations when table arms are exhausted")
+	}
+	for _, prop := range perturbed {
+		d := canonicalPolicyDigest(prop.Policy)
+		if seenMap[d] {
+			t.Fatalf("perturbed candidate repeated seen digest %s (%s)", d, prop.Hypothesis)
+		}
+	}
+}
+
+type flakyBatchEvaluator struct {
+	mu    sync.Mutex
+	calls int
+}
+
+func (f *flakyBatchEvaluator) Evaluate(ctx context.Context, client *Client, obj Objective) (EvalResult, error) {
+	f.mu.Lock()
+	f.calls++
+	call := f.calls
+	f.mu.Unlock()
+	if call == 3 {
+		return EvalResult{}, errors.New("transient eval failure")
+	}
+	return (&TrafficWorkloadEvaluator{}).Evaluate(ctx, client, obj)
+}
+
+func TestDriverBatchRoundContinuesOnEvalErrorAndMarksNewDigest(t *testing.T) {
+	srv := newRSITestDeployment(t)
+	goodPolicy := enginekit.ExternalPolicy{
+		Version: "v1",
+		Author:  "batch-test",
+		ControlOverrides: &enginekit.ControlAction{
+			BatchSize:      1,
+			DraftDepth:     2,
+			KVTier:         "fp8",
+			MaxConcurrency: 2,
+		},
+		WorkloadRules: []enginekit.WorkloadRule{
+			{Name: "pin", Workload: "interactive", PrefixPin: true, BatchCap: 1},
+		},
+		CustomParams: map[string]string{"kv_eviction": "lru-pinned"},
+	}
+	secondPolicy := enginekit.ExternalPolicy{
+		Version: "v1",
+		Author:  "batch-test",
+		ControlOverrides: &enginekit.ControlAction{
+			BatchSize:      3,
+			DraftDepth:     1,
+			KVTier:         "fp8",
+			MaxConcurrency: 2,
+		},
+		CustomParams: map[string]string{"kv_eviction": "lru"},
+	}
+	var seenRound2 []string
+	proposer := &batchCaptureProposer{
+		batches: [][]Proposal{
+			{
+				{Hypothesis: "good-first", Policy: goodPolicy},
+				{Hypothesis: "flaky-second", Policy: secondPolicy},
+			},
+			{
+				{Hypothesis: "noop-round2", Policy: goodPolicy},
+			},
+		},
+		onInput: func(in ProposalInput) {
+			if in.Round == 2 {
+				seenRound2 = append([]string(nil), in.SeenDigests...)
+			}
+		},
+	}
+
+	report, err := NewDriver().Run(context.Background(), LoopConfig{
+		TargetURL: srv.URL,
+		MaxRounds: 2,
+		BatchSize: 2,
+		Objective: Objective{
+			Name:              "minimize_interactive_p95_ttft",
+			TargetMetric:      "interactive_p95_ttft_ms",
+			Direction:         "minimize",
+			MinImprovementPct: 5.0,
+		},
+		Proposer:  proposer,
+		Evaluator: &flakyBatchEvaluator{},
+	})
+	if err != nil {
+		t.Fatalf("driver run with flaky batch eval: %v", err)
+	}
+	if report.KeptRounds != 1 || report.Rounds[0].Decision != "keep" || report.Rounds[0].Hypothesis != "good-first" {
+		t.Fatalf("expected valid batch winner promoted despite 2nd candidate eval error, got %+v", report)
+	}
+	foundNewDigest := false
+	for _, d := range seenRound2 {
+		if d == report.FinalPolicyDigest && strings.HasPrefix(d, "sha256:") {
+			foundNewDigest = true
+			break
+		}
+	}
+	if !foundNewDigest {
+		t.Fatalf("expected tr.NewDigest %q in SeenDigests %v", report.FinalPolicyDigest, seenRound2)
+	}
+}
+
+type batchCaptureProposer struct {
+	batches [][]Proposal
+	onInput func(ProposalInput)
+}
+
+func (b *batchCaptureProposer) Name() string { return "batch-capture" }
+
+func (b *batchCaptureProposer) Propose(_ context.Context, _ ProposalInput) (Proposal, error) {
+	return Proposal{Hypothesis: "noop"}, nil
+}
+
+func (b *batchCaptureProposer) ProposeBatch(_ context.Context, input ProposalInput, _ int) ([]Proposal, error) {
+	if b.onInput != nil {
+		b.onInput(input)
+	}
+	idx := input.Round - 1
+	if idx < 0 || idx >= len(b.batches) {
+		return nil, nil
+	}
+	return b.batches[idx], nil
 }

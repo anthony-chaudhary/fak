@@ -397,6 +397,7 @@ func (s *loopState) runSingleRound(ctx context.Context, round int, input Proposa
 		})
 		return false, nil
 	}
+	s.markSeen(tr.NewDigest)
 
 	candEval, evalErr := s.cfg.Evaluator.Evaluate(ctx, s.client, s.cfg.Objective)
 	s.report.EvaluatedCandidates++
@@ -469,6 +470,9 @@ func (s *loopState) runBatchRound(ctx context.Context, round int, bp BatchPropos
 	var lastRejectReason string
 	var lastRejectHypothesis string
 	var lastRejectDigest string
+	var lastEvalErr error
+	var lastEvalErrHypothesis string
+	var lastEvalErrDigest string
 	evaluatedInBatch := 0
 
 	for _, prop := range proposals {
@@ -487,13 +491,20 @@ func (s *loopState) runBatchRound(ctx context.Context, round int, bp BatchPropos
 			s.addFailureLesson(fmt.Sprintf("round %d rejected (%s): %s", round, prop.Hypothesis, lastRejectReason))
 			continue
 		}
+		s.markSeen(tr.NewDigest)
 
 		candEval, evalErr := s.cfg.Evaluator.Evaluate(ctx, s.client, s.cfg.Objective)
 		s.report.EvaluatedCandidates++
 		evaluatedInBatch++
 		if evalErr != nil {
-			_, _ = s.client.RevertPolicy(ctx)
-			return false, fmt.Errorf("round %d evaluate: %w", round, evalErr)
+			if rev, revErr := s.client.RevertPolicy(ctx); revErr == nil {
+				s.activeDigest = rev.NewDigest
+			}
+			lastEvalErr = evalErr
+			lastEvalErrHypothesis = prop.Hypothesis
+			lastEvalErrDigest = tr.NewDigest
+			s.addFailureLesson(fmt.Sprintf("round %d eval error (%s): %v", round, prop.Hypothesis, evalErr))
+			continue
 		}
 
 		rev, revErr := s.client.RevertPolicy(ctx)
@@ -536,6 +547,7 @@ func (s *loopState) runBatchRound(ctx context.Context, round int, bp BatchPropos
 		if applyErr != nil {
 			return false, fmt.Errorf("round %d apply batch winner: %w", round, applyErr)
 		}
+		s.markSeen(tr.NewDigest)
 		prevScore := s.incumbentScore
 		s.incumbentScore = best.eval.Score
 		s.activeDigest = tr.NewDigest
@@ -579,6 +591,21 @@ func (s *loopState) runBatchRound(ctx context.Context, round int, bp BatchPropos
 			CandidateScore:    s.incumbentScore,
 			Decision:          "skipped",
 			Reason:            "all batch candidates were duplicate policy digests",
+			ActiveDigestAfter: s.activeDigest,
+		})
+		return false, nil
+	}
+
+	if lastFailed == nil && lastEvalErr != nil {
+		s.report.RejectedRounds++
+		s.report.Rounds = append(s.report.Rounds, RoundReceipt{
+			Round:             round,
+			Hypothesis:        lastEvalErrHypothesis,
+			CandidateDigest:   lastEvalErrDigest,
+			BaselineScore:     s.incumbentScore,
+			CandidateScore:    s.incumbentScore,
+			Decision:          "rejected",
+			Reason:            fmt.Sprintf("evaluate error: %v", lastEvalErr),
 			ActiveDigestAfter: s.activeDigest,
 		})
 		return false, nil

@@ -311,35 +311,51 @@ func normalizeEngineURL(raw string) string {
 	return u
 }
 
+const (
+	defaultEngineHTTPTimeout      = 30 * time.Second
+	defaultRemoteClimbHTTPTimeout = 5 * time.Minute
+)
+
+func extractCUDAOpAndSymbol(req enginekit.HotReloadRequest) (string, string) {
+	op := ""
+	sym := ""
+	if req.Config != nil {
+		op = strings.TrimSpace(req.Config[enginekit.ConfigKernelSlot])
+		if op == "" {
+			op = strings.TrimSpace(req.Config["op"])
+		}
+		sym = strings.TrimSpace(req.Config[enginekit.ConfigKernelEntry])
+		if sym == "" {
+			sym = strings.TrimSpace(req.Config["symbol"])
+		}
+	}
+	return op, sym
+}
+
 func doEngineReloadRequest(baseURL string, reqBody enginekit.HotReloadRequest) (int, []byte, bool, error) {
-	status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/reload", reqBody)
+	return doEngineReloadRequestWithTimeout(baseURL, reqBody, defaultEngineHTTPTimeout)
+}
+
+func doEngineReloadRequestWithTimeout(baseURL string, reqBody enginekit.HotReloadRequest, timeout time.Duration) (int, []byte, bool, error) {
+	status, raw, err := doEngineJSONRequestWithTimeout(http.MethodPost, baseURL+"/v1/engine/components/reload", reqBody, timeout)
 	if err != nil || status != http.StatusNotFound {
 		return status, raw, false, err
 	}
-	op := ""
-	sym := ""
-	if reqBody.Config != nil {
-		op = strings.TrimSpace(reqBody.Config[enginekit.ConfigKernelSlot])
-		if op == "" {
-			op = strings.TrimSpace(reqBody.Config["op"])
-		}
-		sym = strings.TrimSpace(reqBody.Config[enginekit.ConfigKernelEntry])
-		if sym == "" {
-			sym = strings.TrimSpace(reqBody.Config["symbol"])
-		}
-	}
+	op, sym := extractCUDAOpAndSymbol(reqBody)
 	parity := reqBody.RequireParity
 	payload := compute.CUDAHotReloadRequest{
-		Op:         op,
-		SourcePath: reqBody.SourcePath,
-		Symbol:     sym,
-		Parity:     &parity,
+		Op:                     op,
+		SourcePath:             reqBody.SourcePath,
+		Symbol:                 sym,
+		Parity:                 &parity,
+		RollbackOnRegression:   reqBody.RollbackOnRegression,
+		RegressionTolerancePct: reqBody.RegressionTolerancePct,
 	}
 	fakReq := map[string]any{
 		"component_id": reqBody.ComponentID,
 		"payload":      payload,
 	}
-	status, raw, err = doEngineJSONRequest(http.MethodPost, baseURL+"/v1/fak/components/reload", fakReq)
+	status, raw, err = doEngineJSONRequestWithTimeout(http.MethodPost, baseURL+"/v1/fak/components/reload", fakReq, timeout)
 	return status, raw, true, err
 }
 
@@ -397,10 +413,47 @@ func decodeHotReloadReceipt(status int, raw []byte, usedFakAPI bool) (enginekit.
 	default:
 		return enginekit.HotReloadReceipt{}, false
 	}
+	if strings.TrimSpace(res.Summary) != "" {
+		var cudaRec compute.CUDAHotReloadReceipt
+		if json.Unmarshal([]byte(res.Summary), &cudaRec) == nil && (cudaRec.Status != "" || cudaRec.Op != "") {
+			receipt.PreviousGeneration = cudaRec.PreviousGeneration
+			receipt.Parity = enginekit.ParityReport{
+				Checked: cudaRec.ParityChecked,
+				Passed:  cudaRec.ParityPassed,
+				MaxDiff: cudaRec.MaxAbsDiff,
+				Reason:  cudaRec.Reason,
+			}
+			if cudaRec.BaselineUs > 0 {
+				receipt.Baseline.TauMsPerTok = cudaRec.BaselineUs / 1000.0
+			}
+			if cudaRec.SwappedUs > 0 {
+				receipt.Candidate.TauMsPerTok = cudaRec.SwappedUs / 1000.0
+			}
+			if cudaRec.SpeedupX > 0 {
+				receipt.Delta.SpeedupX = cudaRec.SpeedupX
+			}
+			if cudaRec.Reason != "" {
+				receipt.Reason = cudaRec.Reason
+			}
+			switch cudaRec.Status {
+			case "rolled_back":
+				receipt.Status = enginekit.HotReloadRolledBack
+			case "rejected":
+				receipt.Status = enginekit.HotReloadRejected
+			}
+		}
+	}
 	return receipt, true
 }
 
 func doEngineJSONRequest(method, url string, body any) (int, []byte, error) {
+	return doEngineJSONRequestWithTimeout(method, url, body, defaultEngineHTTPTimeout)
+}
+
+func doEngineJSONRequestWithTimeout(method, url string, body any, timeout time.Duration) (int, []byte, error) {
+	if timeout <= 0 {
+		timeout = defaultEngineHTTPTimeout
+	}
 	var bodyReader io.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -416,7 +469,7 @@ func doEngineJSONRequest(method, url string, body any) (int, []byte, error) {
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
+	client := &http.Client{Timeout: timeout}
 	resp, err := client.Do(req)
 	if err != nil {
 		return 0, nil, err
@@ -498,6 +551,7 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	tournament := fs.Bool("tournament", false, "evaluate candidates in parallel tournament mode")
 	concurrency := fs.Int("concurrency", 0, "max concurrent candidate compilations")
 	continueOnErr := fs.Bool("continue-on-error", false, "record compile/load errors as rejected rungs instead of aborting")
+	timeout := fs.Duration("timeout", defaultRemoteClimbHTTPTimeout, "HTTP timeout for remote climb requests")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(argv); err != nil {
 		return 2
@@ -533,7 +587,7 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 		err    error
 	)
 	if strings.TrimSpace(*addr) != "" {
-		report, err = runRemoteEngineClimb(*addr, *component, enginekit.EnginePlane(*plane), strings.TrimSpace(*baseline), candidates, *tournament, *concurrency, *continueOnErr)
+		report, err = runRemoteEngineClimbWithTimeout(*addr, *component, enginekit.EnginePlane(*plane), strings.TrimSpace(*baseline), candidates, *tournament, *concurrency, *continueOnErr, *timeout)
 	} else {
 		eng, buildErr := enginekit.New("cli-climb-engine", "0.1.0").
 			WithHardware(enginekit.HardwareTarget{Backend: "cpu", Device: "host"}).
@@ -609,6 +663,23 @@ func runRemoteEngineClimb(
 	concurrency int,
 	continueOnErr bool,
 ) (climb.HotReloadClimbReport, error) {
+	return runRemoteEngineClimbWithTimeout(addr, component, plane, baseline, candidates, tournament, concurrency, continueOnErr, defaultRemoteClimbHTTPTimeout)
+}
+
+func runRemoteEngineClimbWithTimeout(
+	addr string,
+	component string,
+	plane enginekit.EnginePlane,
+	baseline string,
+	candidates []climb.HotReloadCandidate,
+	tournament bool,
+	concurrency int,
+	continueOnErr bool,
+	timeout time.Duration,
+) (climb.HotReloadClimbReport, error) {
+	if timeout <= 0 {
+		timeout = defaultRemoteClimbHTTPTimeout
+	}
 	baseURL := normalizeEngineURL(addr)
 	totalStart := time.Now()
 	report := climb.HotReloadClimbReport{
@@ -618,23 +689,31 @@ func runRemoteEngineClimb(
 	}
 
 	if baseline != "" {
-		status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/reload", enginekit.HotReloadRequest{
+		baseReq := enginekit.HotReloadRequest{
 			ComponentID: component,
 			Plane:       plane,
 			SourcePath:  baseline,
-		})
+		}
+		if len(candidates) > 0 {
+			baseReq.Toolchain = candidates[0].Toolchain
+			baseReq.BuildCmd = candidates[0].BuildCmd
+		}
+		status, raw, usedFakAPI, err := doEngineReloadRequestWithTimeout(baseURL, baseReq, timeout)
 		if err != nil {
 			return report, fmt.Errorf("seed baseline: %w", err)
 		}
 		if status != http.StatusOK {
 			return report, fmt.Errorf("seed baseline: %s", extractEngineHTTPError(status, raw))
 		}
-		var baseRec enginekit.HotReloadReceipt
-		if err := json.Unmarshal(raw, &baseRec); err != nil {
-			return report, fmt.Errorf("decode baseline receipt: %w", err)
+		baseRec, ok := decodeHotReloadReceipt(status, raw, usedFakAPI)
+		if !ok {
+			return report, fmt.Errorf("decode baseline receipt: unexpected payload")
 		}
 		if baseRec.Status != enginekit.HotReloadApplied {
 			return report, fmt.Errorf("seed baseline status %s: %s", baseRec.Status, baseRec.Reason)
+		}
+		if report.EngineID == "" && baseRec.EngineID != "" {
+			report.EngineID = baseRec.EngineID
 		}
 		report.BaselineGeneration = baseRec.Generation
 		report.BestGeneration = baseRec.Generation
@@ -676,7 +755,10 @@ func runRemoteEngineClimb(
 			ContinueOnError: continueOnErr,
 			SelectBest:      true,
 		}
-		status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/reload/batch", payload)
+		status, raw, err := doEngineJSONRequestWithTimeout(http.MethodPost, baseURL+"/v1/engine/components/reload/batch", payload, timeout)
+		if err == nil && status == http.StatusNotFound {
+			return runRemoteFakBatchClimb(baseURL, component, plane, candidates, reqs, concurrency, continueOnErr, timeout, report, totalStart)
+		}
 		if err != nil {
 			return report, err
 		}
@@ -736,6 +818,12 @@ func runRemoteEngineClimb(
 					report.RolledBackRungs++
 				}
 			}
+			if report.EngineID == "" && rec.EngineID != "" {
+				report.EngineID = rec.EngineID
+			}
+			if report.BaselineGeneration == 0 && rec.PreviousGeneration > 0 {
+				report.BaselineGeneration = rec.PreviousGeneration
+			}
 			if report.BaselineTauMs == 0 && rec.Baseline.TauMsPerTok > 0 {
 				report.BaselineTauMs = rec.Baseline.TauMsPerTok
 			}
@@ -769,7 +857,7 @@ func runRemoteEngineClimb(
 		if name == "" {
 			name = fmt.Sprintf("rung-%d", i+1)
 		}
-		status, raw, err := doEngineJSONRequest(http.MethodPost, baseURL+"/v1/engine/components/reload", enginekit.HotReloadRequest{
+		status, raw, usedFakAPI, err := doEngineReloadRequestWithTimeout(baseURL, enginekit.HotReloadRequest{
 			ComponentID:          compID,
 			Plane:                p,
 			SourcePath:           c.SourcePath,
@@ -779,7 +867,7 @@ func runRemoteEngineClimb(
 			Config:               c.Config,
 			RequireParity:        true,
 			RollbackOnRegression: true,
-		})
+		}, timeout)
 		if err != nil {
 			if !continueOnErr {
 				return report, fmt.Errorf("rung %d (%s): %w", i+1, name, err)
@@ -793,8 +881,8 @@ func runRemoteEngineClimb(
 			})
 			continue
 		}
-		var rec enginekit.HotReloadReceipt
-		if (status != http.StatusOK && status != http.StatusConflict) || json.Unmarshal(raw, &rec) != nil || rec.Status == "" {
+		rec, ok := decodeHotReloadReceipt(status, raw, usedFakAPI)
+		if !ok {
 			msg := extractEngineHTTPError(status, raw)
 			if !continueOnErr {
 				return report, fmt.Errorf("rung %d (%s): %s", i+1, name, msg)
@@ -807,6 +895,16 @@ func runRemoteEngineClimb(
 				Receipt: enginekit.HotReloadReceipt{ComponentID: compID, Plane: p, Status: enginekit.HotReloadRejected, Reason: msg},
 			})
 			continue
+		}
+		if report.EngineID == "" && rec.EngineID != "" {
+			report.EngineID = rec.EngineID
+		}
+		if report.BaselineGeneration == 0 && rec.PreviousGeneration > 0 {
+			report.BaselineGeneration = rec.PreviousGeneration
+		}
+		if rec.Timing != nil {
+			report.CompileWallMs += rec.Timing.CompileMs
+			report.EvalWallMs += rec.Timing.BaselineEvalMs + rec.Timing.CandidateEvalMs
 		}
 		if report.BaselineTauMs == 0 && rec.Baseline.TauMsPerTok > 0 {
 			report.BaselineTauMs = rec.Baseline.TauMsPerTok
@@ -838,6 +936,151 @@ func runRemoteEngineClimb(
 		report.OverallSpeedupX = report.BaselineTauMs / report.BestTauMs
 	}
 	report.TotalWallMs = float64(time.Since(totalStart).Microseconds()) / 1000.0
+	if report.TotalWallMs > 0 && len(candidates) > 0 {
+		report.CandidatesPerSec = float64(len(candidates)) / (report.TotalWallMs / 1000.0)
+	}
+	if len(candidates) > 0 {
+		report.UsefulProgressRate = float64(report.KeptRungs) / float64(len(candidates))
+	}
+	return report, nil
+}
+
+func runRemoteFakBatchClimb(
+	baseURL string,
+	component string,
+	plane enginekit.EnginePlane,
+	candidates []climb.HotReloadCandidate,
+	reqs []enginekit.HotReloadRequest,
+	concurrency int,
+	continueOnErr bool,
+	timeout time.Duration,
+	report climb.HotReloadClimbReport,
+	totalStart time.Time,
+) (climb.HotReloadClimbReport, error) {
+	batchOp := ""
+	cudaCands := make([]compute.CUDAHotReloadRequest, 0, len(reqs))
+	for _, r := range reqs {
+		op, sym := extractCUDAOpAndSymbol(r)
+		if batchOp == "" && op != "" {
+			batchOp = op
+		}
+		parity := r.RequireParity
+		cudaCands = append(cudaCands, compute.CUDAHotReloadRequest{
+			Op:                     op,
+			SourcePath:             r.SourcePath,
+			Symbol:                 sym,
+			Parity:                 &parity,
+			RollbackOnRegression:   r.RollbackOnRegression,
+			RegressionTolerancePct: r.RegressionTolerancePct,
+		})
+	}
+	compID := strings.TrimSpace(component)
+	if compID == "" {
+		compID = "cuda-kernel"
+	}
+	fakReq := map[string]any{
+		"component_id": compID,
+		"payload": compute.CUDAHotReloadBatchRequest{
+			Op:              batchOp,
+			Candidates:      cudaCands,
+			MaxConcurrency:  concurrency,
+			ContinueOnError: continueOnErr,
+		},
+	}
+	status, raw, err := doEngineJSONRequestWithTimeout(http.MethodPost, baseURL+"/v1/fak/components/reload", fakReq, timeout)
+	if err != nil {
+		return report, err
+	}
+	if status != http.StatusOK {
+		return report, fmt.Errorf("%s", extractEngineHTTPError(status, raw))
+	}
+	var res gateway.ComponentReloadResult
+	if err := json.Unmarshal(raw, &res); err != nil {
+		return report, fmt.Errorf("decode fak batch reload response: %w", err)
+	}
+	var batchReceipt compute.CUDAHotReloadBatchReceipt
+	if strings.TrimSpace(res.Summary) != "" {
+		if err := json.Unmarshal([]byte(res.Summary), &batchReceipt); err != nil {
+			return report, fmt.Errorf("decode fak batch receipt summary: %w", err)
+		}
+	}
+	report.EngineID = "fak-serve"
+	report.BestGeneration = batchReceipt.WinnerGeneration
+	if report.BestGeneration == 0 {
+		report.BestGeneration = res.Generation
+	}
+	report.TotalWallMs = batchReceipt.TotalWallMs
+	report.CompileWallMs = batchReceipt.CompileWallMs
+	for i, cr := range batchReceipt.Results {
+		name := fmt.Sprintf("rung-%d", i+1)
+		if i < len(candidates) && candidates[i].Name != "" {
+			name = candidates[i].Name
+		}
+		recStatus := enginekit.HotReloadRejected
+		switch cr.Status {
+		case "applied":
+			recStatus = enginekit.HotReloadApplied
+		case "rolled_back":
+			recStatus = enginekit.HotReloadRolledBack
+		}
+		rec := enginekit.HotReloadReceipt{
+			Schema:             enginekit.HotReloadSchema,
+			Status:             recStatus,
+			EngineID:           "fak-serve",
+			ComponentID:        compID,
+			Plane:              plane,
+			PreviousGeneration: cr.PreviousGeneration,
+			Generation:         cr.Generation,
+			ArtifactDigest:     cr.ArtifactDigest,
+			Parity: enginekit.ParityReport{
+				Checked: cr.ParityChecked,
+				Passed:  cr.ParityPassed,
+				MaxDiff: cr.MaxAbsDiff,
+				Reason:  cr.Reason,
+			},
+			Baseline:  enginekit.EvalMetrics{TauMsPerTok: cr.BaselineUs / 1000.0},
+			Candidate: enginekit.EvalMetrics{TauMsPerTok: cr.SwappedUs / 1000.0},
+			Delta:     enginekit.MetricDelta{SpeedupX: cr.SpeedupX},
+			Reason:    cr.Reason,
+		}
+		switch recStatus {
+		case enginekit.HotReloadApplied:
+			report.KeptRungs++
+		case enginekit.HotReloadRolledBack:
+			report.RolledBackRungs++
+		default:
+			report.RejectedRungs++
+		}
+		if report.EngineID == "" && rec.EngineID != "" {
+			report.EngineID = rec.EngineID
+		}
+		if report.BaselineGeneration == 0 && rec.PreviousGeneration > 0 {
+			report.BaselineGeneration = rec.PreviousGeneration
+		}
+		if rec.Timing != nil {
+			report.CompileWallMs += rec.Timing.CompileMs
+			report.EvalWallMs += rec.Timing.BaselineEvalMs + rec.Timing.CandidateEvalMs
+		}
+		if report.BaselineTauMs == 0 && rec.Baseline.TauMsPerTok > 0 {
+			report.BaselineTauMs = rec.Baseline.TauMsPerTok
+		}
+		kept := i == batchReceipt.WinnerIndex && recStatus == enginekit.HotReloadApplied
+		if kept && rec.Candidate.TauMsPerTok > 0 {
+			report.BestTauMs = rec.Candidate.TauMsPerTok
+		}
+		report.Rungs = append(report.Rungs, climb.HotReloadRungResult{
+			Rung:    i + 1,
+			Name:    name,
+			Receipt: rec,
+			Kept:    kept,
+		})
+	}
+	if report.BaselineTauMs > 0 && report.BestTauMs > 0 {
+		report.OverallSpeedupX = report.BaselineTauMs / report.BestTauMs
+	}
+	if report.TotalWallMs <= 0 {
+		report.TotalWallMs = float64(time.Since(totalStart).Microseconds()) / 1000.0
+	}
 	if report.TotalWallMs > 0 && len(candidates) > 0 {
 		report.CandidatesPerSec = float64(len(candidates)) / (report.TotalWallMs / 1000.0)
 	}

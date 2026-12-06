@@ -495,3 +495,164 @@ func TestHotReloadBatchTournamentAndParallelPrecompile(t *testing.T) {
 		t.Fatalf("unexpected turn after batch commit: %+v err=%v", turn, err)
 	}
 }
+
+type stagedMockLoader struct {
+	mu       sync.Mutex
+	commits  []string
+	closes   []string
+	rollback []string
+}
+
+func (s *stagedMockLoader) Load(_ context.Context, req HotReloadRequest, _ EngineSpec) (LoadedComponent, error) {
+	key := req.SourcePath
+	prefix := "ok"
+	tau := 5.0
+	var kp *ParityReport
+	switch key {
+	case "divergent":
+		prefix = "bad"
+		tau = 2.0
+	case "regressed":
+		tau = 20.0
+	case "zero-tau":
+		tau = 0.0
+	case "fast":
+		tau = 3.0
+	case "kernel-parity-fail":
+		tau = 1.0
+		kp = &ParityReport{Checked: true, Passed: false, MaxDiff: 0.5, Reason: "kernel parity failed"}
+	}
+	return LoadedComponent{
+		Component:      Component{ID: req.ComponentID, Plane: req.Plane},
+		Hooks:          makeDecodeHook(prefix, tau),
+		ArtifactDigest: "sha256:" + key,
+		SlotName:       "rmsnorm",
+		KernelParity:   kp,
+		Close: func() error {
+			s.mu.Lock()
+			s.closes = append(s.closes, key)
+			s.mu.Unlock()
+			return nil
+		},
+		Commit: func() error {
+			s.mu.Lock()
+			s.commits = append(s.commits, key)
+			s.mu.Unlock()
+			return nil
+		},
+		Rollback: func() error {
+			s.mu.Lock()
+			s.rollback = append(s.rollback, key)
+			s.mu.Unlock()
+			return nil
+		},
+	}, nil
+}
+
+func TestHotReloadNoCommitOnParityRejectDryRunOrRegression(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("ok", 10.0))
+	loader := &stagedMockLoader{}
+	r.RegisterLoader(PlaneDecoding, loader)
+	ctx := context.Background()
+
+	recParity, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID:   "decode-v1",
+		Plane:         PlaneDecoding,
+		SourcePath:    "divergent",
+		RequireParity: true,
+	})
+	if err != nil || recParity.Status != HotReloadRejected {
+		t.Fatalf("parity reject: rec=%+v err=%v", recParity, err)
+	}
+
+	recDryOK, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		SourcePath:  "fast",
+		DryRun:      true,
+	})
+	if err != nil || recDryOK.Status != HotReloadApplied {
+		t.Fatalf("dry run ok: rec=%+v err=%v", recDryOK, err)
+	}
+
+	recDryReg, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID:          "decode-v1",
+		Plane:                PlaneDecoding,
+		SourcePath:           "regressed",
+		RollbackOnRegression: true,
+		DryRun:               true,
+	})
+	if err != nil || recDryReg.Status != HotReloadRolledBack {
+		t.Fatalf("dry run regressed: rec=%+v err=%v", recDryReg, err)
+	}
+
+	recReg, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID:          "decode-v1",
+		Plane:                PlaneDecoding,
+		SourcePath:           "regressed",
+		RollbackOnRegression: true,
+	})
+	if err != nil || recReg.Status != HotReloadRolledBack {
+		t.Fatalf("regressed: rec=%+v err=%v", recReg, err)
+	}
+
+	if len(loader.commits) != 0 {
+		t.Fatalf("expected 0 commits on non-commit paths, got %v", loader.commits)
+	}
+	if len(loader.closes) != 4 {
+		t.Fatalf("expected 4 closes on non-commit paths, got %v", loader.closes)
+	}
+
+	recApply, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		SourcePath:  "fast",
+	})
+	if err != nil || recApply.Status != HotReloadApplied {
+		t.Fatalf("apply: rec=%+v err=%v", recApply, err)
+	}
+	if len(loader.commits) != 1 || loader.commits[0] != "fast" {
+		t.Fatalf("expected 1 commit for fast, got %v", loader.commits)
+	}
+}
+
+func TestHotReloadBatchCommitRollbackKernelParityAndZeroTau(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("ok", 10.0))
+	loader := &stagedMockLoader{}
+	r.RegisterLoader(PlaneDecoding, loader)
+	ctx := context.Background()
+
+	report, err := r.HotReloadBatch(ctx, HotReloadBatchRequest{
+		SelectBest:      true,
+		ContinueOnError: true,
+		Candidates: []HotReloadRequest{
+			{ComponentID: "decode-v1", Plane: PlaneDecoding, SourcePath: "kernel-parity-fail", RequireParity: true},
+			{ComponentID: "decode-v1", Plane: PlaneDecoding, SourcePath: "fast", RequireParity: true},
+			{ComponentID: "decode-v1", Plane: PlaneDecoding, SourcePath: "zero-tau", RequireParity: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("HotReloadBatch: %v", err)
+	}
+	if report.Results[0].Receipt.Status != HotReloadRolledBack {
+		t.Fatalf("expected kernel parity fail rolled_back, got %+v", report.Results[0].Receipt)
+	}
+	if report.WinnerIndex != 1 {
+		t.Fatalf("expected timed candidate 1 (fast) to beat zero-tau, got winner=%d", report.WinnerIndex)
+	}
+	if len(loader.commits) != 1 || loader.commits[0] != "fast" {
+		t.Fatalf("expected winner commit called once for fast, got %v", loader.commits)
+	}
+	if len(loader.closes) != 2 {
+		t.Fatalf("expected 2 losers closed, got %v", loader.closes)
+	}
+
+	if _, err := r.Rollback(ctx, 1); err != nil {
+		t.Fatalf("Rollback: %v", err)
+	}
+	if len(loader.rollback) != 1 || loader.rollback[0] != "fast" {
+		t.Fatalf("expected slot rollback called for fast, got %v", loader.rollback)
+	}
+}

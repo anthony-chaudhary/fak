@@ -190,14 +190,206 @@ var (
 	ptxInflight   = make(map[string]*ptxInflightCall)
 
 	ptxCompileFunc = runNVCCCompile
+
+	ptxCompilerIDOnce = new(sync.Once)
+	ptxCompilerIDVal  string
+	ptxCompilerIDFunc = detectPTXCompilerIdentity
+	nvrtcAvailableFn  func() bool
 )
 
-func ptxCacheKey(arch string, srcBytes []byte) string {
+type cudaHRSlotEntry struct {
+	generation     int
+	ptx            []byte
+	symbol         string
+	blockDim       int
+	sharedMemBytes int
+	digest         string
+}
+
+type cudaHRBaselineKey struct {
+	generation     int
+	digest         string
+	blockDim       int
+	sharedMemBytes int
+	iters          int
+}
+
+type cudaHRBaselineEntry struct {
+	out []float32
+	us  float64
+}
+
+type cudaHRSlotState struct {
+	mu        sync.Mutex
+	history   []cudaHRSlotEntry
+	baselines map[cudaHRBaselineKey]cudaHRBaselineEntry
+}
+
+func makeCUDAHRBaselineKey(entry cudaHRSlotEntry, iters int) cudaHRBaselineKey {
+	return cudaHRBaselineKey{
+		generation:     entry.generation,
+		digest:         entry.digest,
+		blockDim:       entry.blockDim,
+		sharedMemBytes: entry.sharedMemBytes,
+		iters:          iters,
+	}
+}
+
+func (s *cudaHRSlotState) pruneBaselinesAfter(targetGeneration int) {
+	if s == nil || s.baselines == nil {
+		return
+	}
+	for k := range s.baselines {
+		if k.generation > targetGeneration {
+			delete(s.baselines, k)
+		}
+	}
+}
+
+func getOrRunBaselineWithBench(
+	slotState *cudaHRSlotState,
+	entry cudaHRSlotEntry,
+	iters int,
+	bench func(iters int) ([]float32, float64, error),
+) ([]float32, float64, bool, error) {
+	key := makeCUDAHRBaselineKey(entry, iters)
+	if slotState.baselines != nil {
+		if cached, ok := slotState.baselines[key]; ok {
+			return cached.out, cached.us, true, nil
+		}
+	}
+	baseOut, baseUs, err := bench(iters)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if slotState.baselines == nil {
+		slotState.baselines = make(map[cudaHRBaselineKey]cudaHRBaselineEntry)
+	}
+	slotState.baselines[key] = cudaHRBaselineEntry{
+		out: append([]float32(nil), baseOut...),
+		us:  baseUs,
+	}
+	return baseOut, baseUs, false, nil
+}
+
+type batchBaselinePrepop struct {
+	wasCached map[int]bool
+	used      map[int]bool
+	errs      map[int]error
+}
+
+func prepopulateBatchBaselines(
+	slotState *cudaHRSlotState,
+	prev cudaHRSlotEntry,
+	candidates []CUDAHotReloadRequest,
+	skip []bool,
+	continueOnError bool,
+	bench func(iters int) ([]float32, float64, error),
+) batchBaselinePrepop {
+	res := batchBaselinePrepop{
+		wasCached: make(map[int]bool),
+		used:      make(map[int]bool),
+		errs:      make(map[int]error),
+	}
+	seen := make(map[int]struct{})
+	for i, cand := range candidates {
+		if i < len(skip) && skip[i] {
+			continue
+		}
+		iters := cand.benchmarkItersOrDefault()
+		if _, ok := seen[iters]; ok {
+			continue
+		}
+		seen[iters] = struct{}{}
+		_, _, cached, err := getOrRunBaselineWithBench(slotState, prev, iters, bench)
+		if err != nil {
+			res.errs[iters] = err
+			if !continueOnError {
+				break
+			}
+			continue
+		}
+		res.wasCached[iters] = cached
+	}
+	return res
+}
+
+func (p *batchBaselinePrepop) lookupBaseline(
+	slotState *cudaHRSlotState,
+	prev cudaHRSlotEntry,
+	iters int,
+	bench func(iters int) ([]float32, float64, error),
+) ([]float32, float64, bool, error) {
+	if err := p.errs[iters]; err != nil {
+		return nil, 0, false, err
+	}
+	baseOut, baseUs, cached, err := getOrRunBaselineWithBench(slotState, prev, iters, bench)
+	if err != nil {
+		return nil, 0, false, err
+	}
+	if !p.used[iters] {
+		p.used[iters] = true
+		cached = p.wasCached[iters]
+	}
+	return baseOut, baseUs, cached, nil
+}
+
+func ptxCompilerIdentity() string {
+	ptxCompilerIDOnce.Do(func() {
+		ptxCompilerIDVal = ptxCompilerIDFunc()
+	})
+	return ptxCompilerIDVal
+}
+
+func nvccVersionString(nvcc string) string {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, nvcc, "--version").CombinedOutput()
+	if err != nil {
+		return ""
+	}
+	for _, line := range strings.Split(string(out), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.Contains(strings.ToLower(line), "release ") {
+			return line
+		}
+	}
+	return strings.TrimSpace(string(out))
+}
+
+func detectPTXCompilerIdentity() string {
+	nvccPath, nvccErr := findNVCCBinary()
+	nvccVer := ""
+	if nvccErr == nil {
+		nvccVer = nvccVersionString(nvccPath)
+	}
+	if nvrtcAvailableFn != nil && nvrtcAvailableFn() {
+		if nvccVer != "" {
+			return "nvrtc:" + nvccVer
+		}
+		return "nvrtc"
+	}
+	if nvccErr == nil {
+		if nvccVer != "" {
+			return "nvcc:" + nvccVer
+		}
+		return "nvcc:" + nvccPath
+	}
+	return "nvcc:unavailable"
+}
+
+func ptxCacheKeyWithCompiler(compilerID, arch string, srcBytes []byte) string {
 	h := sha256.New()
+	h.Write([]byte(strings.TrimSpace(compilerID)))
+	h.Write([]byte{0})
 	h.Write([]byte(strings.TrimSpace(arch)))
 	h.Write([]byte{0})
 	h.Write(srcBytes)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func ptxCacheKey(arch string, srcBytes []byte) string {
+	return ptxCacheKeyWithCompiler(ptxCompilerIdentity(), arch, srcBytes)
 }
 
 func ptxCacheGet(key string) ([]byte, bool) {
@@ -279,7 +471,9 @@ func ptxDiskCacheWrite(key string, ptx []byte) {
 		_ = os.Remove(tmpName)
 		return
 	}
-	_ = os.Rename(tmpName, filepath.Join(dir, key+".ptx"))
+	if err := os.Rename(tmpName, filepath.Join(dir, key+".ptx")); err != nil {
+		_ = os.Remove(tmpName)
+	}
 }
 
 var errNVRTCUnavailable = errors.New("libnvrtc unavailable")

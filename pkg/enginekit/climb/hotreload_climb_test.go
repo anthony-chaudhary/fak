@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 )
@@ -282,5 +284,100 @@ func TestRunHotReloadClimbTournament(t *testing.T) {
 	}
 	if !report.Rungs[3].Kept || report.Rungs[0].Kept {
 		t.Fatalf("expected only rung 4 to be kept: %+v", report.Rungs)
+	}
+}
+
+type parallelClimbMockLoader struct {
+	active        atomic.Int32
+	maxConcurrent atomic.Int32
+}
+
+func (p *parallelClimbMockLoader) Precompile(_ context.Context, req enginekit.HotReloadRequest) (string, string, error) {
+	cur := p.active.Add(1)
+	for {
+		prev := p.maxConcurrent.Load()
+		if cur <= prev || p.maxConcurrent.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	time.Sleep(30 * time.Millisecond)
+	p.active.Add(-1)
+	return "art:" + req.SourcePath, "sha256:" + req.SourcePath, nil
+}
+
+func (p *parallelClimbMockLoader) Load(_ context.Context, req enginekit.HotReloadRequest, _ enginekit.EngineSpec) (enginekit.LoadedComponent, error) {
+	tau := 5.0
+	switch req.ArtifactPath {
+	case "art:fast":
+		tau = 2.0
+	case "art:slow":
+		tau = 20.0
+	case "art:med":
+		tau = 6.0
+	}
+	return enginekit.LoadedComponent{
+		Component:      enginekit.Component{ID: req.ComponentID, Plane: req.Plane},
+		ArtifactDigest: "sha256:" + req.ArtifactPath,
+		Hooks: &enginekit.Hooks{
+			DecodeStep: func(_ context.Context, _ enginekit.EngineSpec, turn enginekit.TurnRequest, _ enginekit.ScheduleDecision, _ enginekit.ControlState) (enginekit.DecodeResult, error) {
+				return enginekit.DecodeResult{
+					Tokens:      4,
+					Text:        "ok:" + turn.Prompt,
+					TauMsPerTok: tau,
+					TTFTMs:      10.0,
+					KVPressure:  0.1,
+				}, nil
+			},
+		},
+	}, nil
+}
+
+func TestRunHotReloadClimbTournamentParallelMaxConcurrency(t *testing.T) {
+	eng, err := enginekit.New("parallel-climb-engine", "0.1.0").
+		WithHardware(enginekit.HardwareTarget{Backend: "cuda", Device: "workstation", VRAMGB: 16, Count: 1}).
+		WithModel(enginekit.ModelTarget{ID: "qwen3.8-8b", Family: "qwen3.8", Format: "gguf", ContextWindow: 32768}).
+		WithUseCase(enginekit.UseCaseProfile{Audience: "local-dev", UseCase: "hotreload-climb"}).
+		WithComponent(enginekit.Component{
+			ID:         "inkling-decode",
+			Plane:      enginekit.PlaneDecoding,
+			Provenance: enginekit.Provenance{Source: "builtin", Version: "1.0.0"},
+		}).
+		Build()
+	if err != nil {
+		t.Fatalf("Build: %v", err)
+	}
+	runner := enginekit.NewRunner(eng, enginekit.Hooks{
+		DecodeStep: func(_ context.Context, _ enginekit.EngineSpec, turn enginekit.TurnRequest, _ enginekit.ScheduleDecision, _ enginekit.ControlState) (enginekit.DecodeResult, error) {
+			return enginekit.DecodeResult{
+				Tokens:      4,
+				Text:        "ok:" + turn.Prompt,
+				TauMsPerTok: 10.0,
+				TTFTMs:      10.0,
+				KVPressure:  0.1,
+			}, nil
+		},
+	})
+	loader := &parallelClimbMockLoader{}
+	runner.RegisterLoader(enginekit.PlaneDecoding, loader)
+
+	report, err := RunHotReloadClimb(context.Background(), runner, HotReloadClimbConfig{
+		ComponentID:    "inkling-decode",
+		Plane:          enginekit.PlaneDecoding,
+		Tournament:     true,
+		MaxConcurrency: 3,
+		Candidates: []HotReloadCandidate{
+			{Name: "slow", SourcePath: "slow"},
+			{Name: "med", SourcePath: "med"},
+			{Name: "fast", SourcePath: "fast"},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RunHotReloadClimb: %v", err)
+	}
+	if loader.maxConcurrent.Load() < 2 {
+		t.Fatalf("expected parallel precompile >= 2, got %d", loader.maxConcurrent.Load())
+	}
+	if report.KeptRungs != 1 || report.RolledBackRungs != 1 || report.BestTauMs != 2.0 {
+		t.Fatalf("unexpected parallel tournament report: %+v", report)
 	}
 }

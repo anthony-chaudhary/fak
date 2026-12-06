@@ -63,6 +63,16 @@ func resolveToolchain(explicit, sourcePath string) string {
 	}
 }
 
+func buildCmdProducesPTX(cmd []string) bool {
+	for _, arg := range cmd {
+		a := strings.TrimSpace(arg)
+		if a == "-ptx" || a == "--ptx" {
+			return true
+		}
+	}
+	return false
+}
+
 func ResolveToolchainBuildCmd(toolchain string) ([]string, error) {
 	switch strings.ToLower(strings.TrimSpace(toolchain)) {
 	case "", "go":
@@ -188,7 +198,12 @@ func (s *SourceKernelReloader) Load(ctx context.Context, req HotReloadRequest, c
 	}
 	comp.Provenance.Digest = artifactDigest
 
-	if toolchain == "nvcc-ptx" || strings.TrimSpace(comp.Config[ConfigKernelSlot]) != "" {
+	customBuildCmd := req.BuildCmd
+	if len(customBuildCmd) == 0 {
+		customBuildCmd = s.opts.BuildCmd
+	}
+	isCustomExecutableBuild := explicitTC == "" && len(customBuildCmd) > 0 && !buildCmdProducesPTX(customBuildCmd)
+	if (toolchain == "nvcc-ptx" && !isCustomExecutableBuild) || strings.TrimSpace(comp.Config[ConfigKernelSlot]) != "" {
 		if comp.Config == nil {
 			comp.Config = make(map[string]string, 2)
 		}
@@ -287,14 +302,50 @@ func runOneShotKernel(ctx context.Context, binPath string, payload []byte) ([]by
 	return stdout.Bytes(), nil
 }
 
+const (
+	maxWorkerStderrBytes        = 64 << 10
+	maxPersistentWorkerRestarts = 2
+)
+
+type cappedBuffer struct {
+	buf []byte
+	max int
+}
+
+func (c *cappedBuffer) Write(p []byte) (int, error) {
+	limit := c.max
+	if limit <= 0 {
+		limit = maxWorkerStderrBytes
+	}
+	if len(c.buf) < limit {
+		rem := limit - len(c.buf)
+		if len(p) > rem {
+			c.buf = append(c.buf, p[:rem]...)
+		} else {
+			c.buf = append(c.buf, p...)
+		}
+	}
+	return len(p), nil
+}
+
+func (c *cappedBuffer) Reset() {
+	c.buf = c.buf[:0]
+}
+
+func (c *cappedBuffer) String() string {
+	return string(c.buf)
+}
+
 type persistentWorker struct {
 	mu           sync.Mutex
 	binPath      string
 	cmd          *exec.Cmd
 	stdin        io.WriteCloser
+	stdoutPipe   io.ReadCloser
 	stdout       *bufio.Reader
-	stderr       bytes.Buffer
+	stderr       cappedBuffer
 	turns        int
+	restarts     int
 	fallbackOnly bool
 	closed       bool
 }
@@ -310,6 +361,7 @@ func (w *persistentWorker) startLocked() error {
 		_ = stdin.Close()
 		return fmt.Errorf("kernel stdout pipe %s: %w", w.binPath, err)
 	}
+	w.stderr.max = maxWorkerStderrBytes
 	w.stderr.Reset()
 	cmd.Stderr = &w.stderr
 	if err := cmd.Start(); err != nil {
@@ -319,6 +371,7 @@ func (w *persistentWorker) startLocked() error {
 	}
 	w.cmd = cmd
 	w.stdin = stdin
+	w.stdoutPipe = stdout
 	w.stdout = bufio.NewReader(stdout)
 	return nil
 }
@@ -327,6 +380,10 @@ func (w *persistentWorker) resetLocked() {
 	if w.stdin != nil {
 		_ = w.stdin.Close()
 		w.stdin = nil
+	}
+	if w.stdoutPipe != nil {
+		_ = w.stdoutPipe.Close()
+		w.stdoutPipe = nil
 	}
 	if w.cmd != nil {
 		if w.cmd.Process != nil {
@@ -347,86 +404,105 @@ func (w *persistentWorker) close() error {
 }
 
 func (w *persistentWorker) eval(ctx context.Context, payload []byte) ([]byte, error) {
-	w.mu.Lock()
-	if w.closed {
-		w.mu.Unlock()
-		return nil, fmt.Errorf("kernel worker %s is closed", w.binPath)
-	}
-	if w.fallbackOnly {
-		binPath := w.binPath
-		w.mu.Unlock()
-		return runOneShotKernel(ctx, binPath, payload)
-	}
-	if w.cmd == nil {
-		if err := w.startLocked(); err != nil {
-			w.mu.Unlock()
-			return nil, err
-		}
-	}
-
 	line := make([]byte, len(payload)+1)
 	copy(line, payload)
 	line[len(payload)] = '\n'
-	if _, err := w.stdin.Write(line); err != nil {
-		turns := w.turns
-		binPath := w.binPath
-		w.resetLocked()
-		if turns >= 1 {
-			w.fallbackOnly = true
+
+	for attempt := 0; attempt < 2; attempt++ {
+		w.mu.Lock()
+		if w.closed {
+			w.mu.Unlock()
+			return nil, fmt.Errorf("kernel worker %s is closed", w.binPath)
+		}
+		if w.fallbackOnly {
+			binPath := w.binPath
 			w.mu.Unlock()
 			return runOneShotKernel(ctx, binPath, payload)
 		}
-		errMsg := strings.TrimSpace(w.stderr.String())
-		w.mu.Unlock()
-		if errMsg != "" {
-			return nil, fmt.Errorf("kernel write %s: %w: %s", binPath, err, errMsg)
-		}
-		return nil, fmt.Errorf("kernel write %s: %w", binPath, err)
-	}
-
-	type readResult struct {
-		data []byte
-		err  error
-	}
-	ch := make(chan readResult, 1)
-	reader := w.stdout
-	go func() {
-		b, err := reader.ReadBytes('\n')
-		ch <- readResult{data: b, err: err}
-	}()
-
-	select {
-	case <-ctx.Done():
-		w.resetLocked()
-		w.mu.Unlock()
-		<-ch
-		return nil, ctx.Err()
-	case res := <-ch:
-		if res.err != nil {
-			if len(bytes.TrimSpace(res.data)) > 0 && errors.Is(res.err, io.EOF) {
-				w.turns++
+		if w.cmd == nil {
+			if err := w.startLocked(); err != nil {
 				w.mu.Unlock()
-				return res.data, nil
+				return nil, err
 			}
+		}
+
+		if _, err := w.stdin.Write(line); err != nil {
 			turns := w.turns
 			binPath := w.binPath
-			errMsg := strings.TrimSpace(w.stderr.String())
 			w.resetLocked()
 			if turns >= 1 {
+				if w.restarts < maxPersistentWorkerRestarts && attempt == 0 {
+					w.restarts++
+					w.turns = 0
+					w.mu.Unlock()
+					continue
+				}
 				w.fallbackOnly = true
 				w.mu.Unlock()
 				return runOneShotKernel(ctx, binPath, payload)
 			}
+			errMsg := strings.TrimSpace(w.stderr.String())
 			w.mu.Unlock()
 			if errMsg != "" {
-				return nil, fmt.Errorf("kernel read %s: %w: %s", binPath, res.err, errMsg)
+				return nil, fmt.Errorf("kernel write %s: %w: %s", binPath, err, errMsg)
 			}
-			return nil, fmt.Errorf("kernel read %s: %w", binPath, res.err)
+			return nil, fmt.Errorf("kernel write %s: %w", binPath, err)
 		}
-		w.turns++
-		w.mu.Unlock()
-		return res.data, nil
+
+		type readResult struct {
+			data []byte
+			err  error
+		}
+		ch := make(chan readResult, 1)
+		reader := w.stdout
+		go func() {
+			b, err := reader.ReadBytes('\n')
+			ch <- readResult{data: b, err: err}
+		}()
+
+		select {
+		case <-ctx.Done():
+			w.resetLocked()
+			w.mu.Unlock()
+			select {
+			case <-ch:
+			case <-time.After(250 * time.Millisecond):
+			}
+			return nil, ctx.Err()
+		case res := <-ch:
+			if res.err != nil {
+				if len(bytes.TrimSpace(res.data)) > 0 && errors.Is(res.err, io.EOF) {
+					w.turns++
+					w.mu.Unlock()
+					return res.data, nil
+				}
+				turns := w.turns
+				binPath := w.binPath
+				w.resetLocked()
+				errMsg := strings.TrimSpace(w.stderr.String())
+				if turns >= 1 {
+					if w.restarts < maxPersistentWorkerRestarts && attempt == 0 {
+						w.restarts++
+						w.turns = 0
+						w.mu.Unlock()
+						continue
+					}
+					w.fallbackOnly = true
+					w.mu.Unlock()
+					return runOneShotKernel(ctx, binPath, payload)
+				}
+				w.mu.Unlock()
+				if errMsg != "" {
+					return nil, fmt.Errorf("kernel read %s: %w: %s", binPath, res.err, errMsg)
+				}
+				return nil, fmt.Errorf("kernel read %s: %w", binPath, res.err)
+			}
+			w.turns++
+			w.mu.Unlock()
+			return res.data, nil
+		}
 	}
+	return runOneShotKernel(ctx, w.binPath, payload)
 }
 
 func (s *SourceKernelReloader) loadArtifact(artifactPath string) (string, string, error) {
@@ -596,7 +672,7 @@ func (s *SourceKernelReloader) resolveBuildCommand(req HotReloadRequest, absSour
 	case "c-cc":
 		return []string{"cc", "-O2", absSource, "-o", binPath}, "", nil
 	case "nvcc-ptx":
-		return []string{"nvcc", "-O3", absSource, "-o", binPath}, "", nil
+		return []string{"nvcc", "-ptx", "-O3", absSource, "-o", binPath}, "", nil
 	default:
 		return nil, "", &Error{Code: CodeInvalid, Op: "kernel.build", Err: fmt.Errorf("unsupported toolchain %q (use go, c-cc, nvcc-ptx, or build_cmd)", req.Toolchain)}
 	}

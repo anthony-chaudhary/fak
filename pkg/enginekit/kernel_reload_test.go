@@ -9,8 +9,11 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func writeTestKernelSource(t *testing.T, dir, name, textPrefix string, tau float64) string {
@@ -376,5 +379,96 @@ func TestSourceKernelReloaderSingleflightPrecompile(t *testing.T) {
 		if bins[i] == "" || bins[i] != bins[0] || digests[i] == "" || digests[i] != digests[0] {
 			t.Fatalf("worker %d mismatch: bin=%q digest=%q vs (%q, %q)", i, bins[i], digests[i], bins[0], digests[0])
 		}
+	}
+}
+
+func TestResolveBuildCommandNVCCPTXIncludesPTXFlag(t *testing.T) {
+	reloader := NewSourceKernelReloader(SourceKernelOptions{CacheDir: t.TempDir()})
+	args, _, err := reloader.resolveBuildCommand(HotReloadRequest{Toolchain: "nvcc-ptx"}, "kernel.cu", "kernel.ptx", false)
+	if err != nil {
+		t.Fatalf("resolveBuildCommand: %v", err)
+	}
+	if !slices.Contains(args, "-ptx") {
+		t.Fatalf("expected -ptx in nvcc-ptx build args, got %v", args)
+	}
+}
+
+func TestPersistentWorkerRestartBoundStderrCapAndCancel(t *testing.T) {
+	var cb cappedBuffer
+	chunk := bytes.Repeat([]byte("x"), 4096)
+	for i := 0; i < 32; i++ {
+		if _, err := cb.Write(chunk); err != nil {
+			t.Fatalf("cappedBuffer.Write: %v", err)
+		}
+	}
+	if len(cb.String()) != maxWorkerStderrBytes {
+		t.Fatalf("cappedBuffer len = %d, want %d", len(cb.String()), maxWorkerStderrBytes)
+	}
+
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "kernel-cache")
+	oneShotPath := writeTestKernelSource(t, srcDir, "oneshot_restart.go", "r:", 3.0)
+	reloader := NewSourceKernelReloader(SourceKernelOptions{
+		CacheDir:         cacheDir,
+		PersistentWorker: true,
+	})
+	binPath, _, err := reloader.Precompile(context.Background(), HotReloadRequest{SourcePath: oneShotPath})
+	if err != nil {
+		t.Fatalf("Precompile: %v", err)
+	}
+	pw := &persistentWorker{binPath: binPath}
+	defer pw.close()
+
+	payload := []byte(`{"prompt":"hi","max_tokens":4}`)
+	for i := 0; i < 5; i++ {
+		out, err := pw.eval(context.Background(), payload)
+		if err != nil {
+			t.Fatalf("eval %d: %v", i, err)
+		}
+		if !strings.Contains(string(out), `"r:hi"`) {
+			t.Fatalf("eval %d unexpected out: %s", i, string(out))
+		}
+	}
+	pw.mu.Lock()
+	restarts := pw.restarts
+	fallback := pw.fallbackOnly
+	pw.mu.Unlock()
+	if restarts != maxPersistentWorkerRestarts || !fallback {
+		t.Fatalf("expected restarts=%d fallback=true, got restarts=%d fallback=%v", maxPersistentWorkerRestarts, restarts, fallback)
+	}
+
+	sleepSrc := filepath.Join(srcDir, "sleep_worker.go")
+	sleepCode := `package main
+import (
+	"bufio"
+	"os"
+	"time"
+)
+func main() {
+	s := bufio.NewScanner(os.Stdin)
+	if s.Scan() {
+		time.Sleep(10 * time.Second)
+	}
+}
+`
+	if err := os.WriteFile(sleepSrc, []byte(sleepCode), 0o644); err != nil {
+		t.Fatalf("write sleep worker: %v", err)
+	}
+	sleepBin, _, err := reloader.Precompile(context.Background(), HotReloadRequest{SourcePath: sleepSrc})
+	if err != nil {
+		t.Fatalf("Precompile sleep worker: %v", err)
+	}
+	spw := &persistentWorker{binPath: sleepBin}
+	defer spw.close()
+
+	cancelCtx, cancel := context.WithTimeout(context.Background(), 80*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	_, err = spw.eval(cancelCtx, payload)
+	if err == nil {
+		t.Fatal("expected context deadline error")
+	}
+	if time.Since(start) > 2*time.Second {
+		t.Fatalf("cancel took too long: %v", time.Since(start))
 	}
 }

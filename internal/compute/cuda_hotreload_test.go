@@ -5,6 +5,9 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path/filepath"
 	"strings"
@@ -305,5 +308,212 @@ func TestCUDAHotReloadRegressionToleranceAndBatchTypes(t *testing.T) {
 	}
 	if rec.WinnerIndex != -1 {
 		t.Fatalf("WinnerIndex = %d, want -1", rec.WinnerIndex)
+	}
+}
+
+func TestCUDAHotReloadGraphResetOnLoadAndRestore(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "cuda_hotreload_cuda.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse cuda_hotreload_cuda.go: %v", err)
+	}
+
+	checkResetBefore := func(funcName, targetCall string) {
+		t.Helper()
+		var fn *ast.FuncDecl
+		for _, decl := range file.Decls {
+			if d, ok := decl.(*ast.FuncDecl); ok && d.Name.Name == funcName {
+				fn = d
+				break
+			}
+		}
+		if fn == nil {
+			t.Fatalf("function %s not found", funcName)
+		}
+		resetPos := token.NoPos
+		targetPos := token.NoPos
+		ast.Inspect(fn.Body, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			ident, ok := sel.X.(*ast.Ident)
+			if !ok || ident.Name != "C" {
+				return true
+			}
+			if sel.Sel.Name == "fcuda_graph_reset" && resetPos == token.NoPos {
+				resetPos = call.Pos()
+			}
+			if sel.Sel.Name == targetCall && targetPos == token.NoPos {
+				targetPos = call.Pos()
+			}
+			return true
+		})
+		if resetPos == token.NoPos {
+			t.Fatalf("%s missing C.fcuda_graph_reset()", funcName)
+		}
+		if targetPos == token.NoPos {
+			t.Fatalf("%s missing C.%s()", funcName, targetCall)
+		}
+		if resetPos >= targetPos {
+			t.Fatalf("%s must call C.fcuda_graph_reset() before C.%s()", funcName, targetCall)
+		}
+	}
+
+	checkResetBefore("loadPTXIntoSlot", "fcuda_hotreload_load_ptx")
+	checkResetBefore("restoreCUDAHotReloadSlotLocked", "fcuda_hotreload_unload")
+}
+
+func TestCUDAHotReloadBatchPrepopulatesDistinctIterBaselines(t *testing.T) {
+	prev := cudaHRSlotEntry{generation: 0, symbol: "builtin"}
+	slotState := &cudaHRSlotState{history: []cudaHRSlotEntry{prev}}
+
+	activeKernel := "prev"
+	benchCalls := 0
+	benchFn := func(iters int) ([]float32, float64, error) {
+		benchCalls++
+		if activeKernel != "prev" {
+			t.Fatalf("baseline benchmark ran while %q was active instead of prev", activeKernel)
+		}
+		return []float32{1.0, float32(iters)}, float64(iters) * 10.0, nil
+	}
+
+	candidates := []CUDAHotReloadRequest{
+		{Op: "rmsnorm", BenchmarkIters: 10},
+		{Op: "rmsnorm", BenchmarkIters: 20},
+		{Op: "rmsnorm", BenchmarkIters: 10},
+		{Op: "rmsnorm", BenchmarkIters: 30},
+	}
+	skip := []bool{false, false, false, true}
+
+	prepop := prepopulateBatchBaselines(slotState, prev, candidates, skip, true, benchFn)
+	if benchCalls != 2 {
+		t.Fatalf("prepopulate benchCalls = %d, want 2 (10 and 20, skipping 30)", benchCalls)
+	}
+
+	out0, us0, cached0, err := prepop.lookupBaseline(slotState, prev, 10, benchFn)
+	if err != nil || cached0 || out0[0] != 1.0 || out0[1] != 10 || us0 != 100.0 {
+		t.Fatalf("cand0 baseline = (%v, %g, %v, %v), want ([1 10], 100, false, nil)", out0, us0, cached0, err)
+	}
+	activeKernel = "cand0"
+
+	out1, us1, cached1, err := prepop.lookupBaseline(slotState, prev, 20, benchFn)
+	if err != nil || cached1 || out1[0] != 1.0 || out1[1] != 20 || us1 != 200.0 {
+		t.Fatalf("cand1 baseline = (%v, %g, %v, %v), want ([1 20], 200, false, nil)", out1, us1, cached1, err)
+	}
+	activeKernel = "cand1"
+
+	out2, us2, cached2, err := prepop.lookupBaseline(slotState, prev, 10, benchFn)
+	if err != nil || !cached2 || out2[0] != 1.0 || out2[1] != 10 || us2 != 100.0 {
+		t.Fatalf("cand2 baseline = (%v, %g, %v, %v), want ([1 10], 100, true, nil)", out2, us2, cached2, err)
+	}
+	if benchCalls != 2 {
+		t.Fatalf("total benchCalls = %d, want 2 (no candidate benchmarked as baseline)", benchCalls)
+	}
+}
+
+func TestCUDAHotReloadBaselineCacheRollbackAndReapply(t *testing.T) {
+	gen0 := cudaHRSlotEntry{generation: 0, symbol: "builtin"}
+	gen1A := cudaHRSlotEntry{generation: 1, symbol: "k_rmsnorm", blockDim: 256, digest: "sha256:aaa"}
+	gen1B := cudaHRSlotEntry{generation: 1, symbol: "k_rmsnorm", blockDim: 256, digest: "sha256:bbb"}
+
+	slotState := &cudaHRSlotState{history: []cudaHRSlotEntry{gen0, gen1A}}
+
+	if _, _, _, err := getOrRunBaselineWithBench(slotState, gen0, 50, func(int) ([]float32, float64, error) {
+		return []float32{0.5}, 50.0, nil
+	}); err != nil {
+		t.Fatalf("gen0 baseline: %v", err)
+	}
+	if _, _, _, err := getOrRunBaselineWithBench(slotState, gen1A, 50, func(int) ([]float32, float64, error) {
+		return []float32{1.5}, 40.0, nil
+	}); err != nil {
+		t.Fatalf("gen1A baseline: %v", err)
+	}
+
+	outB, usB, cachedB, err := getOrRunBaselineWithBench(slotState, gen1B, 50, func(int) ([]float32, float64, error) {
+		return []float32{2.5}, 30.0, nil
+	})
+	if err != nil {
+		t.Fatalf("gen1B baseline: %v", err)
+	}
+	if cachedB {
+		t.Fatal("expected gen1B with different digest to miss gen1A cached baseline")
+	}
+	if outB[0] != 2.5 || usB != 30.0 {
+		t.Fatalf("gen1B baseline = (%v, %g), want ([2.5], 30)", outB, usB)
+	}
+
+	slotState.pruneBaselinesAfter(0)
+	if len(slotState.baselines) != 1 {
+		t.Fatalf("baselines after prune(0) = %d, want 1", len(slotState.baselines))
+	}
+	if _, ok := slotState.baselines[makeCUDAHRBaselineKey(gen0, 50)]; !ok {
+		t.Fatal("expected gen0 baseline to survive prune(0)")
+	}
+	if _, ok := slotState.baselines[makeCUDAHRBaselineKey(gen1A, 50)]; ok {
+		t.Fatal("expected gen1A baseline to be pruned after rollback to gen0")
+	}
+	if _, ok := slotState.baselines[makeCUDAHRBaselineKey(gen1B, 50)]; ok {
+		t.Fatal("expected gen1B baseline to be pruned after rollback to gen0")
+	}
+}
+
+func TestCUDAHotReloadPTXCacheKeyCompilerIdentityAndTmpCleanup(t *testing.T) {
+	src := []byte(`extern "C" __global__ void k_add(float *d, const float *s, int n) {}`)
+	kNVRTC := ptxCacheKeyWithCompiler("nvrtc:12.8", "sm_120", src)
+	kNVCC128 := ptxCacheKeyWithCompiler("nvcc:12.8", "sm_120", src)
+	kNVCC126 := ptxCacheKeyWithCompiler("nvcc:12.6", "sm_120", src)
+	if kNVRTC == kNVCC128 {
+		t.Fatal("expected nvrtc and nvcc cache keys to differ")
+	}
+	if kNVCC128 == kNVCC126 {
+		t.Fatal("expected different nvcc version cache keys to differ")
+	}
+
+	origOnce := ptxCompilerIDOnce
+	origVal := ptxCompilerIDVal
+	origFn := ptxCompilerIDFunc
+	var idCalls atomic.Int32
+	ptxCompilerIDOnce = new(sync.Once)
+	ptxCompilerIDVal = ""
+	ptxCompilerIDFunc = func() string {
+		idCalls.Add(1)
+		return "nvcc:test-12.9"
+	}
+	t.Cleanup(func() {
+		ptxCompilerIDOnce = origOnce
+		ptxCompilerIDVal = origVal
+		ptxCompilerIDFunc = origFn
+	})
+
+	k1 := ptxCacheKey("sm_120", src)
+	k2 := ptxCacheKey("sm_120", src)
+	if k1 != k2 || k1 != ptxCacheKeyWithCompiler("nvcc:test-12.9", "sm_120", src) {
+		t.Fatalf("ptxCacheKey did not incorporate cached compiler identity: %s vs %s", k1, k2)
+	}
+	if got := idCalls.Load(); got != 1 {
+		t.Fatalf("ptxCompilerIDFunc called %d times, want 1", got)
+	}
+
+	cacheDir := t.TempDir()
+	t.Setenv("FAK_PTX_CACHE_DIR", cacheDir)
+	blocker := filepath.Join(cacheDir, "rename_fail.ptx")
+	if err := os.MkdirAll(filepath.Join(blocker, "nested"), 0o755); err != nil {
+		t.Fatalf("mkdir blocker: %v", err)
+	}
+	ptxDiskCacheWrite("rename_fail", []byte(".version 8.5\n"))
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("readdir cacheDir: %v", err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leaked temp file after failed rename: %s", entry.Name())
+		}
 	}
 }

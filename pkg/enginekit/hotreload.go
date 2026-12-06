@@ -389,18 +389,7 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		receipt.Parity.Reason = "candidate output digest mismatch"
 		receipt.Status = HotReloadRejected
 		receipt.Reason = receipt.Parity.Reason
-		if loadedCommit != nil {
-		if err := loadedCommit(); err != nil {
-			closeLoaded(loadedClose)
-			receipt.Status = HotReloadRejected
-			receipt.Generation = prevGen
-			receipt.NewSpecDigest = prevEng.SpecDigest()
-			receipt.Reason = fmt.Sprintf("commit loaded component: %v", err)
-			return receipt, &Error{Code: CodeConflict, Op: "hotreload.commit", Err: err}
-		}
-	}
-
-	timing.TotalMs = elapsedMs(totalStart)
+		timing.TotalMs = elapsedMs(totalStart)
 		return receipt, nil
 	}
 
@@ -410,22 +399,29 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	}
 	receipt.Delta = computeMetricDelta(baseline, candidateMetrics, tol)
 
+	if req.RollbackOnRegression && receipt.Delta.Verdict == VerdictRegressed {
+		closeLoaded(loadedClose)
+		receipt.Status = HotReloadRolledBack
+		receipt.AutoRolledBack = true
+		receipt.RollbackGeneration = prevGen
+		receipt.Generation = prevGen
+		receipt.NewSpecDigest = prevEng.SpecDigest()
+		receipt.Reason = fmt.Sprintf("auto-rolled back due to regression (tau_delta_pct=%.2f%% > %.2f%%)", receipt.Delta.TauDeltaPct, tol)
+		timing.TotalMs = elapsedMs(totalStart)
+
+		if !req.DryRun {
+			r.mu.Lock()
+			r.history = appendHistoryRing(r.history, receipt)
+			r.mu.Unlock()
+		}
+		return receipt, nil
+	}
+
 	if req.DryRun {
 		closeLoaded(loadedClose)
 		receipt.Status = HotReloadApplied
 		receipt.Reason = "dry_run"
-		if loadedCommit != nil {
-		if err := loadedCommit(); err != nil {
-			closeLoaded(loadedClose)
-			receipt.Status = HotReloadRejected
-			receipt.Generation = prevGen
-			receipt.NewSpecDigest = prevEng.SpecDigest()
-			receipt.Reason = fmt.Sprintf("commit loaded component: %v", err)
-			return receipt, &Error{Code: CodeConflict, Op: "hotreload.commit", Err: err}
-		}
-	}
-
-	timing.TotalMs = elapsedMs(totalStart)
+		timing.TotalMs = elapsedMs(totalStart)
 		return receipt, nil
 	}
 
@@ -448,33 +444,6 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 
 	receipt.Status = HotReloadApplied
 	receipt.Generation = newGen
-
-	if req.RollbackOnRegression && receipt.Delta.Verdict == VerdictRegressed {
-		closeLoaded(loadedClose)
-		receipt.Status = HotReloadRolledBack
-		receipt.AutoRolledBack = true
-		receipt.RollbackGeneration = prevGen
-		receipt.Generation = prevGen
-		receipt.NewSpecDigest = prevEng.SpecDigest()
-		receipt.Reason = fmt.Sprintf("auto-rolled back due to regression (tau_delta_pct=%.2f%% > %.2f%%)", receipt.Delta.TauDeltaPct, tol)
-		if loadedCommit != nil {
-		if err := loadedCommit(); err != nil {
-			closeLoaded(loadedClose)
-			receipt.Status = HotReloadRejected
-			receipt.Generation = prevGen
-			receipt.NewSpecDigest = prevEng.SpecDigest()
-			receipt.Reason = fmt.Sprintf("commit loaded component: %v", err)
-			return receipt, &Error{Code: CodeConflict, Op: "hotreload.commit", Err: err}
-		}
-	}
-
-	timing.TotalMs = elapsedMs(totalStart)
-
-		r.mu.Lock()
-		r.history = appendHistoryRing(r.history, receipt)
-		r.mu.Unlock()
-		return receipt, nil
-	}
 
 	if loadedCommit != nil {
 		if err := loadedCommit(); err != nil {
@@ -588,6 +557,9 @@ type batchCandidateState struct {
 	spec           EngineSpec
 	req            HotReloadRequest
 	artifactDigest string
+	commit         func() error
+	rollback       func() error
+	slotName       string
 }
 
 func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) (HotReloadBatchReport, error) {
@@ -682,6 +654,10 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 	prevState := r.state
 	prevStep := r.step
 	prevComps := cloneComponentStates(r.components)
+	var prevSlotRollbacks map[string]func() error
+	if n := len(r.snapshots); n > 0 {
+		prevSlotRollbacks = maps.Clone(r.snapshots[n-1].slotRollbacks)
+	}
 	loaders := maps.Clone(r.loaders)
 	r.mu.Unlock()
 
@@ -782,7 +758,9 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 
 		candidateHooks := prevHooks
 		artifactDigest := cand.Provenance.Digest
-		var loadedClose func() error
+		var loadedClose, loadedCommit, loadedRollback func() error
+		var loadedSlotName string
+		var kernelParity *ParityReport
 		if cand.Hook != nil {
 			candidateHooks = mergeHooks(prevHooks, cand.Hook)
 		} else {
@@ -805,6 +783,30 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 					continue
 				}
 				loadedClose = loaded.Close
+				loadedCommit = loaded.Commit
+				loadedRollback = loaded.Rollback
+				loadedSlotName = loaded.SlotName
+				if kp := loaded.KernelParity; kp != nil {
+					kernelParity = kp
+					receipt.Parity = *kp
+					if !kp.Passed {
+						closeLoaded(loadedClose)
+						receipt.Status = HotReloadRolledBack
+						receipt.AutoRolledBack = true
+						receipt.RollbackGeneration = prevGen
+						receipt.Generation = prevGen
+						receipt.Reason = kp.Reason
+						receipt.Timing = &HotReloadTiming{
+							CompileMs: compileMs[i],
+							TotalMs:   compileMs[i] + elapsedMs(candStart),
+						}
+						report.Results[i] = HotReloadBatchItem{
+							Index:   i,
+							Receipt: receipt,
+						}
+						continue
+					}
+				}
 				if loaded.Hooks != nil {
 					candidateHooks = mergeHooks(prevHooks, loaded.Hooks)
 				}
@@ -870,10 +872,14 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 		receipt.Baseline = baseline
 		receipt.Candidate = candidateMetrics
 		receipt.Parity = ParityReport{
-			Checked:         cand.RequireParity,
+			Checked:         cand.RequireParity || (kernelParity != nil && kernelParity.Checked),
 			Passed:          true,
 			OracleDigest:    oracleDigest,
 			CandidateDigest: candidateDigest,
+		}
+		if kernelParity != nil {
+			receipt.Parity.KernelProbes = kernelParity.KernelProbes
+			receipt.Parity.KernelMatched = kernelParity.KernelMatched
 		}
 		if cand.RequireParity && candidateDigest != oracleDigest {
 			receipt.Parity.Passed = false
@@ -888,6 +894,13 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 			tol = defaultRegressionTolPct
 		}
 		receipt.Delta = computeMetricDelta(baseline, candidateMetrics, tol)
+		parityOK := !cand.RequireParity || receipt.Parity.Passed
+		if cand.RollbackOnRegression && receipt.Delta.Verdict == VerdictRegressed && parityOK {
+			receipt.Status = HotReloadRolledBack
+			receipt.AutoRolledBack = true
+			receipt.RollbackGeneration = prevGen
+			receipt.Reason = fmt.Sprintf("auto-rolled back due to regression (tau_delta_pct=%.2f%% > %.2f%%)", receipt.Delta.TauDeltaPct, tol)
+		}
 		receipt.Timing = &HotReloadTiming{
 			CompileMs:       compileMs[i],
 			BaselineEvalMs:  baselineEvalMs,
@@ -896,13 +909,14 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 			BaselineCached:  baselineCached,
 		}
 
-		parityOK := !cand.RequireParity || receipt.Parity.Passed
 		if parityOK && receipt.Delta.Verdict == VerdictImproved {
 			usefulCount++
 		}
 
 		eligible := parityOK && receipt.Delta.Verdict != VerdictRegressed && !cand.DryRun
-		if eligible && (winnerIdx == -1 || (req.SelectBest && candidateMetrics.TauMsPerTok < winnerTau)) {
+		betterCandidate := winnerIdx == -1 ||
+			(req.SelectBest && candidateMetrics.TauMsPerTok > 0 && (winnerTau <= 0 || candidateMetrics.TauMsPerTok < winnerTau))
+		if eligible && betterCandidate {
 			winnerIdx = i
 			winnerTau = candidateMetrics.TauMsPerTok
 		}
@@ -913,6 +927,9 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 			spec:           candidateSpec,
 			req:            cand,
 			artifactDigest: artifactDigest,
+			commit:         loadedCommit,
+			rollback:       loadedRollback,
+			slotName:       loadedSlotName,
 		}
 		report.Results[i] = HotReloadBatchItem{
 			Index:   i,
@@ -921,15 +938,40 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 	}
 
 	if (req.ContinueOnError || firstErr == nil) && winnerIdx >= 0 && states[winnerIdx] != nil {
+		win := states[winnerIdx]
+		if win.commit != nil {
+			if err := win.commit(); err != nil {
+				closeLoaded(loadedCloses[winnerIdx])
+				loadedCloses[winnerIdx] = nil
+				report.Results[winnerIdx].Receipt.Status = HotReloadRejected
+				report.Results[winnerIdx].Receipt.Reason = fmt.Sprintf("commit loaded component: %v", err)
+				report.Results[winnerIdx].Error = err.Error()
+				if firstErr == nil {
+					firstErr = &Error{Code: CodeConflict, Op: "hotreload.batch.commit", Err: err}
+				}
+				winnerIdx = -1
+			}
+		}
+	}
+
+	if (req.ContinueOnError || firstErr == nil) && winnerIdx >= 0 && states[winnerIdx] != nil {
 		loadedCloses[winnerIdx] = nil
 		win := states[winnerIdx]
 		newGen := prevGen + 1
 		newComps := updateComponentStates(prevComps, win.spec.Components, win.req.Plane, win.req.ComponentID, newGen, win.artifactDigest, now)
+		newSlotRollbacks := maps.Clone(prevSlotRollbacks)
+		if win.slotName != "" && win.rollback != nil {
+			if newSlotRollbacks == nil {
+				newSlotRollbacks = make(map[string]func() error, 1)
+			}
+			newSlotRollbacks[win.slotName] = win.rollback
+		}
 		newSnap := runnerSnapshot{
-			generation: newGen,
-			engine:     win.engine,
-			hooks:      win.hooks,
-			components: cloneComponentStates(newComps),
+			generation:    newGen,
+			engine:        win.engine,
+			hooks:         win.hooks,
+			components:    cloneComponentStates(newComps),
+			slotRollbacks: newSlotRollbacks,
 		}
 
 		report.Results[winnerIdx].Receipt.Status = HotReloadApplied
@@ -951,7 +993,9 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 
 	for i := range report.Results {
 		if i != winnerIdx && report.Results[i].Error == "" && report.Results[i].Receipt.Schema != "" {
-			report.Results[i].Receipt.Status = HotReloadRejected
+			if report.Results[i].Receipt.Status != HotReloadRolledBack {
+				report.Results[i].Receipt.Status = HotReloadRejected
+			}
 			if report.Results[i].Receipt.Reason == "" {
 				report.Results[i].Receipt.Reason = "not selected as batch winner"
 			}

@@ -16,36 +16,16 @@ import (
 	"unsafe"
 )
 
-type cudaHRSlotEntry struct {
-	generation     int
-	ptx            []byte
-	symbol         string
-	blockDim       int
-	sharedMemBytes int
-	digest         string
-}
-
-type cudaHRBaselineKey struct {
-	generation int
-	iters      int
-}
-
-type cudaHRBaselineEntry struct {
-	out []float32
-	us  float64
-}
-
-type cudaHRSlotState struct {
-	mu        sync.Mutex
-	history   []cudaHRSlotEntry
-	baselines map[cudaHRBaselineKey]cudaHRBaselineEntry
-}
-
 var cudaHRSlots [3]cudaHRSlotState
 
 func init() {
 	for i := range cudaHRSlots {
 		cudaHRSlots[i].history = []cudaHRSlotEntry{{generation: 0, symbol: "builtin"}}
+	}
+	nvrtcAvailableFn = func() bool {
+		nvrtcInitMu.Lock()
+		defer nvrtcInitMu.Unlock()
+		return C.fcuda_nvrtc_init() != 0
 	}
 }
 
@@ -73,6 +53,7 @@ func loadPTXIntoSlot(slot int, ptx []byte, symbol string, blockDim, sharedMem in
 	for i := 0; i < len(symbol); i++ {
 		symBuf[i] = C.char(symbol[i])
 	}
+	C.fcuda_graph_reset()
 	var errBuf [512]C.char
 	rc := C.fcuda_hotreload_load_ptx(
 		C.int(slot),
@@ -164,7 +145,7 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 	}
 
 	evalStart := time.Now()
-	baseOut, baseUs, baseCached, err := getOrRunBaselineLocked(slotIdx, slotState, prev.generation, iters)
+	baseOut, baseUs, baseCached, err := getOrRunBaselineLocked(slotIdx, slotState, prev, iters)
 	if err != nil {
 		receipt.EvalMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
 		receipt.Status = "rejected"
@@ -234,25 +215,10 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 	return receipt, nil
 }
 
-func getOrRunBaselineLocked(slotIdx int, slotState *cudaHRSlotState, generation, iters int) ([]float32, float64, bool, error) {
-	key := cudaHRBaselineKey{generation: generation, iters: iters}
-	if slotState.baselines != nil {
-		if entry, ok := slotState.baselines[key]; ok {
-			return entry.out, entry.us, true, nil
-		}
-	}
-	baseOut, baseUs, err := runCUDAHotReloadOpBench(slotIdx, iters)
-	if err != nil {
-		return nil, 0, false, err
-	}
-	if slotState.baselines == nil {
-		slotState.baselines = make(map[cudaHRBaselineKey]cudaHRBaselineEntry)
-	}
-	slotState.baselines[key] = cudaHRBaselineEntry{
-		out: append([]float32(nil), baseOut...),
-		us:  baseUs,
-	}
-	return baseOut, baseUs, false, nil
+func getOrRunBaselineLocked(slotIdx int, slotState *cudaHRSlotState, entry cudaHRSlotEntry, iters int) ([]float32, float64, bool, error) {
+	return getOrRunBaselineWithBench(slotState, entry, iters, func(it int) ([]float32, float64, error) {
+		return runCUDAHotReloadOpBench(slotIdx, it)
+	})
 }
 
 type compiledBatchCandidate struct {
@@ -360,6 +326,15 @@ func HotReloadCUDABatch(ctx context.Context, req CUDAHotReloadBatchRequest) (CUD
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 
+	skip := make([]bool, n)
+	for i := 0; i < n; i++ {
+		skip[i] = compiled[i].err != nil
+	}
+	benchFn := func(it int) ([]float32, float64, error) {
+		return runCUDAHotReloadOpBench(slotIdx, it)
+	}
+	prepop := prepopulateBatchBaselines(slotState, prev, req.Candidates, skip, req.ContinueOnError, benchFn)
+
 	winnerIdx := -1
 	bestSpeedup := 0.0
 	anyBaselineCached := false
@@ -395,7 +370,7 @@ func HotReloadCUDABatch(ctx context.Context, req CUDAHotReloadBatchRequest) (CUD
 		}
 
 		evalStart := time.Now()
-		baseOut, baseUs, baseCached, bErr := getOrRunBaselineLocked(slotIdx, slotState, prev.generation, iters)
+		baseOut, baseUs, baseCached, bErr := prepop.lookupBaseline(slotState, prev, iters, benchFn)
 		if baseCached {
 			anyBaselineCached = true
 		}
@@ -596,6 +571,7 @@ func RollbackCUDAKernel(_ context.Context, op string, targetGen int) (CUDAHotRel
 	}
 	C.fcuda_graph_reset()
 	slotState.history = slotState.history[:targetIdx+1]
+	slotState.pruneBaselinesAfter(target.generation)
 	return CUDAHotReloadReceipt{
 		Op:                 opName,
 		Symbol:             target.symbol,
@@ -630,6 +606,7 @@ func CUDAHotReloadStatus() (bool, []CUDAHotReloadSlotStatus) {
 
 func restoreCUDAHotReloadSlotLocked(slot int, entry cudaHRSlotEntry) error {
 	if entry.generation == 0 || len(entry.ptx) == 0 {
+		C.fcuda_graph_reset()
 		if rc := C.fcuda_hotreload_unload(C.int(slot)); rc != 0 {
 			return fmt.Errorf("fcuda_hotreload_unload returned %d", int(rc))
 		}

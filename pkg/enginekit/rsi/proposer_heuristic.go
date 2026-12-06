@@ -4,6 +4,8 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 )
@@ -168,6 +170,168 @@ type heuristicArm struct {
 	kvEviction     string
 }
 
+type leverWeights struct {
+	batch  map[int]float64
+	draft  map[int]float64
+	kvTier map[string]float64
+	conc   map[int]float64
+	evict  map[string]float64
+	pin    float64
+}
+
+func deriveLeverWeights(rounds []RoundReceipt) leverWeights {
+	w := leverWeights{
+		batch:  make(map[int]float64),
+		draft:  make(map[int]float64),
+		kvTier: make(map[string]float64),
+		conc:   make(map[int]float64),
+		evict:  make(map[string]float64),
+	}
+	for _, r := range rounds {
+		var delta float64
+		switch r.Decision {
+		case "keep":
+			delta = 2.0
+			if r.DeltaPct > 0 {
+				bonus := r.DeltaPct / 10.0
+				if bonus > 2.0 {
+					bonus = 2.0
+				}
+				delta += bonus
+			}
+		case "revert":
+			delta = -1.5
+		case "rejected":
+			delta = -2.5
+		default:
+			continue
+		}
+		for _, tok := range strings.Fields(r.Hypothesis) {
+			k, v, ok := strings.Cut(tok, "=")
+			if !ok || v == "" {
+				continue
+			}
+			switch k {
+			case "batch":
+				if n, err := strconv.Atoi(v); err == nil {
+					w.batch[n] += delta
+				}
+			case "draft":
+				if n, err := strconv.Atoi(v); err == nil {
+					w.draft[n] += delta
+				}
+			case "kv":
+				w.kvTier[v] += delta
+			case "conc":
+				if n, err := strconv.Atoi(v); err == nil {
+					w.conc[n] += delta
+				}
+			case "pin":
+				if v == "true" {
+					w.pin += delta
+				} else if v == "false" {
+					w.pin -= delta
+				}
+			case "evict":
+				w.evict[v] += delta
+			}
+		}
+	}
+	return w
+}
+
+func armFromPolicy(pol enginekit.ExternalPolicy) heuristicArm {
+	arm := heuristicArm{
+		batchSize:      2,
+		draftDepth:     2,
+		kvTier:         "fp8",
+		maxConcurrency: 2,
+		shedPressure:   0.70,
+		prefixPin:      true,
+		kvEviction:     "lru-pinned",
+	}
+	if pol.ControlOverrides != nil {
+		if pol.ControlOverrides.BatchSize > 0 {
+			arm.batchSize = pol.ControlOverrides.BatchSize
+		}
+		if pol.ControlOverrides.DraftDepth >= 0 {
+			arm.draftDepth = pol.ControlOverrides.DraftDepth
+		}
+		if pol.ControlOverrides.KVTier != "" {
+			arm.kvTier = pol.ControlOverrides.KVTier
+		}
+		if pol.ControlOverrides.MaxConcurrency > 0 {
+			arm.maxConcurrency = pol.ControlOverrides.MaxConcurrency
+		}
+	}
+	for _, r := range pol.WorkloadRules {
+		if r.PrefixPin {
+			arm.prefixPin = true
+		}
+		if r.ShedOnKVPressure > 0 {
+			arm.shedPressure = r.ShedOnKVPressure
+		}
+	}
+	if ev := strings.TrimSpace(pol.CustomParams["kv_eviction"]); ev != "" {
+		arm.kvEviction = ev
+	}
+	return arm
+}
+
+func perturbAroundBest(pol enginekit.ExternalPolicy) []heuristicArm {
+	base := armFromPolicy(pol)
+	var out []heuristicArm
+	for _, db := range []int{-1, 1, 2} {
+		if nb := base.batchSize + db; nb >= 1 {
+			a := base
+			a.batchSize = nb
+			out = append(out, a)
+		}
+	}
+	for _, dd := range []int{-1, 1, 2} {
+		if nd := base.draftDepth + dd; nd >= 0 {
+			a := base
+			a.draftDepth = nd
+			out = append(out, a)
+		}
+	}
+	for _, dc := range []int{-1, 1} {
+		if nc := base.maxConcurrency + dc; nc >= 1 {
+			a := base
+			a.maxConcurrency = nc
+			out = append(out, a)
+		}
+	}
+	for _, ds := range []float64{-0.05, 0.05, -0.10, 0.10} {
+		ns := base.shedPressure + ds
+		if ns >= 0.45 && ns <= 0.95 {
+			a := base
+			a.shedPressure = ns
+			out = append(out, a)
+		}
+	}
+	altTier := "fp16"
+	if base.kvTier == "fp16" {
+		altTier = "fp8"
+	}
+	aTier := base
+	aTier.kvTier = altTier
+	out = append(out, aTier)
+
+	altEvict := "lru"
+	if base.kvEviction == "lru" {
+		altEvict = "lru-pinned"
+	}
+	aEvict := base
+	aEvict.kvEviction = altEvict
+	out = append(out, aEvict)
+
+	aPin := base
+	aPin.prefixPin = !base.prefixPin
+	out = append(out, aPin)
+	return out
+}
+
 func buildAdaptiveCandidates(author string, input ProposalInput) []rankedCandidate {
 	seen := make(map[string]bool, len(input.SeenDigests))
 	for _, d := range input.SeenDigests {
@@ -178,6 +342,8 @@ func buildAdaptiveCandidates(author string, input ProposalInput) []rankedCandida
 	for _, h := range input.BottleneckHints {
 		hints[h] = true
 	}
+
+	weights := deriveLeverWeights(input.PriorRounds)
 
 	arms := []heuristicArm{
 		{batchSize: 1, draftDepth: 2, kvTier: "fp8", maxConcurrency: 2, shedPressure: 0.65, prefixPin: true, kvEviction: "lru-pinned"},
@@ -202,27 +368,34 @@ func buildAdaptiveCandidates(author string, input ProposalInput) []rankedCandida
 	var ranked []rankedCandidate
 	localSeen := make(map[string]bool)
 
-	for i, arm := range arms {
-		clamped := clampArm(arm, g)
-		pol := armToPolicy(author, input.Objective.Name, clamped)
-		digest := canonicalPolicyDigest(pol)
-		if seen[digest] || localSeen[digest] {
-			continue
+	addArms := func(pool []heuristicArm, baseOrder int) {
+		for i, arm := range pool {
+			clamped := clampArm(arm, g)
+			pol := armToPolicy(author, input.Objective.Name, clamped)
+			digest := canonicalPolicyDigest(pol)
+			if seen[digest] || localSeen[digest] {
+				continue
+			}
+			localSeen[digest] = true
+
+			score := scoreArm(clamped, hints, weights)
+			hyp := fmt.Sprintf("adaptive batch=%d draft=%d kv=%s conc=%d pin=%v shed=%.2f evict=%s",
+				clamped.batchSize, clamped.draftDepth, clamped.kvTier, clamped.maxConcurrency, clamped.prefixPin, clamped.shedPressure, clamped.kvEviction)
+
+			ranked = append(ranked, rankedCandidate{
+				prop: Proposal{
+					Hypothesis: hyp,
+					Policy:     pol,
+				},
+				score: score,
+				order: baseOrder + i,
+			})
 		}
-		localSeen[digest] = true
+	}
 
-		score := scoreArm(clamped, hints)
-		hyp := fmt.Sprintf("adaptive batch=%d draft=%d kv=%s conc=%d pin=%v shed=%.2f evict=%s",
-			clamped.batchSize, clamped.draftDepth, clamped.kvTier, clamped.maxConcurrency, clamped.prefixPin, clamped.shedPressure, clamped.kvEviction)
-
-		ranked = append(ranked, rankedCandidate{
-			prop: Proposal{
-				Hypothesis: hyp,
-				Policy:     pol,
-			},
-			score: score,
-			order: i,
-		})
+	addArms(arms, 0)
+	if len(ranked) == 0 {
+		addArms(perturbAroundBest(input.BestPolicy), len(arms))
 	}
 
 	sort.SliceStable(ranked, func(i, j int) bool {
@@ -308,11 +481,19 @@ func armToPolicy(author, objective string, arm heuristicArm) enginekit.ExternalP
 	}
 }
 
-func scoreArm(arm heuristicArm, hints map[string]bool) float64 {
+func scoreArm(arm heuristicArm, hints map[string]bool, weights leverWeights) float64 {
 	score := 0.0
 	if arm.prefixPin {
 		score += 2.0
+		score += weights.pin
+	} else {
+		score -= weights.pin
 	}
+	score += weights.batch[arm.batchSize]
+	score += weights.draft[arm.draftDepth]
+	score += weights.kvTier[arm.kvTier]
+	score += weights.conc[arm.maxConcurrency]
+	score += weights.evict[arm.kvEviction]
 	if arm.kvEviction == "lru-pinned" {
 		score += 2.0
 	} else if arm.kvEviction == "fifo" {

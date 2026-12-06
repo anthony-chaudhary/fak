@@ -190,11 +190,13 @@ func RunHotReloadClimb(ctx context.Context, r *enginekit.Runner, cfg HotReloadCl
 }
 
 func runTournamentClimb(ctx context.Context, r *enginekit.Runner, cfg HotReloadClimbConfig, report HotReloadClimbReport, totalStart time.Time) (HotReloadClimbReport, error) {
-	evalStart := time.Now()
-	winnerIdx := -1
-	winnerTau := 0.0
+	if len(cfg.Candidates) == 0 {
+		finalizeClimbMetrics(&report, 0, totalStart)
+		return report, nil
+	}
 
-	for i, cand := range cfg.Candidates {
+	reqs := make([]enginekit.HotReloadRequest, 0, len(cfg.Candidates))
+	for _, cand := range cfg.Candidates {
 		compID := cand.ComponentID
 		if compID == "" {
 			compID = cfg.ComponentID
@@ -203,12 +205,7 @@ func runTournamentClimb(ctx context.Context, r *enginekit.Runner, cfg HotReloadC
 		if plane == "" {
 			plane = cfg.Plane
 		}
-		name := cand.Name
-		if name == "" {
-			name = fmt.Sprintf("rung-%d", i+1)
-		}
-
-		rec, err := r.HotReload(ctx, enginekit.HotReloadRequest{
+		reqs = append(reqs, enginekit.HotReloadRequest{
 			ComponentID:            compID,
 			Plane:                  plane,
 			SourcePath:             cand.SourcePath,
@@ -220,99 +217,68 @@ func runTournamentClimb(ctx context.Context, r *enginekit.Runner, cfg HotReloadC
 			RequireParity:          true,
 			RollbackOnRegression:   true,
 			RegressionTolerancePct: cfg.RegressionTolerancePct,
-			DryRun:                 true,
 		})
-		if err != nil {
-			if !cfg.ContinueOnError {
-				return report, fmt.Errorf("climb: rung %d (%s): %w", i+1, name, err)
-			}
+	}
+
+	batchReport, err := r.HotReloadBatch(ctx, enginekit.HotReloadBatchRequest{
+		Candidates:      reqs,
+		MaxConcurrency:  cfg.MaxConcurrency,
+		ContinueOnError: cfg.ContinueOnError,
+		SelectBest:      true,
+	})
+	if err != nil {
+		return report, fmt.Errorf("climb: tournament: %w", err)
+	}
+
+	report.CompileWallMs = batchReport.CompileWallMs
+	report.EvalWallMs = batchReport.EvalWallMs
+	if batchReport.WinnerIndex >= 0 {
+		report.BestGeneration = batchReport.WinnerGeneration
+	}
+
+	for _, item := range batchReport.Results {
+		i := item.Index
+		name := fmt.Sprintf("rung-%d", i+1)
+		if i >= 0 && i < len(cfg.Candidates) && cfg.Candidates[i].Name != "" {
+			name = cfg.Candidates[i].Name
+		}
+		rec := item.Receipt
+		kept := false
+		if item.Error != "" {
 			report.FailedRungs++
 			report.RejectedRungs++
-			report.Rungs = append(report.Rungs, HotReloadRungResult{
-				Rung: i + 1,
-				Name: name,
-				Receipt: enginekit.HotReloadReceipt{
-					ComponentID: compID,
-					Plane:       plane,
-					Status:      enginekit.HotReloadRejected,
-					Reason:      err.Error(),
-				},
-				Kept: false,
-			})
-			continue
-		}
-
-		if report.BaselineTauMs == 0 && rec.Baseline.TauMsPerTok > 0 {
-			report.BaselineTauMs = rec.Baseline.TauMsPerTok
-			if report.BestTauMs == 0 {
-				report.BestTauMs = rec.Baseline.TauMsPerTok
+			if rec.Status == "" {
+				rec.Status = enginekit.HotReloadRejected
+				rec.Reason = item.Error
+			}
+		} else {
+			if report.BaselineTauMs == 0 && rec.Baseline.TauMsPerTok > 0 {
+				report.BaselineTauMs = rec.Baseline.TauMsPerTok
+				if report.BestTauMs == 0 {
+					report.BestTauMs = rec.Baseline.TauMsPerTok
+				}
+			}
+			kept = i == batchReport.WinnerIndex && rec.Status == enginekit.HotReloadApplied
+			switch rec.Status {
+			case enginekit.HotReloadApplied:
+				report.KeptRungs++
+				if kept && rec.Candidate.TauMsPerTok > 0 {
+					report.BestTauMs = rec.Candidate.TauMsPerTok
+				}
+			case enginekit.HotReloadRejected:
+				report.RejectedRungs++
+			case enginekit.HotReloadRolledBack:
+				report.RolledBackRungs++
 			}
 		}
-
-		switch rec.Status {
-		case enginekit.HotReloadApplied:
-			if winnerIdx == -1 || (rec.Candidate.TauMsPerTok > 0 && (winnerTau == 0 || rec.Candidate.TauMsPerTok < winnerTau)) {
-				winnerIdx = i
-				winnerTau = rec.Candidate.TauMsPerTok
-			}
-		case enginekit.HotReloadRejected:
-			report.RejectedRungs++
-		case enginekit.HotReloadRolledBack:
-			report.RolledBackRungs++
-		}
-
 		report.Rungs = append(report.Rungs, HotReloadRungResult{
 			Rung:    i + 1,
 			Name:    name,
 			Receipt: rec,
-			Kept:    false,
+			Kept:    kept,
 		})
 	}
 
-	if winnerIdx >= 0 {
-		cand := cfg.Candidates[winnerIdx]
-		compID := cand.ComponentID
-		if compID == "" {
-			compID = cfg.ComponentID
-		}
-		plane := cand.Plane
-		if plane == "" {
-			plane = cfg.Plane
-		}
-		rec, err := r.HotReload(ctx, enginekit.HotReloadRequest{
-			ComponentID:            compID,
-			Plane:                  plane,
-			SourcePath:             cand.SourcePath,
-			ArtifactPath:           cand.ArtifactPath,
-			Toolchain:              cand.Toolchain,
-			BuildCmd:               cand.BuildCmd,
-			Config:                 cand.Config,
-			ProbePrompts:           cfg.ProbePrompts,
-			RequireParity:          true,
-			RollbackOnRegression:   true,
-			RegressionTolerancePct: cfg.RegressionTolerancePct,
-			DryRun:                 false,
-		})
-		if err != nil {
-			return report, fmt.Errorf("climb: commit winner %d: %w", winnerIdx+1, err)
-		}
-		if rec.Status == enginekit.HotReloadApplied {
-			report.KeptRungs = 1
-			report.BestGeneration = rec.Generation
-			if rec.Candidate.TauMsPerTok > 0 {
-				report.BestTauMs = rec.Candidate.TauMsPerTok
-			}
-			for idx := range report.Rungs {
-				if report.Rungs[idx].Rung == winnerIdx+1 {
-					report.Rungs[idx].Receipt = rec
-					report.Rungs[idx].Kept = true
-					break
-				}
-			}
-		}
-	}
-
-	report.EvalWallMs = float64(time.Since(evalStart).Microseconds()) / 1000.0
 	finalizeClimbMetrics(&report, len(cfg.Candidates), totalStart)
 	return report, nil
 }
