@@ -159,13 +159,14 @@ func runEngineRollback(stdout, stderr io.Writer, argv []string) int {
 	fs.SetOutput(stderr)
 	addr := fs.String("url", "", "live enginekit HTTP base URL")
 	component := fs.String("component", "", "component ID for /v1/fak/components/rollback (default: cuda-kernel)")
+	op := fs.String("op", "", "CUDA kernel op slot to roll back (e.g. rmsnorm, swiglu, add)")
 	generation := fs.Int("generation", 0, "target generation to roll back to (0 for previous)")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(argv); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*addr) == "" {
-		fmt.Fprintln(stderr, "usage: fak engine rollback --url <addr> [--component <id>] [--generation N] [--json]")
+		fmt.Fprintln(stderr, "usage: fak engine rollback --url <addr> [--component <id>] [--op <op>] [--generation N] [--json]")
 		return 2
 	}
 
@@ -179,6 +180,9 @@ func runEngineRollback(stdout, stderr io.Writer, argv []string) int {
 			compID = "cuda-kernel"
 		}
 		fakReq := map[string]any{"component_id": compID, "generation": *generation}
+		if v := strings.TrimSpace(*op); v != "" {
+			fakReq["op"] = v
+		}
 		status, raw, err = doEngineJSONRequest(http.MethodPost, baseURL+"/v1/fak/components/rollback", fakReq)
 		usedFakAPI = true
 	}
@@ -210,6 +214,10 @@ func runEngineWatch(stdout, stderr io.Writer, argv []string) int {
 	component := fs.String("component", "", "component ID to watch and hot-reload")
 	plane := fs.String("plane", string(enginekit.PlaneHardware), "target engine plane")
 	source := fs.String("source", "", "source file path to watch")
+	op := fs.String("op", "", "CUDA kernel op slot (e.g. rmsnorm, swiglu, add)")
+	symbol := fs.String("symbol", "", "CUDA kernel entry symbol name")
+	var cfg kvFlags
+	fs.Var(&cfg, "config", "component config key=value (repeatable)")
 	toolchain := fs.String("toolchain", "", "kernel build toolchain (go, c-cc, nvcc-ptx)")
 	buildCmd := fs.String("build-cmd", "", "custom space-separated build command with {source}/{output}")
 	interval := fs.Duration("interval", 500*time.Millisecond, "poll interval")
@@ -221,7 +229,7 @@ func runEngineWatch(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*addr) == "" || strings.TrimSpace(*component) == "" || strings.TrimSpace(*source) == "" {
-		fmt.Fprintln(stderr, "usage: fak engine watch --url <addr> --component <id> --source <path> [--plane hardware] [--interval 500ms] [--parity] [--rollback-on-regression] [--toolchain go] [--build-cmd \"...\"] [--max-events N] [--json]")
+		fmt.Fprintln(stderr, "usage: fak engine watch --url <addr> --component <id> --source <path> [--plane hardware] [--op <op>] [--symbol <sym>] [--config k=v] [--interval 500ms] [--parity] [--rollback-on-regression] [--toolchain go] [--build-cmd \"...\"] [--max-events N] [--json]")
 		return 2
 	}
 	absSrc, err := filepath.Abs(*source)
@@ -264,12 +272,26 @@ func runEngineWatch(stdout, stderr io.Writer, argv []string) int {
 			continue
 		}
 		lastHash = curHash
+		var watchCfg map[string]string
+		if len(cfg) > 0 || strings.TrimSpace(*op) != "" || strings.TrimSpace(*symbol) != "" {
+			watchCfg = make(map[string]string, len(cfg)+2)
+			for k, v := range cfg {
+				watchCfg[k] = v
+			}
+			if v := strings.TrimSpace(*op); v != "" {
+				watchCfg["op"] = v
+			}
+			if v := strings.TrimSpace(*symbol); v != "" {
+				watchCfg["symbol"] = v
+			}
+		}
 		reqBody := enginekit.HotReloadRequest{
 			ComponentID:          *component,
 			Plane:                enginekit.EnginePlane(*plane),
 			SourcePath:           absSrc,
 			Toolchain:            *toolchain,
 			BuildCmd:             strings.Fields(*buildCmd),
+			Config:               watchCfg,
 			RequireParity:        *parity,
 			RollbackOnRegression: *rollbackOnReg,
 		}
