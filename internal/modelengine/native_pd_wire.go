@@ -747,6 +747,12 @@ func (s *PDWireServer) serveHandoff(ctx context.Context, conn net.Conn) error {
 	if err != nil {
 		return pdWireReadError(ctx, err)
 	}
+	if len(kvFrame) != header.KVFrameBytes {
+		return s.replyError(conn, ctx, header.StreamTokens, fmt.Errorf("%w: KV frame length %d != declared %d", ErrPDWireProtocol, len(kvFrame), header.KVFrameBytes))
+	}
+	if len(logitsRaw) != header.LogitsBytes {
+		return s.replyError(conn, ctx, header.StreamTokens, fmt.Errorf("%w: logits length %d != declared %d", ErrPDWireProtocol, len(logitsRaw), header.LogitsBytes))
+	}
 	if rt > 0 {
 		// Clear the pre-admission read deadline before admitted decode so
 		// SetHandoffTimeout remains the sole server-side bound for decode.
