@@ -202,7 +202,11 @@ func (s fleetMetricsSources) render(now time.Time) string {
 		cacheRows = cachevalueledger.ReadLedgerFile(s.cacheValueLedger)
 	}
 	renderFleetGoalExposition(w, registrations, usageFold, costReport, cacheRows, s.goalCoverageThreshold)
-	writeRepoPulseMetrics(w, s.dispatchRunsDir)
+	if s.cache != nil {
+		writeRepoPulseMetricsTotals(w, s.cache.repoPulseTotals(s.dispatchRunsDir))
+	} else {
+		writeRepoPulseMetrics(w, s.dispatchRunsDir)
+	}
 	w.gauge("fak_fleet_registration_registry_readable", "1 when the child-registration lineage ledger was read successfully; 0 means goal-level attribution is unavailable, not that the fleet has no goals.", boolGauge(registrationReadable))
 
 	w.gauge("fak_fleet_registry_readable", "1 when the durable session registry was read successfully; 0 when it could not be read (every live family then reads an honest zero, which is NOT the same as an empty fleet).", boolGauge(readable))

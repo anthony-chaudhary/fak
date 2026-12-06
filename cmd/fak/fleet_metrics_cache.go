@@ -40,6 +40,13 @@ func statFleetFile(path string) (fleetFileStat, error) {
 	return st, nil
 }
 
+type cachedRepoPulseFile struct {
+	size    int64
+	modUnix int64
+	gen     uint64
+	receipt parsedRepoPulseReceipt
+}
+
 type fleetMetricsCache struct {
 	mu sync.Mutex
 
@@ -69,6 +76,15 @@ type fleetMetricsCache struct {
 	cliProj     usagelog.MetricProjection
 	cliReadable bool
 	cliReads    int
+
+	repoPulseDir         string
+	repoPulseDurableDir  string
+	repoPulseDirResolved bool
+	repoPulseGen         uint64
+	repoPulseFiles       map[string]cachedRepoPulseFile
+	repoPulseFileReads   int
+	repoPulseBytesRead   int64
+	repoPulseDirResolves int
 }
 
 func newFleetMetricsCache() *fleetMetricsCache {
@@ -190,4 +206,82 @@ func (c *fleetMetricsCache) cliUsageExposition(path string, now time.Time) strin
 	c.mu.Unlock()
 
 	return formatFleetCLIUsageExposition(proj, readable, now)
+}
+
+func (c *fleetMetricsCache) repoPulseTotals(dir string) dispatchRepoPulseTotals {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if !c.repoPulseDirResolved || c.repoPulseDir != dir {
+		c.repoPulseDir = dir
+		c.repoPulseDurableDir = dispatchRepoPulseLedgerDir(dir)
+		c.repoPulseDirResolved = true
+		c.repoPulseDirResolves++
+		c.repoPulseFiles = nil
+	}
+	if c.repoPulseFiles == nil {
+		c.repoPulseFiles = make(map[string]cachedRepoPulseFile)
+	}
+	c.repoPulseGen++
+	gen := c.repoPulseGen
+
+	dirs := []string{dir}
+	if c.repoPulseDurableDir != "" && c.repoPulseDurableDir != dir {
+		dirs = append(dirs, c.repoPulseDurableDir)
+	}
+
+	var out dispatchRepoPulseTotals
+	seen := make(map[string]bool)
+	for _, receiptDir := range dirs {
+		entries, err := os.ReadDir(receiptDir)
+		if err != nil {
+			continue
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+				continue
+			}
+			fullPath := filepath.Join(receiptDir, entry.Name())
+			info, err := entry.Info()
+			if err != nil {
+				continue
+			}
+			size := info.Size()
+			modUnix := info.ModTime().UnixNano()
+			cached, ok := c.repoPulseFiles[fullPath]
+			if !ok || cached.size != size || cached.modUnix != modUnix {
+				b, err := os.ReadFile(fullPath)
+				if err != nil {
+					continue
+				}
+				c.repoPulseFileReads++
+				c.repoPulseBytesRead += int64(len(b))
+				cached = cachedRepoPulseFile{
+					size:    size,
+					modUnix: modUnix,
+					receipt: parseDispatchRepoPulseReceipt(entry.Name(), b),
+				}
+			}
+			cached.gen = gen
+			c.repoPulseFiles[fullPath] = cached
+			if !cached.receipt.valid {
+				continue
+			}
+			if seen[cached.receipt.key] {
+				out.DuplicateRows++
+				continue
+			}
+			seen[cached.receipt.key] = true
+			out.Launches++
+			out.SavedTokens += cached.receipt.savedTokens
+			out.ToolTurnsSkipped += cached.receipt.toolTurnsSkipped
+			out.JournalRows += cached.receipt.journalRows
+		}
+	}
+	for p, f := range c.repoPulseFiles {
+		if f.gen != gen {
+			delete(c.repoPulseFiles, p)
+		}
+	}
+	return out
 }

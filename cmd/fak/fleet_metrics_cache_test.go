@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -127,6 +128,192 @@ func TestFleetMetricsCacheSkipsUnchangedFilesAndTailsJournal(t *testing.T) {
 		st := cache.journalFolder.Stats()
 		if st.FullReads != 1 || st.DeltaReads != 1 {
 			t.Fatalf("expected 1 full read and 1 delta read, got %+v", st)
+		}
+	})
+}
+
+func TestFleetMetricsCacheRepoPulseStatKeyed(t *testing.T) {
+	root := t.TempDir()
+	runsDir := filepath.Join(root, ".dispatch-runs")
+	gitDir := filepath.Join(root, ".git")
+	durableDir := filepath.Join(gitDir, "fak-repo-pulse")
+	if err := os.MkdirAll(runsDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(durableDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	origCommonDir := dispatchRepoPulseCommonDir
+	commonDirCalls := 0
+	dispatchRepoPulseCommonDir = func(gotRoot string) string {
+		commonDirCalls++
+		return gitDir
+	}
+	t.Cleanup(func() { dispatchRepoPulseCommonDir = origCommonDir })
+
+	padding := strings.Repeat("x", 23750)
+	writeReceipt := func(dir, name, launchID string, savedTokens int64) int64 {
+		t.Helper()
+		body := fmt.Sprintf(`{"schema":"fak-dispatch-worker/1","launch_id":%q,"pad":%q,"repo_pulse_receipt":{"schema":"fak-dispatch-repo-pulse-receipt/1","saved_tokens":%d,"tool_turns_skipped":2,"journal_rows":3}}`, launchID, padding, savedTokens)
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return int64(len(body))
+	}
+
+	const corpusFiles = 371
+	var corpusBytes int64
+	var wantSaved int64
+	for i := 0; i < corpusFiles; i++ {
+		corpusBytes += writeReceipt(durableDir, fmt.Sprintf("receipt-%04d.json", i), fmt.Sprintf("launch-%04d", i), 100)
+		wantSaved += 100
+	}
+	dupBytes := writeReceipt(runsDir, "dup-0000.json", "launch-0000", 100)
+	nonReceiptBody := `{"schema":"other/1","note":"not a repo pulse receipt"}`
+	if err := os.WriteFile(filepath.Join(runsDir, "non-receipt.json"), []byte(nonReceiptBody), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	initialTotalFiles := corpusFiles + 2
+	initialTotalBytes := corpusBytes + dupBytes + int64(len(nonReceiptBody))
+
+	cache := newFleetMetricsCache()
+	src := fleetTestSources(t)
+	src.dispatchRunsDir = runsDir
+	src.cache = cache
+	mux := fleetMetricsMux(src)
+
+	scrape := func() string {
+		t.Helper()
+		rr := httptest.NewRecorder()
+		mux.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+		if rr.Code != http.StatusOK {
+			t.Fatalf("scrape status = %d", rr.Code)
+		}
+		return rr.Body.String()
+	}
+
+	t.Run("cold_scrape_reads_corpus_steady_state_reads_zero_bytes", func(t *testing.T) {
+		body1 := scrape()
+		if cache.repoPulseFileReads != initialTotalFiles || cache.repoPulseBytesRead != initialTotalBytes {
+			t.Fatalf("cold scrape reads=%d bytes=%d, want reads=%d bytes=%d", cache.repoPulseFileReads, cache.repoPulseBytesRead, initialTotalFiles, initialTotalBytes)
+		}
+		if corpusBytes < 8_000_000 {
+			t.Fatalf("expected >=8 MiB corpus, got %d bytes", corpusBytes)
+		}
+		if commonDirCalls != 1 || cache.repoPulseDirResolves != 1 {
+			t.Fatalf("commonDirCalls=%d resolves=%d, want 1", commonDirCalls, cache.repoPulseDirResolves)
+		}
+		for _, want := range []string{
+			fmt.Sprintf("fak_fleet_repo_pulse_launches_total %d\n", corpusFiles),
+			fmt.Sprintf("fak_fleet_repo_pulse_context_tokens_saved_total %d\n", wantSaved),
+			"fak_fleet_repo_pulse_duplicate_receipts_dropped_total 1\n",
+			"fak_fleet_repo_pulse_cohort_ready 1\n",
+			"fak_fleet_repo_pulse_cohort_sample_deficit 0\n",
+		} {
+			if !strings.Contains(body1, want) {
+				t.Fatalf("cold scrape missing %q", want)
+			}
+		}
+
+		readsBefore := cache.repoPulseFileReads
+		bytesBefore := cache.repoPulseBytesRead
+		body2 := scrape()
+		if cache.repoPulseFileReads != readsBefore || cache.repoPulseBytesRead != bytesBefore {
+			t.Fatalf("steady-state scrape re-read files: delta_reads=%d delta_bytes=%d, want 0", cache.repoPulseFileReads-readsBefore, cache.repoPulseBytesRead-bytesBefore)
+		}
+		if commonDirCalls != 1 {
+			t.Fatalf("steady-state scrape re-invoked discoverGitCommonDir: calls=%d, want 1", commonDirCalls)
+		}
+		if !strings.Contains(body2, fmt.Sprintf("fak_fleet_repo_pulse_launches_total %d\n", corpusFiles)) {
+			t.Fatalf("steady-state scrape lost launches_total")
+		}
+		t.Logf("repo-pulse corpus witness: files=%d cold_bytes=%d steady_state_delta_bytes=%d", corpusFiles, corpusBytes, cache.repoPulseBytesRead-bytesBefore)
+	})
+
+	t.Run("add_file_reads_only_new_file", func(t *testing.T) {
+		readsBefore := cache.repoPulseFileReads
+		bytesBefore := cache.repoPulseBytesRead
+		addedBytes := writeReceipt(durableDir, "receipt-9999.json", "launch-9999", 250)
+		wantSaved += 250
+
+		body := scrape()
+		if gotReads := cache.repoPulseFileReads - readsBefore; gotReads != 1 {
+			t.Fatalf("add delta reads = %d, want 1", gotReads)
+		}
+		if gotBytes := cache.repoPulseBytesRead - bytesBefore; gotBytes != addedBytes {
+			t.Fatalf("add delta bytes = %d, want %d", gotBytes, addedBytes)
+		}
+		if !strings.Contains(body, fmt.Sprintf("fak_fleet_repo_pulse_launches_total %d\n", corpusFiles+1)) {
+			t.Fatalf("add missing incremented launches_total")
+		}
+		if !strings.Contains(body, fmt.Sprintf("fak_fleet_repo_pulse_context_tokens_saved_total %d\n", wantSaved)) {
+			t.Fatalf("add missing updated saved_tokens=%d", wantSaved)
+		}
+	})
+
+	t.Run("modify_file_reads_only_modified_file", func(t *testing.T) {
+		readsBefore := cache.repoPulseFileReads
+		bytesBefore := cache.repoPulseBytesRead
+		target := filepath.Join(durableDir, "receipt-9999.json")
+		modBytes := writeReceipt(durableDir, "receipt-9999.json", "launch-9999", 550)
+		future := time.Now().Add(2 * time.Second)
+		if err := os.Chtimes(target, future, future); err != nil {
+			t.Fatal(err)
+		}
+		wantSaved += 300
+
+		body := scrape()
+		if gotReads := cache.repoPulseFileReads - readsBefore; gotReads != 1 {
+			t.Fatalf("modify delta reads = %d, want 1", gotReads)
+		}
+		if gotBytes := cache.repoPulseBytesRead - bytesBefore; gotBytes != modBytes {
+			t.Fatalf("modify delta bytes = %d, want %d", gotBytes, modBytes)
+		}
+		if !strings.Contains(body, fmt.Sprintf("fak_fleet_repo_pulse_context_tokens_saved_total %d\n", wantSaved)) {
+			t.Fatalf("modify missing updated saved_tokens=%d", wantSaved)
+		}
+	})
+
+	t.Run("delete_file_evicts_cache_and_reads_zero_bytes", func(t *testing.T) {
+		readsBefore := cache.repoPulseFileReads
+		bytesBefore := cache.repoPulseBytesRead
+		entriesBefore := len(cache.repoPulseFiles)
+
+		if err := os.Remove(filepath.Join(durableDir, "receipt-9999.json")); err != nil {
+			t.Fatal(err)
+		}
+		wantSaved -= 550
+
+		body := scrape()
+		if cache.repoPulseFileReads != readsBefore || cache.repoPulseBytesRead != bytesBefore {
+			t.Fatalf("delete triggered disk reads: delta_reads=%d delta_bytes=%d", cache.repoPulseFileReads-readsBefore, cache.repoPulseBytesRead-bytesBefore)
+		}
+		if len(cache.repoPulseFiles) != entriesBefore-1 {
+			t.Fatalf("cache did not evict deleted entry: len=%d, want %d", len(cache.repoPulseFiles), entriesBefore-1)
+		}
+		if !strings.Contains(body, fmt.Sprintf("fak_fleet_repo_pulse_launches_total %d\n", corpusFiles)) {
+			t.Fatalf("delete missing decremented launches_total")
+		}
+		if !strings.Contains(body, fmt.Sprintf("fak_fleet_repo_pulse_context_tokens_saved_total %d\n", wantSaved)) {
+			t.Fatalf("delete missing decremented saved_tokens=%d", wantSaved)
+		}
+
+		if err := os.Remove(filepath.Join(runsDir, "dup-0000.json")); err != nil {
+			t.Fatal(err)
+		}
+		body2 := scrape()
+		if cache.repoPulseFileReads != readsBefore || cache.repoPulseBytesRead != bytesBefore {
+			t.Fatalf("duplicate delete triggered disk reads")
+		}
+		if len(cache.repoPulseFiles) != entriesBefore-2 {
+			t.Fatalf("cache did not evict deleted duplicate entry: len=%d, want %d", len(cache.repoPulseFiles), entriesBefore-2)
+		}
+		if !strings.Contains(body2, fmt.Sprintf("fak_fleet_repo_pulse_launches_total %d\n", corpusFiles)) {
+			t.Fatalf("duplicate delete changed launches_total unexpectedly")
+		}
+		if !strings.Contains(body2, "fak_fleet_repo_pulse_duplicate_receipts_dropped_total 0\n") {
+			t.Fatalf("duplicate delete did not drop duplicate counter to 0")
 		}
 	})
 }
