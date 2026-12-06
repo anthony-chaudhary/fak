@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/blobfs"
+	"github.com/anthony-chaudhary/fak/internal/kvbudget"
 )
 
 // Typed errors for KV pool and sequence operations.
@@ -43,19 +44,30 @@ const (
 	KVDTypeFP16 KVDType = "fp16"
 	KVDTypeBF16 KVDType = "bf16"
 	KVDTypeFP8  KVDType = "fp8"
+
+	BytesPerFP8  = 1
+	BytesPerFP32 = 4
+
+	DefaultTokensPerPage    = 16
+	DefaultKVPoolPages      = 1024
+	DefaultKVNumLayers      = 32
+	DefaultGQAHeads         = 8
+	DefaultGQAHeadDim       = 128
+	DefaultMLAKVLoraRank    = 512
+	DefaultMLAQKRopeHeadDim = 64
 )
 
 // BytesPerElement returns the byte width of the KV data type.
 func (d KVDType) BytesPerElement() int {
 	switch d {
 	case KVDTypeFP32:
-		return 4
+		return BytesPerFP32
 	case KVDTypeFP16, KVDTypeBF16:
-		return 2
+		return BytesPerF16
 	case KVDTypeFP8:
-		return 1
+		return BytesPerFP8
 	default:
-		return 2
+		return BytesPerF16
 	}
 }
 
@@ -83,42 +95,69 @@ type KVPoolConfig struct {
 	EnableTransferChecksum bool               `json:"enable_transfer_checksum,omitempty"`
 }
 
+func KVPoolConfigFromShape(shape kvbudget.Shape) KVPoolConfig {
+	cfg := KVPoolConfig{
+		TokensPerPage: DefaultTokensPerPage,
+		TotalPages:    DefaultKVPoolPages,
+		NumLayers:     shape.Layers,
+		DType:         KVDTypeFP16,
+	}
+	if shape.Kind == kvbudget.MLA && (shape.KVLoraRank > 0 || shape.QKRopeHeadDim > 0) {
+		cfg.Topology = KVTopologyMLA
+		cfg.KVLoraRank = shape.KVLoraRank
+		cfg.QKRopeHeadDim = shape.QKRopeHeadDim
+		return cfg.withDefaults()
+	}
+	cfg.Topology = KVTopologyGQA
+	cfg.NumKVHeads = shape.NumKVHeads
+	cfg.HeadDim = shape.HeadDim
+	return cfg.withDefaults()
+}
+
+func (cfg KVPoolConfig) withDefaults() KVPoolConfig {
+	if cfg.TokensPerPage <= 0 {
+		cfg.TokensPerPage = DefaultTokensPerPage
+	}
+	if cfg.TotalPages <= 0 {
+		cfg.TotalPages = DefaultKVPoolPages
+	}
+	if cfg.NumLayers <= 0 {
+		cfg.NumLayers = DefaultKVNumLayers
+	}
+	if cfg.DType == "" {
+		cfg.DType = KVDTypeFP16
+	}
+	if cfg.Topology == "" {
+		cfg.Topology = KVTopologyGQA
+	}
+	if cfg.Topology == KVTopologyMLA {
+		if cfg.KVLoraRank <= 0 {
+			cfg.KVLoraRank = DefaultMLAKVLoraRank
+		}
+		if cfg.QKRopeHeadDim <= 0 {
+			cfg.QKRopeHeadDim = DefaultMLAQKRopeHeadDim
+		}
+		return cfg
+	}
+	if cfg.NumKVHeads <= 0 {
+		cfg.NumKVHeads = DefaultGQAHeads
+	}
+	if cfg.HeadDim <= 0 {
+		cfg.HeadDim = DefaultGQAHeadDim
+	}
+	return cfg
+}
+
 // PageBytes calculates the byte footprint of a physical page according to attention geometry:
 // - For GQA: TokensPerPage * NumLayers * 2 * NumKVHeads * HeadDim * DTypeBytes
 // - For MLA: TokensPerPage * NumLayers * (KVLoraRank + QKRopeHeadDim) * DTypeBytes
 func (cfg KVPoolConfig) PageBytes() int {
+	resolved := cfg.withDefaults()
 	dBytes := cfg.DType.BytesPerElement()
-	tokens := cfg.TokensPerPage
-	if tokens <= 0 {
-		tokens = 16
+	if resolved.Topology == KVTopologyMLA {
+		return resolved.TokensPerPage * resolved.NumLayers * (resolved.KVLoraRank + resolved.QKRopeHeadDim) * dBytes
 	}
-	layers := cfg.NumLayers
-	if layers <= 0 {
-		layers = 32
-	}
-
-	if cfg.Topology == KVTopologyMLA {
-		rank := cfg.KVLoraRank
-		if rank <= 0 {
-			rank = 512
-		}
-		ropeDim := cfg.QKRopeHeadDim
-		if ropeDim <= 0 {
-			ropeDim = 64
-		}
-		return tokens * layers * (rank + ropeDim) * dBytes
-	}
-
-	// GQA (default)
-	heads := cfg.NumKVHeads
-	if heads <= 0 {
-		heads = 8
-	}
-	dim := cfg.HeadDim
-	if dim <= 0 {
-		dim = 128
-	}
-	return tokens * layers * 2 * heads * dim * dBytes
+	return resolved.TokensPerPage * resolved.NumLayers * 2 * resolved.NumKVHeads * resolved.HeadDim * dBytes
 }
 
 // KVSequence represents a logical sequence with paged, non-contiguous physical KV backing.
@@ -212,36 +251,7 @@ type KVPool struct {
 
 // NewKVPool initializes a unified memory KV cache pool with physical block allocator.
 func NewKVPool(cfg KVPoolConfig) (*KVPool, error) {
-	if cfg.TokensPerPage <= 0 {
-		cfg.TokensPerPage = 16
-	}
-	if cfg.TotalPages <= 0 {
-		cfg.TotalPages = 1024
-	}
-	if cfg.NumLayers <= 0 {
-		cfg.NumLayers = 32
-	}
-	if cfg.DType == "" {
-		cfg.DType = KVDTypeFP16
-	}
-	if cfg.Topology == "" {
-		cfg.Topology = KVTopologyGQA
-	}
-	if cfg.Topology == KVTopologyGQA {
-		if cfg.NumKVHeads <= 0 {
-			cfg.NumKVHeads = 8
-		}
-		if cfg.HeadDim <= 0 {
-			cfg.HeadDim = 128
-		}
-	} else if cfg.Topology == KVTopologyMLA {
-		if cfg.KVLoraRank <= 0 {
-			cfg.KVLoraRank = 512
-		}
-		if cfg.QKRopeHeadDim <= 0 {
-			cfg.QKRopeHeadDim = 64
-		}
-	}
+	cfg = cfg.withDefaults()
 
 	pageBytes := cfg.PageBytes()
 	if pageBytes <= 0 {
@@ -808,7 +818,7 @@ func (p *KVPool) CapacityGainRatio(maxSeqLen int) float64 {
 
 	tokensPerPage := p.cfg.TokensPerPage
 	if tokensPerPage <= 0 {
-		tokensPerPage = 16
+		tokensPerPage = DefaultTokensPerPage
 	}
 
 	var baselineTokens int
@@ -858,7 +868,7 @@ func getDefaultKVPool() *KVPool {
 	defaultKVPoolMu.Lock()
 	defer defaultKVPoolMu.Unlock()
 	if defaultKVPool == nil {
-		defaultKVPool, _ = NewKVPool(KVPoolConfig{TotalPages: 1024})
+		defaultKVPool, _ = NewKVPool(KVPoolConfig{TotalPages: DefaultKVPoolPages})
 	}
 	return defaultKVPool
 }
@@ -879,7 +889,7 @@ func (m *MMU) KVPool(cfg ...KVPoolConfig) *KVPool {
 		if len(cfg) > 0 {
 			c = cfg[0]
 		} else {
-			c = KVPoolConfig{TotalPages: 1024}
+			c = KVPoolConfig{TotalPages: DefaultKVPoolPages}
 		}
 		if c.DiskStore == nil {
 			c.DiskStore = m.DiskStore()

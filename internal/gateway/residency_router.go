@@ -375,14 +375,25 @@ type SkewThreshold struct {
 	RelLoad float64
 }
 
-func DefaultSkewThreshold() SkewThreshold { return SkewThreshold{AbsLoad: 8, RelLoad: 1.5} }
+func DefaultSkewThreshold() SkewThreshold {
+	return SkewThreshold{AbsLoad: defaultSkewAbsLoad, RelLoad: defaultSkewRelLoad}
+}
 
 type affinityTarget struct {
 	worker   string
 	deadline time.Time
 }
 
-const defaultAffinityMax = 10_000
+const (
+	defaultSkewAbsLoad                = 8
+	defaultSkewRelLoad                = 1.5
+	defaultResidencyCapacityPerWorker = 64
+	defaultAffinityTTL                = 5 * time.Minute
+	defaultAffinityMax                = 10_000
+	affinityEvictBudgetDivisor        = 64
+	minAffinityEvictBudget            = 16
+	maxAffinityEvictBudget            = 512
+)
 
 type CacheAwarePolicy struct {
 	mu          sync.Mutex
@@ -400,7 +411,7 @@ type CacheAwarePolicy struct {
 
 func NewCacheAwarePolicy(index *PrefixResidencyIndex, skew SkewThreshold) *CacheAwarePolicy {
 	if index == nil {
-		index = NewPrefixResidencyIndex(64)
+		index = NewPrefixResidencyIndex(defaultResidencyCapacityPerWorker)
 	}
 	def := DefaultSkewThreshold()
 	if skew.AbsLoad < 1 {
@@ -418,7 +429,7 @@ func NewCacheAwarePolicy(index *PrefixResidencyIndex, skew SkewThreshold) *Cache
 		scorer:      scorer,
 		skew:        skew,
 		decode:      newDecodeFootprintRouteState(DefaultDecodeFootprintConfig()),
-		affinityTTL: 5 * time.Minute,
+		affinityTTL: defaultAffinityTTL,
 		affinityMax: defaultAffinityMax,
 		affinities:  make(map[string]affinityTarget),
 	}
@@ -458,13 +469,20 @@ func (p *CacheAwarePolicy) WithAffinityMax(max int) *CacheAwarePolicy {
 	return p
 }
 
-func (p *CacheAwarePolicy) affinityEvictBudget(max int) int {
-	budget := max / 64
-	if budget < 16 {
-		budget = 16
+func (p *CacheAwarePolicy) effectiveAffinityTTL() time.Duration {
+	if p.affinityTTL > 0 {
+		return p.affinityTTL
 	}
-	if budget > 512 {
-		budget = 512
+	return defaultAffinityTTL
+}
+
+func (p *CacheAwarePolicy) affinityEvictBudget(max int) int {
+	budget := max / affinityEvictBudgetDivisor
+	if budget < minAffinityEvictBudget {
+		budget = minAffinityEvictBudget
+	}
+	if budget > maxAffinityEvictBudget {
+		budget = maxAffinityEvictBudget
 	}
 	return budget
 }
@@ -520,10 +538,7 @@ func (p *CacheAwarePolicy) SetAffinity(key, worker string) {
 	if p.affinities == nil {
 		p.affinities = make(map[string]affinityTarget)
 	}
-	ttl := p.affinityTTL
-	if ttl <= 0 {
-		ttl = 5 * time.Minute
-	}
+	ttl := p.effectiveAffinityTTL()
 	p.evictAffinityLocked()
 	p.affinities[key] = affinityTarget{
 		worker:   worker,
@@ -725,10 +740,7 @@ func (p *CacheAwarePolicy) PickWithAffinity(candidates []PlannerReplica, prefix 
 		p.affinities = make(map[string]affinityTarget)
 	}
 
-	ttl := p.affinityTTL
-	if ttl <= 0 {
-		ttl = 5 * time.Minute
-	}
+	ttl := p.effectiveAffinityTTL()
 
 	trimmed := strings.TrimSpace(affinityKey)
 	if trimmed != "" {

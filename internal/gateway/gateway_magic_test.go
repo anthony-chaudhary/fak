@@ -74,3 +74,43 @@ func TestDemandUsageDefaultsAndThresholds(t *testing.T) {
 		t.Fatalf("cold gap got %q, want R3_COLD_PARKED", got)
 	}
 }
+
+func TestResidencyAndFleetMagicDefaults(t *testing.T) {
+	skew := DefaultSkewThreshold()
+	if skew.AbsLoad != defaultSkewAbsLoad || skew.RelLoad != defaultSkewRelLoad {
+		t.Fatalf("DefaultSkewThreshold() = %+v, want abs=%d rel=%v", skew, defaultSkewAbsLoad, defaultSkewRelLoad)
+	}
+
+	now := time.Unix(1_700_000_000, 0)
+	pol := NewCacheAwarePolicy(nil, SkewThreshold{}).WithClock(func() time.Time { return now })
+	if pol.index.capacity != defaultResidencyCapacityPerWorker {
+		t.Fatalf("default residency capacity = %d, want %d", pol.index.capacity, defaultResidencyCapacityPerWorker)
+	}
+	if pol.affinityTTL != defaultAffinityTTL {
+		t.Fatalf("default affinityTTL = %v, want %v", pol.affinityTTL, defaultAffinityTTL)
+	}
+
+	pol.WithAffinityTTL(0)
+	pol.SetAffinity("session-1", "w0")
+	now = now.Add(defaultAffinityTTL - time.Second)
+	if w, ok := pol.GetAffinity("session-1"); !ok || w != "w0" {
+		t.Fatalf("GetAffinity before defaultAffinityTTL = (%q, %v), want (w0, true)", w, ok)
+	}
+	now = now.Add(2 * time.Second)
+	if _, ok := pol.GetAffinity("session-1"); ok {
+		t.Fatalf("expected affinity expiry after defaultAffinityTTL")
+	}
+
+	if got := pol.affinityEvictBudget(64); got != minAffinityEvictBudget {
+		t.Fatalf("min affinityEvictBudget = %d, want %d", got, minAffinityEvictBudget)
+	}
+	if got := pol.affinityEvictBudget(100_000); got != maxAffinityEvictBudget {
+		t.Fatalf("max affinityEvictBudget = %d, want %d", got, maxAffinityEvictBudget)
+	}
+
+	spec := DefaultKVFleetWorkloadSpec()
+	if spec.Instances != defaultKVFleetInstances || spec.CapPerInstance != defaultKVFleetCapPerInstance ||
+		spec.PrefixFamilies != defaultKVFleetPrefixFamilies || spec.HotWeight != defaultKVFleetHotWeight {
+		t.Fatalf("DefaultKVFleetWorkloadSpec() = %+v", spec)
+	}
+}

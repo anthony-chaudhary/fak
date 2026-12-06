@@ -25,6 +25,17 @@ const (
 	windowsGuardServiceName     = "FakGuardControl"
 	windowsServiceBinarySDDL    = "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;GRGX;;;LS)"
 	windowsServiceBinaryDirSDDL = "D:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;GRGX;;;LS)"
+
+	defaultWindowsServiceStopTimeout      = 30 * time.Second
+	defaultWindowsServiceStopPollInterval = 200 * time.Millisecond
+	defaultWindowsControlLoopInterval     = 15 * time.Second
+	windowsServiceRecoveryDelayFirst      = 3 * time.Second
+	windowsServiceRecoveryDelaySecond     = 10 * time.Second
+	windowsServiceRecoveryDelaySubsequent = 30 * time.Second
+	windowsServiceRecoveryResetSec        = 86400
+	windowsServiceWitnessRestartTimeout   = 45 * time.Second
+	windowsServiceWitnessPollInterval     = 500 * time.Millisecond
+	windowsServiceExitNotInstalled        = 3
 )
 
 var windowsServiceProgramData = func() string { return os.Getenv("ProgramData") }
@@ -86,8 +97,8 @@ var (
 	windowsPlanStagedServiceExecutable   = planWindowsServiceExecutable
 	windowsStageServiceExecutable        = stageWindowsServiceExecutable
 	windowsPrepareServiceState           = prepareWindowsServiceState
-	windowsServiceStopTimeout            = 30 * time.Second
-	windowsServiceStopPollInterval       = 200 * time.Millisecond
+	windowsServiceStopTimeout            = defaultWindowsServiceStopTimeout
+	windowsServiceStopPollInterval       = defaultWindowsServiceStopPollInterval
 )
 
 func windowsServiceBinaryDir() string {
@@ -158,7 +169,7 @@ func (h fakWindowsService) Execute(args []string, changes <-chan svc.ChangeReque
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	done := make(chan int, 1)
-	go func() { done <- runWindowsControlLoop(ctx, h.stdout, h.stderr, 15*time.Second) }()
+	go func() { done <- runWindowsControlLoop(ctx, h.stdout, h.stderr, defaultWindowsControlLoopInterval) }()
 	statuses <- svc.Status{State: svc.Running, Accepts: svc.AcceptStop | svc.AcceptShutdown}
 	for {
 		select {
@@ -498,13 +509,13 @@ func stopWindowsService(s windowsSCMService, status svc.Status) error {
 }
 
 var windowsServiceRecoveryActions = []mgr.RecoveryAction{
-	{Type: mgr.ServiceRestart, Delay: 3 * time.Second},
-	{Type: mgr.ServiceRestart, Delay: 10 * time.Second},
-	{Type: mgr.ServiceRestart, Delay: 30 * time.Second},
+	{Type: mgr.ServiceRestart, Delay: windowsServiceRecoveryDelayFirst},
+	{Type: mgr.ServiceRestart, Delay: windowsServiceRecoveryDelaySecond},
+	{Type: mgr.ServiceRestart, Delay: windowsServiceRecoveryDelaySubsequent},
 }
 
 func configureWindowsServiceRecovery(s windowsSCMService) error {
-	if err := s.SetRecoveryActions(windowsServiceRecoveryActions, 86400); err != nil {
+	if err := s.SetRecoveryActions(windowsServiceRecoveryActions, windowsServiceRecoveryResetSec); err != nil {
 		return err
 	}
 	return s.SetRecoveryActionsOnNonCrashFailures(true)
@@ -690,7 +701,7 @@ func windowsServiceAction(action string, stdout, stderr io.Writer, dry bool, exp
 	case "status":
 		s, err := m.OpenService(windowsGuardServiceName)
 		if err != nil {
-			return result, 3
+			return result, windowsServiceExitNotInstalled
 		}
 		defer s.Close()
 		if cfg, configErr := s.Config(); configErr == nil {
@@ -704,7 +715,7 @@ func windowsServiceAction(action string, stdout, stderr io.Writer, dry bool, exp
 	case "witness":
 		s, err := m.OpenService(windowsGuardServiceName)
 		if err != nil {
-			return result, 3
+			return result, windowsServiceExitNotInstalled
 		}
 		defer s.Close()
 		if cfg, configErr := s.Config(); configErr == nil {
@@ -731,9 +742,9 @@ func windowsServiceAction(action string, stdout, stderr io.Writer, dry bool, exp
 			fmt.Fprintln(stderr, "kill service process:", err)
 			return result, 1
 		}
-		deadline := time.Now().Add(45 * time.Second)
+		deadline := time.Now().Add(windowsServiceWitnessRestartTimeout)
 		for time.Now().Before(deadline) {
-			time.Sleep(500 * time.Millisecond)
+			time.Sleep(windowsServiceWitnessPollInterval)
 			st, err = s.Query()
 			if err == nil && st.State == svc.Running && st.ProcessId != 0 && st.ProcessId != result.PIDBefore {
 				result.PIDAfter = st.ProcessId
@@ -753,7 +764,7 @@ func windowsServiceAction(action string, stdout, stderr io.Writer, dry bool, exp
 	case "uninstall":
 		s, err := m.OpenService(windowsGuardServiceName)
 		if err != nil {
-			return result, 3
+			return result, windowsServiceExitNotInstalled
 		}
 		defer s.Close()
 		if cfg, configErr := s.Config(); configErr == nil {

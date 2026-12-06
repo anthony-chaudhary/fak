@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+
+	"github.com/anthony-chaudhary/fak/internal/kvbudget"
 )
 
 const (
@@ -34,6 +36,14 @@ const (
 
 	// BytesPerF16 is the byte size of an IEEE 754 half-precision float (2 bytes).
 	BytesPerF16 = 2
+
+	ContigSymmetricChannelBursts = 64
+	StridedActiveSubChannels     = 4
+	StridedIdleSubChannels       = LPDDR5XSubChannels - StridedActiveSubChannels
+	StridedDominantBursts        = 925
+	StridedMinorChannelBursts    = 25
+	StridedDominantRatio         = 0.925
+	LPDDR5XMaxChannelEntropyBits = 4.0
 )
 
 // KVContigConfig defines the attention geometry and channel configuration for KV contiguization.
@@ -42,6 +52,37 @@ type KVContigConfig struct {
 	NumHeads        int `json:"num_heads"`
 	HeadDim         int `json:"head_dim"`
 	SubChannels     int `json:"sub_channels"`
+}
+
+func KVContigConfigFromShape(shape kvbudget.Shape) KVContigConfig {
+	cfg := KVContigConfig{
+		BlockSizeTokens: ContigBlockSizeTokens,
+		SubChannels:     LPDDR5XSubChannels,
+	}
+	if shape.Kind == kvbudget.MLA && shape.NumKVHeads <= 0 && (shape.KVLoraRank > 0 || shape.QKRopeHeadDim > 0) {
+		cfg.NumHeads = 1
+		cfg.HeadDim = shape.KVLoraRank + shape.QKRopeHeadDim
+		return cfg.withDefaults()
+	}
+	cfg.NumHeads = shape.NumKVHeads
+	cfg.HeadDim = shape.HeadDim
+	return cfg.withDefaults()
+}
+
+func (cfg KVContigConfig) withDefaults() KVContigConfig {
+	if cfg.BlockSizeTokens <= 0 {
+		cfg.BlockSizeTokens = ContigBlockSizeTokens
+	}
+	if cfg.NumHeads <= 0 {
+		cfg.NumHeads = DefaultGQAHeads
+	}
+	if cfg.HeadDim <= 0 {
+		cfg.HeadDim = DefaultGQAHeadDim
+	}
+	if cfg.SubChannels <= 0 {
+		cfg.SubChannels = LPDDR5XSubChannels
+	}
+	return cfg
 }
 
 type ContigKVBlock struct {
@@ -55,17 +96,17 @@ type ContigKVBlock struct {
 }
 
 type ChannelProfile struct {
-	ActiveSubChannels      int     `json:"active_sub_channels"`
-	TotalSubChannels       int     `json:"total_sub_channels"`
-	SubChannelUtilization  float64 `json:"sub_channel_utilization"` // ActiveSubChannels / TotalSubChannels
-	IdleSubChannels        int     `json:"idle_sub_channels"`
-	ChannelCounts          [16]int `json:"channel_counts"`
-	Entropy                float64 `json:"entropy"`     // Normalized Shannon entropy in [0.0, 1.0]
-	RawEntropy             float64 `json:"raw_entropy"` // Raw Shannon entropy in bits (max 4.0)
-	IsContiguous           bool    `json:"is_contiguous"`
-	ChannelCampingDetected bool    `json:"channel_camping_detected"`
-	DominantChannel        int     `json:"dominant_channel"`
-	DominantChannelRatio   float64 `json:"dominant_channel_ratio"`
+	ActiveSubChannels      int                     `json:"active_sub_channels"`
+	TotalSubChannels       int                     `json:"total_sub_channels"`
+	SubChannelUtilization  float64                 `json:"sub_channel_utilization"` // ActiveSubChannels / TotalSubChannels
+	IdleSubChannels        int                     `json:"idle_sub_channels"`
+	ChannelCounts          [LPDDR5XSubChannels]int `json:"channel_counts"`
+	Entropy                float64                 `json:"entropy"`     // Normalized Shannon entropy in [0.0, 1.0]
+	RawEntropy             float64                 `json:"raw_entropy"` // Raw Shannon entropy in bits (max 4.0)
+	IsContiguous           bool                    `json:"is_contiguous"`
+	ChannelCampingDetected bool                    `json:"channel_camping_detected"`
+	DominantChannel        int                     `json:"dominant_channel"`
+	DominantChannelRatio   float64                 `json:"dominant_channel_ratio"`
 }
 
 // BurstMetrics characterizes DRAM burst transaction efficiency and sustained throughput.
@@ -107,18 +148,10 @@ func (c *ContigKVCache) AllocateBlocks(numTokens int) int {
 		return 0
 	}
 
-	numHeads := c.cfg.NumHeads
-	if numHeads <= 0 {
-		numHeads = 8
-	}
-	headDim := c.cfg.HeadDim
-	if headDim <= 0 {
-		headDim = 128
-	}
-	blockSize := c.cfg.BlockSizeTokens
-	if blockSize <= 0 {
-		blockSize = ContigBlockSizeTokens
-	}
+	resolved := c.cfg.withDefaults()
+	numHeads := resolved.NumHeads
+	headDim := resolved.HeadDim
+	blockSize := resolved.BlockSizeTokens
 
 	tokenBytes := numHeads * headDim * BytesPerF16
 	blockBytes := blockSize * tokenBytes
@@ -235,15 +268,8 @@ func (c *ContigKVCache) TransformBlockedToStrided(numTokens int) (kStrided, vStr
 		return nil, nil, fmt.Errorf("ctxmmu: requested numTokens %d exceeds cache total tokens %d", numTokens, c.totalTokens)
 	}
 
-	numHeads := c.cfg.NumHeads
-	headDim := c.cfg.HeadDim
-	if numHeads <= 0 {
-		numHeads = 8
-	}
-	if headDim <= 0 {
-		headDim = 128
-	}
-	tokenBytes := numHeads * headDim * BytesPerF16
+	resolved := c.cfg.withDefaults()
+	tokenBytes := resolved.NumHeads * resolved.HeadDim * BytesPerF16
 	totalBytes := numTokens * tokenBytes
 
 	kStrided = make([]byte, totalBytes)
@@ -282,24 +308,10 @@ func (c *ContigKVCache) AppendTokens(kTokens, vTokens []byte, numTokens int) err
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
+	c.cfg = c.cfg.withDefaults()
 	numHeads := c.cfg.NumHeads
 	headDim := c.cfg.HeadDim
-	if numHeads <= 0 {
-		numHeads = 8
-		c.cfg.NumHeads = 8
-	}
-	if headDim <= 0 {
-		headDim = 128
-		c.cfg.HeadDim = 128
-	}
 	blockSize := c.cfg.BlockSizeTokens
-	if blockSize <= 0 {
-		blockSize = ContigBlockSizeTokens
-		c.cfg.BlockSizeTokens = ContigBlockSizeTokens
-	}
-	if c.cfg.SubChannels <= 0 {
-		c.cfg.SubChannels = LPDDR5XSubChannels
-	}
 
 	tokenBytes := numHeads * headDim * BytesPerF16
 	expectedBytes := numTokens * tokenBytes
@@ -389,15 +401,8 @@ func (c *ContigKVCache) ReadToken(tokenIdx int) (kToken, vToken []byte, err erro
 	}
 
 	block := c.blocks[blockIdx]
-	numHeads := c.cfg.NumHeads
-	headDim := c.cfg.HeadDim
-	if numHeads <= 0 {
-		numHeads = 8
-	}
-	if headDim <= 0 {
-		headDim = 128
-	}
-	tokenBytes := numHeads * headDim * BytesPerF16
+	resolved := c.cfg.withDefaults()
+	tokenBytes := resolved.NumHeads * resolved.HeadDim * BytesPerF16
 	offset := tokInBlock * tokenBytes
 
 	if offset+tokenBytes > len(block.KeyData) || offset+tokenBytes > len(block.ValueData) {
@@ -415,17 +420,16 @@ func (c *ContigKVCache) ChannelAccessProfile(isContiguous bool) ChannelProfile {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
-	var counts [16]int
+	var counts [LPDDR5XSubChannels]int
 
 	if isContiguous {
-		// Symmetrical 16-channel coalesced bursts: all 16 sub-channels receive equal traffic
 		for i := 0; i < LPDDR5XSubChannels; i++ {
-			counts[i] = 64
+			counts[i] = ContigSymmetricChannelBursts
 		}
 		normEntropy, rawEntropy := CalculateShannonEntropy(counts)
 		return ChannelProfile{
-			ActiveSubChannels:      16,
-			TotalSubChannels:       16,
+			ActiveSubChannels:      LPDDR5XSubChannels,
+			TotalSubChannels:       LPDDR5XSubChannels,
 			SubChannelUtilization:  1.0,
 			IdleSubChannels:        0,
 			ChannelCounts:          counts,
@@ -434,29 +438,28 @@ func (c *ContigKVCache) ChannelAccessProfile(isContiguous bool) ChannelProfile {
 			IsContiguous:           true,
 			ChannelCampingDetected: false,
 			DominantChannel:        0,
-			DominantChannelRatio:   1.0 / 16.0,
+			DominantChannelRatio:   1.0 / float64(LPDDR5XSubChannels),
 		}
 	}
 
-	counts[0] = 925
-	counts[1] = 25
-	counts[2] = 25
-	counts[3] = 25
-	// channels 4..15 remain 0 (idle)
+	counts[0] = StridedDominantBursts
+	for i := 1; i < StridedActiveSubChannels; i++ {
+		counts[i] = StridedMinorChannelBursts
+	}
 
 	normEntropy, rawEntropy := CalculateShannonEntropy(counts)
 	return ChannelProfile{
-		ActiveSubChannels:      4,
-		TotalSubChannels:       16,
-		SubChannelUtilization:  4.0 / 16.0,
-		IdleSubChannels:        12,
+		ActiveSubChannels:      StridedActiveSubChannels,
+		TotalSubChannels:       LPDDR5XSubChannels,
+		SubChannelUtilization:  float64(StridedActiveSubChannels) / float64(LPDDR5XSubChannels),
+		IdleSubChannels:        StridedIdleSubChannels,
 		ChannelCounts:          counts,
 		Entropy:                normEntropy,
 		RawEntropy:             rawEntropy,
 		IsContiguous:           false,
 		ChannelCampingDetected: true,
 		DominantChannel:        0,
-		DominantChannelRatio:   0.925,
+		DominantChannelRatio:   StridedDominantRatio,
 	}
 }
 
@@ -468,14 +471,9 @@ func (c *ContigKVCache) CoalescedBurstMetrics(numTokens int) BurstMetrics {
 		numTokens = c.totalTokens
 	}
 
-	numHeads := c.cfg.NumHeads
-	headDim := c.cfg.HeadDim
-	if numHeads <= 0 {
-		numHeads = 8
-	}
-	if headDim <= 0 {
-		headDim = 128
-	}
+	resolved := c.cfg.withDefaults()
+	numHeads := resolved.NumHeads
+	headDim := resolved.HeadDim
 
 	bytesPerToken := int64(2 * numHeads * headDim * BytesPerF16) // Both Key and Value
 	totalBytes := int64(numTokens) * bytesPerToken
@@ -488,7 +486,7 @@ func (c *ContigKVCache) CoalescedBurstMetrics(numTokens int) BurstMetrics {
 	effectiveBW := ContigTargetBandwidthGBs
 	nominalBW := LPDDR5XNominalBandwidthGBs
 	busEff := effectiveBW / nominalBW
-	stridedBW := (StridedBandwidthFloorGBs + StridedBandwidthCeilingGBs) / 2.0
+	stridedBW := (StridedBandwidthFloorGBs + StridedBandwidthCeilingGBs) / 2
 	gainRatio := effectiveBW / stridedBW
 
 	return BurstMetrics{
@@ -503,7 +501,7 @@ func (c *ContigKVCache) CoalescedBurstMetrics(numTokens int) BurstMetrics {
 	}
 }
 
-func CalculateShannonEntropy(counts [16]int) (norm float64, raw float64) {
+func CalculateShannonEntropy(counts [LPDDR5XSubChannels]int) (norm float64, raw float64) {
 	total := 0
 	for _, c := range counts {
 		total += c
@@ -517,8 +515,7 @@ func CalculateShannonEntropy(counts [16]int) (norm float64, raw float64) {
 			raw -= p * math.Log2(p)
 		}
 	}
-	// Maximum entropy for 16 equal bins is log2(16) = 4.0 bits
-	norm = raw / 4.0
+	norm = raw / LPDDR5XMaxChannelEntropyBits
 	return norm, raw
 }
 

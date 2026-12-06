@@ -22,7 +22,26 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
 
-const releaseStatusSchema = "fleet-release-status/1"
+const (
+	releaseStatusSchema                  = "fleet-release-status/1"
+	defaultReleaseStatusLimitCommits     = 50
+	defaultReleaseStatusStableWindowDays = 3
+	releaseStatusGHTimeout               = 30 * time.Second
+	releaseStatusLockTimeout             = 30 * time.Second
+	releaseStatusGitTimeout              = 120 * time.Second
+	releaseStatusDecideTimeout           = 180 * time.Second
+	releaseStatusCutPlanTimeout          = 300 * time.Second
+	releaseStatusReasonTailBytes         = 300
+	releaseStatusShortSHALen             = 12
+	releaseStatusSecondsPerDay           = 86400.0
+	releaseStatusHalfRoundOffset         = 0.5
+	releaseStatusPorcelainPrefixLen      = 3
+	releaseStatusPorcelainMinLen         = 4
+	releaseStatusStableRefCreatedIdx     = 3
+	releaseStatusStableRefFieldCount     = 4
+	releaseStatusSemverParts             = 3
+	releaseStatusFrontmatterFenceLen     = 4
+)
 
 // The rolling-tag pattern is NOT redeclared here: releasestale.IsSemverTag owns it, so
 // this verb and the staleness fold can never disagree about which tags exist.
@@ -84,12 +103,12 @@ func parseReleaseStatusFlags(stderr io.Writer, argv []string) (releaseStatusOpti
 	fs := flag.NewFlagSet("fak release status", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
-	limitCommits := fs.Int("limit-commits", 50, "commit history budget")
+	limitCommits := fs.Int("limit-commits", defaultReleaseStatusLimitCommits, "commit history budget")
 	requireCI := fs.Bool("require-ci-green", false, "block release decisions without confirmed green CI")
 	force := fs.Bool("force", false, "bypass only the substantive-commit floor")
 	skipCutPlan := fs.Bool("skip-cut-plan", false, "do not run release_cut dry-run")
 	skipGH := fs.Bool("skip-gh", false, "do not query GitHub release pages")
-	stableWindowDays := fs.Int("stable-window-days", 3, "soak age required before stable candidate is ready")
+	stableWindowDays := fs.Int("stable-window-days", defaultReleaseStatusStableWindowDays, "soak age required before stable candidate is ready")
 	checkReady := fs.Bool("check-ready", false, "exit 1 unless the rolling release decision is release")
 	if err := fs.Parse(argv); err != nil {
 		return releaseStatusOptions{}, 2
@@ -362,7 +381,7 @@ func releaseStatusBranchCI(root, branch, head string) string {
 }
 
 func releaseStatusCIRow(root string, args ...string) map[string]any {
-	run, err := releaseStatusRunGHJSON(root, 30*time.Second, "gh", args...)
+	run, err := releaseStatusRunGHJSON(root, releaseStatusGHTimeout, "gh", args...)
 	if err != nil {
 		return nil
 	}
@@ -381,7 +400,7 @@ func releaseStatusCIRow(root string, args ...string) map[string]any {
 }
 
 func releaseStatusReleaseLockHeld(root string) bool {
-	payload, _, err := releaseStatusRunJSON(root, 30*time.Second, "release_lock.py", "status")
+	payload, _, err := releaseStatusRunJSON(root, releaseStatusLockTimeout, "release_lock.py", "status")
 	if err != nil {
 		return false
 	}
@@ -389,7 +408,7 @@ func releaseStatusReleaseLockHeld(root string) bool {
 }
 
 func releaseStatusDecision(root string, opts releaseStatusOptions) (map[string]any, map[string]any) {
-	contextPayload, _, contextErr := releaseStatusRunJSON(root, 180*time.Second, "release_context.py", "--no-previews", "--limit-commits", strconv.Itoa(opts.LimitCommits))
+	contextPayload, _, contextErr := releaseStatusRunJSON(root, releaseStatusDecideTimeout, "release_context.py", "--no-previews", "--limit-commits", strconv.Itoa(opts.LimitCommits))
 	args := []string{"--json", "--limit-commits", strconv.Itoa(opts.LimitCommits)}
 	if opts.RequireCIGreen {
 		args = append(args, "--require-ci-green")
@@ -397,7 +416,7 @@ func releaseStatusDecision(root string, opts releaseStatusOptions) (map[string]a
 	if opts.Force {
 		args = append(args, "--force")
 	}
-	decision, code, decideErr := releaseStatusRunJSON(root, 180*time.Second, "release_decide.py", args...)
+	decision, code, decideErr := releaseStatusRunJSON(root, releaseStatusDecideTimeout, "release_decide.py", args...)
 	if decideErr != nil || (code != 0 && code != 2) || decision == nil {
 		errs := []any{}
 		if contextErr != nil {
@@ -422,7 +441,7 @@ func releaseStatusCutPlan(root string, opts releaseStatusOptions) map[string]any
 	if opts.Force {
 		args = append(args, "--force")
 	}
-	payload, code, err := releaseStatusRunJSON(root, 300*time.Second, "release_cut.py", args...)
+	payload, code, err := releaseStatusRunJSON(root, releaseStatusCutPlanTimeout, "release_cut.py", args...)
 	if err != nil || payload == nil {
 		detail := ""
 		if err != nil {
@@ -473,10 +492,10 @@ func releaseStatusDirtySummary(root string) map[string]any {
 	modified := []string{}
 	untracked := []string{}
 	for _, entry := range entries {
-		if len(entry) < 4 {
+		if len(entry) < releaseStatusPorcelainMinLen {
 			continue
 		}
-		path := entry[3:]
+		path := entry[releaseStatusPorcelainPrefixLen:]
 		if strings.HasPrefix(entry, "?? ") {
 			untracked = append(untracked, path)
 		} else {
@@ -540,7 +559,7 @@ func releaseStatusGitHubReleaseView(root, tag string, skip bool) map[string]any 
 	if tag == "" {
 		return map[string]any{"status": "none", "tag": nil, "reason": "no rolling tag"}
 	}
-	doc, err := releaseStatusRunExternalJSONObject(root, 30*time.Second, "gh", "release", "view", tag, "--json", "tagName,url,publishedAt,isDraft,isPrerelease")
+	doc, err := releaseStatusRunExternalJSONObject(root, releaseStatusGHTimeout, "gh", "release", "view", tag, "--json", "tagName,url,publishedAt,isDraft,isPrerelease")
 	if err == nil {
 		doc["status"] = "present"
 		return doc
@@ -548,9 +567,9 @@ func releaseStatusGitHubReleaseView(root, tag string, skip bool) map[string]any 
 	reason := err.Error()
 	lower := strings.ToLower(reason)
 	if strings.Contains(lower, "not found") || strings.Contains(lower, "could not resolve") {
-		return map[string]any{"status": "missing", "tag": tag, "reason": releaseStatusTail(reason, 300)}
+		return map[string]any{"status": "missing", "tag": tag, "reason": releaseStatusTail(reason, releaseStatusReasonTailBytes)}
 	}
-	return map[string]any{"status": "unknown", "tag": tag, "reason": releaseStatusTail(reason, 300)}
+	return map[string]any{"status": "unknown", "tag": tag, "reason": releaseStatusTail(reason, releaseStatusReasonTailBytes)}
 }
 
 func releaseStatusCadence(root string) map[string]any {
@@ -620,8 +639,8 @@ func releaseStatusStableTags(root string) []map[string]any {
 	out := releaseStatusGitOutput(root, "for-each-ref", "--sort=-creatordate", "--format=%(refname:short)|%(objectname)|%(*objectname)|%(creatordate:iso-strict)", "refs/tags/stable/")
 	rows := []map[string]any{}
 	for _, line := range strings.Split(out, "\n") {
-		parts := strings.SplitN(line, "|", 4)
-		if len(parts) != 4 || !releaseStatusStableRE.MatchString(parts[0]) {
+		parts := strings.SplitN(line, "|", releaseStatusStableRefFieldCount)
+		if len(parts) != releaseStatusStableRefFieldCount || !releaseStatusStableRE.MatchString(parts[0]) {
 			continue
 		}
 		sha := parts[2]
@@ -632,7 +651,7 @@ func releaseStatusStableTags(root string) []map[string]any {
 			"tag":        parts[0],
 			"sha":        sha,
 			"short_sha":  releaseStatusShortSHA(sha),
-			"created_at": releaseStatusNilIfEmpty(parts[3]),
+			"created_at": releaseStatusNilIfEmpty(parts[releaseStatusStableRefCreatedIdx]),
 			"version":    releaseStatusVersionAtRef(root, sha),
 		})
 	}
@@ -717,15 +736,15 @@ func releaseStatusStableCandidate(root string, rollingTags []string, stable []ma
 		row["reason"] = "could not read " + candidateTag + " commit time"
 		return row
 	}
-	ageDays := float64(releaseStatusNow().Unix()-created) / 86400.0
-	ageDays = float64(int64(ageDays*100+0.5)) / 100
+	ageDays := float64(releaseStatusNow().Unix()-created) / releaseStatusSecondsPerDay
+	ageDays = float64(int64(ageDays*100+releaseStatusHalfRoundOffset)) / 100
 	codename := releaseStatusSuggestStableCodename(root)
 	row["age_days"] = ageDays
 	row["suggested_codename"] = codename
 	row["dry_run_command"] = fmt.Sprintf("python tools/stable_release_promote.py --codename %s --from %s --dry-run --json", codename, candidateTag)
 	if ageDays < float64(windowDays) {
 		row["state"] = "soaking"
-		row["remaining_days"] = float64(int64((float64(windowDays)-ageDays)*100+0.5)) / 100
+		row["remaining_days"] = float64(int64((float64(windowDays)-ageDays)*100+releaseStatusHalfRoundOffset)) / 100
 		row["reason"] = fmt.Sprintf("%s has soaked %gd of %dd", candidateTag, ageDays, windowDays)
 		return row
 	}
@@ -1011,7 +1030,7 @@ func releaseStatusRunExternalJSONObject(root string, timeout time.Duration, name
 }
 
 func releaseStatusGitOutput(root string, args ...string) string {
-	ctx, cancel := context.WithTimeout(context.Background(), 120*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), releaseStatusGitTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "git", args...)
 	cmd.Dir = root
@@ -1097,11 +1116,11 @@ func releaseStatusFrontmatter(text string) map[string]string {
 	if !strings.HasPrefix(text, "---\n") {
 		return nil
 	}
-	end := strings.Index(text[4:], "\n---")
+	end := strings.Index(text[releaseStatusFrontmatterFenceLen:], "\n---")
 	if end < 0 {
 		return nil
 	}
-	body := text[4 : 4+end]
+	body := text[releaseStatusFrontmatterFenceLen : releaseStatusFrontmatterFenceLen+end]
 	out := map[string]string{}
 	for _, line := range strings.Split(body, "\n") {
 		if strings.TrimSpace(line) == "" || strings.HasPrefix(line, " ") || !strings.Contains(line, ":") {
@@ -1121,15 +1140,17 @@ func releaseStatusFrontmatter(text string) map[string]string {
 // rule for the fleet. This verb used to carry a byte-identical copy over a byte-identical
 // copy of the regex; the ready/cut gates here and the staleness fold there rank the SAME
 // tags, so two comparators was one drift away from two answers.
-func releaseStatusSemverTuple(s string) ([3]int, bool) { return releasestale.ParseSemver(s) }
+func releaseStatusSemverTuple(s string) ([releaseStatusSemverParts]int, bool) {
+	return releasestale.ParseSemver(s)
+}
 
-func releaseStatusMustSemverTuple(s string) [3]int {
+func releaseStatusMustSemverTuple(s string) [releaseStatusSemverParts]int {
 	v, _ := releaseStatusSemverTuple(s)
 	return v
 }
 
-func releaseStatusSemverLess(a, b [3]int) bool {
-	for i := 0; i < 3; i++ {
+func releaseStatusSemverLess(a, b [releaseStatusSemverParts]int) bool {
+	for i := 0; i < releaseStatusSemverParts; i++ {
 		if a[i] != b[i] {
 			return a[i] < b[i]
 		}
@@ -1137,7 +1158,9 @@ func releaseStatusSemverLess(a, b [3]int) bool {
 	return false
 }
 
-func releaseStatusSemverGreater(a, b [3]int) bool { return releaseStatusSemverLess(b, a) }
+func releaseStatusSemverGreater(a, b [releaseStatusSemverParts]int) bool {
+	return releaseStatusSemverLess(b, a)
+}
 
 func releaseStatusSHAMatches(a, b string) bool {
 	left := strings.ToLower(strings.TrimSpace(a))
@@ -1244,8 +1267,8 @@ func releaseStatusContains(values []string, want string) bool {
 
 func releaseStatusShortSHA(s string) string {
 	s = strings.TrimSpace(s)
-	if len(s) > 12 {
-		return s[:12]
+	if len(s) > releaseStatusShortSHALen {
+		return s[:releaseStatusShortSHALen]
 	}
 	return s
 }

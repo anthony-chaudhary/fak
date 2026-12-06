@@ -403,6 +403,20 @@ type KVFleetRoutingResult struct {
 	Competitor  KVFleetCompetitor   `json:"competitor"`
 }
 
+const (
+	defaultKVFleetInstances      = 4
+	defaultKVFleetCapPerInstance = 8
+	defaultKVFleetPrefixFamilies = 28
+	defaultKVFleetHotWeight      = 120
+
+	competitorDynamoCrossReplicaHit = 0.89
+	competitorDynamoReplicas        = 4
+)
+
+func DefaultKVFleetWorkloadSpec() KVFleetWorkloadSpec {
+	return DefaultKVFleetWorkload
+}
+
 func MeasureKVAwareFleetRouting(spec KVFleetWorkloadSpec) KVFleetRoutingResult {
 	stream := spec.buildStream()
 	blind := runFleetPolicy(NewCacheBlindRouter(spec.Instances, spec.CapPerInstance), stream)
@@ -419,8 +433,8 @@ func MeasureKVAwareFleetRouting(spec KVFleetWorkloadSpec) KVFleetRoutingResult {
 		HitRateLift: lift,
 		Competitor: KVFleetCompetitor{
 			Name:             "Baseten on NVIDIA Dynamo (KV-aware router)",
-			CrossReplicaHit:  0.89,
-			Replicas:         4,
+			CrossReplicaHit:  competitorDynamoCrossReplicaHit,
+			Replicas:         competitorDynamoReplicas,
 			DownstreamEffect: "-50% TTFT / +62% output tok/s / +61% RPS on Qwen3 480B ~50k-token inputs (host-gated; not measured here)",
 			Source:           "https://www.baseten.co/blog/how-baseten-achieved-2x-faster-inference-with-nvidia-dynamo/ (2025-01)",
 		},
@@ -428,8 +442,8 @@ func MeasureKVAwareFleetRouting(spec KVFleetWorkloadSpec) KVFleetRoutingResult {
 }
 
 var DefaultKVFleetWorkload = KVFleetWorkloadSpec{
-	Instances:      4,
-	CapPerInstance: 8,
-	PrefixFamilies: 28,
-	HotWeight:      120,
+	Instances:      defaultKVFleetInstances,
+	CapPerInstance: defaultKVFleetCapPerInstance,
+	PrefixFamilies: defaultKVFleetPrefixFamilies,
+	HotWeight:      defaultKVFleetHotWeight,
 }

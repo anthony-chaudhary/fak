@@ -6,14 +6,24 @@ import (
 	"strings"
 )
 
+const (
+	sshProbeMaxCommandBytes       = 4096
+	asciiPrintableMin             = 0x20
+	asciiPrintableMax             = 0x7e
+	sshProbeConnectTimeoutSeconds = "5"
+	sshProbeMaxUserBytes          = 64
+	dnsMaxNameBytes               = 253
+	dnsMaxLabelBytes              = 63
+)
+
 // PositiveSSHReadProbe proves the local workspace effects of one constrained
 // identity probe. It supplies no remote authorization and never skips the kernel.
 func PositiveSSHReadProbe(command string) bool {
-	if command == "" || len(command) > 4096 {
+	if command == "" || len(command) > sshProbeMaxCommandBytes {
 		return false
 	}
 	for _, c := range command {
-		if c < 0x20 || c > 0x7e || strings.ContainsRune("'\"`$;|&<>\\(){}[]!*?~#", c) {
+		if c < asciiPrintableMin || c > asciiPrintableMax || strings.ContainsRune("'\"`$;|&<>\\(){}[]!*?~#", c) {
 			return false
 		}
 	}
@@ -54,7 +64,7 @@ func PositiveSSHReadProbe(command string) bool {
 			}
 			want, known := required[key]
 			if key == "ConnectTimeout" {
-				want, known = "5", true
+				want, known = sshProbeConnectTimeoutSeconds, true
 			}
 			if !known || value != want {
 				return false
@@ -93,7 +103,7 @@ func PositiveSSHReadProbe(command string) bool {
 
 func sshReadProbeDestination(destination string) bool {
 	user, host, ok := strings.Cut(destination, "@")
-	if !ok || user == "" || host == "" || len(user) > 64 || len(host) > 253 {
+	if !ok || user == "" || host == "" || len(user) > sshProbeMaxUserBytes || len(host) > dnsMaxNameBytes {
 		return false
 	}
 	for _, c := range user {
@@ -108,7 +118,7 @@ func sshReadProbeDestination(destination string) bool {
 		return false
 	}
 	for _, label := range strings.Split(host, ".") {
-		if label == "" || len(label) > 63 || label[0] == '-' || label[len(label)-1] == '-' {
+		if label == "" || len(label) > dnsMaxLabelBytes || label[0] == '-' || label[len(label)-1] == '-' {
 			return false
 		}
 		for _, c := range label {
