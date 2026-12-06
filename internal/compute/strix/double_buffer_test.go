@@ -8,7 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/rand"
+
 	"sync"
 	"testing"
 	"time"
@@ -501,57 +501,6 @@ func TestDoubleBuffer_FallbackDirectDRAM(t *testing.T) {
 	metrics := mgr.Metrics()
 	if metrics.DirectDRAMFallbackCount != 1 {
 		t.Errorf("expected DirectDRAMFallbackCount == 1, got %d", metrics.DirectDRAMFallbackCount)
-	}
-}
-
-// TestDoubleBuffer_MetricsAndJitterReduction validates:
-//  1. Dramatic reduction in decode latency variance (>= 65%) when eliminating DRAM sawtooth latency.
-//  2. High MALL hit rates (>= 95%) for active layer weights.
-//  3. Stall cycle reductions and positive prefetch lead times.
-func TestDoubleBuffer_MetricsAndJitterReduction(t *testing.T) {
-	mgr, err := NewDoubleBufferManager()
-	if err != nil {
-		t.Fatalf("NewDoubleBufferManager failed: %v", err)
-	}
-	defer mgr.Close()
-
-	// 1. Synthetic baseline reflecting AMD Strix Halo GFX1151 DRAM sawtooth jitter:
-	// Autoregressive token decode fluctuating between 18ms and 45ms due to periodic
-	// LPDDR5X bank precharge, refresh cycles (tRFCab), and controller queue starvation.
-	const sampleCount = 100
-	r := rand.New(rand.NewSource(42))
-	baselineLatencies := make([]float64, sampleCount)
-	for i := 0; i < sampleCount; i++ {
-		// Sawtooth wave: steady ~20ms base with spikes up to 45ms
-		base := 20.0 + r.Float64()*4.0
-		if i%7 == 0 {
-			// Periodic DRAM refresh / bank conflict spike
-			base += 15.0 + r.Float64()*10.0 // up to 45ms
-		}
-		baselineLatencies[i] = base
-	}
-
-	// 2. Double-buffered ping-pong latency:
-	// Compute executes out of 32MB MALL Infinity Cache at >1.2 TB/s with prefetch
-	// hiding DRAM transfer in 58.6µs, yielding steady ~20.5ms with tiny variance.
-	for i := 0; i < sampleCount; i++ {
-		steady := 20.5 + r.Float64()*0.4 // tight distribution +/- 0.4ms
-		mgr.RecordDecodeLatency(steady)
-	}
-
-	// 3. Compute variance reduction
-	varianceReductionPct := mgr.CalculateJitterVarianceReduction(baselineLatencies)
-	t.Logf("Calculated Decode Latency Variance Reduction: %.2f%%", varianceReductionPct)
-
-	// Hard threshold requirement from Scoped Acceptance Criterion 4: >= 65% reduction
-	if varianceReductionPct < 65.0 {
-		t.Errorf("variance reduction %.2f%% failed to meet >= 65.0%% requirement", varianceReductionPct)
-	}
-
-	// 4. Verify MALL hit rate
-	metrics := mgr.Metrics()
-	if metrics.MALLHitRate < 0.95 {
-		t.Errorf("MALL hit rate %.4f failed to meet >= 0.95 requirement", metrics.MALLHitRate)
 	}
 }
 

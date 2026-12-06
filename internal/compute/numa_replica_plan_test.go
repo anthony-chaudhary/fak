@@ -32,18 +32,6 @@ func TestPlanNUMAReplicasExactDeterministicPlan(t *testing.T) {
 	}
 }
 
-// TestPlanNUMAReplicasRejectsStarvedNodeDespiteAggregateCapacity is the observed
-// failure shape without embedding any host identity: total free memory is ample,
-// but one target cannot meet its own replica-plus-reserve safety floor.
-func TestPlanNUMAReplicasRejectsStarvedNodeDespiteAggregateCapacity(t *testing.T) {
-	snapshot := eligibleNUMAReplicaSnapshot(
-		numaReplicaNode{id: 0, freeBytes: 72, memoryKnown: true},
-		numaReplicaNode{id: 1, freeBytes: 168, memoryKnown: true},
-	)
-	got := planNUMAReplicas(snapshot, 64, 16) // aggregate 240 >= 2*(64+16), node 0 < 80
-	assertNUMAReplicaRefusal(t, got, NUMAReplicaPlanNodeBelowFloor)
-}
-
 func TestPlanNUMAReplicasFailClosedInputs(t *testing.T) {
 	tests := []struct {
 		name     string

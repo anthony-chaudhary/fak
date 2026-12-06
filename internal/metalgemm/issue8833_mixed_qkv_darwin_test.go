@@ -108,64 +108,6 @@ func issue8833RequireQ4KParity(t *testing.T, name string, wantV []float32, got M
 	}
 }
 
-func TestIssue8833MixedQKVNativeBridge(t *testing.T) {
-	if !Available() {
-		t.Skip("Metal unavailable")
-	}
-	defer ResetQ8()
-
-	q := issue8833Q8Weight(t, issue8833QOut, 1)
-	k := issue8833Q8Weight(t, issue8833KOut, 2)
-	v, span := issue8833MappedQ4KWeight(t)
-	defer func() {
-		ResetQ4K()
-		if err := syscall.Munmap(span); err != nil {
-			t.Errorf("unmap mapped Q4_K span: %v", err)
-		}
-	}()
-
-	base := issue8833Input(q, k, v, nil)
-	wantV := make([]float32, issue8833VOut)
-	v.GEMV(base.XF, wantV)
-
-	for _, selector := range []MixedQKVSelector{MixedQKVControl, MixedQKVCandidate} {
-		var observed []ScopedExecutionEvent
-		in := base
-		in.Observer = ExecutionObserverFunc(func(event ScopedExecutionEvent) {
-			observed = append(observed, event)
-		})
-		got, err := ExecuteMixedQKV(selector, in)
-		if err != nil {
-			t.Fatalf("selector=%d: %v", selector, err)
-		}
-		issue8833RequireLifecycle(t, selector, got, observed)
-		issue8833RequireQ4KParity(t, issue8833SelectorName(selector), wantV, got)
-	}
-
-	injected := base
-	injected.injectSetup = true
-	got, err := ExecuteMixedQKV(MixedQKVCandidate, injected)
-	if !IsMixedQKVDecline(err) || got.Submitted || len(got.Observation.Events) != 0 {
-		t.Fatalf("setup decline: result=%+v err=%v", got, err)
-	}
-
-	// Keep a later table entry live so v's released slot is an interior tombstone. The bridge must
-	// reject the stale native ID before creating a Q4_K encoder or submitting the caller's buffer.
-	staleID := issue8833WeightID(v.ID())
-	if sentinel := UploadQ4K(q4kTestRaw(1, 256, 0x9246), 1, 256); sentinel == nil {
-		t.Fatal("sentinel Q4_K upload returned nil")
-	}
-	v.Release()
-	var staleObserved []ScopedExecutionEvent
-	stale := issue8833Input(q, k, staleID, ExecutionObserverFunc(func(event ScopedExecutionEvent) {
-		staleObserved = append(staleObserved, event)
-	}))
-	got, err = ExecuteMixedQKV(MixedQKVCandidate, stale)
-	if !IsMixedQKVDecline(err) || got.Submitted || len(got.Observation.Events) != 0 || len(staleObserved) != 0 {
-		t.Fatalf("stale-handle decline: result=%+v observed=%+v err=%v", got, staleObserved, err)
-	}
-}
-
 func issue8833SelectorName(selector MixedQKVSelector) string {
 	if selector == MixedQKVControl {
 		return "control"

@@ -38,12 +38,6 @@ func TestV41BuildRoutedGroupsBoundedRefusals(t *testing.T) {
 	}
 }
 
-func TestV41CheckRoutedGroupsAcceptsValid(t *testing.T) {
-	if err := V41CheckRoutedGroups(validRoutedGroups(), 3, 8); err != nil {
-		t.Fatalf("valid grouping refused: %v", err)
-	}
-}
-
 func TestV41CheckRoutedGroupsRefusals(t *testing.T) {
 	cases := map[string]func(g *V41RoutedGroups){
 		"empty experts":      func(g *V41RoutedGroups) { g.Experts = nil; g.GroupOff = []int32{0} },

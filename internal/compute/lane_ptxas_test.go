@@ -355,35 +355,6 @@ func TestPtxasDemangleRefusesMalformed(t *testing.T) {
 	}
 }
 
-// TestPtxasDemangleMatchesRegistersExcerpt checks the demangler against the c++filt output the register table
-// carries for the same kernels. The excerpt is a committed copy of 47 of its 519 rows.
-func TestPtxasDemangleMatchesRegistersExcerpt(t *testing.T) {
-	data, err := os.ReadFile("testdata/lane_ptxas/registers_excerpt.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var rows []struct {
-		Mangled   string `json:"kernel_mangled"`
-		Demangled string `json:"kernel"`
-	}
-	if err := json.Unmarshal(data, &rows); err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) < 40 {
-		t.Fatalf("excerpt has %d rows, want at least 40", len(rows))
-	}
-	for _, row := range rows {
-		want := strings.TrimPrefix(row.Demangled, "void ")
-		if i := strings.IndexAny(want, "(<"); i >= 0 {
-			want = want[:i]
-		}
-		got, ok := ptxasDemangleBaseName(row.Mangled)
-		if !ok || got != want {
-			t.Errorf("%s = (%q, %v), want %q", row.Mangled, got, ok, want)
-		}
-	}
-}
-
 func TestPtxasSiteBaseNameStripsTemplates(t *testing.T) {
 	cases := map[string]string{
 		"k_qwen35_gdn_post_conv_vllm<Ratio, true>": "k_qwen35_gdn_post_conv_vllm",

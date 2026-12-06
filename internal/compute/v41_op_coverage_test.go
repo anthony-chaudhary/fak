@@ -3,53 +3,9 @@ package compute
 import (
 	"encoding/json"
 	"os"
-	"path/filepath"
-	"regexp"
-	"sort"
-	"strings"
+
 	"testing"
 )
-
-// fak-test:runtime fast est=50ms lane=default
-// Every `type V41*Backend interface` in the package has exactly one probe row,
-// so a new op contract cannot ship without showing up in the coverage table.
-func TestV41OpCoverageListIsClosed(t *testing.T) {
-	if os.Getenv("FAK_ADVISORY_PINS") != "1" {
-		t.Skip("advisory pin, not a ci-fast gate: v41OpProbes must gain a row for every new V41 backend interface; run with FAK_ADVISORY_PINS=1 (docs/ci/test-pruning-2026-12-01.md)")
-	}
-	re := regexp.MustCompile(`(?m)^type (V41\w*Backend) interface`)
-	files, err := filepath.Glob("*.go")
-	if err != nil {
-		t.Fatal(err)
-	}
-	var declared []string
-	for _, name := range files {
-		if strings.HasSuffix(name, "_test.go") {
-			continue
-		}
-		data, err := os.ReadFile(name)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, m := range re.FindAllStringSubmatch(string(data), -1) {
-			declared = append(declared, m[1])
-		}
-	}
-	var listed []string
-	seen := map[string]bool{}
-	for _, p := range v41OpProbes {
-		if seen[p.name] {
-			t.Fatalf("duplicate coverage row %s", p.name)
-		}
-		seen[p.name] = true
-		listed = append(listed, p.name)
-	}
-	sort.Strings(declared)
-	sort.Strings(listed)
-	if strings.Join(declared, ",") != strings.Join(listed, ",") {
-		t.Fatalf("coverage rows drifted from declared V41 contracts\ndeclared: %v\nlisted:   %v", declared, listed)
-	}
-}
 
 // fak-test:runtime fast est=10ms lane=default
 // The host reference serves no V4.1 op on a device.

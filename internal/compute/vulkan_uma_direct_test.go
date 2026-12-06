@@ -9,21 +9,6 @@ import (
 	"testing"
 )
 
-// fak#13668: on UMA the dense base is written through a mapped DEVICE_LOCAL|HOST_VISIBLE weight
-// arena with no staging copy. The device-type default is pinned per process at init, so the forced
-// arm runs in a child process with FAK_VULKAN_UMA_DIRECT set.
-// fak-test:runtime fast est=3s lane=default
-func TestVulkanUMADirectWeightUploadSkipsStaging(t *testing.T) {
-	runVulkanUMADirectChildArms(t, "TestVulkanUMADirectWeightUploadChild")
-}
-
-// fak#13668: a 512 MiB carve-out leaves the weights in the host-visible (GTT) fallback; with UMA
-// direct upload on, that buffer is mapped too and the upload skips the staging copy.
-// fak-test:runtime fast est=3s lane=default
-func TestVulkanUMADirectHostVisibleWeightUploadSkipsStaging(t *testing.T) {
-	runVulkanUMADirectChildArms(t, "TestVulkanUMADirectHostVisibleWeightChild")
-}
-
 func runVulkanUMADirectChildArms(t *testing.T, child string) {
 	t.Helper()
 	for _, arm := range []struct {

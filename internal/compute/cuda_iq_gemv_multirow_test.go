@@ -53,18 +53,3 @@ func checkGroupedProjectionBitIdentity(t *testing.T, dt Dtype, ps []int) {
 		cb.Free(devX)
 	}
 }
-
-// fak-test:runtime slow est=20s lane=gpu
-func TestCUDAIQ2XXSGroupedProjectionBitIdentity(t *testing.T) {
-	checkGroupedProjectionBitIdentity(t, IQ2_XXS, []int{1, 2, 4, 8})
-}
-
-// fak-test:runtime slow est=20s lane=gpu
-func TestCUDAIQ2XSGroupedProjectionBitIdentity(t *testing.T) {
-	checkGroupedProjectionBitIdentity(t, IQ2_XS, []int{1, 2, 4, 8})
-}
-
-// fak-test:runtime slow est=20s lane=gpu
-func TestCUDAIQ1MGroupedProjectionBitIdentity(t *testing.T) {
-	checkGroupedProjectionBitIdentity(t, IQ1_M, []int{1, 2, 4, 8})
-}

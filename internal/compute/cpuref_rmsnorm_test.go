@@ -30,10 +30,6 @@ func TestCPURMSNorm_MultiRow(t *testing.T) {
 	})
 }
 
-func TestRMSNormCPURowSemantics(t *testing.T) {
-	TestCPURMSNorm(t)
-}
-
 func testCPURMSNormMultiRow(t *testing.T) {
 	c := cpu()
 	var s lcg = 42

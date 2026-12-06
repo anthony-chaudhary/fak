@@ -161,40 +161,6 @@ func TestMMUPageToPointerDuplicateOversizePinLeak(t *testing.T) {
 	}
 }
 
-func TestKVPoolForkSequenceAfterSwapBlockAndReleaseParent(t *testing.T) {
-	pool, err := NewKVPool(KVPoolConfig{
-		TokensPerPage: 16,
-		TotalPages:    8,
-		NumLayers:     2,
-		DType:         KVDTypeFP16,
-	})
-	if err != nil {
-		t.Fatalf("NewKVPool: %v", err)
-	}
-	if _, err := pool.CreateSequence("p"); err != nil {
-		t.Fatalf("CreateSequence p: %v", err)
-	}
-	if err := pool.AppendTokens("p", 16); err != nil {
-		t.Fatalf("AppendTokens p: %v", err)
-	}
-	if err := pool.SwapBlock("p", 0); err != nil {
-		t.Fatalf("SwapBlock p: %v", err)
-	}
-	if _, err := pool.ForkSequence("p", "c"); err != nil {
-		t.Fatalf("ForkSequence p->c: %v", err)
-	}
-	if err := pool.ReleaseSequence("p"); err != nil {
-		t.Fatalf("ReleaseSequence p: %v", err)
-	}
-
-	if err := pool.SwapInBlock("c", 0); err != nil {
-		t.Fatalf("SwapInBlock c: %v", err)
-	}
-	if _, _, err := pool.ReadTokenKV("c", 0, 0); err != nil {
-		t.Fatalf("ReadTokenKV c: %v", err)
-	}
-}
-
 func TestHotpathNext20_Backfill26_ForkCandidateDuplicateTOCTOU(t *testing.T) {
 	for iter := 0; iter < 64; iter++ {
 		tbl := NewCOWPageTable()

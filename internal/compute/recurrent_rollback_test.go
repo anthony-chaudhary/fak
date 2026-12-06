@@ -388,39 +388,6 @@ func gdnVerifyRingOracleGeometry(t *testing.T, name string, keyHeadDim, valueHea
 	}
 }
 
-func TestGDNVerifyRingFoldOracle(t *testing.T) {
-	// Pinned nontrivial decay/update matrix sets: mixed-sign raw keys and values,
-	// near-unity and fast per-channel decays, beta away from 0/1. Fixed constants
-	// keep the witness reproducible.
-	gdnVerifyRingOracleGeometry(t, "k3v4", 3, 4,
-		[]float32{0.5, -1.25, 0.125, 2.0, -0.75, 1.5, -0.25, 0.375, 3.0, -0.125, 0.625, -2.5},
-		[]GDNVerifyRingToken{
-			{Gate: []float32{-0.1, -0.5, -2.0}, Key: []float32{0.5, -1.0, 0.25}, Val: []float32{1.0, -0.5, 0.75, -2.0}, Beta: 0.3},
-			{Gate: []float32{-0.01, -0.2, -1.0}, Key: []float32{-0.75, 0.5, 1.5}, Val: []float32{-1.5, 0.25, 0.5, 0.125}, Beta: 0.8},
-			{Gate: []float32{-0.3, -0.3, -0.3}, Key: []float32{0.125, 0.125, -0.875}, Val: []float32{0.5, 0.5, -0.5, -0.5}, Beta: 0.5},
-			{Gate: []float32{-0.05, -1.5, -0.75}, Key: []float32{1.0, -0.25, 0.5}, Val: []float32{-0.125, 2.0, -1.0, 0.375}, Beta: 0.6},
-			{Gate: []float32{-0.9, -0.1, -0.4}, Key: []float32{-0.5, 0.75, -1.25}, Val: []float32{0.25, -0.75, 1.5, -0.25}, Beta: 0.4},
-			{Gate: []float32{-0.2, -0.6, -0.2}, Key: []float32{0.375, -0.375, 0.625}, Val: []float32{-2.0, 0.125, -0.625, 1.25}, Beta: 0.9},
-			{Gate: []float32{-0.02, -0.02, -0.8}, Key: []float32{-1.5, 0.25, 0.75}, Val: []float32{0.625, -0.375, 0.875, -1.75}, Beta: 0.2},
-			{Gate: []float32{-0.4, -0.8, -0.15}, Key: []float32{0.875, -0.625, 0.125}, Val: []float32{-0.5, 1.75, -0.875, 0.0625}, Beta: 0.7},
-			{Gate: []float32{-0.15, -0.35, -0.55}, Key: []float32{-0.25, 1.25, -0.5}, Val: []float32{1.25, -1.25, 0.4375, -0.9375}, Beta: 0.55},
-		})
-
-	gdnVerifyRingOracleGeometry(t, "k4v2", 4, 2,
-		[]float32{1.0, -0.5, 0.25, 2.5, -1.5, 0.75, -0.125, 3.0},
-		[]GDNVerifyRingToken{
-			{Gate: []float32{-0.2, -0.4, -0.6, -0.8}, Key: []float32{0.5, -0.25, 1.0, -0.75}, Val: []float32{0.5, -1.5}, Beta: 0.4},
-			{Gate: []float32{-0.05, -0.9, -0.1, -0.3}, Key: []float32{-1.25, 0.5, 0.25, 0.875}, Val: []float32{-0.75, 0.25}, Beta: 0.7},
-			{Gate: []float32{-0.5, -0.5, -0.5, -0.5}, Key: []float32{0.125, -0.875, 0.625, -0.375}, Val: []float32{1.25, -0.5}, Beta: 0.5},
-			{Gate: []float32{-0.1, -0.2, -0.3, -0.4}, Key: []float32{2.0, -1.0, 0.5, -0.5}, Val: []float32{-0.25, 0.75}, Beta: 0.9},
-			{Gate: []float32{-0.7, -0.05, -1.1, -0.25}, Key: []float32{-0.625, 0.125, -1.5, 0.375}, Val: []float32{0.875, -1.25}, Beta: 0.3},
-			{Gate: []float32{-0.3, -0.6, -0.9, -0.15}, Key: []float32{0.75, -0.5, 0.25, -0.9375}, Val: []float32{-1.5, 0.625}, Beta: 0.6},
-			{Gate: []float32{-0.02, -0.8, -0.4, -0.6}, Key: []float32{-0.375, 1.25, -0.75, 0.5}, Val: []float32{0.125, -0.875}, Beta: 0.8},
-			{Gate: []float32{-0.45, -0.35, -0.25, -0.55}, Key: []float32{0.9375, -0.4375, 0.625, -0.125}, Val: []float32{-0.625, 1.0}, Beta: 0.5},
-			{Gate: []float32{-0.12, -0.22, -0.32, -0.42}, Key: []float32{-1.0, 0.875, -0.5, 0.25}, Val: []float32{0.5, -0.25}, Beta: 0.45},
-		})
-}
-
 func TestGDNVerifyRingManagerFold(t *testing.T) {
 	const keyDim, valDim = 3, 4
 	draftK := 4

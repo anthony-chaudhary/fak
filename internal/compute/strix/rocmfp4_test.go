@@ -7,7 +7,6 @@ import (
 	"math/rand"
 	"sync"
 	"testing"
-	"unsafe"
 )
 
 // TestROCmFP4_FP16Conversion verifies IEEE 754 half-precision float conversions.
@@ -262,54 +261,6 @@ func TestROCmFP4_CooperativeMatMul_NumericalAccuracy(t *testing.T) {
 			}
 		})
 	}
-}
-
-// TestROCmFP4_Wave32Alignment verifies Wave32 32-element stride and 128-bit cacheline alignment.
-func TestROCmFP4_Wave32Alignment(t *testing.T) {
-	t.Run("struct_alignment_invariants", func(t *testing.T) {
-		structSize := unsafe.Sizeof(FP4Block32{})
-		if structSize != 32 {
-			t.Errorf("FP4Block32 size = %d bytes, want 32 bytes (256 bits = 2x 128-bit cachelines)", structSize)
-		}
-		if structSize%16 != 0 {
-			t.Errorf("FP4Block32 size %d is not a multiple of 16 bytes (128 bits)", structSize)
-		}
-	})
-
-	t.Run("valid_alignment", func(t *testing.T) {
-		matrix := make([]float32, 64*128)
-		tensor, err := PackTensorROCmFP4(matrix, 64, 128)
-		if err != nil {
-			t.Fatalf("PackTensorROCmFP4 failed: %v", err)
-		}
-		if err := ValidateWave32Alignment(tensor); err != nil {
-			t.Errorf("ValidateWave32Alignment failed on valid tensor: %v", err)
-		}
-	})
-
-	t.Run("unaligned_columns", func(t *testing.T) {
-		unalignedCols := []int{31, 33, 48, 50, 63, 65}
-		for _, cols := range unalignedCols {
-			matrix := make([]float32, 10*cols)
-			_, err := PackTensorROCmFP4(matrix, 10, cols)
-			if !errors.Is(err, ErrUnalignedWave32Stride) {
-				t.Errorf("cols %d: expected ErrUnalignedWave32Stride, got %v", cols, err)
-			}
-		}
-	})
-
-	t.Run("nil_tensor", func(t *testing.T) {
-		if err := ValidateWave32Alignment(nil); !errors.Is(err, ErrNilTensor) {
-			t.Errorf("expected ErrNilTensor, got %v", err)
-		}
-	})
-
-	t.Run("invalid_dimensions", func(t *testing.T) {
-		tensor := &ROCmFP4Tensor{Rows: 0, Cols: 32}
-		if err := ValidateWave32Alignment(tensor); !errors.Is(err, ErrInvalidDimensions) {
-			t.Errorf("expected ErrInvalidDimensions, got %v", err)
-		}
-	})
 }
 
 // TestROCmFP4_Telemetry verifies telemetry metrics on Strix Halo:

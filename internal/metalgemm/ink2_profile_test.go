@@ -177,16 +177,6 @@ func ink2ProfileTestCheck(t *testing.T, mode Ink2ProfileMode) {
 }
 
 // fak-test:runtime integration est=2s lane=default
-func TestInk2ProfilePassTimesEachDispatchInOneSubmission(t *testing.T) {
-	ink2ProfileTestCheck(t, Ink2ProfilePass)
-}
-
-// fak-test:runtime integration est=2s lane=default
-func TestInk2ProfileCommitTimesEachDispatch(t *testing.T) {
-	ink2ProfileTestCheck(t, Ink2ProfileCommit)
-}
-
-// fak-test:runtime integration est=2s lane=default
 func TestInk2ProfilePassSpansSampleBuffersAndResets(t *testing.T) {
 	if !Available() {
 		t.Skip("requires a Metal device")

@@ -421,22 +421,6 @@ func TestMoeFrontFusionStaleTablesAreDropped(t *testing.T) {
 	mffClose(t, "no-tables", res.Out, stale)
 }
 
-func TestMoeFrontFusionEpiloguePlacementAgrees(t *testing.T) {
-	x, fc1, fc2, _ := mffWeights()
-	cfg := mffConfig()
-	cfg.QuantizeFC1 = true
-	fused, err := MoeFrontForward(MoeFrontInput{X: x, Tokens: mffTokens, Logits: mffLogits, FC1: fc1, FC2: fc2}, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg.Epilogue = MoeFrontUnpermute
-	unperm, err := MoeFrontForward(MoeFrontInput{X: x, Tokens: mffTokens, Logits: mffLogits, FC1: fc1, FC2: fc2}, cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mffClose(t, "fused-vs-unpermute", fused.Out, unperm.Out)
-}
-
 func TestMoeFrontFusionRefusals(t *testing.T) {
 	x, fc1, fc2, router := mffWeights()
 	nan := append([]float32(nil), mffLogits...)

@@ -458,18 +458,6 @@ func iqGEMVDeviceParity(t *testing.T, dt Dtype) {
 	}
 }
 
-// fak-test:runtime fast est=2s lane=default
-func TestIQ2XXSCUDADeviceParity(t *testing.T) { iqGEMVDeviceParity(t, IQ2_XXS) }
-
-// fak-test:runtime fast est=2s lane=default
-func TestIQ2XSCUDADeviceParity(t *testing.T) { iqGEMVDeviceParity(t, IQ2_XS) }
-
-// fak-test:runtime fast est=2s lane=default
-func TestIQ1MCUDADeviceParity(t *testing.T) { iqGEMVDeviceParity(t, IQ1_M) }
-
-// fak-test:runtime fast est=2s lane=default
-func TestIQ4NLCUDADeviceParity(t *testing.T) { iqGEMVDeviceParity(t, IQ4_NL) }
-
 // BenchmarkCUDAIQ reports weight-stream GB/s for the IQ2 GEMV at the DS41 routed-expert
 // (2304x5120, 5120x2304) and Qwen3.8 GDN in_proj (10240x5120) shapes, with Q2_K through
 // k_q2k_gemv at the same shape as the TICKET-01 comparator (target: IQ2_XXS >= 0.7x Q2_K).

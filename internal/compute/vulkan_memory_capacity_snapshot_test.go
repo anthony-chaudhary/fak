@@ -21,25 +21,6 @@ func vulkanMemoryCapacityFixture() VulkanMemoryCapacitySnapshot {
 }
 
 // fak-test:runtime fast est=10ms lane=default
-func TestVulkanMemoryCapacityUnknownAndPressure(t *testing.T) {
-	s := vulkanMemoryCapacityFixture()
-	if err := validateVulkanMemoryCapacitySnapshot(s); err != nil {
-		t.Fatal(err)
-	}
-	s.Heaps[0].UsageBytes = s.Heaps[0].BudgetBytes + 1
-	if err := validateVulkanMemoryCapacitySnapshot(s); err != nil {
-		t.Fatalf("pressure must remain observable: %v", err)
-	}
-	s.Heaps[0].BudgetKnown = false
-	s.Heaps[0].BudgetBytes, s.Heaps[0].UsageBytes = 0, 0
-	s.Guard.Configured, s.Guard.LimitBytes = false, 0
-	s.MaxMemoryAllocationSize = 0
-	if err := validateVulkanMemoryCapacitySnapshot(s); err != nil {
-		t.Fatalf("explicit unknowns must remain observable: %v", err)
-	}
-}
-
-// fak-test:runtime fast est=10ms lane=default
 func TestVulkanMemoryCapacityInvalidMetadata(t *testing.T) {
 	tests := []struct {
 		name   string

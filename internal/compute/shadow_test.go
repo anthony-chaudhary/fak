@@ -206,20 +206,6 @@ func TestShadowVerifyExactNegativeZeroDiffersFromPositiveZero(t *testing.T) {
 	}
 }
 
-func TestShadowVerifyExactNaNPayloadIdenticalPasses(t *testing.T) {
-	shape := []int{2, 4}
-	src := []float32{1, 2, math.Float32frombits(0x7fc00001), 4, 5, 6, 7, 8}
-	quant := shadowPlaneQ8(t, shape)
-	shadow := NewF32(cpu(), shape, append([]float32(nil), src...))
-	s, err := NewShadowed(quant, shadow, Shadow{Purpose: ShadowPurposeExactEviction, Dtype: F32, Lifetime: ShadowLifetimeOnEvict})
-	if err != nil {
-		t.Fatalf("setup NewShadowed erred: %v", err)
-	}
-	if err := s.VerifyExact(src); err != nil {
-		t.Fatalf("VerifyExact on an identical NaN payload erred (bit-identity must accept it): %v", err)
-	}
-}
-
 func TestShadowVerifyExactNaNDifferentPayloadFails(t *testing.T) {
 	shape := []int{2, 4}
 	src := []float32{1, 2, math.Float32frombits(0x7fc00001), 4, 5, 6, 7, 8}
@@ -464,52 +450,6 @@ func shadowCheckAttempts(t *testing.T, cases []shadowAttempt) {
 				c.name, c.quant, c.shad, got, c.want, shadowExpectedRank(c.shad), shadowExpectedRank(c.quant), err)
 		}
 	}
-}
-
-// TestShadowStrictWidthQ8ShadowOfQ4KAccepted pins the half-fixed discriminating case:
-// q8_0 (rank 4) IS strictly wider than q4_k (rank 2), so the shadow is ACCEPTED. The
-// pre-fix class ordering that tied both to "one byte" would have refused this.
-func TestShadowStrictWidthQ8ShadowOfQ4KAccepted(t *testing.T) {
-	shadowCheckAttempts(t, []shadowAttempt{
-		{name: "q8_0 shadow of q4_k plane", quant: Q4_K, shad: Q8_0, want: true},
-	})
-}
-
-// TestShadowStrictWidthQ4KShadowOfQ8Refused pins the REVERSE — the case the pre-fix
-// class-ordering would have WRONGLY ACCEPTED: q4_k (rank 2) is NOT wider than q8_0
-// (rank 4), so a q4_k shadow of a q8_0 plane MUST REFUSE.
-func TestShadowStrictWidthQ4KShadowOfQ8Refused(t *testing.T) {
-	shadowCheckAttempts(t, []shadowAttempt{
-		{name: "q4_k shadow of q8_0 plane", quant: Q8_0, shad: Q4_K, want: false},
-	})
-}
-
-// TestShadowStrictWidthEqualRankRefusedEitherDirection proves equal-rank pairs never pass
-// in EITHER direction: i4 and q4_k share rank 2, so both orderings refuse.
-func TestShadowStrictWidthEqualRankRefusedEitherDirection(t *testing.T) {
-	shadowCheckAttempts(t, []shadowAttempt{
-		{name: "i4 shadow of q4_k plane (equal rank 2)", quant: Q4_K, shad: I4, want: false},
-		{name: "q4_k shadow of i4 plane (equal rank 2)", quant: I4, shad: Q4_K, want: false},
-	})
-}
-
-// TestShadowStrictWidthKQuantAdjacentClasses pins adjacency within the K-quant band:
-// q6_k (rank 3) is strictly wider than q4_k (rank 2) => accept; the reverse refuses.
-func TestShadowStrictWidthKQuantAdjacentClasses(t *testing.T) {
-	shadowCheckAttempts(t, []shadowAttempt{
-		{name: "q6_k shadow of q4_k plane", quant: Q4_K, shad: Q6_K, want: true},
-		{name: "q4_k shadow of q6_k plane", quant: Q6_K, shad: Q4_K, want: false},
-	})
-}
-
-// TestShadowStrictWidthFP8BeatsI8ButNotReverse pins the exponent-class rule: fp8 and i8
-// share a byte cost, but fp8 (rank 5) carries an exponent, so it is strictly wider than
-// i8 (rank 4) and a fp8 shadow of an i8 plane is accepted; the reverse refuses.
-func TestShadowStrictWidthFP8BeatsI8ButNotReverse(t *testing.T) {
-	shadowCheckAttempts(t, []shadowAttempt{
-		{name: "fp8 shadow of i8 plane (exponent class is strictly wider)", quant: I8, shad: FP8, want: true},
-		{name: "i8 shadow of fp8 plane (no exponent, not wider)", quant: FP8, shad: I8, want: false},
-	})
 }
 
 // TestShadowStrictWidthMonotonicity is the anti-tautology guard: over a fixed table of

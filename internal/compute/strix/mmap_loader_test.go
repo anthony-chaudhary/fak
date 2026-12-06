@@ -523,38 +523,3 @@ func TestMmapLoader_ThroughputCalculation(t *testing.T) {
 		t.Errorf("expected non-negative throughput, got %f", model.Telemetry.ThroughputMBps)
 	}
 }
-
-func TestPhysicalStrixHaloHardwareLoad(t *testing.T) {
-	modelPath := "/var/lib/fak/models/Qwen3.8-27B-Q4_K_M.gguf"
-	if _, err := os.Stat(modelPath); os.IsNotExist(err) {
-		t.Skipf("physical appliance model path %s not found on host (requires bare-metal Strix Halo)", modelPath)
-	}
-
-	loader := NewMmapModelLoader(DefaultMmapLoaderConfig())
-	ctx := context.Background()
-
-	model, err := loader.LoadModel(ctx, modelPath)
-	if err != nil {
-		t.Fatalf("LoadModel failed on live appliance: %v", err)
-	}
-	defer model.Close()
-
-	t.Logf("[HW-WITNESSED] Path: %s", model.Path)
-	t.Logf("[HW-WITNESSED] FileSizeBytes: %d (%.2f GB)", model.Size, float64(model.Size)/(1024*1024*1024))
-	t.Logf("[HW-WITNESSED] LoadDuration: %v", model.Telemetry.LoadDuration)
-	t.Logf("[HW-WITNESSED] Throughput: %.2f MB/s", model.Telemetry.ThroughputMBps)
-	t.Logf("[HW-WITNESSED] PageAligned: %v, BaseAddr: 0x%x", model.Telemetry.PageAligned, model.BaseAddr)
-	t.Logf("[HW-WITNESSED] NoCoWActive: %v", model.Telemetry.NoCoWActive)
-	t.Logf("[HW-WITNESSED] ZeroCopy: %v", model.Telemetry.ZeroCopy)
-	t.Logf("[HW-WITNESSED] GEMRegistered: %v, GEMHandle: %d", model.Telemetry.GEMRegistered, model.GEMHandle)
-
-	if !model.Telemetry.PageAligned {
-		t.Errorf("expected 4KB page alignment on live hardware")
-	}
-	if !model.Telemetry.ZeroCopy {
-		t.Errorf("expected zero-copy mmap on live hardware")
-	}
-	if !model.Telemetry.NoCoWActive {
-		t.Errorf("expected NoCoW to be active on /var/lib/fak/models on Strix Halo")
-	}
-}

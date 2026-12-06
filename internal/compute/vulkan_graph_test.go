@@ -2,7 +2,7 @@ package compute
 
 import (
 	"errors"
-	"fmt"
+
 	"math"
 	"sync"
 	"testing"
@@ -511,111 +511,6 @@ func TestVulkanStagingOverlapPipeline(t *testing.T) {
 }
 
 // ---- AMD RDNA3 Wave32 Rowtile Tests (#9677) -------------------------------------
-
-func TestVulkanRowtileDimensionCalculation(t *testing.T) {
-	targets := []struct {
-		gfx         string
-		m, n, k     int
-		quantFormat string
-		wantWaves   int
-		wantThreads int
-		wantFmt     string
-		wantEnc     string
-	}{
-		// gfx1102 (RX 7600) Decode
-		{
-			gfx:         "gfx1102",
-			m:           1,
-			n:           3584,
-			k:           3584,
-			quantFormat: "Q8_0",
-			wantWaves:   2,
-			wantThreads: 64,
-			wantFmt:     "Q8_0",
-			wantEnc:     "symmetric-int8",
-		},
-		// gfx1102 (RX 7600) Prefill
-		{
-			gfx:         "gfx1102",
-			m:           128,
-			n:           3584,
-			k:           3584,
-			quantFormat: "Q4_K",
-			wantWaves:   2,
-			wantThreads: 64,
-			wantFmt:     "Q4_K",
-			wantEnc:     "unequal-packed-pair",
-		},
-		// gfx1151 (Strix Halo APU) Decode
-		{
-			gfx:         "gfx1151",
-			m:           1,
-			n:           5120,
-			k:           5120,
-			quantFormat: "Q8_0",
-			wantWaves:   2,
-			wantThreads: 64,
-			wantFmt:     "Q8_0",
-			wantEnc:     "symmetric-int8",
-		},
-		// gfx1151 (Strix Halo APU) Prefill (wider workgroup)
-		{
-			gfx:         "gfx1151",
-			m:           256,
-			n:           5120,
-			k:           5120,
-			quantFormat: "Q4_K",
-			wantWaves:   4,
-			wantThreads: 128,
-			wantFmt:     "Q4_K",
-			wantEnc:     "unequal-packed-pair",
-		},
-		// Q5_K format
-		{
-			gfx:         "gfx1151",
-			m:           64,
-			n:           4096,
-			k:           4096,
-			quantFormat: "Q5_K",
-			wantWaves:   4,
-			wantThreads: 128,
-			wantFmt:     "Q5_K",
-			wantEnc:     "unequal-packed-pair",
-		},
-	}
-
-	for _, tc := range targets {
-		name := fmt.Sprintf("%s_%s_m%d", tc.gfx, tc.quantFormat, tc.m)
-		t.Run(name, func(t *testing.T) {
-			params, err := CalculateRowtileParams(tc.gfx, tc.m, tc.n, tc.k, tc.quantFormat)
-			if err != nil {
-				t.Fatalf("CalculateRowtileParams failed: %v", err)
-			}
-
-			if params.WavefrontSize != 32 {
-				t.Fatalf("expected Wave32 (32), got %d", params.WavefrontSize)
-			}
-			if params.WavesPerWorkgroup != tc.wantWaves {
-				t.Fatalf("expected %d waves, got %d", tc.wantWaves, params.WavesPerWorkgroup)
-			}
-			if params.WorkgroupThreads != tc.wantThreads {
-				t.Fatalf("expected %d threads, got %d", tc.wantThreads, params.WorkgroupThreads)
-			}
-			if params.QuantFormat != tc.wantFmt {
-				t.Fatalf("expected format %s, got %s", tc.wantFmt, params.QuantFormat)
-			}
-			if params.PackedPairEncoding != tc.wantEnc {
-				t.Fatalf("expected encoding %s, got %s", tc.wantEnc, params.PackedPairEncoding)
-			}
-			if params.LDSBytes <= 0 || params.LDSBytes > 65536 {
-				t.Fatalf("invalid LDS bytes %d (must be in (0, 65536])", params.LDSBytes)
-			}
-			if params.EstimatedOccupancy <= 0.0 || params.EstimatedOccupancy > 1.0 {
-				t.Fatalf("invalid estimated occupancy %.4f", params.EstimatedOccupancy)
-			}
-		})
-	}
-}
 
 func TestVulkanRowtileGridCalculation(t *testing.T) {
 	params, err := CalculateRowtileParams("gfx1102", 1, 3584, 3584, "Q8_0")

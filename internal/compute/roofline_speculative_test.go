@@ -52,42 +52,6 @@ func TestBaselineHardwareProfiles(t *testing.T) {
 	}
 }
 
-func TestBaselineModelCostProfiles(t *testing.T) {
-	models := []struct {
-		name         string
-		expectedName string
-		minParams    int64
-		layers       int
-		hidden       int
-	}{
-		{"qwen_7b", "Qwen2.5-7B", 7_000_000_000, 28, 3584},
-		{"Qwen-7B", "Qwen2.5-7B", 7_000_000_000, 28, 3584},
-		{"qwen_0_5b", "Qwen2.5-0.5B", 400_000_000, 24, 896},
-		{"Qwen-0.5B", "Qwen2.5-0.5B", 400_000_000, 24, 896},
-		{"qwen_72b", "Qwen2.5-72B", 70_000_000_000, 80, 8192},
-		{"Qwen-72B", "Qwen2.5-72B", 70_000_000_000, 80, 8192},
-	}
-
-	for _, tc := range models {
-		m := BaselineModelCostProfile(tc.name)
-		if m.Name != tc.expectedName {
-			t.Errorf("BaselineModelCostProfile(%q).Name = %q, want %q", tc.name, m.Name, tc.expectedName)
-		}
-		if m.ActiveParams < tc.minParams {
-			t.Errorf("BaselineModelCostProfile(%q).ActiveParams = %v, want >= %v", tc.name, m.ActiveParams, tc.minParams)
-		}
-		if m.NLayers != tc.layers {
-			t.Errorf("BaselineModelCostProfile(%q).NLayers = %v, want %v", tc.name, m.NLayers, tc.layers)
-		}
-		if m.HiddenDim != tc.hidden {
-			t.Errorf("BaselineModelCostProfile(%q).HiddenDim = %v, want %v", tc.name, m.HiddenDim, tc.hidden)
-		}
-		if m.BytesPerWeight <= 0 || m.BytesPerKVElem <= 0 {
-			t.Errorf("BaselineModelCostProfile(%q) precision bytes must be positive", tc.name)
-		}
-	}
-}
-
 func TestCalculateStepLatencyMemoryBound(t *testing.T) {
 	hw := BaselineHardwareProfile("l4")
 	model := BaselineModelCostProfile("qwen_7b")

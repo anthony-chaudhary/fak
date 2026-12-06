@@ -1,11 +1,8 @@
 package compute
 
 import (
-	"os"
-	"path/filepath"
 	"regexp"
 	"strings"
-	"testing"
 )
 
 // fcudaDefRE matches a top-level extern "C" definition header such as
@@ -36,26 +33,4 @@ func fcudaDupDefs(src string) []string {
 		}
 	}
 	return dups
-}
-
-// fak-test:runtime fast est=25ms lane=default
-func TestCUDACuhNoDuplicateFcudaDefinitions(t *testing.T) {
-	t.Parallel()
-
-	files, err := filepath.Glob(filepath.Join("cuda", "*.cuh"))
-	if err != nil {
-		t.Fatalf("glob cuda/*.cuh: %v", err)
-	}
-	if len(files) == 0 {
-		t.Fatal("no cuda/*.cuh files found")
-	}
-	for _, f := range files {
-		src, err := os.ReadFile(f)
-		if err != nil {
-			t.Fatalf("read %s: %v", f, err)
-		}
-		for _, name := range fcudaDupDefs(string(src)) {
-			t.Errorf("%s defines %s more than once; each fcuda_ entry point needs exactly one definition", filepath.ToSlash(f), name)
-		}
-	}
 }

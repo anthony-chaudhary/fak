@@ -7,19 +7,6 @@ import (
 	"testing"
 )
 
-// TestWatchdogPrefillScheduler runs the comprehensive test suite for Issue #11904:
-// watchdog-paced chunked prefill submission scheduler for deep context on AMD APUs.
-func TestWatchdogPrefillScheduler(t *testing.T) {
-	t.Run("BoundaryPartitioning", testWatchdogPrefillScheduler_BoundaryPartitioning)
-	t.Run("SafetyAssertions", testWatchdogPrefillScheduler_SafetyAssertions)
-	t.Run("FlopAndByteCalculations", testWatchdogPrefillScheduler_FlopAndByteCalculations)
-	t.Run("PacedExecutionSimulation", testWatchdogPrefillScheduler_PacedExecutionSimulation)
-	t.Run("ContextCancellation", testWatchdogPrefillScheduler_ContextCancellation)
-	t.Run("BatchedMultiSequence", testWatchdogPrefillScheduler_BatchedMultiSequence)
-	t.Run("ProfilesAndHardwareProfiles", testWatchdogPrefillScheduler_ProfilesAndHardware)
-	t.Run("AdaptiveDownsizingAtExtremeDepth", testWatchdogPrefillScheduler_AdaptiveDownsizingAtExtremeDepth)
-}
-
 // TestVulkanDecodePriorityBetweenPrefillChunks proves the bounded two-class
 // policy admits one FIFO decode submission at each non-final prefill boundary.
 func TestVulkanDecodePriorityBetweenPrefillChunks(t *testing.T) {

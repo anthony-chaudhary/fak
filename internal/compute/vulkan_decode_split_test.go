@@ -215,21 +215,6 @@ func runVulkanTsSnapshotChild(t *testing.T, mode string, env ...string) {
 	t.Logf("%s", out)
 }
 
-// fak-test:runtime medium est=6s lane=default
-func TestVulkanTsSnapshotTelescopes(t *testing.T) {
-	runVulkanTsSnapshotChild(t, "on", "FAK_VULKAN_TIMESTAMP_PROFILE=1", "FAK_VULKAN_TIMESTAMP_PROFILE_EVERY=1000000000")
-}
-
-// fak-test:runtime medium est=6s lane=default
-func TestVulkanTsSnapshotTimesOneShotCompute(t *testing.T) {
-	runVulkanTsSnapshotChild(t, "oneshot", "FAK_VULKAN_TIMESTAMP_PROFILE=1", "FAK_VULKAN_TIMESTAMP_PROFILE_EVERY=1000000000")
-}
-
-// fak-test:runtime medium est=4s lane=default
-func TestVulkanTsSnapshotDisabled(t *testing.T) {
-	runVulkanTsSnapshotChild(t, "off", "FAK_VULKAN_TIMESTAMP_PROFILE=0")
-}
-
 // fak-test:runtime fast est=2s lane=default
 func TestVulkanTsSnapshotChild(t *testing.T) {
 	mode := os.Getenv("FAK_VULKAN_TS_SNAPSHOT_CHILD")

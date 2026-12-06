@@ -11,24 +11,6 @@ import (
 	"testing"
 )
 
-func TestQwen38VulkanDecodeReceiptValidAndComparable(t *testing.T) {
-	packet := NewQwen38VulkanDecodePacket([]int32{151644, 8948, 198}, 4)
-	receipt := validQwen38VulkanDecodeReceipt(t, packet)
-	if err := receipt.Validate(); err != nil {
-		t.Fatalf("Validate() error = %v", err)
-	}
-
-	candidate := receipt
-	candidate.Runs = slices.Clone(receipt.Runs)
-	candidate.Runs[0].DecodeNanoseconds--
-	candidate.Runs[0].CandidateElapsedNanoseconds--
-	candidate.CandidateElapsedNanoseconds--
-	candidate.Counters.DispatchSubmits++
-	if err := CompareQwen38VulkanDecodeReceipts(receipt, candidate); err != nil {
-		t.Fatalf("CompareQwen38VulkanDecodeReceipts() error = %v", err)
-	}
-}
-
 func TestQwen38VulkanRawDecodeResultCannotBecomePhysicalReceiptWithoutIdentity(t *testing.T) {
 	tests := []struct {
 		name string

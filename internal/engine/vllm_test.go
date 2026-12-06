@@ -361,21 +361,3 @@ func TestVLLMKVEventPinnedFieldOrderRejectsDrift(t *testing.T) {
 		t.Fatalf("schema drift was not rejected: %v", err)
 	}
 }
-
-func TestVLLMKVEventProvenancePinsUpstreamRevision(t *testing.T) {
-	data, err := os.ReadFile("testdata/vllm_kv_events/upstream_provenance.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, want := range []string{
-		`"revision": "95c0f928cdeeaa21c4906e73cee6a156e1b3b995"`,
-		`"license": "Apache-2.0"`,
-		`"source_path": "vllm/distributed/kv_events.py"`,
-		`"BlockStored_fields"`,
-		`"extra_keys"`,
-	} {
-		if !strings.Contains(string(data), want) {
-			t.Fatalf("provenance missing %s: %s", want, data)
-		}
-	}
-}

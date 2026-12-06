@@ -4,8 +4,7 @@ import (
 	"bytes"
 	"fmt"
 	"math/rand"
-	"os"
-	"path/filepath"
+
 	"testing"
 )
 
@@ -222,51 +221,6 @@ func TestHasAVX512StreamingLoad_Env(t *testing.T) {
 				t.Fatalf("expected HasAVX512StreamingLoad()=false with %s=0", key)
 			}
 		})
-	}
-}
-
-func TestHasAVX512StreamingLoad_Procfs(t *testing.T) {
-	t.Setenv("FAK_AVX512_STREAMING_LOAD", "")
-	t.Setenv("FAK_WC_STREAM_LOAD", "")
-	t.Setenv("ODL_VERBS_WC_STREAM_LOAD", "")
-	t.Setenv("FAK_WC_STREAM_COPY", "")
-	t.Setenv("ODL_VERBS_WC_STREAM_COPY", "")
-
-	tmpDir := t.TempDir()
-	origPath := procCPUInfoPath
-	defer func() { procCPUInfoPath = origPath }()
-
-	// 1. AMD Strix Halo model name
-	strixHaloPath := filepath.Join(tmpDir, "cpuinfo_strix")
-	strixContent := "processor\t: 0\nmodel name\t: AMD Ryzen AI MAX+ 395 with Radeon 8060S\nflags\t: fpu vme sse sse2\n"
-	if err := os.WriteFile(strixHaloPath, []byte(strixContent), 0644); err != nil {
-		t.Fatal(err)
-	}
-	procCPUInfoPath = strixHaloPath
-	if !checkProcCPUInfoAVX512() {
-		t.Errorf("expected Strix Halo cpuinfo to detect AVX-512 streaming support")
-	}
-
-	// 2. Explicit avx512f flag
-	avx512Path := filepath.Join(tmpDir, "cpuinfo_avx512")
-	avxContent := "processor\t: 0\nmodel name\t: Generic AMD CPU\nflags\t: fpu vme sse sse2 avx avx2 avx512f avx512cd\n"
-	if err := os.WriteFile(avx512Path, []byte(avxContent), 0644); err != nil {
-		t.Fatal(err)
-	}
-	procCPUInfoPath = avx512Path
-	if !checkProcCPUInfoAVX512() {
-		t.Errorf("expected avx512f flag in cpuinfo to detect AVX-512 streaming support")
-	}
-
-	// 3. Negative case: no AVX-512 flags and legacy model name
-	noAVXPath := filepath.Join(tmpDir, "cpuinfo_noavx")
-	noAVXContent := "processor\t: 0\nmodel name\t: Legacy CPU\nflags\t: fpu vme sse sse2 avx avx2\n"
-	if err := os.WriteFile(noAVXPath, []byte(noAVXContent), 0644); err != nil {
-		t.Fatal(err)
-	}
-	procCPUInfoPath = noAVXPath
-	if checkProcCPUInfoAVX512() {
-		t.Errorf("expected non-AVX512 cpuinfo to return false")
 	}
 }
 

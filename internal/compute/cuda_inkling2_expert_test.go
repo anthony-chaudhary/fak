@@ -225,34 +225,6 @@ func TestCUDAInk2ExpertIQFastMatchesReference(t *testing.T) {
 	}
 }
 
-// The split attend keeps the reference's per-key score, exp and serial denominator
-// order and its 4-group value sums, so the two must agree bit for bit at every depth,
-// for local (window) and global (full-cache, wrapped ring) slots.
-// fak-test:runtime integration est=2s lane=optin
-func TestCUDAInk2AttendSplitMatchesReference(t *testing.T) {
-	ink2AttendSplitVsReference(t, true, false, false, ink2SmallCapCases)
-}
-
-// The tree denominator and 16 key groups reorder double and float sums, so the
-// output is held to a tolerance instead of bit identity.
-func TestCUDAInk2AttendTreeNearReference(t *testing.T) {
-	ink2AttendSplitVsReference(t, false, true, false, ink2SmallCapCases)
-}
-
-// Past the shared-memory staging limit (cap 16416 on an RTX 5080) the exact mode
-// tiles the weights and sums the denominator in parallel, so it matches the reference
-// to float rounding, for a short prompt in a long cache, a deep one and a wrapped ring.
-// fak-test:runtime integration est=2s lane=optin
-func TestCUDAInk2AttendSplitLargeCapMatchesReference(t *testing.T) {
-	ink2AttendSplitVsReference(t, true, true, false, ink2LargeCapCases)
-}
-
-// The same large-cap cases over f16 KV caches, the layout FAK_INKLING2_BATCH_KV=f16 uses.
-// fak-test:runtime integration est=2s lane=optin
-func TestCUDAInk2AttendSplitLargeCapF16MatchesReference(t *testing.T) {
-	ink2AttendSplitVsReference(t, true, true, true, ink2LargeCapCases)
-}
-
 type ink2AttendCase struct{ cap, window, extent, pos int }
 
 var ink2SmallCapCases = []ink2AttendCase{

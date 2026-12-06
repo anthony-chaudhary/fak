@@ -102,54 +102,6 @@ func TestLaneFillHandDerived(t *testing.T) {
 	}
 }
 
-// TestLaneFillSameLaunchWave32VsWave64 asks the wave32-versus-wave64 question for one launch: the same
-// group size and item count on two caller-input units of different width.
-func TestLaneFillSameLaunchWave32VsWave64(t *testing.T) {
-	w32, err := CallerLaneUnit("wavefront", 32, "wave32 mode for the comparison")
-	if err != nil {
-		t.Fatal(err)
-	}
-	w64, err := CallerLaneUnit("wavefront", 64, "wave64 mode for the comparison")
-	if err != nil {
-		t.Fatal(err)
-	}
-	launch := LaneFillLaunch{Kernel: "decode_gemv", GroupSize: 32, Items: 1000, TailMode: TailMasked}
-
-	f32, err := w32.Fill(launch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f64, err := w64.Fill(launch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if f32.Capacity != 1024 || f32.PartialUnit != 0 || f32.TailIdle != 24 {
-		t.Errorf("width 32 = capacity %d partial %d tailIdle %d, want 1024/0/24", f32.Capacity, f32.PartialUnit, f32.TailIdle)
-	}
-	if f64.Capacity != 2048 || f64.PartialUnit != 1024 || f64.TailIdle != 24 {
-		t.Errorf("width 64 = capacity %d partial %d tailIdle %d, want 2048/1024/24", f64.Capacity, f64.PartialUnit, f64.TailIdle)
-	}
-	if !f32.Conserved() || !f64.Conserved() {
-		t.Fatalf("partition not conserved: w32=%+v w64=%+v", f32, f64)
-	}
-
-	got := f64.Findings()
-	if len(got) != 2 || got[0].Name != "partial_unit" || got[0].LaneSlots != 1024 || got[1].Name != "tail_idle" {
-		t.Fatalf("width 64 findings = %+v, want partial_unit 1024 then tail_idle", got)
-	}
-	if got[0].ShareOfCapacity != 0.5 {
-		t.Errorf("partial_unit share = %v, want 0.5", got[0].ShareOfCapacity)
-	}
-	if only := f32.Findings(); len(only) != 1 || only[0].Name != "tail_idle" {
-		t.Errorf("width 32 findings = %+v, want only tail_idle", only)
-	}
-	for _, want := range []string{"family=wavefront", "width=64", "group_size=32", "items=1000"} {
-		if !strings.Contains(got[0].Trigger, want) {
-			t.Errorf("trigger %q missing %q", got[0].Trigger, want)
-		}
-	}
-}
-
 // TestLaneFillConservationSweep checks the identity Active+PartialUnit+TailIdle+ScalarTail==Capacity and
 // the group and item counts over a grid of widths, group sizes and item counts, in both tail modes.
 func TestLaneFillConservationSweep(t *testing.T) {

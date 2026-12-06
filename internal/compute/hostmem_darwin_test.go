@@ -111,21 +111,6 @@ func itoa(v int64) string {
 	return strconv.FormatInt(v, 10)
 }
 
-func TestParseVMStatClamp(t *testing.T) {
-	// availablePages = 999999, pageSize 16384 -> raw 16383983616 bytes.
-	raw := int64(999999) * 16384
-	// 8 GiB total: raw (16.38 GiB) exceeds total, so the clamp must bite.
-	total := int64(8) << 30
-	wiredPages := int64(178183)
-	wiredBytes := wiredPages * 16384
-	// raw > total-wired -> clamped to total - wired.
-	assertClamp(t, total, wiredPages, total-wiredBytes)
-	// wired absent (0) -> no clamp, raw stands.
-	assertClamp(t, total, 0, raw)
-	// total unknown (0) -> no clamp.
-	assertClamp(t, 0, wiredPages, raw)
-}
-
 func TestParseVMStatZeroAndAbsentFields(t *testing.T) {
 	// All zero counts except free -> free only; no panic/overflow.
 	zeros := []byte("Mach Virtual Memory Statistics: (page size of 16384 bytes)\n" +

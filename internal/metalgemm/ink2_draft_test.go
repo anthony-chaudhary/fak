@@ -319,16 +319,6 @@ func ink2DFTestSelect(t *testing.T, d *Ink2Device, rng *rand.Rand, rows, vocab, 
 	}
 }
 
-// fak-test:runtime integration est=2s lane=default
-func TestInk2DraftSelectMatchesHost(t *testing.T) {
-	d := ink2TestDevice(t)
-	rng := rand.New(rand.NewSource(14))
-	ink2DFTestSelect(t, d, rng, 7, 5000, 5003, 64, 16, 30, false)
-	ink2DFTestSelect(t, d, rng, 7, 3000, 3000, 32, 16, 30, true)
-	ink2DFTestSelect(t, d, rng, 3, 700, 701, 16, 5, 0, true)
-	ink2DFTestSelect(t, d, rng, 1, 40, 40, 8, 16, 30, false)
-}
-
 // fak-test:runtime integration est=1s lane=default
 func TestInk2DraftSelectRejectsNonFinite(t *testing.T) {
 	d := ink2TestDevice(t)

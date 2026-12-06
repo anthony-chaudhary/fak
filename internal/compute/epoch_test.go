@@ -709,14 +709,6 @@ func testFirstCheckableStepMutatingEpochFailsClosed(t *testing.T) {
 	}
 }
 
-func TestFirstCheckableStep_MutatingEpochFailsClosed(t *testing.T) {
-	testFirstCheckableStepMutatingEpochFailsClosed(t)
-}
-
-func TestEpochFirstCheckableStep_MutatingEpochFailsClosed(t *testing.T) {
-	testFirstCheckableStepMutatingEpochFailsClosed(t)
-}
-
 func TestMemoryPlanEpochBinding(t *testing.T) {
 	fp := sampleFingerprint("cuda", "550.54.14")
 	tracker := NewEpochTracker("cuda", fp)
@@ -861,10 +853,6 @@ func TestMemoryPlanEpochBinding(t *testing.T) {
 	if err := RefuseIfTooBig(beNoCap, 4096, 0); err != nil {
 		t.Fatalf("non-reporting backend must fail open for RefuseIfTooBig, got: %v", err)
 	}
-}
-
-func TestCapacityEpochDigestBinding(t *testing.T) {
-	TestMemoryPlanEpochBinding(t)
 }
 
 func TestEpochTrackerThreadSafety(t *testing.T) {

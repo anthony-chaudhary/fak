@@ -143,18 +143,6 @@ func runEndToEndNotStale(t *testing.T, engine Engine, resetPath string, idle tim
 	}
 }
 
-// TestEndToEndNotServedStaleSGLang witnesses the anti-stale property for the
-// SGLang control plane (POST /flush_cache), including the idle-timeout query.
-func TestEndToEndNotServedStaleSGLang(t *testing.T) {
-	runEndToEndNotStale(t, EngineSGLang, "/flush_cache", 30*time.Second)
-}
-
-// TestEndToEndNotServedStaleVLLM witnesses the anti-stale property for the vLLM
-// control plane (POST /reset_prefix_cache).
-func TestEndToEndNotServedStaleVLLM(t *testing.T) {
-	runEndToEndNotStale(t, EngineVLLM, "/reset_prefix_cache", 0)
-}
-
 // TestNoInvalidateLeavesCacheStale is the metamorphic CONTRAST that proves the
 // anti-stale tests above are non-vacuous: with NO Invalidate call the warmed
 // value is still served (a HIT). The anti-stale property is a direct

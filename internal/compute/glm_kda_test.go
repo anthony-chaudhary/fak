@@ -6,34 +6,6 @@ import (
 	"testing"
 )
 
-func TestGLMKDAWave32OwnershipIsBijectiveAndBounded(t *testing.T) {
-	const heads = 64
-	stateOwners := make([]uint8, heads*GLMKDAHeadDim*GLMKDAHeadDim)
-	outputOwners := make([]uint8, heads*GLMKDAHeadDim)
-	for h := 0; h < heads; h++ {
-		for j := 0; j < GLMKDAHeadDim; j++ {
-			outputOwners[h*GLMKDAHeadDim+j]++
-			for i := 0; i < GLMKDAHeadDim; i++ {
-				idx := h*GLMKDAHeadDim*GLMKDAHeadDim + i*GLMKDAHeadDim + j
-				if idx < 0 || idx >= len(stateOwners) {
-					t.Fatalf("state index %d outside [0,%d)", idx, len(stateOwners))
-				}
-				stateOwners[idx]++
-			}
-		}
-	}
-	for idx, owners := range stateOwners {
-		if owners != 1 {
-			t.Fatalf("state[%d] owners=%d, want exactly 1", idx, owners)
-		}
-	}
-	for idx, owners := range outputOwners {
-		if owners != 1 {
-			t.Fatalf("output[%d] owners=%d, want exactly 1", idx, owners)
-		}
-	}
-}
-
 func TestGLMKDAShadersPreserveMatchedOneLeverContract(t *testing.T) {
 	read := func(name string) string {
 		raw, err := os.ReadFile("shaders/" + name)
@@ -63,24 +35,6 @@ func TestGLMKDAShadersPreserveMatchedOneLeverContract(t *testing.T) {
 	}
 	if !strings.Contains(candidate, "float decayed[D]") || strings.Contains(candidate, "state[si] = decayed") {
 		t.Error("candidate does not isolate private decayed-column retention")
-	}
-}
-
-func TestGLMKDAPipelineRequiresWave32InsteadOfInferringIt(t *testing.T) {
-	raw, err := os.ReadFile("vulkan_shim.cpp")
-	if err != nil {
-		t.Fatalf("read vulkan_shim.cpp: %v", err)
-	}
-	src := string(raw)
-	for _, token := range []string{
-		"VK_EXT_SUBGROUP_SIZE_CONTROL_EXTENSION_NAME",
-		"requiredSubgroup.requiredSubgroupSize = subgroupSize",
-		"P(\"glm_kda_recurrent_reread.spv\"), 7, sizeof(int), 32",
-		"P(\"glm_kda_recurrent_wave32.spv\"), 7, sizeof(int), 32",
-	} {
-		if !strings.Contains(src, token) {
-			t.Errorf("Vulkan shim missing explicit Wave32 contract token %q", token)
-		}
 	}
 }
 

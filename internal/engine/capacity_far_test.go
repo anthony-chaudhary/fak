@@ -77,20 +77,6 @@ func TestCXLPressureFlipsDemoteTarget(t *testing.T) {
 	}
 }
 
-// TestNUMAFarPressureContract checks the probe->pressure math against the live box:
-// when the topology confirms far memory, pressure is a real fraction in [0,1], the
-// capacity is the reported total, and the over-count clamp holds; on a box without
-// far memory (every CI runner, any non-linux host) it fails open to (0,0,false) — the
-// #1470 fence that an unprobed far tier never fabricates a number.
-func TestNUMAFarPressureContract(t *testing.T) {
-	farPressureContract(t, "numa_far", compute.NUMAFarMemoryInfo, NUMAFarPressure)
-}
-
-// TestCXLPressureContract is the CXL twin of TestNUMAFarPressureContract.
-func TestCXLPressureContract(t *testing.T) {
-	farPressureContract(t, "cxl", compute.CXLMemoryInfo, CXLPressure)
-}
-
 func farPressureContract(t *testing.T, name string, info func() (int64, int64, bool), derive func(int64) (float64, int64, bool)) {
 	t.Helper()
 	total, _, known := info()

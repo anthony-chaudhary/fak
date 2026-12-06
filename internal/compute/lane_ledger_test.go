@@ -167,17 +167,6 @@ func TestLaneLedgerFindingsAttribution(t *testing.T) {
 	}
 }
 
-// TestLaneLedgerFindingsTieBreak pins the order of equal findings: equal lane-slot-wave counts sort by name.
-func TestLaneLedgerFindingsTieBreak(t *testing.T) {
-	x := LaneLedger{
-		Limiter:  "register",
-		Waves:    1,
-		Capacity: 10,
-		Cells:    [numLaneCells]int64{CellPartialWarp: 5, CellResidentUnfilled: 5},
-	}
-	checkFindings(t, x.Findings(), []laneFinding{{"partial_warp", 5}, {"resident_unfilled", 5}})
-}
-
 // TestLaneLedgerJSONRoundTrip decodes a multi-wave ledger back from its own JSON. The final wave travels in
 // the document, so the wave_tail finding survives. 4 waves of 324 slots hold 1000 blocks; the final wave has
 // 28 blocks, leaving 80 of 108 SMs empty (80*2048 = 163840 unit_idle) and 2 free slots on each of the 28

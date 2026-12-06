@@ -492,31 +492,6 @@ func testRADVPipelineDescriptorAndGLSL(t *testing.T) int {
 	return 1
 }
 
-// Standalone tests for specific -run matching
-func TestRADVContiguizeShader_PushConstants(t *testing.T) {
-	_ = testRADVPushConstantsEncoding(t)
-}
-
-func TestRADVContiguizeShader_DispatchDimensions(t *testing.T) {
-	_ = testRADVWorkgroupGeometryAndDispatch(t)
-}
-
-func TestRADVContiguizeShader_ScratchAllocation(t *testing.T) {
-	_ = testRADVScratchAllocation(t)
-}
-
-func TestRADVContiguizeShader_Parity(t *testing.T) {
-	_ = testRADVMathematicalParity(t)
-}
-
-func TestRADVContiguizeShader_ChannelEntropy(t *testing.T) {
-	_ = testRADVChannelEntropyRestoration(t)
-}
-
-func TestRADVContiguizeShader_PipelineDescriptor(t *testing.T) {
-	_ = testRADVPipelineDescriptorAndGLSL(t)
-}
-
 // RADVContiguizeParityEvent defines the truthful host-contract event schema
 // emitted by TestRADVContiguizeShader for the f16_kv_contiguize subkernel selector (#12120, #12124).
 // Because host emulation is non-device, device_observed is explicitly false

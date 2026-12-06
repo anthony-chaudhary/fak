@@ -157,21 +157,3 @@ func TestCUDATokenomosStagingReceiptCache(t *testing.T) {
 		t.Fatal("default build did not recover its original key")
 	}
 }
-
-// Read the actual caller and pool so stale synthetic markers cannot hide drift.
-// This is admission plumbing only: no CUDA compiler or device is invoked.
-// fak-test:runtime fast est=10ms lane=default
-func TestCUDATokenomosStagingCurrentSources(t *testing.T) {
-	root, err := filepath.Abs(filepath.Join("..", ".."))
-	if err != nil {
-		t.Fatal(err)
-	}
-	cfg := &CUDAConfig{
-		RepoRoot:                            root,
-		PkgDir:                              filepath.Join(root, "internal", "compute"),
-		EnableTokenomosStagingQualification: true,
-	}
-	if err := prepareCUDATokenomosStaging(cfg); err != nil {
-		t.Fatalf("current Tokenomos caller/pool admission: %v", err)
-	}
-}

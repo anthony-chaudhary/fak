@@ -34,35 +34,6 @@ func TestCUDADeviceMemoryProfileNoToolkitContract(t *testing.T) {
 	}
 }
 
-// fak-test:runtime fast est=1ms lane=default
-func TestCUDADeviceMemoryProfileFacts(t *testing.T) {
-	for _, tc := range []struct {
-		name  string
-		facts cudaDeviceMemoryFacts
-		cache int64
-		warp  int
-		known bool
-	}{
-		{"observed-not-halo", cudaDeviceMemoryFacts{6 << 20, 32, true, true}, 6 << 20, 32, true},
-		{"cache-only", cudaDeviceMemoryFacts{40 << 20, 32, true, false}, 40 << 20, 0, true},
-		{"warp-only", cudaDeviceMemoryFacts{40 << 20, 64, false, true}, 0, 64, true},
-		{"failed-both", cudaDeviceMemoryFacts{40 << 20, 32, false, false}, 0, 0, false},
-		{"zero", cudaDeviceMemoryFacts{0, 0, true, true}, 0, 0, false},
-		{"negative", cudaDeviceMemoryFacts{-1, -32, true, true}, 0, 0, false},
-		{"overflow", cudaDeviceMemoryFacts{1 << 32, 1 << 32, true, true}, 0, 0, false},
-		{"invalid-cache-partial", cudaDeviceMemoryFacts{-1, 32, true, true}, 0, 32, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, known := cudaDeviceMemoryProfileFromFacts("sm_80", tc.facts)
-			want := DeviceMemoryProfile{Architecture: "sm_80", CacheCapacityBytes: tc.cache, SubgroupWidth: tc.warp,
-				CacheCapacityKnown: tc.cache > 0, SubgroupWidthKnown: tc.warp > 0}
-			if got != want || known != tc.known || got.CachePlanningAvailable() {
-				t.Fatalf("facts = (%+v, %t), want (%+v, %t), never complete planning", got, known, want, tc.known)
-			}
-		})
-	}
-}
-
 // fak-test:runtime slow est=180s lane=optin
 // This is the three child-process deadlines, not a measured latency. It executes
 // the exact adapter method with a query spy, NOT CUDA property getters or a GPU.

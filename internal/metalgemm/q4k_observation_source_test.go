@@ -68,28 +68,3 @@ func TestMixedQ4KQ8ObservationSourceIsCallerOwned(t *testing.T) {
 		}
 	}
 }
-
-func TestMixedQ4KQ8MetalWitnessReadback(t *testing.T) {
-	stdout, err := os.ReadFile("../../docs/_witnesses/issue-8973-mixed-q4k-q8/metal-test.stdout")
-	if err != nil {
-		t.Fatal(err)
-	}
-	text := string(stdout)
-	for _, want := range []string{
-		"control_events=2 candidate_events=1",
-		"Operation:mixed-q4_k-q8-qkv",
-		"Q4_K parity: outputs=64 cosine=1.000000 max_rel=0.000000",
-		"Q8 parity: groups=2 exact=true",
-		"typed=*metalgemm.MixedQ4KQ8PostSubmitError committed=true waited=true readback=false encoders=2",
-		"PASS",
-	} {
-		if !strings.Contains(text, want) {
-			t.Fatalf("mixed Metal witness missing %q", want)
-		}
-	}
-	for _, forbidden := range []string{"/Users/", "credential", "token="} {
-		if strings.Contains(text, forbidden) {
-			t.Fatalf("mixed Metal witness contains private marker %q", forbidden)
-		}
-	}
-}

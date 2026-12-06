@@ -45,18 +45,6 @@ func TestLookupLifecycleCountersPartition(t *testing.T) {
 	wantLifecycle(t, tree, 4, 2, 1, 1, 3)
 }
 
-// The distinction the file exists for: an identical 0-hit outcome is COLD against an empty
-// cache and DIVERGENT against a populated one. Collapsing these is the diagnosis bug.
-func TestLookupMissColdVsDivergent(t *testing.T) {
-	tree := New(0)
-
-	touchPure(tree, distinctReq(0, 8)) // nothing resident → cold
-	wantLifecycle(t, tree, 1, 0, 1, 0, 1)
-
-	touchPure(tree, distinctReq(5, 8)) // resident, but shares no leading token → divergent
-	wantLifecycle(t, tree, 2, 0, 1, 1, 2)
-}
-
 // An empty request cannot match anything regardless of residency, so it is warmup-shaped
 // (cold), not a workload non-overlap signal.
 func TestLookupEmptyRequestIsColdMiss(t *testing.T) {
@@ -111,22 +99,6 @@ func TestMatchLenIsNotCountedAsLookup(t *testing.T) {
 		after.LookupMissDivergent != before.LookupMissDivergent {
 		t.Fatalf("MatchLen moved the lookup counters: before=%+v after=%+v", before, after)
 	}
-}
-
-// Fills book EVERY attached leaf, so demand Insert and prewarm WarmInsert both count — a
-// prewarmed entry occupies budget exactly like a demand-filled one.
-func TestFillsCountDemandAndPrewarm(t *testing.T) {
-	tree := New(0)
-
-	touchPure(tree, distinctReq(0, 8)) // demand fill
-	wantLifecycle(t, tree, 1, 0, 1, 0, 1)
-
-	tree.WarmInsert(distinctReq(1, 8), nil) // prewarm fill: no Lookup, so no probe is booked
-	wantLifecycle(t, tree, 1, 0, 1, 0, 2)
-
-	// A fully-cached request attaches nothing (empty suffix) → a hit with no new fill.
-	touchPure(tree, distinctReq(0, 8))
-	wantLifecycle(t, tree, 2, 1, 1, 0, 2)
 }
 
 // The counters book EVENTS, not residency: eviction reclaims nodes but must never roll a

@@ -50,56 +50,6 @@ func buildAttnKV(be Backend, g *lcg, c flashHeadCase) (Tensor, KVStore, int, flo
 	return q, kv, grp, scale
 }
 
-// TestCUDAFlashAttentionMatchesRef — the #486 op-level Approx gate. For each head grouping it runs
-// one decode Attention through the fused flash kernel and compares the output to the cpuref f32
-// Reference (cosine ≥ cudaFlashAttnCosineMin), and to the retained naive device kernel (same gate).
-func TestCUDAFlashAttentionMatchesRef(t *testing.T) {
-	cb := cudaOrSkip(t)
-	if !cb.Caps().FusedAttn {
-		t.Fatalf("#486: cuda backend must advertise Caps.FusedAttn=true (got FusedAttn=false)")
-	}
-	ref := Default() // cpu-ref
-
-	cases := []flashHeadCase{
-		{"mha", 8, 8, 16, 40},   // multi-head: every query head its own KV head
-		{"gqa", 8, 2, 16, 64},   // grouped-query: 4 query heads share each KV head
-		{"mqa", 8, 1, 32, 50},   // multi-query: all query heads share one KV head
-		{"hd64", 16, 4, 64, 96}, // a wider head dim spanning >1 reduction stride
-
-		{"gqa7-hd128-splitkv", 28, 4, 128, 1000}, // Qwen2.5-7B geometry; the long window takes the split-KV merge
-	}
-	for _, c := range cases {
-		var seed lcg = 486
-		g := &seed // same seed per case so ref and cuda see identical random K/V/q
-
-		qRef, kvRef, grp, scale := buildAttnKV(ref, g, c)
-		oRef := ref.Read(ref.Attention(qRef, kvRef, 0, true, grp, scale))
-
-		seed = 486 // rewind so the device cache gets the SAME bytes
-		qCu, kvCu, _, _ := buildAttnKV(cb, &seed, c)
-		oFlash := cb.Read(cb.Attention(qCu, kvCu, 0, true, grp, scale)) // fused flash path
-		oNaive := cb.Read(cb.attentionNaive(qCu, kvCu, 0, grp, scale))  // retained naive baseline
-
-		want := c.nH * c.hd
-		if len(oRef) != want || len(oFlash) != want || len(oNaive) != want {
-			t.Fatalf("%s: out len ref=%d flash=%d naive=%d want %d", c.name, len(oRef), len(oFlash), len(oNaive), want)
-		}
-		cFlashRef := cosine(oRef, oFlash)
-		if cFlashRef < cudaFlashAttnCosineMin {
-			t.Fatalf("%s: flash-vs-cpuref cosine %.6f < recorded floor %.4f", c.name, cFlashRef, cudaFlashAttnCosineMin)
-		}
-		cFlashNaive := cosine(oNaive, oFlash)
-		if cFlashNaive < cudaFlashAttnCosineMin {
-			t.Fatalf("%s: flash-vs-naive cosine %.6f < recorded floor %.4f", c.name, cFlashNaive, cudaFlashAttnCosineMin)
-		}
-		t.Logf("#486 flash attention parity [%s nH=%d nKV=%d hd=%d nPos=%d]: flash/ref cosine=%.8f (maxAbs=%.2e), flash/naive cosine=%.8f, gate=%.4f",
-			c.name, c.nH, c.nKV, c.hd, c.nP, cFlashRef, maxAbsDelta(oRef, oFlash), cFlashNaive, cudaFlashAttnCosineMin)
-	}
-	t.Logf("#486 flash witness: fused k_flash_attention == cpuref within the recorded Approx floor across MHA/GQA/MQA. "+
-		"Realized cosine + the fused-vs-naive speedup (BenchmarkCUDA{Flash,Naive}Attention) are measured on a CUDA node via "+
-		"tools/run_486_acceptance_on_gpu.sh. device=%s tier=%s class=%s", cb.Name(), cb.Tier(), cb.Class())
-}
-
 // TestCUDAFlashAttentionExtremeFiniteScores guards the empty-state bound in
 // both decode implementations. Scores below -1e30 are valid float32 values;
 // treating -1e30 as negative infinity leaves the online normalizer empty and

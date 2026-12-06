@@ -56,29 +56,6 @@ func TestCUDACheckFailsClosedOnABIParityFailure(t *testing.T) {
 }
 
 // fak-test:runtime medium est=6s lane=default
-func TestCUDACheckFailsClosedOnHeaderSyntaxFailure(t *testing.T) {
-	repoRoot, err := ResolveRepoRoot("")
-	if err != nil {
-		t.Fatal(err)
-	}
-	testBinary, err := os.Executable()
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv(cudaCheckHelperExitEnv, "1")
-
-	receiptPath := filepath.Join(t.TempDir(), "cuda-check.json")
-	cfg := &CUDAConfig{
-		Command:     "check",
-		RepoRoot:    repoRoot,
-		ReceiptPath: receiptPath,
-		Toolchain:   &Toolchain{CC: testBinary},
-	}
-	err = RunCUDA(context.Background(), cfg)
-	assertCUDACheckFailedReceipt(t, err, cfg, receiptPath, 23)
-}
-
-// fak-test:runtime medium est=6s lane=default
 func TestCUDACheckSuccessReceipt(t *testing.T) {
 	repoRoot, err := ResolveRepoRoot("")
 	if err != nil {

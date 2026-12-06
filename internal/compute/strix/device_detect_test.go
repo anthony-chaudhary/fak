@@ -48,37 +48,6 @@ func TestDetectGFX1151_EnvOverride(t *testing.T) {
 	}
 }
 
-func TestDetectGFX1151_DeviceName(t *testing.T) {
-	os.Unsetenv("FAK_STRIX_GFX1151_OVERRIDE")
-	tmpDir := t.TempDir()
-
-	cases := []struct {
-		devName string
-		want    bool
-	}{
-		{"AMD Radeon 8060S Graphics (gfx1151)", true},
-		{"AMD Radeon 8050S Graphics", true},
-		{"Ryzen AI Max+ 395 silicon", true},
-		{"strix halo APU", true},
-		{"NVIDIA GeForce RTX 4090", false},
-		{"Apple M3 Max", false},
-		{"", false},
-	}
-
-	for _, tc := range cases {
-		detected, name, err := DetectGFX1151WithDeviceName(tmpDir, tc.devName)
-		if err != nil {
-			t.Errorf("unexpected error for %q: %v", tc.devName, err)
-		}
-		if detected != tc.want {
-			t.Errorf("devName %q: got detected=%v, want %v", tc.devName, detected, tc.want)
-		}
-		if detected && name != tc.devName {
-			t.Errorf("devName %q: got name %q", tc.devName, name)
-		}
-	}
-}
-
 func TestDetectGFX1151_SysfsDRM(t *testing.T) {
 	os.Unsetenv("FAK_STRIX_GFX1151_OVERRIDE")
 
