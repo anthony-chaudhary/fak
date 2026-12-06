@@ -1,7 +1,8 @@
 package tokenizer
 
 import (
-	"reflect"
+	"encoding/binary"
+	"math/bits"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -15,6 +16,12 @@ const (
 	asciiSpace
 	asciiPunct
 	asciiNL
+)
+
+const (
+	swarLoBit uint64 = 0x0101010101010101
+	swarHiBit uint64 = 0x8080808080808080
+	swarASCII uint64 = 0x7F7F7F7F7F7F7F7F
 )
 
 var asciiClass = func() [128]uint8 {
@@ -42,20 +49,200 @@ var asciiClass = func() [128]uint8 {
 	return t
 }()
 
-var (
-	ptrPreTokByteLevel = reflect.ValueOf(preTokenizeByteLevel).Pointer()
-	ptrPreTokQwen      = reflect.ValueOf(preTokenizeQwen).Pointer()
-	ptrPreTokGLM4      = reflect.ValueOf(preTokenizeGLM4).Pointer()
-	ptrPreTokDeepSeek3 = reflect.ValueOf(preTokenizeDeepSeek3).Pointer()
-	ptrPreTokO200k     = reflect.ValueOf(preTokenizeO200k).Pointer()
-)
+func loadUint64LE(s string, i int) uint64 {
+	var buf [8]byte
+	copy(buf[:], s[i:i+8])
+	return binary.LittleEndian.Uint64(buf[:])
+}
 
-func normalizeInvalidUTF8(s string) string {
-	if utf8.ValidString(s) {
-		return s
+func swarIsRange(a uint64, lo, hi byte) uint64 {
+	ge := (a + uint64(128-lo)*swarLoBit) & swarHiBit
+	gt := (a + uint64(127-hi)*swarLoBit) & swarHiBit
+	return ge &^ gt
+}
+
+func swarIsEq(a uint64, c byte) uint64 {
+	z := a ^ (uint64(c) * swarLoBit)
+	return ((z + swarASCII) & swarHiBit) ^ swarHiBit
+}
+
+func swarASCIILetterMask(a uint64) uint64 {
+	return swarIsRange(a|0x2020202020202020, 'a', 'z')
+}
+
+func swarASCIIDigitMask(a uint64) uint64 {
+	return swarIsRange(a, '0', '9')
+}
+
+func swarASCIISpaceMask(a uint64) uint64 {
+	return swarIsEq(a, ' ') | swarIsRange(a, '\t', '\r')
+}
+
+func scanASCIILetterRun(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		nonASCII := w & swarHiBit
+		notLetter := (swarASCIILetterMask(w&swarASCII) ^ swarHiBit) | nonASCII
+		if notLetter != 0 {
+			return i + (bits.TrailingZeros64(notLetter) >> 3)
+		}
+		i += 8
 	}
+	for i < end && s[i] < utf8.RuneSelf && asciiClass[s[i]]&asciiLetter != 0 {
+		i++
+	}
+	return i
+}
+
+func scanASCIIDigitRun(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		nonASCII := w & swarHiBit
+		notDigit := (swarASCIIDigitMask(w&swarASCII) ^ swarHiBit) | nonASCII
+		if notDigit != 0 {
+			return i + (bits.TrailingZeros64(notDigit) >> 3)
+		}
+		i += 8
+	}
+	for i < end && s[i] < utf8.RuneSelf && asciiClass[s[i]]&asciiDigit != 0 {
+		i++
+	}
+	return i
+}
+
+func scanASCIISpaceRun(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		nonASCII := w & swarHiBit
+		notSpace := (swarASCIISpaceMask(w&swarASCII) ^ swarHiBit) | nonASCII
+		if notSpace != 0 {
+			return i + (bits.TrailingZeros64(notSpace) >> 3)
+		}
+		i += 8
+	}
+	for i < end && s[i] < utf8.RuneSelf && asciiClass[s[i]]&asciiSpace != 0 {
+		i++
+	}
+	return i
+}
+
+func scanASCIINonSpaceAlnumRun(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		nonASCII := w & swarHiBit
+		a := w & swarASCII
+		stop := swarASCIILetterMask(a) | swarASCIIDigitMask(a) | swarASCIISpaceMask(a) | nonASCII
+		if stop != 0 {
+			return i + (bits.TrailingZeros64(stop) >> 3)
+		}
+		i += 8
+	}
+	for i < end && s[i] < utf8.RuneSelf && asciiClass[s[i]]&(asciiSpace|asciiLetter|asciiDigit) == 0 {
+		i++
+	}
+	return i
+}
+
+func scanASCIIUpperRun(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		nonASCII := w & swarHiBit
+		notUpper := (swarIsRange(w&swarASCII, 'A', 'Z') ^ swarHiBit) | nonASCII
+		if notUpper != 0 {
+			return i + (bits.TrailingZeros64(notUpper) >> 3)
+		}
+		i += 8
+	}
+	for i < end && s[i] < utf8.RuneSelf && asciiClass[s[i]]&asciiUpper != 0 {
+		i++
+	}
+	return i
+}
+
+func scanASCIILowerRun(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		nonASCII := w & swarHiBit
+		notLower := (swarIsRange(w&swarASCII, 'a', 'z') ^ swarHiBit) | nonASCII
+		if notLower != 0 {
+			return i + (bits.TrailingZeros64(notLower) >> 3)
+		}
+		i += 8
+	}
+	for i < end && s[i] < utf8.RuneSelf && asciiClass[s[i]]&asciiLower != 0 {
+		i++
+	}
+	return i
+}
+
+func scanASCIIPunctRun(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		nonASCII := w & swarHiBit
+		a := w & swarASCII
+		inPrint := swarIsRange(a, 0x21, 0x7E)
+		stop := (inPrint ^ swarHiBit) | swarASCIILetterMask(a) | swarASCIIDigitMask(a) | nonASCII
+		if stop != 0 {
+			return i + (bits.TrailingZeros64(stop) >> 3)
+		}
+		i += 8
+	}
+	for i < end && s[i] < utf8.RuneSelf && asciiClass[s[i]]&asciiPunct != 0 {
+		i++
+	}
+	return i
+}
+
+func scanDS3NonDigitASCII(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		nonASCII := w & swarHiBit
+		stop := swarASCIIDigitMask(w&swarASCII) | nonASCII
+		if stop != 0 {
+			return i + (bits.TrailingZeros64(stop) >> 3)
+		}
+		i += 8
+	}
+	return i
+}
+
+func scanASCIIOnly(s string, i, end int) int {
+	for i+8 <= end {
+		w := loadUint64LE(s, i)
+		if nonASCII := w & swarHiBit; nonASCII != 0 {
+			return i + (bits.TrailingZeros64(nonASCII) >> 3)
+		}
+		i += 8
+	}
+	return i
+}
+
+func scanASCIISpaceRunWithNL(s string, i, end int) (int, int, int, int) {
+	j := i
+	lastNLEnd := -1
+	lastRuneStart := i
+	runeCount := 0
+	for j+8 <= end {
+		w := loadUint64LE(s, j)
+		nonASCII := w & swarHiBit
+		a := w & swarASCII
+		notSpace := (swarASCIISpaceMask(a) ^ swarHiBit) | nonASCII
+		if notSpace != 0 {
+			break
+		}
+		if hasNL := swarIsEq(a, '\n') | swarIsEq(a, '\r'); hasNL != 0 {
+			lastNLEnd = j + ((63 - bits.LeadingZeros64(hasNL)) >> 3) + 1
+		}
+		lastRuneStart = j + 7
+		j += 8
+		runeCount += 8
+	}
+	return j, lastNLEnd, lastRuneStart, runeCount
+}
+
+func replaceInvalidUTF8(s string) string {
 	var b strings.Builder
-	b.Grow(len(s))
+	b.Grow(len(s) + 2)
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		b.WriteRune(r)
@@ -64,11 +251,29 @@ func normalizeInvalidUTF8(s string) string {
 	return b.String()
 }
 
+func emitNormalizedPiece(piece string, invalid bool, emit func(string) error) error {
+	if invalid && !utf8.ValidString(piece) {
+		return emit(replaceInvalidUTF8(piece))
+	}
+	return emit(piece)
+}
+
 func decodeRuneAt(s string, i int) (rune, int) {
 	if b := s[i]; b < utf8.RuneSelf {
 		return rune(b), 1
 	}
 	return utf8.DecodeRuneInString(s[i:])
+}
+
+func decodeRuneAtTrack(s string, i int, invalid *bool) (rune, int) {
+	if b := s[i]; b < utf8.RuneSelf {
+		return rune(b), 1
+	}
+	r, sz := utf8.DecodeRuneInString(s[i:])
+	if r == utf8.RuneError && sz == 1 {
+		*invalid = true
+	}
+	return r, sz
 }
 
 func asciiLowerByte(b byte) byte {
@@ -90,13 +295,6 @@ func isNRune(r rune) bool {
 		return asciiClass[r]&asciiDigit != 0
 	}
 	return unicode.IsNumber(r)
-}
-
-func isDigitRune(r rune) bool {
-	if r < utf8.RuneSelf {
-		return asciiClass[r]&asciiDigit != 0
-	}
-	return unicode.IsDigit(r)
 }
 
 func isWSRune(r rune) bool {
@@ -135,6 +333,17 @@ func isNonSpaceAlnumByte(s string, i int) (bool, int) {
 		return asciiClass[b]&(asciiSpace|asciiLetter|asciiDigit) == 0, 1
 	}
 	r, sz := utf8.DecodeRuneInString(s[i:])
+	return !unicode.IsSpace(r) && !unicode.IsLetter(r) && !unicode.IsNumber(r), sz
+}
+
+func isNonSpaceAlnumByteTrack(s string, i int, invalid *bool) (bool, int) {
+	if b := s[i]; b < utf8.RuneSelf {
+		return asciiClass[b]&(asciiSpace|asciiLetter|asciiDigit) == 0, 1
+	}
+	r, sz := utf8.DecodeRuneInString(s[i:])
+	if r == utf8.RuneError && sz == 1 {
+		*invalid = true
+	}
 	return !unicode.IsSpace(r) && !unicode.IsLetter(r) && !unicode.IsNumber(r), sz
 }
 
@@ -224,14 +433,14 @@ func ds3PunctOrSymbolByte(s string, i int) (bool, int) {
 }
 
 func forEachPieceQwen(text string, emit func(string) error) error {
-	text = normalizeInvalidUTF8(text)
 	n := len(text)
 	for i := 0; i < n; {
-		m := matchQwenAtBytes(text, i)
+		invalid := false
+		m := matchQwenAtBytes(text, i, &invalid)
 		if m <= 0 {
-			_, m = decodeRuneAt(text, i)
+			_, m = decodeRuneAtTrack(text, i, &invalid)
 		}
-		if err := emit(text[i : i+m]); err != nil {
+		if err := emitNormalizedPiece(text[i:i+m], invalid, emit); err != nil {
 			return err
 		}
 		i += m
@@ -240,14 +449,14 @@ func forEachPieceQwen(text string, emit func(string) error) error {
 }
 
 func forEachPieceGLM4(text string, emit func(string) error) error {
-	text = normalizeInvalidUTF8(text)
 	n := len(text)
 	for i := 0; i < n; {
-		m := matchGLM4AtBytes(text, i)
+		invalid := false
+		m := matchGLM4AtBytes(text, i, &invalid)
 		if m <= 0 {
-			_, m = decodeRuneAt(text, i)
+			_, m = decodeRuneAtTrack(text, i, &invalid)
 		}
-		if err := emit(text[i : i+m]); err != nil {
+		if err := emitNormalizedPiece(text[i:i+m], invalid, emit); err != nil {
 			return err
 		}
 		i += m
@@ -255,7 +464,7 @@ func forEachPieceGLM4(text string, emit func(string) error) error {
 	return nil
 }
 
-func matchGLM4AtBytes(s string, i int) int {
+func matchGLM4AtBytes(s string, i int, invalid *bool) int {
 	if ok, sz := isNByte(s, i); ok {
 		j := i + sz
 		for count := 1; j < len(s) && count < 3; count++ {
@@ -267,12 +476,12 @@ func matchGLM4AtBytes(s string, i int) int {
 		}
 		return j - i
 	}
-	return matchQwenAtBytes(s, i)
+	return matchQwenAtBytes(s, i, invalid)
 }
 
-func matchQwenAtBytes(s string, i int) int {
+func matchQwenAtBytes(s string, i int, invalid *bool) int {
 	n := len(s)
-	r, sz := decodeRuneAt(s, i)
+	r, sz := decodeRuneAtTrack(s, i, invalid)
 
 	if r == '\'' && i+1 < n {
 		c1 := asciiLowerByte(s[i+1])
@@ -292,8 +501,15 @@ func matchQwenAtBytes(s string, i int) int {
 		if r != '\r' && r != '\n' && !isLRune(r) && !isNRune(r) {
 			j += sz
 		}
-		k := j
+		k := scanASCIILetterRun(s, j, n)
 		for k < n {
+			if s[k] < utf8.RuneSelf {
+				if asciiClass[s[k]]&asciiLetter == 0 {
+					break
+				}
+				k = scanASCIILetterRun(s, k, n)
+				continue
+			}
 			ok, csz := isLByte(s, k)
 			if !ok {
 				break
@@ -315,8 +531,16 @@ func matchQwenAtBytes(s string, i int) int {
 			j++
 		}
 		start := j
+		j = scanASCIINonSpaceAlnumRun(s, j, n)
 		for j < n {
-			ok, csz := isNonSpaceAlnumByte(s, j)
+			if s[j] < utf8.RuneSelf {
+				if asciiClass[s[j]]&(asciiSpace|asciiLetter|asciiDigit) != 0 {
+					break
+				}
+				j = scanASCIINonSpaceAlnumRun(s, j, n)
+				continue
+			}
+			ok, csz := isNonSpaceAlnumByteTrack(s, j, invalid)
 			if !ok {
 				break
 			}
@@ -331,10 +555,7 @@ func matchQwenAtBytes(s string, i int) int {
 	}
 
 	if isWSRune(r) {
-		j := i
-		lastNLEnd := -1
-		lastRuneStart := i
-		runeCount := 0
+		j, lastNLEnd, lastRuneStart, runeCount := scanASCIISpaceRunWithNL(s, i, n)
 		for j < n {
 			ok, csz := isWSByte(s, j)
 			if !ok {
@@ -360,14 +581,14 @@ func matchQwenAtBytes(s string, i int) int {
 }
 
 func forEachPieceO200k(text string, emit func(string) error) error {
-	text = normalizeInvalidUTF8(text)
 	n := len(text)
 	for i := 0; i < n; {
-		m := matchO200kAtBytes(text, i)
+		invalid := false
+		m := matchO200kAtBytes(text, i, &invalid)
 		if m <= 0 {
-			_, m = decodeRuneAt(text, i)
+			_, m = decodeRuneAtTrack(text, i, &invalid)
 		}
-		if err := emit(text[i : i+m]); err != nil {
+		if err := emitNormalizedPiece(text[i:i+m], invalid, emit); err != nil {
 			return err
 		}
 		i += m
@@ -375,9 +596,9 @@ func forEachPieceO200k(text string, emit func(string) error) error {
 	return nil
 }
 
-func matchO200kAtBytes(s string, i int) int {
+func matchO200kAtBytes(s string, i int, invalid *bool) int {
 	n := len(s)
-	r, sz := decodeRuneAt(s, i)
+	r, sz := decodeRuneAtTrack(s, i, invalid)
 	prefixedOK := isO200kPrefixRune(r) && i+sz < n
 
 	if prefixedOK {
@@ -412,13 +633,21 @@ func matchO200kAtBytes(s string, i int) int {
 	{
 		j := i
 		if r == ' ' && j+1 < n {
-			if ok, _ := isNonSpaceAlnumByte(s, j+1); ok {
+			if ok, _ := isNonSpaceAlnumByteTrack(s, j+1, invalid); ok {
 				j++
 			}
 		}
 		start := j
+		j = scanASCIINonSpaceAlnumRun(s, j, n)
 		for j < n {
-			ok, csz := isNonSpaceAlnumByte(s, j)
+			if s[j] < utf8.RuneSelf {
+				if asciiClass[s[j]]&(asciiSpace|asciiLetter|asciiDigit) != 0 {
+					break
+				}
+				j = scanASCIINonSpaceAlnumRun(s, j, n)
+				continue
+			}
+			ok, csz := isNonSpaceAlnumByteTrack(s, j, invalid)
 			if !ok {
 				break
 			}
@@ -435,10 +664,7 @@ func matchO200kAtBytes(s string, i int) int {
 	if !isWSRune(r) {
 		return 0
 	}
-	j := i
-	lastNLEnd := -1
-	lastRuneStart := i
-	runeCount := 0
+	j, lastNLEnd, lastRuneStart, runeCount := scanASCIISpaceRunWithNL(s, i, n)
 	for j < n {
 		ok, csz := isWSByte(s, j)
 		if !ok {
@@ -462,8 +688,15 @@ func matchO200kAtBytes(s string, i int) int {
 
 func o200kWordLowerTailBytes(s string, j int) int {
 	n := len(s)
-	a := j
+	a := scanASCIIUpperRun(s, j, n)
 	for a < n {
+		if s[a] < utf8.RuneSelf {
+			if asciiClass[s[a]]&asciiUpper == 0 {
+				break
+			}
+			a = scanASCIIUpperRun(s, a, n)
+			continue
+		}
 		ok, sz := isO200kUpperByte(s, a)
 		if !ok {
 			break
@@ -471,8 +704,15 @@ func o200kWordLowerTailBytes(s string, j int) int {
 		a += sz
 	}
 	for x := a; ; {
-		y := x
+		y := scanASCIILowerRun(s, x, n)
 		for y < n {
+			if s[y] < utf8.RuneSelf {
+				if asciiClass[s[y]]&asciiLower == 0 {
+					break
+				}
+				y = scanASCIILowerRun(s, y, n)
+				continue
+			}
 			ok, sz := isO200kLowerByte(s, y)
 			if !ok {
 				break
@@ -497,8 +737,15 @@ func o200kWordLowerTailBytes(s string, j int) int {
 
 func o200kWordUpperHeadBytes(s string, j int) int {
 	n := len(s)
-	a := j
+	a := scanASCIIUpperRun(s, j, n)
 	for a < n {
+		if s[a] < utf8.RuneSelf {
+			if asciiClass[s[a]]&asciiUpper == 0 {
+				break
+			}
+			a = scanASCIIUpperRun(s, a, n)
+			continue
+		}
 		ok, sz := isO200kUpperByte(s, a)
 		if !ok {
 			break
@@ -508,7 +755,15 @@ func o200kWordUpperHeadBytes(s string, j int) int {
 	if a == j {
 		return j
 	}
+	a = scanASCIILowerRun(s, a, n)
 	for a < n {
+		if s[a] < utf8.RuneSelf {
+			if asciiClass[s[a]]&asciiLower == 0 {
+				break
+			}
+			a = scanASCIILowerRun(s, a, n)
+			continue
+		}
 		ok, sz := isO200kLowerByte(s, a)
 		if !ok {
 			break
@@ -539,87 +794,95 @@ func o200kContractionBytes(s string, k int) int {
 }
 
 func forEachPieceDeepSeek3(text string, emit func(string) error) error {
-	text = normalizeInvalidUTF8(text)
 	if text == "" {
 		return nil
 	}
-	return ds3Stage1(text, 0, len(text), emit)
+	sawInvalid := false
+	return ds3Stage1(text, 0, len(text), &sawInvalid, emit)
 }
 
-func ds3Stage1(s string, start, end int, emit func(string) error) error {
+func ds3Stage1(s string, start, end int, sawInvalid *bool, emit func(string) error) error {
 	gap := start
 	for i := start; i < end; {
+		i = scanDS3NonDigitASCII(s, i, end)
+		if i >= end {
+			break
+		}
 		m := matchDeepSeek3DigitsBytes(s, i, end)
 		if m == 0 {
-			_, sz := decodeRuneAt(s, i)
+			_, sz := decodeRuneAtTrack(s, i, sawInvalid)
 			i += sz
 			continue
 		}
 		if i > gap {
-			if err := ds3Stage2(s, gap, i, emit); err != nil {
+			if err := ds3Stage2(s, gap, i, sawInvalid, emit); err != nil {
 				return err
 			}
 		}
-		if err := ds3Stage2(s, i, i+m, emit); err != nil {
+		if err := ds3Stage2(s, i, i+m, sawInvalid, emit); err != nil {
 			return err
 		}
 		i += m
 		gap = i
 	}
 	if gap < end {
-		return ds3Stage2(s, gap, end, emit)
+		return ds3Stage2(s, gap, end, sawInvalid, emit)
 	}
 	return nil
 }
 
-func ds3Stage2(s string, start, end int, emit func(string) error) error {
+func ds3Stage2(s string, start, end int, sawInvalid *bool, emit func(string) error) error {
 	gap := start
 	for i := start; i < end; {
+		i = scanASCIIOnly(s, i, end)
+		if i >= end {
+			break
+		}
 		m := matchDeepSeek3CJKBytes(s, i, end)
 		if m == 0 {
-			_, sz := decodeRuneAt(s, i)
+			_, sz := decodeRuneAtTrack(s, i, sawInvalid)
 			i += sz
 			continue
 		}
 		if i > gap {
-			if err := ds3Stage3(s, gap, i, emit); err != nil {
+			if err := ds3Stage3(s, gap, i, sawInvalid, emit); err != nil {
 				return err
 			}
 		}
-		if err := ds3Stage3(s, i, i+m, emit); err != nil {
+		if err := ds3Stage3(s, i, i+m, sawInvalid, emit); err != nil {
 			return err
 		}
 		i += m
 		gap = i
 	}
 	if gap < end {
-		return ds3Stage3(s, gap, end, emit)
+		return ds3Stage3(s, gap, end, sawInvalid, emit)
 	}
 	return nil
 }
 
-func ds3Stage3(s string, start, end int, emit func(string) error) error {
+func ds3Stage3(s string, start, end int, sawInvalid *bool, emit func(string) error) error {
 	gap := start
 	for i := start; i < end; {
-		m := matchDeepSeek3MainBytes(s, i, end)
+		m := matchDeepSeek3MainBytes(s, i, end, sawInvalid)
 		if m == 0 {
-			_, sz := decodeRuneAt(s, i)
+			_, sz := decodeRuneAtTrack(s, i, sawInvalid)
 			i += sz
 			continue
 		}
 		if i > gap {
-			if err := emit(s[gap:i]); err != nil {
+			if err := emitNormalizedPiece(s[gap:i], *sawInvalid, emit); err != nil {
 				return err
 			}
 		}
-		if err := emit(s[i : i+m]); err != nil {
+		if err := emitNormalizedPiece(s[i:i+m], *sawInvalid, emit); err != nil {
 			return err
 		}
 		i += m
 		gap = i
 	}
 	if gap < end {
-		return emit(s[gap:end])
+		return emitNormalizedPiece(s[gap:end], *sawInvalid, emit)
 	}
 	return nil
 }
@@ -651,22 +914,26 @@ func matchDeepSeek3CJKBytes(s string, i, end int) int {
 	return j - i
 }
 
-func matchDeepSeek3MainBytes(s string, i, end int) int {
-	r, sz := decodeRuneAt(s, i)
+func matchDeepSeek3MainBytes(s string, i, end int, sawInvalid *bool) int {
+	r, sz := decodeRuneAtTrack(s, i, sawInvalid)
 
 	if r < utf8.RuneSelf && asciiClass[r]&asciiPunct != 0 {
-		j := i + 1
-		for j < end && s[j] < utf8.RuneSelf && asciiClass[s[j]]&asciiLetter != 0 {
-			j++
-		}
+		j := scanASCIILetterRun(s, i+1, end)
 		if j > i+1 {
 			return j - i
 		}
 	}
 
 	if r != '\r' && r != '\n' && !ds3LetterRune(r) && !ds3PunctOrSymbolRune(r) {
-		j := i + sz
+		j := scanASCIILetterRun(s, i+sz, end)
 		for j < end {
+			if s[j] < utf8.RuneSelf {
+				if asciiClass[s[j]]&asciiLetter == 0 {
+					break
+				}
+				j = scanASCIILetterRun(s, j, end)
+				continue
+			}
 			ok, csz := ds3LetterOrMarkByte(s, j)
 			if !ok {
 				break
@@ -678,8 +945,15 @@ func matchDeepSeek3MainBytes(s string, i, end int) int {
 		}
 	}
 	if ds3LetterOrMarkRune(r) {
-		j := i + sz
+		j := scanASCIILetterRun(s, i+sz, end)
 		for j < end {
+			if s[j] < utf8.RuneSelf {
+				if asciiClass[s[j]]&asciiLetter == 0 {
+					break
+				}
+				j = scanASCIILetterRun(s, j, end)
+				continue
+			}
 			ok, csz := ds3LetterOrMarkByte(s, j)
 			if !ok {
 				break
@@ -695,7 +969,15 @@ func matchDeepSeek3MainBytes(s string, i, end int) int {
 			j++
 		}
 		start := j
+		j = scanASCIIPunctRun(s, j, end)
 		for j < end {
+			if s[j] < utf8.RuneSelf {
+				if asciiClass[s[j]]&asciiPunct == 0 {
+					break
+				}
+				j = scanASCIIPunctRun(s, j, end)
+				continue
+			}
 			ok, csz := ds3PunctOrSymbolByte(s, j)
 			if !ok {
 				break
@@ -713,10 +995,7 @@ func matchDeepSeek3MainBytes(s string, i, end int) int {
 	if !ds3SpaceRune(r) {
 		return 0
 	}
-	j := i
-	lastNLEnd := -1
-	lastRuneStart := i
-	runeCount := 0
+	j, lastNLEnd, lastRuneStart, runeCount := scanASCIISpaceRunWithNL(s, i, end)
 	for j < end {
 		ok, csz := ds3SpaceByte(s, j)
 		if !ok {
@@ -758,8 +1037,15 @@ func matchByteLevelContraction(s string) int {
 }
 
 func consumeLetterRunBytes(s string) int {
-	n := 0
+	n := scanASCIILetterRun(s, 0, len(s))
 	for n < len(s) {
+		if s[n] < utf8.RuneSelf {
+			if asciiClass[s[n]]&asciiLetter == 0 {
+				break
+			}
+			n = scanASCIILetterRun(s, n, len(s))
+			continue
+		}
 		ok, sz := isLByte(s, n)
 		if !ok {
 			break
@@ -770,8 +1056,15 @@ func consumeLetterRunBytes(s string) int {
 }
 
 func consumeNumberRunBytes(s string) int {
-	n := 0
+	n := scanASCIIDigitRun(s, 0, len(s))
 	for n < len(s) {
+		if s[n] < utf8.RuneSelf {
+			if asciiClass[s[n]]&asciiDigit == 0 {
+				break
+			}
+			n = scanASCIIDigitRun(s, n, len(s))
+			continue
+		}
 		ok, sz := isNByte(s, n)
 		if !ok {
 			break
@@ -782,8 +1075,15 @@ func consumeNumberRunBytes(s string) int {
 }
 
 func consumeSpaceRunBytes(s string) int {
-	n := 0
+	n := scanASCIISpaceRun(s, 0, len(s))
 	for n < len(s) {
+		if s[n] < utf8.RuneSelf {
+			if asciiClass[s[n]]&asciiSpace == 0 {
+				break
+			}
+			n = scanASCIISpaceRun(s, n, len(s))
+			continue
+		}
 		ok, sz := isWSByte(s, n)
 		if !ok {
 			break
@@ -794,8 +1094,15 @@ func consumeSpaceRunBytes(s string) int {
 }
 
 func consumeNonSpaceAlnumRunBytes(s string) int {
-	n := 0
+	n := scanASCIINonSpaceAlnumRun(s, 0, len(s))
 	for n < len(s) {
+		if s[n] < utf8.RuneSelf {
+			if asciiClass[s[n]]&(asciiSpace|asciiLetter|asciiDigit) != 0 {
+				break
+			}
+			n = scanASCIINonSpaceAlnumRun(s, n, len(s))
+			continue
+		}
 		ok, sz := isNonSpaceAlnumByte(s, n)
 		if !ok {
 			break
@@ -822,26 +1129,31 @@ func consumeNonSpaceWithOptionalSpaceBytes(s string) int {
 func forEachPieceByteLevel(text string, emit func(string) error) error {
 	s := text
 	for len(s) > 0 {
-		if spaces := leadingSpaces(s); spaces > 0 {
+		if spaces := consumeSpaceRunBytes(s); spaces > 0 {
 			if spaces == len(s) {
 				return emit(s)
 			}
 			nextRune, _ := decodeRuneAt(s, spaces)
-			nextIsDigit := isDigitRune(nextRune)
-			if spaces > 1 || nextIsDigit {
-				emitN := spaces
-				if !nextIsDigit && s[spaces-1] == ' ' {
-					emitN--
+			if isNRune(nextRune) {
+				if err := emit(s[:spaces]); err != nil {
+					return err
 				}
-				if emitN > 0 {
-					if err := emit(s[:emitN]); err != nil {
-						return err
-					}
-					s = s[emitN:]
-					continue
-				}
+				s = s[spaces:]
+				continue
 			}
-			if s[0] == ' ' && !nextIsDigit {
+			lastSize := 1
+			if s[spaces-1] >= utf8.RuneSelf {
+				_, lastSize = utf8.DecodeLastRuneInString(s[:spaces])
+			}
+			if spaces > lastSize {
+				emitN := spaces - lastSize
+				if err := emit(s[:emitN]); err != nil {
+					return err
+				}
+				s = s[emitN:]
+				continue
+			}
+			if s[0] == ' ' {
 				n := consumeNonSpaceWithOptionalSpaceBytes(s)
 				if err := emit(s[:n]); err != nil {
 					return err
@@ -863,7 +1175,7 @@ func forEachPieceByteLevel(text string, emit func(string) error) error {
 			continue
 		}
 		r, size := decodeRuneAt(s, 0)
-		if isDigitRune(r) {
+		if isNRune(r) {
 			if err := emit(s[:size]); err != nil {
 				return err
 			}
@@ -954,21 +1266,7 @@ func (t *Tokenizer) forEachOrdinaryPiece(chunk string, emit func(string) error) 
 	case hfByteLevelRegex:
 		return forEachPieceHFByteLevel(chunk, emit)
 	default:
-		if t.split == nil {
-			return forEachPieceByteLevel(chunk, emit)
-		}
-		switch reflect.ValueOf(t.split).Pointer() {
-		case ptrPreTokByteLevel:
-			return forEachPieceByteLevel(chunk, emit)
-		case ptrPreTokQwen:
-			return forEachPieceQwen(chunk, emit)
-		case ptrPreTokGLM4:
-			return forEachPieceGLM4(chunk, emit)
-		case ptrPreTokDeepSeek3:
-			return forEachPieceDeepSeek3(chunk, emit)
-		case ptrPreTokO200k:
-			return forEachPieceO200k(chunk, emit)
-		default:
+		if t.customSplit && t.split != nil {
 			for _, p := range t.split(chunk) {
 				if err := emit(p); err != nil {
 					return err
@@ -976,5 +1274,6 @@ func (t *Tokenizer) forEachOrdinaryPiece(chunk string, emit func(string) error) 
 			}
 			return nil
 		}
+		return forEachPieceByKind(t.preTokKind, chunk, emit)
 	}
 }

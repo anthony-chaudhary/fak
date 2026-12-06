@@ -14,6 +14,7 @@ func TestEncodeTransientReusesPrefixWithoutEvictingRequest(t *testing.T) {
 		split = preTokenizeByteLevel
 	}
 	actualBytes := 0
+	tok.customSplit = true
 	tok.split = func(text string) []string {
 		actualBytes += len(text)
 		return split(text)

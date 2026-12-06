@@ -45,6 +45,7 @@ type Tokenizer struct {
 	mergeRank        map[tokenPair]int
 	preTokKind       preTokKind
 	split            func(string) []string
+	customSplit      bool
 	// metaspace selects SentencePiece-style tokenization (Gemma 4): the vocab/merges
 	// use ▁ (U+2581) for a space and store literal UTF-8 rather than the GPT-2 byte-level
 	// alphabet, so encode replaces spaces with ▁ (no byte-level remap) and decode maps ▁
@@ -752,20 +753,24 @@ func preTokenizeByteLevel(s string) []string {
 				out = append(out, s)
 				break
 			}
-			_, nextSize := utf8.DecodeRuneInString(s[spaces:])
-			next := s[spaces : spaces+nextSize]
-			if spaces > 1 || isDigitString(next) {
-				emit := spaces
-				if !isDigitString(next) && s[spaces-1] == ' ' {
-					emit--
-				}
-				if emit > 0 {
-					out = append(out, s[:emit])
-					s = s[emit:]
-					continue
-				}
+			nextRune, _ := utf8.DecodeRuneInString(s[spaces:])
+			nextIsNum := unicode.IsNumber(nextRune)
+			if nextIsNum {
+				out = append(out, s[:spaces])
+				s = s[spaces:]
+				continue
 			}
-			if s[0] == ' ' && !isDigitString(next) {
+			lastSize := 1
+			if s[spaces-1] >= utf8.RuneSelf {
+				_, lastSize = utf8.DecodeLastRuneInString(s[:spaces])
+			}
+			if spaces > lastSize {
+				emit := spaces - lastSize
+				out = append(out, s[:emit])
+				s = s[emit:]
+				continue
+			}
+			if s[0] == ' ' {
 				piece, n := consumeNonSpaceWithOptionalSpace(s)
 				out = append(out, piece)
 				s = s[n:]
@@ -781,7 +786,7 @@ func preTokenizeByteLevel(s string) []string {
 			continue
 		}
 		r, size := utf8.DecodeRuneInString(s)
-		if unicode.IsDigit(r) {
+		if unicode.IsNumber(r) {
 			out = append(out, s[:size])
 			s = s[size:]
 			continue
@@ -807,14 +812,7 @@ func preTokenizeByteLevel(s string) []string {
 }
 
 func leadingSpaces(s string) int {
-	n := 0
-	for n < len(s) {
-		if s[n] != ' ' {
-			break
-		}
-		n++
-	}
-	return n
+	return consumeRun(s, unicode.IsSpace)
 }
 
 func consumeNonSpaceWithOptionalSpace(s string) (string, int) {
@@ -857,11 +855,6 @@ func consumeRun(s string, pred func(rune) bool) int {
 		n += size
 	}
 	return n
-}
-
-func isDigitString(s string) bool {
-	r, size := utf8.DecodeRuneInString(s)
-	return size == len(s) && unicode.IsDigit(r)
 }
 
 // preTokenizeQwen implements the explicit Qwen2.5/Qwen3.6 Split regex:

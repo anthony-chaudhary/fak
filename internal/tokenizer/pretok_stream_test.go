@@ -44,6 +44,15 @@ func pretokTestCorpus() []string {
 		"\xed\xa0\x80",
 		"123\xff\xfe456",
 		" \xff\xfe  abc\x80\n\xff",
+		"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789",
+		"        \t\t\t\t\r\n\r\n        abcdefghijklmno",
+		"!!!!!!!!@@@@@@@@########$$$$$$$$%%%%%%%%^^^^^^^^",
+		"HTTPServerXMLParserCamelCaseLongIdentifierName1234567890",
+		"abcdefgh\xffijklmnop\xfeqrstuvwx",
+		"        \xff        \xfe\n",
+		"!!!!!!!!\xff@@@@@@@@\xfe########",
+		" \t\n\r\n  a\t\nb\u00A0\u3000c",
+		"  ⅫⅣ  ٠١٢  123",
 	}
 }
 
@@ -126,7 +135,7 @@ func TestPreTokStreamOrdinaryPiecesParity(t *testing.T) {
 		{name: "glm4", tok: &Tokenizer{preTokKind: preTokGLM4, split: preTokenizeGLM4}},
 		{name: "deepseek3", tok: &Tokenizer{preTokKind: preTokDeepSeek3, split: preTokenizeDeepSeek3}},
 		{name: "o200k", tok: &Tokenizer{preTokKind: preTokO200k, split: preTokenizeO200k}},
-		{name: "custom-split", tok: &Tokenizer{split: customSplit}},
+		{name: "custom-split", tok: &Tokenizer{split: customSplit, customSplit: true}},
 	}
 	inputs := []string{"", "hello world 1234", " leading space", "日本語\U0002EBF0 cafe\u0301's"}
 	for _, tc := range toks {
@@ -326,5 +335,113 @@ func TestSPMFastParity(t *testing.T) {
 	})
 	if allocs > 1 {
 		t.Fatalf("spmOrdinaryFast allocs = %v, want <= 1", allocs)
+	}
+}
+
+func TestPreTokSWARScannerBoundaries(t *testing.T) {
+	t.Run("letters", func(t *testing.T) {
+		for n := 0; n <= 20; n++ {
+			base := strings.Repeat("aZ", (n+1)/2)[:n]
+			for _, term := range []string{"", " ", "0", "@", "[", "`", "{", "\x7f", "\x80", "\xff", "é"} {
+				s := base + term
+				if got := scanASCIILetterRun(s, 0, len(s)); got != n {
+					t.Fatalf("scanASCIILetterRun(%q) = %d, want %d", s, got, n)
+				}
+			}
+		}
+	})
+	t.Run("digits", func(t *testing.T) {
+		for n := 0; n <= 20; n++ {
+			base := strings.Repeat("09", (n+1)/2)[:n]
+			for _, term := range []string{"", "/", ":", " ", "a", "\x7f", "\x80", "\xff", "٠"} {
+				s := base + term
+				if got := scanASCIIDigitRun(s, 0, len(s)); got != n {
+					t.Fatalf("scanASCIIDigitRun(%q) = %d, want %d", s, got, n)
+				}
+			}
+		}
+	})
+	t.Run("spaces", func(t *testing.T) {
+		ws := " \t\n\v\f\r  "
+		for n := 0; n <= 20; n++ {
+			base := strings.Repeat(ws, 4)[:n]
+			for _, term := range []string{"", "\x00", "\x08", "\x0e", "\x1f", "!", "a", "0", "\x7f", "\x80", "\u00A0"} {
+				s := base + term
+				if got := scanASCIISpaceRun(s, 0, len(s)); got != n {
+					t.Fatalf("scanASCIISpaceRun(%q) = %d, want %d", s, got, n)
+				}
+			}
+		}
+	})
+	t.Run("nonspace-alnum", func(t *testing.T) {
+		punct := "!@#$/:=~\x00\x08\x0e\x1f\x7f"
+		for n := 0; n <= 20; n++ {
+			base := strings.Repeat(punct, 3)[:n]
+			for _, term := range []string{"", " ", "\t", "\n", "\r", "A", "z", "0", "9", "\x80", "\xff", "é"} {
+				s := base + term
+				if got := scanASCIINonSpaceAlnumRun(s, 0, len(s)); got != n {
+					t.Fatalf("scanASCIINonSpaceAlnumRun(%q) = %d, want %d", s, got, n)
+				}
+			}
+		}
+	})
+}
+
+func TestPreTokByteLevelWhitespaceAndNumberParity(t *testing.T) {
+	cases := []struct {
+		in   string
+		want []string
+	}{
+		{"\n\nParis", []string{"\n", "\n", "Paris"}},
+		{"\r\nline", []string{"\r", "\n", "line"}},
+		{" \t\n\r\n  \r\n", []string{" \t\n\r\n  \r\n"}},
+		{"\u00A0\u3000a\u00A0\u3000", []string{"\u00A0", "\u3000", "a", "\u00A0\u3000"}},
+		{"   triple", []string{"  ", " triple"}},
+		{" \t a", []string{" \t", " a"}},
+		{"  123", []string{"  ", "1", "2", "3"}},
+		{"  ⅫⅣ", []string{"  ", "Ⅻ", "Ⅳ"}},
+		{" Ⅻ", []string{" ", "Ⅻ"}},
+		{"٠١٢", []string{"٠", "١", "٢"}},
+	}
+	for _, tc := range cases {
+		gotSlice := preTokenizeByteLevel(tc.in)
+		gotStream, err := collectPieces(forEachPieceByteLevel, tc.in)
+		if err != nil {
+			t.Fatalf("in=%q: unexpected err: %v", tc.in, err)
+		}
+		if !reflect.DeepEqual(gotSlice, tc.want) {
+			t.Fatalf("slice in=%q: got %q, want %q", tc.in, gotSlice, tc.want)
+		}
+		if !reflect.DeepEqual(gotStream, tc.want) {
+			t.Fatalf("stream in=%q: got %q, want %q", tc.in, gotStream, tc.want)
+		}
+	}
+}
+
+func TestPreTokStreamZeroAllocsLongSWAR(t *testing.T) {
+	sample := strings.Repeat("HelloWorldIdentifier 1234567890        !!!!!!!!@@@@@@@@   日本語\U0002EBF0 cafe\u0301\r\n", 8)
+	noop := func(string) error { return nil }
+	fns := []struct {
+		name string
+		fn   func(string, func(string) error) error
+	}{
+		{name: "qwen", fn: forEachPieceQwen},
+		{name: "glm4", fn: forEachPieceGLM4},
+		{name: "o200k", fn: forEachPieceO200k},
+		{name: "deepseek3", fn: forEachPieceDeepSeek3},
+		{name: "bytelevel", fn: forEachPieceByteLevel},
+		{name: "hfbytelevel", fn: forEachPieceHFByteLevel},
+	}
+	for _, tc := range fns {
+		t.Run(tc.name, func(t *testing.T) {
+			allocs := testing.AllocsPerRun(100, func() {
+				if err := tc.fn(sample, noop); err != nil {
+					t.Fatal(err)
+				}
+			})
+			if allocs != 0 {
+				t.Fatalf("allocs = %v, want 0", allocs)
+			}
+		})
 	}
 }

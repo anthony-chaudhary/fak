@@ -54,6 +54,21 @@ func resolvePreTokenizer(kind preTokKind) (split func(string) []string, metaspac
 	}
 }
 
+func forEachPieceByKind(kind preTokKind, text string, emit func(string) error) error {
+	switch kind {
+	case preTokQwen:
+		return forEachPieceQwen(text, emit)
+	case preTokGLM4:
+		return forEachPieceGLM4(text, emit)
+	case preTokDeepSeek3:
+		return forEachPieceDeepSeek3(text, emit)
+	case preTokO200k:
+		return forEachPieceO200k(text, emit)
+	default:
+		return forEachPieceByteLevel(text, emit)
+	}
+}
+
 // jsonPreTokKind maps a tokenizer.json pre_tokenizer config to the closed kind. A Split
 // stage marks the explicit-regex family (Qwen/GLM-4); within it, GLM-4 is the variant
 // whose regex groups digits in runs of 1-3. Anything without a Split is the GPT-2
