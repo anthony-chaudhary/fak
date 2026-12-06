@@ -109,7 +109,11 @@ __global__ void k_msa2_index_score_blocks_f32(
   }
   const float inv_sqrt = rsqrtf((float)idx_dim);
   float best = -INFINITY;
-  for (int w = 0; w < n_win; ++w) {
+  int w0 = (b * block_size) / compress;
+  int w1 = ((b + 1) * block_size + compress - 1) / compress;
+  if (w0 < 0) w0 = 0;
+  if (w1 > n_win) w1 = n_win;
+  for (int w = w0; w < w1; ++w) {
     if ((w * compress) / block_size != b) continue;
     const float *ck = comp_k + (size_t)w * idx_dim;
     for (int h = 0; h < n_idx_heads; ++h) {
@@ -142,27 +146,68 @@ __global__ void k_msa2_shared_kv_mqa_attn_f32(
 
   extern __shared__ float smem[];
   float *scores = smem;
-  __shared__ float s_reduce[256];
+  __shared__ float s_q[512];
+  __shared__ float s_warp[8];
+  __shared__ float s_v[8][256];
+
+  for (int d = threadIdx.x; d < head_dim && d < 512; d += blockDim.x) {
+    s_q[d] = qh[d];
+  }
+  __syncthreads();
+
+  const int warp_id = threadIdx.x >> 5;
+  const int lane = threadIdx.x & 31;
+  const int n_warps = blockDim.x >> 5;
 
   float local_max = -INFINITY;
-  for (int i = threadIdx.x; i < n_admitted; i += blockDim.x) {
-    const int kp = admitted[i];
-    const float *kh = shared_kv + (size_t)kp * head_dim;
-    float d = 0.f;
-    for (int j = 0; j < head_dim; ++j) d += qh[j] * kh[j];
-    const float sc = d * scale;
-    scores[i] = sc;
-    if (sc > local_max) local_max = sc;
-  }
-  s_reduce[threadIdx.x] = local_max;
-  __syncthreads();
-  for (int stride = blockDim.x >> 1; stride > 0; stride >>= 1) {
-    if (threadIdx.x < stride && s_reduce[threadIdx.x + stride] > s_reduce[threadIdx.x]) {
-      s_reduce[threadIdx.x] = s_reduce[threadIdx.x + stride];
+  if (head_dim <= 512 && (head_dim & 3) == 0) {
+    const int n_vec = head_dim >> 2;
+    const float4 *sq4 = reinterpret_cast<const float4 *>(s_q);
+    for (int i = warp_id; i < n_admitted; i += n_warps) {
+      const int kp = admitted[i];
+      const float4 *kh4 = reinterpret_cast<const float4 *>(shared_kv + (size_t)kp * head_dim);
+      float d = 0.f;
+      for (int v = lane; v < n_vec; v += 32) {
+        float4 a = sq4[v];
+        float4 b = kh4[v];
+        d += a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w;
+      }
+      for (int off = 16; off > 0; off >>= 1) {
+        d += __shfl_down_sync(0xffffffffu, d, off);
+      }
+      if (lane == 0) {
+        const float sc = d * scale;
+        scores[i] = sc;
+        if (sc > local_max) local_max = sc;
+      }
     }
-    __syncthreads();
+  } else {
+    for (int i = threadIdx.x; i < n_admitted; i += blockDim.x) {
+      const int kp = admitted[i];
+      const float *kh = shared_kv + (size_t)kp * head_dim;
+      float d = 0.f;
+      for (int j = 0; j < head_dim; ++j) d += qh[j] * kh[j];
+      const float sc = d * scale;
+      scores[i] = sc;
+      if (sc > local_max) local_max = sc;
+    }
   }
-  const float mx = s_reduce[0];
+  for (int off = 16; off > 0; off >>= 1) {
+    float other = __shfl_down_sync(0xffffffffu, local_max, off);
+    if (other > local_max) local_max = other;
+  }
+  if (lane == 0) s_warp[warp_id] = local_max;
+  __syncthreads();
+  if (warp_id == 0) {
+    float mx = (lane < n_warps) ? s_warp[lane] : -INFINITY;
+    for (int off = 16; off > 0; off >>= 1) {
+      float other = __shfl_down_sync(0xffffffffu, mx, off);
+      if (other > mx) mx = other;
+    }
+    if (lane == 0) s_warp[0] = mx;
+  }
+  __syncthreads();
+  const float mx = s_warp[0];
 
   float local_sum = 0.f;
   for (int i = threadIdx.x; i < n_admitted; i += blockDim.x) {
@@ -170,26 +215,114 @@ __global__ void k_msa2_shared_kv_mqa_attn_f32(
     scores[i] = e;
     local_sum += e;
   }
-  s_reduce[threadIdx.x] = local_sum;
-  __syncthreads();
-  for (int stride = blockDim.x >> 1; stride > 0; stride >>= 1) {
-    if (threadIdx.x < stride) s_reduce[threadIdx.x] += s_reduce[threadIdx.x + stride];
-    __syncthreads();
+  for (int off = 16; off > 0; off >>= 1) {
+    local_sum += __shfl_down_sync(0xffffffffu, local_sum, off);
   }
-  const float inv_sum = s_reduce[0] > 0.f ? (1.f / s_reduce[0]) : 0.f;
+  if (lane == 0) s_warp[warp_id] = local_sum;
+  __syncthreads();
+  if (warp_id == 0) {
+    float sm = (lane < n_warps) ? s_warp[lane] : 0.f;
+    for (int off = 16; off > 0; off >>= 1) {
+      sm += __shfl_down_sync(0xffffffffu, sm, off);
+    }
+    if (lane == 0) s_warp[0] = sm > 0.f ? (1.f / sm) : 0.f;
+  }
+  __syncthreads();
+  const float inv_sum = s_warp[0];
   for (int i = threadIdx.x; i < n_admitted; i += blockDim.x) {
     scores[i] *= inv_sum;
   }
   __syncthreads();
 
-  for (int d = threadIdx.x; d < v_dim; d += blockDim.x) {
-    float acc = 0.f;
-    for (int i = 0; i < n_admitted; ++i) {
-      const int kp = admitted[i];
-      acc += scores[i] * shared_kv[(size_t)kp * head_dim + rotary_dim + d];
+  if (v_dim <= 256 && (v_dim & 3) == 0 && (rotary_dim & 3) == 0 && (head_dim & 3) == 0) {
+    const int n_v4 = v_dim >> 2;
+    float4 *sv4 = reinterpret_cast<float4 *>(s_v[warp_id]);
+    for (int v = lane; v < n_v4; v += 32) {
+      sv4[v] = make_float4(0.f, 0.f, 0.f, 0.f);
     }
-    oh[d] = acc;
+    for (int i = warp_id; i < n_admitted; i += n_warps) {
+      const float w = scores[i];
+      const int kp = admitted[i];
+      const float4 *vh4 = reinterpret_cast<const float4 *>(shared_kv + (size_t)kp * head_dim + rotary_dim);
+      for (int v = lane; v < n_v4; v += 32) {
+        float4 a = sv4[v];
+        float4 b = vh4[v];
+        a.x += w * b.x;
+        a.y += w * b.y;
+        a.z += w * b.z;
+        a.w += w * b.w;
+        sv4[v] = a;
+      }
+    }
+    __syncthreads();
+    for (int d = threadIdx.x; d < v_dim; d += blockDim.x) {
+      float acc = 0.f;
+      for (int w = 0; w < n_warps; ++w) acc += s_v[w][d];
+      oh[d] = acc;
+    }
+  } else {
+    for (int d = threadIdx.x; d < v_dim; d += blockDim.x) {
+      float acc = 0.f;
+      for (int i = 0; i < n_admitted; ++i) {
+        const int kp = admitted[i];
+        acc += scores[i] * shared_kv[(size_t)kp * head_dim + rotary_dim + d];
+      }
+      oh[d] = acc;
+    }
   }
+}
+
+struct MSA2HostScratch {
+  float *d_q;
+  size_t q_cap;
+  float *d_kv;
+  size_t kv_cap;
+  int *d_adm;
+  size_t adm_cap;
+  float *d_out;
+  size_t out_cap;
+};
+
+static MSA2HostScratch g_msa2_scratch = {};
+
+static int ensure_msa2_scratch(size_t q_bytes, size_t kv_bytes, size_t adm_bytes, size_t out_bytes) {
+  if (q_bytes > g_msa2_scratch.q_cap) {
+    if (g_msa2_scratch.d_q) cudaFree(g_msa2_scratch.d_q);
+    if (fcuda_alloc_status(cudaMalloc(&g_msa2_scratch.d_q, q_bytes)) != cudaSuccess) {
+      g_msa2_scratch.d_q = nullptr;
+      g_msa2_scratch.q_cap = 0;
+      return -2;
+    }
+    g_msa2_scratch.q_cap = q_bytes;
+  }
+  if (kv_bytes > g_msa2_scratch.kv_cap) {
+    if (g_msa2_scratch.d_kv) cudaFree(g_msa2_scratch.d_kv);
+    if (fcuda_alloc_status(cudaMalloc(&g_msa2_scratch.d_kv, kv_bytes)) != cudaSuccess) {
+      g_msa2_scratch.d_kv = nullptr;
+      g_msa2_scratch.kv_cap = 0;
+      return -2;
+    }
+    g_msa2_scratch.kv_cap = kv_bytes;
+  }
+  if (adm_bytes > g_msa2_scratch.adm_cap) {
+    if (g_msa2_scratch.d_adm) cudaFree(g_msa2_scratch.d_adm);
+    if (fcuda_alloc_status(cudaMalloc(&g_msa2_scratch.d_adm, adm_bytes)) != cudaSuccess) {
+      g_msa2_scratch.d_adm = nullptr;
+      g_msa2_scratch.adm_cap = 0;
+      return -2;
+    }
+    g_msa2_scratch.adm_cap = adm_bytes;
+  }
+  if (out_bytes > g_msa2_scratch.out_cap) {
+    if (g_msa2_scratch.d_out) cudaFree(g_msa2_scratch.d_out);
+    if (fcuda_alloc_status(cudaMalloc(&g_msa2_scratch.d_out, out_bytes)) != cudaSuccess) {
+      g_msa2_scratch.d_out = nullptr;
+      g_msa2_scratch.out_cap = 0;
+      return -2;
+    }
+    g_msa2_scratch.out_cap = out_bytes;
+  }
+  return 0;
 }
 
 extern "C" int fcuda_msa2_sparse_mqa_attn_f32(
@@ -205,38 +338,26 @@ extern "C" int fcuda_msa2_sparse_mqa_attn_f32(
     int v_dim,
     float scale) {
   if (n_admitted <= 0 || n_heads <= 0 || head_dim <= 0 || v_dim <= 0) return -1;
-  float *d_q = nullptr, *d_kv = nullptr, *d_out = nullptr;
-  int *d_adm = nullptr;
   const size_t q_bytes = (size_t)n_heads * head_dim * sizeof(float);
   const size_t kv_bytes = (size_t)n_kv_pos * head_dim * sizeof(float);
   const size_t adm_bytes = (size_t)n_admitted * sizeof(int);
   const size_t out_bytes = (size_t)n_heads * v_dim * sizeof(float);
 
-  if (fcuda_alloc_status(cudaMalloc(&d_q, q_bytes)) != cudaSuccess ||
-      fcuda_alloc_status(cudaMalloc(&d_kv, kv_bytes)) != cudaSuccess ||
-      fcuda_alloc_status(cudaMalloc(&d_adm, adm_bytes)) != cudaSuccess ||
-      fcuda_alloc_status(cudaMalloc(&d_out, out_bytes)) != cudaSuccess) {
-    if (d_q) cudaFree(d_q);
-    if (d_kv) cudaFree(d_kv);
-    if (d_adm) cudaFree(d_adm);
-    if (d_out) cudaFree(d_out);
+  if (ensure_msa2_scratch(q_bytes, kv_bytes, adm_bytes, out_bytes) != 0) {
     return -2;
   }
-  cudaMemcpy(d_q, h_q, q_bytes, cudaMemcpyHostToDevice);
-  cudaMemcpy(d_kv, h_shared_kv, kv_bytes, cudaMemcpyHostToDevice);
-  cudaMemcpy(d_adm, h_admitted, adm_bytes, cudaMemcpyHostToDevice);
+  cudaMemcpy(g_msa2_scratch.d_q, h_q, q_bytes, cudaMemcpyHostToDevice);
+  cudaMemcpy(g_msa2_scratch.d_kv, h_shared_kv, kv_bytes, cudaMemcpyHostToDevice);
+  cudaMemcpy(g_msa2_scratch.d_adm, h_admitted, adm_bytes, cudaMemcpyHostToDevice);
 
   const size_t smem = (size_t)n_admitted * sizeof(float);
   k_msa2_shared_kv_mqa_attn_f32<<<n_heads, 256, smem>>>(
-      d_q, d_kv, d_adm, d_out, n_admitted, n_heads, head_dim, rotary_dim, v_dim, scale);
+      g_msa2_scratch.d_q, g_msa2_scratch.d_kv, g_msa2_scratch.d_adm, g_msa2_scratch.d_out,
+      n_admitted, n_heads, head_dim, rotary_dim, v_dim, scale);
   cudaError_t err = cudaDeviceSynchronize();
   if (err == cudaSuccess) {
-    cudaMemcpy(h_out, d_out, out_bytes, cudaMemcpyDeviceToHost);
+    cudaMemcpy(h_out, g_msa2_scratch.d_out, out_bytes, cudaMemcpyDeviceToHost);
   }
-  cudaFree(d_q);
-  cudaFree(d_kv);
-  cudaFree(d_adm);
-  cudaFree(d_out);
   return err == cudaSuccess ? 0 : -3;
 }
 
@@ -264,7 +385,11 @@ __global__ void k_msa2_index_score_packed_f32(
   }
   const float inv_sqrt = rsqrtf((float)idx_dim);
   float best = -INFINITY;
-  for (int w = 0; w < n_win; ++w) {
+  int w0 = (b * block_size) / compress;
+  int w1 = ((b + 1) * block_size + compress - 1) / compress;
+  if (w0 < 0) w0 = 0;
+  if (w1 > n_win) w1 = n_win;
+  for (int w = w0; w < w1; ++w) {
     if ((w * compress) / block_size != b) continue;
     const float *ck = comp_k + (size_t)w * idx_dim;
     for (int h = 0; h < n_idx_heads; ++h) {
