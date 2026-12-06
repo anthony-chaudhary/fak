@@ -211,6 +211,9 @@ func dispatchWorkerPreflight(ctx context.Context, req dispatchWorkerPreflightReq
 		}
 	case strings.TrimSpace(obs.AuthError) != "":
 		result.Verdict = dispatchWorkerPreflightErrorVerdict(obs.AuthError)
+		if result.Verdict == dispatchWorkerPreflightAuthMissing {
+			result.Verdict = dispatchCodexUnauthenticatedVerdict(req, now)
+		}
 		if result.Verdict != dispatchWorkerPreflightRouteMisconfigured &&
 			result.Verdict != dispatchWorkerPreflightTransientUpstream &&
 			result.Verdict != dispatchWorkerPreflightAuthMissing &&
@@ -230,7 +233,7 @@ func dispatchWorkerPreflight(ctx context.Context, req dispatchWorkerPreflightReq
 	case err != nil:
 		result.Verdict = dispatchWorkerPreflightErrorVerdict(err.Error())
 	case !obs.Authenticated:
-		result.Verdict = dispatchWorkerPreflightAuthMissing
+		result.Verdict = dispatchCodexUnauthenticatedVerdict(req, now)
 	case !dispatchPreflightModelAvailable(result.Model, obs.Models):
 		result.Verdict = dispatchWorkerPreflightModelUnsupported
 	default:
@@ -266,7 +269,11 @@ func dispatchWorkerPreflight(ctx context.Context, req dispatchWorkerPreflightReq
 			seat = "default"
 		}
 		cleanHome := redactLocalPath(result.accountDir)
-		result.Reason = fmt.Sprintf("Codex credential is missing for selected seat %q (source: %s, path redacted); set CODEX_HOME to the selected seat's actual directory, then run `fak m -- codex login` in an interactive terminal; retry dispatch with the same CODEX_HOME", seat, cleanHome)
+		if dispatchCodexAuthFileExists(result.accountDir) {
+			result.Reason = fmt.Sprintf("Codex auth.json exists for selected seat %q (source: %s, path redacted) but Codex app-server account/read reported unauthenticated (stage=account_read_disagreement); verify CODEX_HOME points to the selected seat's actual directory or refresh login with `fak m -- codex login`", seat, cleanHome)
+		} else {
+			result.Reason = fmt.Sprintf("Codex credential is missing for selected seat %q (source: %s, path redacted); set CODEX_HOME to the selected seat's actual directory, then run `fak m -- codex login` in an interactive terminal; retry dispatch with the same CODEX_HOME", seat, cleanHome)
+		}
 	case dispatchWorkerPreflightAuthExpired:
 		result.Reason = "Codex credential is expired for the selected seat"
 	case dispatchWorkerPreflightAuthMismatched:
@@ -537,13 +544,70 @@ var dispatchCodexGatewayHTTPClient = &http.Client{Timeout: dispatchProviderProbe
 // credential pair guard will proxy for the child. A syntactically invalid request is
 // deliberate: any non-auth HTTP response proves the credential crossed the route without
 // spending model quota.
-func dispatchCodexGatewayCredentialPreflight(ctx context.Context, req dispatchWorkerPreflightRequest, now time.Time) string {
-	cred, err := readCodexSubscriptionCredential(filepath.Join(req.Account.Dir, codexAuthFileName))
+func dispatchCodexAuthFileExists(dir string) bool {
+	if strings.TrimSpace(dir) == "" {
+		return false
+	}
+	info, err := os.Stat(filepath.Join(dir, codexAuthFileName))
+	return err == nil && !info.IsDir()
+}
+
+func dispatchReadCodexAPIKey(path string) (string, bool) {
+	b, err := os.ReadFile(path)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) || strings.Contains(strings.ToLower(err.Error()), "no codex login") || strings.Contains(strings.ToLower(err.Error()), "no codex chatgpt-subscription token") {
+		return "", false
+	}
+	var doc codexAuthDoc
+	if json.Unmarshal(b, &doc) != nil {
+		return "", false
+	}
+	if doc.OpenAIAPIKey == nil {
+		return "", false
+	}
+	key := strings.TrimSpace(*doc.OpenAIAPIKey)
+	return key, key != ""
+}
+
+func dispatchCodexUnauthenticatedVerdict(req dispatchWorkerPreflightRequest, now time.Time) string {
+	authPath := filepath.Join(req.Account.Dir, codexAuthFileName)
+	if !dispatchCodexAuthFileExists(req.Account.Dir) {
+		return dispatchWorkerPreflightAuthMissing
+	}
+	cred, err := readCodexSubscriptionCredential(authPath)
+	if err != nil {
+		if cred.AuthMode == "apikey" {
+			return dispatchWorkerPreflightAuthMismatched
+		}
+		if strings.Contains(strings.ToLower(err.Error()), "no codex chatgpt-subscription token") {
 			return dispatchWorkerPreflightAuthMissing
 		}
 		return dispatchWorkerPreflightAuthInvalid
+	}
+	if exp, ok := dispatchJWTExpiry(cred.AccessToken); ok && !exp.After(now) {
+		return dispatchWorkerPreflightAuthExpired
+	}
+	return dispatchWorkerPreflightAuthMissing
+}
+
+func dispatchCodexGatewayCredentialPreflight(ctx context.Context, req dispatchWorkerPreflightRequest, now time.Time) string {
+	authPath := filepath.Join(req.Account.Dir, codexAuthFileName)
+	cred, err := readCodexSubscriptionCredential(authPath)
+	bearer := cred.AccessToken
+	var extraHeaders map[string]string
+	if err != nil {
+		if cred.AuthMode == "apikey" {
+			if key, ok := dispatchReadCodexAPIKey(authPath); ok && dispatchProviderURL(req.LaunchCommand) != "" {
+				bearer = key
+			} else {
+				return dispatchWorkerPreflightAuthMismatched
+			}
+		} else if errors.Is(err, os.ErrNotExist) || strings.Contains(strings.ToLower(err.Error()), "no codex login") || strings.Contains(strings.ToLower(err.Error()), "no codex chatgpt-subscription token") {
+			return dispatchWorkerPreflightAuthMissing
+		} else {
+			return dispatchWorkerPreflightAuthInvalid
+		}
+	} else {
+		extraHeaders = guardCodexSubscriptionHeaders(cred)
 	}
 	if exp, ok := dispatchJWTExpiry(cred.AccessToken); ok && !exp.After(now) {
 		return dispatchWorkerPreflightAuthExpired
@@ -561,8 +625,8 @@ func dispatchCodexGatewayCredentialPreflight(ctx context.Context, req dispatchWo
 	if err != nil {
 		return dispatchWorkerPreflightRouteMisconfigured
 	}
-	httpReq.Header.Set("Authorization", "Bearer "+cred.AccessToken)
-	for key, value := range guardCodexSubscriptionHeaders(cred) {
+	httpReq.Header.Set("Authorization", "Bearer "+bearer)
+	for key, value := range extraHeaders {
 		httpReq.Header.Set(key, value)
 	}
 	httpReq.Header.Set("Content-Type", "application/json")

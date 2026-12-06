@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/harnessprofile"
 )
@@ -222,9 +223,10 @@ type codexAuthIdentityDoc struct {
 	OpenAIAPIKey *string `json:"OPENAI_API_KEY"`
 	AccountID    string  `json:"account_id"`
 	Tokens       struct {
-		IDToken     string `json:"id_token"`
-		AccessToken string `json:"access_token"`
-		AccountID   string `json:"account_id"`
+		IDToken      string `json:"id_token"`
+		AccessToken  string `json:"access_token"`
+		RefreshToken string `json:"refresh_token"`
+		AccountID    string `json:"account_id"`
 	} `json:"tokens"`
 }
 
@@ -245,7 +247,13 @@ func parseCodexAuthIdentity(raw []byte) (account string, hasCred bool) {
 	if account == "" {
 		account = codexAccountIDFromIDToken(doc.Tokens.IDToken)
 	}
-	hasCred = strings.TrimSpace(doc.Tokens.AccessToken) != "" ||
+	hasSubToken := strings.TrimSpace(doc.Tokens.AccessToken) != ""
+	if hasSubToken && strings.TrimSpace(doc.Tokens.RefreshToken) == "" {
+		if exp, ok := codexJWTExpiry(doc.Tokens.AccessToken); ok && !exp.After(time.Now().UTC()) {
+			hasSubToken = false
+		}
+	}
+	hasCred = hasSubToken ||
 		(doc.OpenAIAPIKey != nil && strings.TrimSpace(*doc.OpenAIAPIKey) != "")
 	return account, hasCred
 }
@@ -255,6 +263,28 @@ func parseCodexAuthIdentity(raw []byte) (account string, hasCred bool) {
 // used only as a bucket key here, never as a trust decision. Returns "" on any malformed
 // token, so a hand-edited or truncated file degrades to "no account id" rather than
 // crashing discovery. It mirrors cmd/fak's codexAccountIDFromIDToken.
+func codexJWTExpiry(raw string) (time.Time, bool) {
+	parts := strings.Split(strings.TrimSpace(raw), ".")
+	if len(parts) != 3 {
+		return time.Time{}, false
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		p, err2 := base64.URLEncoding.DecodeString(parts[1])
+		if err2 != nil {
+			return time.Time{}, false
+		}
+		payload = p
+	}
+	var claims struct {
+		Exp int64 `json:"exp"`
+	}
+	if json.Unmarshal(payload, &claims) != nil || claims.Exp <= 0 {
+		return time.Time{}, false
+	}
+	return time.Unix(claims.Exp, 0).UTC(), true
+}
+
 func codexAccountIDFromIDToken(idToken string) string {
 	idToken = strings.TrimSpace(idToken)
 	if idToken == "" {

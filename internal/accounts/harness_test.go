@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/harnessprofile"
 )
@@ -355,5 +356,24 @@ func TestNormalizeCodexModelSlug(t *testing.T) {
 		if got := NormalizeCodexModelSlug(tc.in); got != tc.want {
 			t.Errorf("NormalizeCodexModelSlug(%q) = %q, want %q", tc.in, got, tc.want)
 		}
+	}
+}
+
+func TestDeriveCodexIdentityRejectsExpiredTokenWithoutRefresh(t *testing.T) {
+	dir := t.TempDir()
+	header := base64.RawURLEncoding.EncodeToString([]byte(`{"alg":"none"}`))
+	claims := base64.RawURLEncoding.EncodeToString([]byte(`{"exp":` + fmt.Sprintf("%d", time.Now().Add(-time.Hour).Unix()) + `}`))
+	expiredJWT := header + "." + claims + ".sig"
+	auth := `{"auth_mode":"chatgpt","tokens":{"access_token":"` + expiredJWT + `","account_id":"acct-exp"}}`
+	if err := os.WriteFile(filepath.Join(dir, codexAuthFile), []byte(auth), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	profile, ok := harnessprofile.Lookup("codex")
+	if !ok {
+		t.Fatal("codex profile missing")
+	}
+	id := DeriveIdentityForProfile(dir, profile)
+	if id.HasCreds {
+		t.Fatalf("expired access token without refresh must not report HasCreds=true: %+v", id)
 	}
 }

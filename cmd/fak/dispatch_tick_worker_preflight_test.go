@@ -905,3 +905,63 @@ func TestDispatchWorkerPreflightModelUnsupportedFlagsStaleModelsFile(t *testing.
 		t.Fatalf("reason %q does not flag the stale models_cache.json", got.Reason)
 	}
 }
+
+func TestDispatchWorkerPreflightReconcilesExistingAuthJSONWithMissingVerdict(t *testing.T) {
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	t.Run("apiKey auth.json on subscription guard route returns AUTH_MISMATCHED instead of AUTH_MISSING", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.WriteFile(filepath.Join(home, codexAuthFileName), []byte(`{"auth_mode":"apikey","OPENAI_API_KEY":"sk-test-api-only"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		req := dispatchWorkerPreflightRequest{
+			Account:       dispatchtick.Account{Tag: "seat-apikey", Dir: home},
+			LaunchCommand: []string{"fak", "guard", "--", "codex"},
+		}
+		got := dispatchCodexGatewayCredentialPreflight(context.Background(), req, now)
+		if got != dispatchWorkerPreflightAuthMismatched {
+			t.Fatalf("verdict = %q, want %q", got, dispatchWorkerPreflightAuthMismatched)
+		}
+	})
+
+	t.Run("expired subscription auth.json with null account returns AUTH_EXPIRED instead of AUTH_MISSING", func(t *testing.T) {
+		home := t.TempDir()
+		writeDispatchCodexAuth(t, home, dispatchTestJWT(now.Add(-time.Hour)), "acct-exp")
+		setDispatchWorkerPreflightProbe(t, func(context.Context, dispatchWorkerPreflightRequest) (dispatchCodexPreflightObservation, error) {
+			return dispatchCodexPreflightObservation{AuthError: "not logged in"}, nil
+		})
+		req := dispatchWorkerPreflightRequest{
+			Backend:       "codex",
+			Account:       dispatchtick.Account{Tag: "seat-exp", Dir: home},
+			Model:         "gpt-5.6-sol",
+			Guarded:       true,
+			LaunchCommand: []string{"fak", "guard", "--", "codex"},
+		}
+		res := dispatchWorkerPreflight(context.Background(), req, now)
+		if res.Verdict != dispatchWorkerPreflightAuthExpired {
+			t.Fatalf("verdict = %q, want %q", res.Verdict, dispatchWorkerPreflightAuthExpired)
+		}
+	})
+
+	t.Run("present subscription auth.json with account_read null names disagreement stage", func(t *testing.T) {
+		home := t.TempDir()
+		writeDispatchCodexAuth(t, home, dispatchTestJWT(now.Add(time.Hour)), "acct-live")
+		setDispatchWorkerPreflightProbe(t, func(context.Context, dispatchWorkerPreflightRequest) (dispatchCodexPreflightObservation, error) {
+			return dispatchCodexPreflightObservation{Authenticated: false, AuthError: "not logged in"}, nil
+		})
+		req := dispatchWorkerPreflightRequest{
+			Backend:       "codex",
+			Account:       dispatchtick.Account{Tag: "seat-live", Dir: home},
+			Model:         "gpt-5.6-sol",
+			Guarded:       true,
+			LaunchCommand: []string{"fak", "guard", "--", "codex"},
+		}
+		res := dispatchWorkerPreflight(context.Background(), req, now)
+		if res.Ready || res.Verdict != dispatchWorkerPreflightAuthMissing {
+			t.Fatalf("verdict/ready = %q/%v, want AUTH_MISSING/false", res.Verdict, res.Ready)
+		}
+		if !strings.Contains(res.Reason, "account_read_disagreement") {
+			t.Fatalf("reason = %q, want stage=account_read_disagreement", res.Reason)
+		}
+	})
+}
