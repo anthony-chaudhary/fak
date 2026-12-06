@@ -78,6 +78,21 @@ func (s *Server) sessionChangesFor(sessionID string, sinceSeq uint64) ([]Session
 	return out, cursor
 }
 
+func (s *Server) sessionChangesTenantView(r *http.Request, events []SessionChangeEvent) []SessionChangeEvent {
+	caller, armed := s.tenantPrincipalOf(r)
+	if !armed {
+		return events
+	}
+	kept := events[:0]
+	for _, ev := range events {
+		owner, _ := s.traceOwnerOf(ev.TraceID)
+		if s.sessionOwnerAdmitted(caller, owner) {
+			kept = append(kept, ev)
+		}
+	}
+	return kept
+}
+
 type SessionChangesResponse struct {
 	Events []SessionChangeEvent `json:"events"`
 	Cursor uint64               `json:"cursor"`
@@ -107,5 +122,6 @@ func (s *Server) handleFakSessionChanges(w http.ResponseWriter, r *http.Request)
 		since = n
 	}
 	events, cursor := s.sessionChanges(since)
+	events = s.sessionChangesTenantView(r, events)
 	writeJSON(w, http.StatusOK, SessionChangesResponse{Events: events, Cursor: cursor})
 }
