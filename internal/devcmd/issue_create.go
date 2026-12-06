@@ -268,37 +268,13 @@ func runIssueCreateWith(stdout, stderr io.Writer, argv []string, runner issueCre
 	}
 
 	if !*rawBody {
-		var err error
-		resolvedBody, err = issueCreateShiftLeftScope(resolvedBody)
-		if err != nil {
-			fmt.Fprintf(stderr, "fak-dev issue create: %v\n", err)
-			return 2
-		}
-		frame := issuepolicy.AssessProblemFrame(issuepolicy.IssueDraft{Title: strings.TrimSpace(*title), Body: resolvedBody})
-		if !frame.Enforced {
-			fmt.Fprintln(stderr, "fak-dev issue create: problem frame is incomplete: problem_frame_unclassified; repair: declare Centrality and P1-P4 with concrete evidence")
-			return 2
-		}
-		if !frame.Ready {
-			fmt.Fprintf(stderr, "fak-dev issue create: problem frame is incomplete: %s; repair: %s\n", strings.Join(frame.Reasons, ","), strings.Join(frame.RepairActions, "; "))
-			return 2
-		}
-		resolvedBody, err = issuepolicy.AppendProjectWorkDefaults(resolvedBody, issuepolicy.ProjectWorkAuthoring{
+		var ok bool
+		resolvedBody, ok = applyIssueCreateContractBody(stderr, *title, resolvedBody, issuepolicy.ProjectWorkAuthoring{
 			EstimatePoints: *estimatePoints, ParentBaseline: *parentBaselinePoints,
 			ContributionPoints: *contributionPoints, CompletionStandard: *completionStandard,
 			TargetEnvelope: *targetEnvelope, WitnessedEnvelope: *witnessedEnvelope,
 		})
-		if err != nil {
-			fmt.Fprintf(stderr, "fak-dev issue create: %v\n", err)
-			return 2
-		}
-		review := issuepolicy.ReviewIssueDraft(issuepolicy.IssueDraft{Title: strings.TrimSpace(*title), Body: resolvedBody}, issuepolicy.Options{StrictProjectWork: true})
-		if review.ProjectWork.Status != issuepolicy.ProjectWorkValid {
-			fmt.Fprintf(stderr, "fak-dev issue create: generated project-work contract is %s: %s\n", review.ProjectWork.Status, strings.Join(review.ProjectWork.Invalid, "; "))
-			return 2
-		}
-		if review.OperatingEnvelope.Required && review.OperatingEnvelope.Status != issuepolicy.EnvelopeMet {
-			fmt.Fprintf(stderr, "fak-dev issue create: generated production operating envelope is %s; gaps=%d invalid=%s\n", review.OperatingEnvelope.Status, len(review.OperatingEnvelope.Gaps), strings.Join(review.OperatingEnvelope.Invalid, "; "))
+		if !ok {
 			return 2
 		}
 	}
@@ -308,18 +284,12 @@ func runIssueCreateWith(stdout, stderr io.Writer, argv []string, runner issueCre
 		return 2
 	}
 	resolvedBody = classifiedBody
-	// Scope and classification helpers can add authored text after the first
-	// check. Bind the label to the exact body sent to gh, including dry runs and
-	// paths that skip the discoverability audit.
 	processCause = issuepolicy.AssessProcessCause(resolvedBody)
 	if !processCause.Valid {
 		fmt.Fprintf(stderr, "fak-dev issue create: invalid process cause: %s\n", strings.Join(processCause.Errors, "; "))
 		return 2
 	}
 
-	// Derive the owning repository from the declared paths when the caller did
-	// not pass --repo. Definitive only when every resolvable path agrees; a
-	// split or unresolvable set behaves as today (gh infers from cwd).
 	if strings.TrimSpace(*repo) == "" {
 		pubRoot, privRoot := issueCreateCompanionRoots(*privateRoot)
 		if owning, ok := issueCreateOwningRepo(*title, resolvedBody, pubRoot, privRoot); ok {
@@ -364,59 +334,14 @@ func runIssueCreateWith(stdout, stderr io.Writer, argv []string, runner issueCre
 	}
 
 	if *auditDiscoverability && !*noAuditDiscoverability && !*allowNonDispatchable && !*rawBody {
-		draft := issuepolicy.IssueDraft{
-			Title: *title,
-			Body:  resolvedBody,
-		}
-		for _, l := range labelList {
-			draft.Labels = append(draft.Labels, issuepolicy.IssueLabel{Name: l})
-		}
-		audit := auditIssueDraftDiscoverability(draft, issuepolicy.Options{TargetPrivate: issueTargetRepoIsPrivate(*repo)})
-		if !audit.Dispatchable {
-			errMsg := fmt.Sprintf("issue is not dispatchable for wave orchestrator (placement: %s)", audit.Placement)
-			fmt.Fprintf(stderr, "fak-dev issue create: %s\n", errMsg)
-			if len(audit.MissingSections) > 0 {
-				fmt.Fprintf(stderr, "  missing sections: %s\n", strings.Join(audit.MissingSections, ", "))
-			}
-			if len(audit.Reasons) > 0 {
-				fmt.Fprintln(stderr, "  reasons:")
-				for _, r := range audit.Reasons {
-					fmt.Fprintf(stderr, "    - %s\n", r)
-				}
-			}
-			if len(audit.RepairActions) > 0 {
-				fmt.Fprintln(stderr, "  repair actions:")
-				for i, a := range audit.RepairActions {
-					fmt.Fprintf(stderr, "    %d. %s\n", i+1, a)
-				}
-			}
-			fmt.Fprintln(stderr, "  (bypass with --no-audit-discoverability or --allow-non-dispatchable)")
-			if *asJSON {
-				result.OK = false
-				result.Error = errMsg
-				encodeJSONOrFail(stdout, stderr, result, "fak-dev issue create")
-			}
-			return 3
+		if code, refused := checkIssueCreateDiscoverability(stdout, stderr, result, *title, resolvedBody, labelList, *repo, *asJSON); refused {
+			return code
 		}
 	}
 
-	// Refuse a cross-repository mismatch before the gh POST. The declared paths
-	// are definitive about the owning repository, and the caller's --repo
-	// (explicit or derived) names a different one. This is a boundary guard,
-	// not a discoverability audit: it runs regardless of
-	// --no-audit-discoverability / --raw-body.
 	if strings.TrimSpace(*repo) != "" {
-		pubRoot, privRoot := issueCreateCompanionRoots(*privateRoot)
-		if owning, ok := issueCreateOwningRepo(*title, resolvedBody, pubRoot, privRoot); ok &&
-			issueTargetRepoIsPrivate(*repo) != (owning == issuepolicy.RepoPrivate) {
-			errMsg := fmt.Sprintf("declared paths belong to %s but --repo targets %s; pass --repo %s", owning.Name(), *repo, owning.Name())
-			fmt.Fprintf(stderr, "fak-dev issue create: %s\n", errMsg)
-			if *asJSON {
-				result.OK = false
-				result.Error = errMsg
-				encodeJSONOrFail(stdout, stderr, result, "fak-dev issue create")
-			}
-			return 3
+		if code, refused := checkIssueCreateRepoBoundary(stdout, stderr, result, *privateRoot, *title, resolvedBody, *repo, *asJSON); refused {
+			return code
 		}
 	}
 
@@ -442,6 +367,90 @@ func runIssueCreateWith(stdout, stderr io.Writer, argv []string, runner issueCre
 	}
 	fmt.Fprintln(stdout, result.URL)
 	return 0
+}
+
+func applyIssueCreateContractBody(stderr io.Writer, title, resolvedBody string, authoring issuepolicy.ProjectWorkAuthoring) (string, bool) {
+	var err error
+	resolvedBody, err = issueCreateShiftLeftScope(resolvedBody)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak-dev issue create: %v\n", err)
+		return "", false
+	}
+	frame := issuepolicy.AssessProblemFrame(issuepolicy.IssueDraft{Title: strings.TrimSpace(title), Body: resolvedBody})
+	if !frame.Enforced {
+		fmt.Fprintln(stderr, "fak-dev issue create: problem frame is incomplete: problem_frame_unclassified; repair: declare Centrality and P1-P4 with concrete evidence")
+		return "", false
+	}
+	if !frame.Ready {
+		fmt.Fprintf(stderr, "fak-dev issue create: problem frame is incomplete: %s; repair: %s\n", strings.Join(frame.Reasons, ","), strings.Join(frame.RepairActions, "; "))
+		return "", false
+	}
+	resolvedBody, err = issuepolicy.AppendProjectWorkDefaults(resolvedBody, authoring)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak-dev issue create: %v\n", err)
+		return "", false
+	}
+	review := issuepolicy.ReviewIssueDraft(issuepolicy.IssueDraft{Title: strings.TrimSpace(title), Body: resolvedBody}, issuepolicy.Options{StrictProjectWork: true})
+	if review.ProjectWork.Status != issuepolicy.ProjectWorkValid {
+		fmt.Fprintf(stderr, "fak-dev issue create: generated project-work contract is %s: %s\n", review.ProjectWork.Status, strings.Join(review.ProjectWork.Invalid, "; "))
+		return "", false
+	}
+	if review.OperatingEnvelope.Required && review.OperatingEnvelope.Status != issuepolicy.EnvelopeMet {
+		fmt.Fprintf(stderr, "fak-dev issue create: generated production operating envelope is %s; gaps=%d invalid=%s\n", review.OperatingEnvelope.Status, len(review.OperatingEnvelope.Gaps), strings.Join(review.OperatingEnvelope.Invalid, "; "))
+		return "", false
+	}
+	return resolvedBody, true
+}
+
+func checkIssueCreateDiscoverability(stdout, stderr io.Writer, result *issueCreateResult, title, resolvedBody string, labelList []string, repo string, asJSON bool) (int, bool) {
+	draft := issuepolicy.IssueDraft{Title: title, Body: resolvedBody}
+	for _, l := range labelList {
+		draft.Labels = append(draft.Labels, issuepolicy.IssueLabel{Name: l})
+	}
+	audit := auditIssueDraftDiscoverability(draft, issuepolicy.Options{TargetPrivate: issueTargetRepoIsPrivate(repo)})
+	if audit.Dispatchable {
+		return 0, false
+	}
+	errMsg := fmt.Sprintf("issue is not dispatchable for wave orchestrator (placement: %s)", audit.Placement)
+	fmt.Fprintf(stderr, "fak-dev issue create: %s\n", errMsg)
+	if len(audit.MissingSections) > 0 {
+		fmt.Fprintf(stderr, "  missing sections: %s\n", strings.Join(audit.MissingSections, ", "))
+	}
+	if len(audit.Reasons) > 0 {
+		fmt.Fprintln(stderr, "  reasons:")
+		for _, r := range audit.Reasons {
+			fmt.Fprintf(stderr, "    - %s\n", r)
+		}
+	}
+	if len(audit.RepairActions) > 0 {
+		fmt.Fprintln(stderr, "  repair actions:")
+		for i, a := range audit.RepairActions {
+			fmt.Fprintf(stderr, "    %d. %s\n", i+1, a)
+		}
+	}
+	fmt.Fprintln(stderr, "  (bypass with --no-audit-discoverability or --allow-non-dispatchable)")
+	if asJSON {
+		result.OK = false
+		result.Error = errMsg
+		encodeJSONOrFail(stdout, stderr, result, "fak-dev issue create")
+	}
+	return 3, true
+}
+
+func checkIssueCreateRepoBoundary(stdout, stderr io.Writer, result *issueCreateResult, privateRoot, title, resolvedBody, repo string, asJSON bool) (int, bool) {
+	pubRoot, privRoot := issueCreateCompanionRoots(privateRoot)
+	if owning, ok := issueCreateOwningRepo(title, resolvedBody, pubRoot, privRoot); ok &&
+		issueTargetRepoIsPrivate(repo) != (owning == issuepolicy.RepoPrivate) {
+		errMsg := fmt.Sprintf("declared paths belong to %s but --repo targets %s; pass --repo %s", owning.Name(), repo, owning.Name())
+		fmt.Fprintf(stderr, "fak-dev issue create: %s\n", errMsg)
+		if asJSON {
+			result.OK = false
+			result.Error = errMsg
+			encodeJSONOrFail(stdout, stderr, result, "fak-dev issue create")
+		}
+		return 3, true
+	}
+	return 0, false
 }
 
 func issueCreateProcessCauseLabels(labels []string, primary string) ([]string, error) {

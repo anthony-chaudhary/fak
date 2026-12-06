@@ -117,132 +117,9 @@ func runIssueDiscoverabilityWith(stdout, stderr io.Writer, argv []string, runner
 		return 2
 	}
 
-	var drafts []issuepolicy.IssueDraft
-
-	switch {
-	case hasIssue:
-		if *issueNum <= 0 {
-			fmt.Fprintln(stderr, "fak-dev issue discoverability: --issue must be a positive integer")
-			return 2
-		}
-		run := runner
-		if run == nil {
-			run = runTaskHandoffGH
-		}
-		args := []string{"issue", "view", strconv.Itoa(*issueNum), "--json", "number,title,body,labels,url"}
-		if strings.TrimSpace(*repo) != "" {
-			args = append(args, "--repo", strings.TrimSpace(*repo))
-		}
-		out, errOut, ok := run(args)
-		if !ok {
-			fmt.Fprintf(stderr, "fak-dev issue discoverability: fetch issue #%d: %s\n", *issueNum, strings.TrimSpace(errOut))
-			return 1
-		}
-		var issueRow struct {
-			Number int    `json:"number"`
-			Title  string `json:"title"`
-			Body   string `json:"body"`
-			URL    string `json:"url"`
-			Labels []struct {
-				Name string `json:"name"`
-			} `json:"labels"`
-		}
-		if err := json.Unmarshal([]byte(out), &issueRow); err != nil {
-			fmt.Fprintf(stderr, "fak-dev issue discoverability: decode gh issue: %v\n", err)
-			return 1
-		}
-		draft := issuepolicy.IssueDraft{
-			Number: issueRow.Number,
-			Title:  issueRow.Title,
-			Body:   issueRow.Body,
-			URL:    issueRow.URL,
-		}
-		for _, l := range issueRow.Labels {
-			draft.Labels = append(draft.Labels, issuepolicy.IssueLabel{Name: l.Name})
-		}
-		drafts = []issuepolicy.IssueDraft{draft}
-
-	case hasFromIssues:
-		var raw []byte
-		var err error
-		if *fromIssues == "-" {
-			raw, err = io.ReadAll(os.Stdin)
-		} else {
-			abs, absErr := filepath.Abs(*fromIssues)
-			if absErr != nil {
-				fmt.Fprintf(stderr, "fak-dev issue discoverability: resolve --from-issues path: %v\n", absErr)
-				return 2
-			}
-			raw, err = os.ReadFile(abs)
-		}
-		if err != nil {
-			fmt.Fprintf(stderr, "fak-dev issue discoverability: read --from-issues: %v\n", err)
-			return 2
-		}
-		drafts, err = decodeDiscoverabilityIssues(raw)
-		if err != nil {
-			fmt.Fprintf(stderr, "fak-dev issue discoverability: parse --from-issues: %v\n", err)
-			return 2
-		}
-
-	case hasFile:
-		abs, absErr := filepath.Abs(*file)
-		if absErr != nil {
-			fmt.Fprintf(stderr, "fak-dev issue discoverability: resolve --file path: %v\n", absErr)
-			return 2
-		}
-		raw, err := os.ReadFile(abs)
-		if err != nil {
-			fmt.Fprintf(stderr, "fak-dev issue discoverability: read --file: %v\n", err)
-			return 2
-		}
-		trimmed := strings.TrimSpace(string(raw))
-		if strings.HasSuffix(strings.ToLower(*file), ".json") || strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{") {
-			if decoded, decErr := decodeDiscoverabilityIssues(raw); decErr == nil && len(decoded) > 0 {
-				drafts = decoded
-			}
-		}
-		if len(drafts) == 0 {
-			draftTitle := strings.TrimSpace(*title)
-			if draftTitle == "" {
-				draftTitle = extractTitleFromMarkdown(trimmed)
-			}
-			drafts = []issuepolicy.IssueDraft{{
-				Title: draftTitle,
-				Body:  trimmed,
-			}}
-		}
-
-	case hasBodyFile:
-		abs, absErr := filepath.Abs(*bodyFile)
-		if absErr != nil {
-			fmt.Fprintf(stderr, "fak-dev issue discoverability: resolve --body-file path: %v\n", absErr)
-			return 2
-		}
-		raw, err := os.ReadFile(abs)
-		if err != nil {
-			fmt.Fprintf(stderr, "fak-dev issue discoverability: read --body-file: %v\n", err)
-			return 2
-		}
-		trimmed := strings.TrimSpace(string(raw))
-		draftTitle := strings.TrimSpace(*title)
-		if draftTitle == "" {
-			draftTitle = extractTitleFromMarkdown(trimmed)
-		}
-		drafts = []issuepolicy.IssueDraft{{
-			Title: draftTitle,
-			Body:  trimmed,
-		}}
-
-	default:
-		draftTitle := strings.TrimSpace(*title)
-		if draftTitle == "" {
-			draftTitle = extractTitleFromMarkdown(*body)
-		}
-		drafts = []issuepolicy.IssueDraft{{
-			Title: draftTitle,
-			Body:  *body,
-		}}
+	drafts, exitCode := loadDiscoverabilityDrafts(stderr, runner, *issueNum, *repo, *fromIssues, *file, *bodyFile, *title, *body)
+	if exitCode >= 0 {
+		return exitCode
 	}
 
 	opts := issuepolicy.Options{
@@ -290,6 +167,120 @@ func runIssueDiscoverabilityWith(stdout, stderr io.Writer, argv []string, runner
 		return 3
 	}
 	return 0
+}
+
+func loadDiscoverabilityDrafts(stderr io.Writer, runner issueCreateRunner, issueNum int, repo, fromIssues, file, bodyFile, title, body string) ([]issuepolicy.IssueDraft, int) {
+	switch {
+	case issueNum > 0:
+		run := runner
+		if run == nil {
+			run = runTaskHandoffGH
+		}
+		args := []string{"issue", "view", strconv.Itoa(issueNum), "--json", "number,title,body,labels,url"}
+		if strings.TrimSpace(repo) != "" {
+			args = append(args, "--repo", strings.TrimSpace(repo))
+		}
+		out, errOut, ok := run(args)
+		if !ok {
+			fmt.Fprintf(stderr, "fak-dev issue discoverability: fetch issue #%d: %s\n", issueNum, strings.TrimSpace(errOut))
+			return nil, 1
+		}
+		var issueRow struct {
+			Number int    `json:"number"`
+			Title  string `json:"title"`
+			Body   string `json:"body"`
+			URL    string `json:"url"`
+			Labels []struct {
+				Name string `json:"name"`
+			} `json:"labels"`
+		}
+		if err := json.Unmarshal([]byte(out), &issueRow); err != nil {
+			fmt.Fprintf(stderr, "fak-dev issue discoverability: decode gh issue: %v\n", err)
+			return nil, 1
+		}
+		draft := issuepolicy.IssueDraft{
+			Number: issueRow.Number,
+			Title:  issueRow.Title,
+			Body:   issueRow.Body,
+			URL:    issueRow.URL,
+		}
+		for _, l := range issueRow.Labels {
+			draft.Labels = append(draft.Labels, issuepolicy.IssueLabel{Name: l.Name})
+		}
+		return []issuepolicy.IssueDraft{draft}, -1
+
+	case strings.TrimSpace(fromIssues) != "":
+		var raw []byte
+		var err error
+		if fromIssues == "-" {
+			raw, err = io.ReadAll(os.Stdin)
+		} else {
+			abs, absErr := filepath.Abs(fromIssues)
+			if absErr != nil {
+				fmt.Fprintf(stderr, "fak-dev issue discoverability: resolve --from-issues path: %v\n", absErr)
+				return nil, 2
+			}
+			raw, err = os.ReadFile(abs)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "fak-dev issue discoverability: read --from-issues: %v\n", err)
+			return nil, 2
+		}
+		drafts, err := decodeDiscoverabilityIssues(raw)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak-dev issue discoverability: parse --from-issues: %v\n", err)
+			return nil, 2
+		}
+		return drafts, -1
+
+	case strings.TrimSpace(file) != "":
+		abs, absErr := filepath.Abs(file)
+		if absErr != nil {
+			fmt.Fprintf(stderr, "fak-dev issue discoverability: resolve --file path: %v\n", absErr)
+			return nil, 2
+		}
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak-dev issue discoverability: read --file: %v\n", err)
+			return nil, 2
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		if strings.HasSuffix(strings.ToLower(file), ".json") || strings.HasPrefix(trimmed, "[") || strings.HasPrefix(trimmed, "{") {
+			if decoded, decErr := decodeDiscoverabilityIssues(raw); decErr == nil && len(decoded) > 0 {
+				return decoded, -1
+			}
+		}
+		draftTitle := strings.TrimSpace(title)
+		if draftTitle == "" {
+			draftTitle = extractTitleFromMarkdown(trimmed)
+		}
+		return []issuepolicy.IssueDraft{{Title: draftTitle, Body: trimmed}}, -1
+
+	case strings.TrimSpace(bodyFile) != "":
+		abs, absErr := filepath.Abs(bodyFile)
+		if absErr != nil {
+			fmt.Fprintf(stderr, "fak-dev issue discoverability: resolve --body-file path: %v\n", absErr)
+			return nil, 2
+		}
+		raw, err := os.ReadFile(abs)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak-dev issue discoverability: read --body-file: %v\n", err)
+			return nil, 2
+		}
+		trimmed := strings.TrimSpace(string(raw))
+		draftTitle := strings.TrimSpace(title)
+		if draftTitle == "" {
+			draftTitle = extractTitleFromMarkdown(trimmed)
+		}
+		return []issuepolicy.IssueDraft{{Title: draftTitle, Body: trimmed}}, -1
+
+	default:
+		draftTitle := strings.TrimSpace(title)
+		if draftTitle == "" {
+			draftTitle = extractTitleFromMarkdown(body)
+		}
+		return []issuepolicy.IssueDraft{{Title: draftTitle, Body: body}}, -1
+	}
 }
 
 func auditIssueDraftDiscoverability(draft issuepolicy.IssueDraft, opts issuepolicy.Options) IssueDiscoverabilityRow {

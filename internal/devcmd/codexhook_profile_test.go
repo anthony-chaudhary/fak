@@ -119,6 +119,9 @@ func TestQueryCodexHooksContextReapsDescendantHeldPipe(t *testing.T) {
 func TestCodexHookProfileAppServerHelper(t *testing.T) {
 	separator := slices.Index(os.Args, "--")
 	if separator < 0 || separator+1 >= len(os.Args) {
+		if len(os.Args) == 0 {
+			t.Fatal("os.Args must include at least the test binary name")
+		}
 		return
 	}
 	switch os.Args[separator+1] {
@@ -141,6 +144,8 @@ func TestCodexHookProfileAppServerHelper(t *testing.T) {
 			os.Exit(93)
 		}
 		time.Sleep(30 * time.Second)
+	default:
+		t.Fatalf("unexpected helper mode %q", os.Args[separator+1])
 	}
 }
 

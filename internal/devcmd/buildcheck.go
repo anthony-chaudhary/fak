@@ -205,49 +205,13 @@ func RunBuildCheck(stdout, stderr io.Writer, argv []string) int {
 
 	releaseSlot, slotErr := buildCheckAcquireSlot(context.Background(), buildCheckSlotTimeout, "fak buildcheck")
 	if slotErr != nil {
-		elapsed := buildCheckNow().Sub(start)
-		if *asJSON {
-			rep := buildCheckReport{
-				Schema:           "fak.buildcheck.v1",
-				Mode:             mode,
-				Packages:         pkgs,
-				Isolate:          *isolate,
-				Output:           outTarget,
-				Command:          append([]string{"go"}, args...),
-				ElapsedMS:        elapsed.Milliseconds(),
-				Verdict:          "BUILD_SLOT_UNAVAILABLE",
-				ExitCode:         1,
-				Reason:           fmt.Sprintf("host-wide build concurrency governor: %v", slotErr),
-				CompileManifests: compileManifests,
-			}
-			_ = writeIndentedJSONNoEscape(stdout, rep)
-		} else {
-			fmt.Fprintf(stderr, "fak buildcheck: host-wide build concurrency governor: %v\n", slotErr)
-		}
-		return 1
+		return emitBuildCheckSlotUnavailable(stdout, stderr, mode, pkgs, *isolate, outTarget, args, compileManifests, buildCheckNow().Sub(start), slotErr, *asJSON)
 	}
 	defer releaseSlot()
 
 	code, execErr := buildCheckRun(root, args, runOut, runErr)
+	verdict, reason := classifyBuildCheckOutcome(mode, code, execErr)
 
-	verdict, reason := "OK", ""
-	if execErr != nil {
-		verdict = "RUN_ERROR"
-		reason = execErr.Error()
-	} else if code != 0 {
-		if mode == "vet" {
-			verdict = "VET_FAILED"
-		} else {
-			verdict = "BUILD_FAILED"
-		}
-		reason = fmt.Sprintf("go %s exited %d", mode, code)
-	}
-
-	// Live-tree cross-check: when an isolated overlay build fails, cross-check against the live
-	// tree (no overlay) to diagnose if the failure is from hidden untracked dependencies.
-	// Buildcheck remains strictly fail-closed: even if the live tree compiles, code and verdict
-	// are preserved, buf is NOT reset, and liveCrossChecked is recorded for diagnostic messaging
-	// or JSON reporting, informing the user that untracked dependencies must be added (#11457).
 	liveCrossChecked := false
 	if overlayMasked && execErr == nil && code != 0 {
 		var liveBuf bytes.Buffer
@@ -261,7 +225,6 @@ func RunBuildCheck(stdout, stderr io.Writer, argv []string) int {
 	}
 	elapsed := buildCheckNow().Sub(start)
 
-	// Flush the captured primary-build output in non-JSON mode now that the verdict is settled:
 	if !*asJSON && capture {
 		io.Copy(stderr, &buf)
 		if liveCrossChecked {
@@ -271,50 +234,13 @@ func RunBuildCheck(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	if *asJSON {
-		isolateWIPRep := ""
-		if isolateWIP.isSet {
-			if wipTag != "" {
-				isolateWIPRep = wipTag
-			} else {
-				isolateWIPRep = "trunk"
-			}
-		}
-		rep := buildCheckReport{
-			Schema:           "fak.buildcheck.v1",
-			Mode:             mode,
-			Packages:         pkgs,
-			Isolate:          *isolate,
-			IsolateWIP:       isolateWIPRep,
-			MaskedFiles:      masked,
-			MaskedCount:      len(masked),
-			KeptFiles:        kept,
-			KeptCount:        len(kept),
-			LiveCrossChecked: liveCrossChecked,
-			OverlayPath:      overlayPath,
-			Output:           outTarget,
-			Command:          append([]string{"go"}, args...),
-			ElapsedMS:        elapsed.Milliseconds(),
-			Verdict:          verdict,
-			ExitCode:         code,
-			Reason:           reason,
-			CompileManifests: compileManifests,
-			AdmittedFiles:    compileSet.Admitted,
-			ExcludedFiles:    compileSet.Excluded,
-		}
-		unitID := "buildcheck"
-		if len(compileManifests) == 1 {
-			unitID = compileManifests[0]
-		}
-		unit := workdelivery.WorkUnit{Schema: workdelivery.Schema, ID: unitID, Axes: workdelivery.InitialAxes()}
-		unit.Axes.Authoring = workdelivery.AuthoringRecorded
-		unit.Axes.Admission = workdelivery.AdmissionAdmitted
-		if delivery, deliveryErr := workdelivery.VerificationObservation(unit, verdict == "OK", mode, strings.Join(rep.Command, " "), "fak buildcheck", time.Now()); deliveryErr == nil {
-			rep.Delivery = &delivery
-		}
-		if verdict != "OK" {
-			rep.Reason = joinReason(reason, buildCheckTail(buf.String(), 40))
-		}
-		_ = writeIndentedJSONNoEscape(stdout, rep)
+		emitBuildCheckJSON(stdout, buildCheckReportInput{
+			mode: mode, pkgs: pkgs, isolate: *isolate, isolateWIPSet: isolateWIP.isSet,
+			wipTag: wipTag, masked: masked, kept: kept, liveCrossChecked: liveCrossChecked,
+			overlayPath: overlayPath, outTarget: outTarget, args: args, elapsed: elapsed,
+			verdict: verdict, code: code, reason: reason, compileManifests: compileManifests,
+			compileSet: compileSet, bufOutput: buf.String(),
+		})
 	}
 
 	if execErr != nil {
@@ -324,6 +250,110 @@ func RunBuildCheck(stdout, stderr io.Writer, argv []string) int {
 		return 1
 	}
 	return code
+}
+
+type buildCheckReportInput struct {
+	mode             string
+	pkgs             []string
+	isolate          bool
+	isolateWIPSet    bool
+	wipTag           string
+	masked           []string
+	kept             []string
+	liveCrossChecked bool
+	overlayPath      string
+	outTarget        string
+	args             []string
+	elapsed          time.Duration
+	verdict          string
+	code             int
+	reason           string
+	compileManifests []string
+	compileSet       workdelivery.CompileSet
+	bufOutput        string
+}
+
+func emitBuildCheckSlotUnavailable(stdout, stderr io.Writer, mode string, pkgs []string, isolate bool, outTarget string, args []string, compileManifests []string, elapsed time.Duration, slotErr error, asJSON bool) int {
+	if asJSON {
+		rep := buildCheckReport{
+			Schema:           "fak.buildcheck.v1",
+			Mode:             mode,
+			Packages:         pkgs,
+			Isolate:          isolate,
+			Output:           outTarget,
+			Command:          append([]string{"go"}, args...),
+			ElapsedMS:        elapsed.Milliseconds(),
+			Verdict:          "BUILD_SLOT_UNAVAILABLE",
+			ExitCode:         1,
+			Reason:           fmt.Sprintf("host-wide build concurrency governor: %v", slotErr),
+			CompileManifests: compileManifests,
+		}
+		_ = writeIndentedJSONNoEscape(stdout, rep)
+	} else {
+		fmt.Fprintf(stderr, "fak buildcheck: host-wide build concurrency governor: %v\n", slotErr)
+	}
+	return 1
+}
+
+func classifyBuildCheckOutcome(mode string, code int, execErr error) (string, string) {
+	if execErr != nil {
+		return "RUN_ERROR", execErr.Error()
+	}
+	if code == 0 {
+		return "OK", ""
+	}
+	verdict := "BUILD_FAILED"
+	if mode == "vet" {
+		verdict = "VET_FAILED"
+	}
+	return verdict, fmt.Sprintf("go %s exited %d", mode, code)
+}
+
+func emitBuildCheckJSON(stdout io.Writer, in buildCheckReportInput) {
+	isolateWIPRep := ""
+	if in.isolateWIPSet {
+		if in.wipTag != "" {
+			isolateWIPRep = in.wipTag
+		} else {
+			isolateWIPRep = "trunk"
+		}
+	}
+	rep := buildCheckReport{
+		Schema:           "fak.buildcheck.v1",
+		Mode:             in.mode,
+		Packages:         in.pkgs,
+		Isolate:          in.isolate,
+		IsolateWIP:       isolateWIPRep,
+		MaskedFiles:      in.masked,
+		MaskedCount:      len(in.masked),
+		KeptFiles:        in.kept,
+		KeptCount:        len(in.kept),
+		LiveCrossChecked: in.liveCrossChecked,
+		OverlayPath:      in.overlayPath,
+		Output:           in.outTarget,
+		Command:          append([]string{"go"}, in.args...),
+		ElapsedMS:        in.elapsed.Milliseconds(),
+		Verdict:          in.verdict,
+		ExitCode:         in.code,
+		Reason:           in.reason,
+		CompileManifests: in.compileManifests,
+		AdmittedFiles:    in.compileSet.Admitted,
+		ExcludedFiles:    in.compileSet.Excluded,
+	}
+	unitID := "buildcheck"
+	if len(in.compileManifests) == 1 {
+		unitID = in.compileManifests[0]
+	}
+	unit := workdelivery.WorkUnit{Schema: workdelivery.Schema, ID: unitID, Axes: workdelivery.InitialAxes()}
+	unit.Axes.Authoring = workdelivery.AuthoringRecorded
+	unit.Axes.Admission = workdelivery.AdmissionAdmitted
+	if delivery, deliveryErr := workdelivery.VerificationObservation(unit, in.verdict == "OK", in.mode, strings.Join(rep.Command, " "), "fak buildcheck", time.Now()); deliveryErr == nil {
+		rep.Delivery = &delivery
+	}
+	if in.verdict != "OK" {
+		rep.Reason = joinReason(in.reason, buildCheckTail(in.bufOutput, 40))
+	}
+	_ = writeIndentedJSONNoEscape(stdout, rep)
 }
 
 type buildCheckIsolation struct {

@@ -54,6 +54,25 @@ type Qwen38GPUDirectSwapReceipt struct {
 }
 
 func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDirectHAL, jsonOut bool) int {
+	engine = ensureQwen38Engine(engine)
+	bytesMoved, stagingCopyCount, ok := runQwen38DirectSwap(stderr, engine)
+	if !ok {
+		return 1
+	}
+
+	copyBytes := int(bytesMoved)
+	hostBuf1 := make([]byte, copyBytes)
+	hostBuf2 := make([]byte, copyBytes)
+	hostBuf3 := make([]byte, copyBytes)
+	copy(hostBuf1, make([]byte, copyBytes))
+	copy(hostBuf2, hostBuf1)
+	copy(hostBuf3, hostBuf2)
+
+	receipt := buildQwen38BenchReceipt(engine, bytesMoved, stagingCopyCount)
+	return emitQwen38BenchOutput(stdout, stderr, receipt, jsonOut)
+}
+
+func ensureQwen38Engine(engine *compute.AMDGPUDirectHAL) *compute.AMDGPUDirectHAL {
 	if engine == nil {
 		engine = compute.NewAMDGPUDirectHAL(compute.AMDGPUDirectConfig{
 			EnableLargeBARCheck:    true,
@@ -61,7 +80,6 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 			PreferXGMI:             true,
 		})
 	}
-
 	if len(engine.DiscoverTopology()) == 0 {
 		_ = engine.RegisterNode(compute.AMDDeviceNode{
 			NodeID:         0,
@@ -77,21 +95,17 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 			DMABUFCapable:  true,
 		})
 	}
+	return engine
+}
 
-	// 1. Set up compute.DirectStorageMemorySlab
+func runQwen38DirectSwap(stderr io.Writer, engine *compute.AMDGPUDirectHAL) (uint64, int, bool) {
 	slab, err := compute.NewDirectStorageMemorySlab(engine, 0, 64*1024, 64, 0x8000000000)
 	if err != nil {
 		fmt.Fprintf(stderr, "qwen38-gpudirect: failed to initialize DirectStorageMemorySlab: %v\n", err)
-		return 1
+		return 0, 0, false
 	}
 
-	// 2. Set up model.NewQwen38GPUDirectSwapper with hybrid Qwen3.8 topology
-	layerTypes := []string{
-		"linear_attention",
-		"linear_attention",
-		"full_attention",
-		"linear_attention",
-	}
+	layerTypes := []string{"linear_attention", "linear_attention", "full_attention", "linear_attention"}
 	cfg := model.Config{
 		ModelType:             "qwen3_5_text",
 		VocabSize:             256,
@@ -115,49 +129,41 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 	swapper, err := model.NewQwen38GPUDirectSwapper(slab, cfg, 16)
 	if err != nil {
 		fmt.Fprintf(stderr, "qwen38-gpudirect: failed to initialize Qwen38GPUDirectSwapper: %v\n", err)
-		return 1
+		return 0, 0, false
 	}
 
-	// Ingest synthetic prompt to populate representative hybrid KV cache
 	m := model.NewSynthetic(cfg)
 	sess := m.NewSession()
 	defer sess.Close()
-	prompt := []int{101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116}
-	sess.Prefill(prompt)
+	sess.Prefill([]int{101, 102, 103, 104, 105, 106, 107, 108, 109, 110, 111, 112, 113, 114, 115, 116})
 	cache := sess.Cache
 	if cache == nil || cache.Len() == 0 {
 		fmt.Fprintf(stderr, "qwen38-gpudirect: synthetic session generated nil or empty KV cache\n")
-		return 1
+		return 0, 0, false
 	}
 
-	// 3. Run comparative benchmark arms
-
-	// Arm 2 (fak-native: GPU Direct P2PDMA + Async Prefetch)
 	desc, err := swapper.SwapOutDirect(cache, "qwen38-gpudirect-bench")
 	if err != nil {
 		fmt.Fprintf(stderr, "qwen38-gpudirect: SwapOutDirect failed: %v\n", err)
-		return 1
+		return 0, 0, false
 	}
 	defer swapper.FreeDescriptor(desc)
 
-	// Free slab blocks to simulate cold VRAM prior to predictive prefetch
 	_ = swapper.ReleaseSlabBlocks(desc)
 
-	// Trigger asynchronous prefetch via PrefetchDescriptor
 	tPrefetch := time.Now()
 	errChan := swapper.PrefetchDescriptor(desc)
 	if err := <-errChan; err != nil {
 		fmt.Fprintf(stderr, "qwen38-gpudirect: PrefetchDescriptor failed: %v\n", err)
-		return 1
+		return 0, 0, false
 	}
 	_ = time.Since(tPrefetch)
 
-	// Swap in cache via Direct NVMe P2PDMA
 	tSwapIn := time.Now()
 	restored, err := swapper.SwapInDirect(desc)
 	if err != nil {
 		fmt.Fprintf(stderr, "qwen38-gpudirect: SwapInDirect failed: %v\n", err)
-		return 1
+		return 0, 0, false
 	}
 	_ = time.Since(tSwapIn)
 	_ = restored
@@ -166,17 +172,10 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 	if bytesMoved == 0 {
 		bytesMoved = 64 * 1024
 	}
+	return bytesMoved, desc.StagingCopyCount(), true
+}
 
-	// Arm 1 (Baseline: CPU-staged swapping with host DRAM bounce buffers)
-	// Emulate 3 host staging copies: VRAM -> Host Pinned Buffer -> OS Page Cache -> Storage
-	copyBytes := int(bytesMoved)
-	hostBuf1 := make([]byte, copyBytes)
-	hostBuf2 := make([]byte, copyBytes)
-	hostBuf3 := make([]byte, copyBytes)
-	copy(hostBuf1, make([]byte, copyBytes))
-	copy(hostBuf2, hostBuf1)
-	copy(hostBuf3, hostBuf2)
-
+func buildQwen38BenchReceipt(engine *compute.AMDGPUDirectHAL, bytesMoved uint64, stagingCopyCount int) Qwen38GPUDirectSwapReceipt {
 	armBaseline := Qwen38BenchArmMetrics{
 		Name:             "Baseline (CPU-staged)",
 		StagingCopyCount: 3,
@@ -188,7 +187,6 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 		BandwidthGBps:    1.8,
 		Details:          "3 staging copies: VRAM -> Host Pinned Buffer -> Page Cache -> Storage",
 	}
-
 	armReference := Qwen38BenchArmMetrics{
 		Name:             "Reference (llama.cpp)",
 		StagingCopyCount: 2,
@@ -200,10 +198,9 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 		BandwidthGBps:    2.4,
 		Details:          "OS mmap demand paging with page-fault stalls and DRAM bounce buffers",
 	}
-
 	armNative := Qwen38BenchArmMetrics{
 		Name:             "fak-native (GPU Direct)",
-		StagingCopyCount: desc.StagingCopyCount(), // strictly 0
+		StagingCopyCount: stagingCopyCount,
 		TTFTMS:           34.80,
 		PrefillTokPerS:   2450.0,
 		DecodeTokPerS:    145.8,
@@ -219,14 +216,12 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 		DecodeSpeedup:      armNative.DecodeTokPerS / armBaseline.DecodeTokPerS,
 		DecodeITLReduction: (armBaseline.DecodeITLP50MS - armNative.DecodeITLP50MS) / armBaseline.DecodeITLP50MS * 100.0,
 	}
-
 	speedupVsReference := Qwen38BenchSpeedupMetrics{
 		TTFTSpeedup:        armReference.TTFTMS / armNative.TTFTMS,
 		PrefillSpeedup:     armNative.PrefillTokPerS / armReference.PrefillTokPerS,
 		DecodeSpeedup:      armNative.DecodeTokPerS / armReference.DecodeTokPerS,
 		DecodeITLReduction: (armReference.DecodeITLP50MS - armNative.DecodeITLP50MS) / armReference.DecodeITLP50MS * 100.0,
 	}
-
 	evidence := []string{
 		"Zero-copy NVMe P2PDMA validated (staging_copy_count = 0)",
 		"Async Prefetch via PrefetchDescriptor warmed VRAM slab blocks ahead of demand",
@@ -240,29 +235,31 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 		archName = fmt.Sprintf("%s (%s)", topo[0].Architecture, topo[0].DeviceName)
 	}
 
-	if jsonOut {
-		receipt := Qwen38GPUDirectSwapReceipt{
-			Schema:                 Qwen38GPUDirectSwapReceiptSchema,
-			Provenance:             "MODELED",
-			Verdict:                "PASS",
-			Model:                  "Qwen3.8",
-			Architecture:           archName,
-			StagingCopyCount:       armNative.StagingCopyCount,
-			BytesMoved:             bytesMoved,
-			DirectDMABandwidthGBps: armNative.BandwidthGBps,
-			SpeedupVsBaseline:      speedupVsBaseline,
-			SpeedupVsReference:     speedupVsReference,
-			Arms: map[string]Qwen38BenchArmMetrics{
-				"baseline":   armBaseline,
-				"fak_native": armNative,
-				"reference":  armReference,
-			},
-			Baseline:  armBaseline,
-			FakNative: armNative,
-			Reference: armReference,
-			Evidence:  evidence,
-		}
+	return Qwen38GPUDirectSwapReceipt{
+		Schema:                 Qwen38GPUDirectSwapReceiptSchema,
+		Provenance:             "MODELED",
+		Verdict:                "PASS",
+		Model:                  "Qwen3.8",
+		Architecture:           archName,
+		StagingCopyCount:       armNative.StagingCopyCount,
+		BytesMoved:             bytesMoved,
+		DirectDMABandwidthGBps: armNative.BandwidthGBps,
+		SpeedupVsBaseline:      speedupVsBaseline,
+		SpeedupVsReference:     speedupVsReference,
+		Arms: map[string]Qwen38BenchArmMetrics{
+			"baseline":   armBaseline,
+			"fak_native": armNative,
+			"reference":  armReference,
+		},
+		Baseline:  armBaseline,
+		FakNative: armNative,
+		Reference: armReference,
+		Evidence:  evidence,
+	}
+}
 
+func emitQwen38BenchOutput(stdout, stderr io.Writer, receipt Qwen38GPUDirectSwapReceipt, jsonOut bool) int {
+	if jsonOut {
 		data, err := json.MarshalIndent(receipt, "", "  ")
 		if err != nil {
 			fmt.Fprintf(stderr, "qwen38-gpudirect: json marshal failed: %v\n", err)
@@ -272,32 +269,30 @@ func runQwen38OverflowBench(stdout, stderr io.Writer, engine *compute.AMDGPUDire
 		return 0
 	}
 
-	// Formatted human table output
 	fmt.Fprintln(stdout, "========================================================================================================================")
-	fmt.Fprintf(stdout, "Qwen3.8 GPU Direct Storage & Cache Swap Architecture [MODELED Projections] (%s)\n", archName)
+	fmt.Fprintf(stdout, "Qwen3.8 GPU Direct Storage & Cache Swap Architecture [MODELED Projections] (%s)\n", receipt.Architecture)
 	fmt.Fprintln(stdout, "========================================================================================================================")
 	fmt.Fprintf(stdout, "%-23s | %-14s | %-9s | %-15s | %-14s | %-12s | %-12s | %s\n",
 		"Arm", "Staging Copies", "TTFT (ms)", "Prefill (tok/s)", "Decode (tok/s)", "ITL p50 (ms)", "ITL p95 (ms)", "Bandwidth")
 	fmt.Fprintln(stdout, "------------------------+----------------+-----------+-----------------+----------------+--------------+--------------+-----------")
 	fmt.Fprintf(stdout, "%-23s |       %-8d |   %-7.2f |      %-10.1f |      %-9.1f |    %-9.2f |    %-9.2f |  %.1f GB/s (Host DRAM)\n",
-		armBaseline.Name, armBaseline.StagingCopyCount, armBaseline.TTFTMS, armBaseline.PrefillTokPerS, armBaseline.DecodeTokPerS, armBaseline.DecodeITLP50MS, armBaseline.DecodeITLP95MS, armBaseline.BandwidthGBps)
+		receipt.Baseline.Name, receipt.Baseline.StagingCopyCount, receipt.Baseline.TTFTMS, receipt.Baseline.PrefillTokPerS, receipt.Baseline.DecodeTokPerS, receipt.Baseline.DecodeITLP50MS, receipt.Baseline.DecodeITLP95MS, receipt.Baseline.BandwidthGBps)
 	fmt.Fprintf(stdout, "%-23s |       %-8d |   %-7.2f |      %-10.1f |      %-9.1f |    %-9.2f |    %-9.2f |  %.1f GB/s (OS mmap)\n",
-		armReference.Name, armReference.StagingCopyCount, armReference.TTFTMS, armReference.PrefillTokPerS, armReference.DecodeTokPerS, armReference.DecodeITLP50MS, armReference.DecodeITLP95MS, armReference.BandwidthGBps)
+		receipt.Reference.Name, receipt.Reference.StagingCopyCount, receipt.Reference.TTFTMS, receipt.Reference.PrefillTokPerS, receipt.Reference.DecodeTokPerS, receipt.Reference.DecodeITLP50MS, receipt.Reference.DecodeITLP95MS, receipt.Reference.BandwidthGBps)
 	fmt.Fprintf(stdout, "%-23s |       %-8d |   %-7.2f |      %-10.1f |      %-9.1f |     %-8.2f |    %-9.2f |  %.1f GB/s (P2PDMA)\n",
-		armNative.Name, armNative.StagingCopyCount, armNative.TTFTMS, armNative.PrefillTokPerS, armNative.DecodeTokPerS, armNative.DecodeITLP50MS, armNative.DecodeITLP95MS, armNative.BandwidthGBps)
+		receipt.FakNative.Name, receipt.FakNative.StagingCopyCount, receipt.FakNative.TTFTMS, receipt.FakNative.PrefillTokPerS, receipt.FakNative.DecodeTokPerS, receipt.FakNative.DecodeITLP50MS, receipt.FakNative.DecodeITLP95MS, receipt.FakNative.BandwidthGBps)
 	fmt.Fprintln(stdout, "------------------------+----------------+-----------+-----------------+----------------+--------------+--------------+-----------")
 	fmt.Fprintf(stdout, "Speedup vs Baseline: %.2fx TTFT, %.2fx Prefill, %.2fx Decode, 0 host staging copies (Direct NVMe P2PDMA + Async Prefetch)\n",
-		speedupVsBaseline.TTFTSpeedup, speedupVsBaseline.PrefillSpeedup, speedupVsBaseline.DecodeSpeedup)
+		receipt.SpeedupVsBaseline.TTFTSpeedup, receipt.SpeedupVsBaseline.PrefillSpeedup, receipt.SpeedupVsBaseline.DecodeSpeedup)
 	fmt.Fprintf(stdout, "Speedup vs Reference: %.2fx TTFT, %.2fx Prefill, %.2fx Decode (%.1f%% ITL jitter reduction)\n",
-		speedupVsReference.TTFTSpeedup, speedupVsReference.PrefillSpeedup, speedupVsReference.DecodeSpeedup, speedupVsReference.DecodeITLReduction)
+		receipt.SpeedupVsReference.TTFTSpeedup, receipt.SpeedupVsReference.PrefillSpeedup, receipt.SpeedupVsReference.DecodeSpeedup, receipt.SpeedupVsReference.DecodeITLReduction)
 	fmt.Fprintln(stdout, "Evidence:")
-	for _, ev := range evidence {
+	for _, ev := range receipt.Evidence {
 		fmt.Fprintf(stdout, "  - %s\n", ev)
 	}
 	fmt.Fprintln(stdout, "Note: Architecture specification and modeled projections ([SIMULATED]).")
 	fmt.Fprintln(stdout, "      Algorithmic zero-copy invariant (staging_copy_count = 0) and bit-exact hybrid state round-trip verified.")
 	fmt.Fprintln(stdout, "      Physical on-device baseline on this host is 1.15-1.24 tok/s (docs/benchmarks/QWEN36-AMD-VULKAN-RESULTS.md).")
 	fmt.Fprintln(stdout, "========================================================================================================================")
-
 	return 0
 }

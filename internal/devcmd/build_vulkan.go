@@ -305,28 +305,7 @@ func RunBuildVulkan(stdout, stderr io.Writer, argv []string) int {
 		}
 	}
 
-	// Customize toolchain if explicit overrides were passed
-	if *vulkanSDK != "" || *cxx != "" || *ar != "" || *glslc != "" {
-		// Do not discover or execute any tool here: RunVulkan must complete its
-		// clean-source preflight before tool access. RunVulkan merges these partial
-		// overrides into discovered defaults only after that preflight succeeds.
-		tc := &computebuild.Toolchain{Go: "go", IsWindows: runtime.GOOS == "windows"}
-		if *vulkanSDK != "" {
-			tc.VulkanSDK = *vulkanSDK
-			tc.VulkanInc = filepath.Join(*vulkanSDK, "Include")
-			tc.VulkanLib = filepath.Join(*vulkanSDK, "Lib")
-		}
-		if *cxx != "" {
-			tc.CXX = *cxx
-		}
-		if *ar != "" {
-			tc.AR = *ar
-		}
-		if *glslc != "" {
-			tc.GLSLC = *glslc
-		}
-		cfg.ToolchainOverrides = tc
-	}
+	applyVulkanToolchainOverrides(cfg, *vulkanSDK, *cxx, *ar, *glslc)
 
 	if *jsonOut {
 		cfg.Stdout = io.Discard
@@ -336,7 +315,36 @@ func RunBuildVulkan(stdout, stderr io.Writer, argv []string) int {
 	err := computebuild.RunVulkan(context.Background(), cfg)
 	dur := time.Since(start).Milliseconds()
 
-	if *jsonOut {
+	return emitVulkanBuildResult(stdout, stderr, sub, cfg, dur, err, *jsonOut)
+}
+
+func applyVulkanToolchainOverrides(cfg *computebuild.VulkanConfig, vulkanSDK, cxx, ar, glslc string) {
+	if vulkanSDK == "" && cxx == "" && ar == "" && glslc == "" {
+		return
+	}
+	// Do not discover or execute any tool here: RunVulkan must complete its
+	// clean-source preflight before tool access. RunVulkan merges these partial
+	// overrides into discovered defaults only after that preflight succeeds.
+	tc := &computebuild.Toolchain{Go: "go", IsWindows: runtime.GOOS == "windows"}
+	if vulkanSDK != "" {
+		tc.VulkanSDK = vulkanSDK
+		tc.VulkanInc = filepath.Join(vulkanSDK, "Include")
+		tc.VulkanLib = filepath.Join(vulkanSDK, "Lib")
+	}
+	if cxx != "" {
+		tc.CXX = cxx
+	}
+	if ar != "" {
+		tc.AR = ar
+	}
+	if glslc != "" {
+		tc.GLSLC = glslc
+	}
+	cfg.ToolchainOverrides = tc
+}
+
+func emitVulkanBuildResult(stdout, stderr io.Writer, sub string, cfg *computebuild.VulkanConfig, dur int64, err error, jsonOut bool) int {
+	if jsonOut {
 		res := VulkanBuildResult{
 			Schema:      "fak.vulkan-build.v1",
 			Command:     sub,

@@ -73,13 +73,14 @@ func runPerfScoutAt(stdout, stderr io.Writer, argv []string, now time.Time) int 
 		return 0
 	}
 
-	var famFilter perfscout.ModelFamily
-	switch strings.ToLower(*family) {
-	case "qwen", "qwen_flash":
-		famFilter = perfscout.FamilyQwenFlash
-	case "glm", "glm_flash":
-		famFilter = perfscout.FamilyGLMFlash
-	default:
+	familyByName := map[string]perfscout.ModelFamily{
+		"qwen":       perfscout.FamilyQwenFlash,
+		"qwen_flash": perfscout.FamilyQwenFlash,
+		"glm":        perfscout.FamilyGLMFlash,
+		"glm_flash":  perfscout.FamilyGLMFlash,
+	}
+	famFilter, ok := familyByName[strings.ToLower(*family)]
+	if !ok {
 		famFilter = perfscout.FamilyUnknown
 	}
 

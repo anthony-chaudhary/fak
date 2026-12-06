@@ -402,224 +402,34 @@ func parsePositiveInt(flag, raw string) (int, error) {
 	return v, nil
 }
 
-func RunHostSetupBench(stdout, stderr io.Writer, argv []string) int {
-	preset := "decode-small"
-	shapeJSON := ""
-	shapeFlags := &hostSetupBenchShapeFlags{}
-	backend := "auto"
-	warmup := 4
-	iters := 16
-	threshold := defaultHostSetupThreshold
-	gate := false
-	asJSON := false
-	for i := 0; i < len(argv); i++ {
-		arg := argv[i]
-		switch {
-		case arg == "-h" || arg == "--help":
-			fmt.Fprintln(stdout, hostSetupBenchUsage)
-			return 0
-		case arg == "--preset":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "hostsetup-bench: --preset needs a value")
-				return 2
-			}
-			i++
-			preset = argv[i]
-		case strings.HasPrefix(arg, "--preset="):
-			preset = strings.TrimPrefix(arg, "--preset=")
-		case arg == "--model-shape":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "hostsetup-bench: --model-shape needs a JSON value")
-				return 2
-			}
-			i++
-			shapeJSON = argv[i]
-		case strings.HasPrefix(arg, "--model-shape="):
-			shapeJSON = strings.TrimPrefix(arg, "--model-shape=")
-		case arg == "--layers", strings.HasPrefix(arg, "--layers="):
-			var raw string
-			if arg == "--layers" {
-				if i+1 >= len(argv) {
-					fmt.Fprintln(stderr, "hostsetup-bench: --layers needs a value")
-					return 2
-				}
-				i++
-				raw = argv[i]
-			} else {
-				raw = strings.TrimPrefix(arg, "--layers=")
-			}
-			v, err := parsePositiveInt("--layers", raw)
-			if err != nil {
-				fmt.Fprintln(stderr, "hostsetup-bench: "+err.Error())
-				return 2
-			}
-			shapeFlags.layers = &v
-		case arg == "--out", strings.HasPrefix(arg, "--out="):
-			var raw string
-			if arg == "--out" {
-				if i+1 >= len(argv) {
-					fmt.Fprintln(stderr, "hostsetup-bench: --out needs a value")
-					return 2
-				}
-				i++
-				raw = argv[i]
-			} else {
-				raw = strings.TrimPrefix(arg, "--out=")
-			}
-			v, err := parsePositiveInt("--out", raw)
-			if err != nil {
-				fmt.Fprintln(stderr, "hostsetup-bench: "+err.Error())
-				return 2
-			}
-			shapeFlags.out = &v
-		case arg == "--in", strings.HasPrefix(arg, "--in="):
-			var raw string
-			if arg == "--in" {
-				if i+1 >= len(argv) {
-					fmt.Fprintln(stderr, "hostsetup-bench: --in needs a value")
-					return 2
-				}
-				i++
-				raw = argv[i]
-			} else {
-				raw = strings.TrimPrefix(arg, "--in=")
-			}
-			v, err := parsePositiveInt("--in", raw)
-			if err != nil {
-				fmt.Fprintln(stderr, "hostsetup-bench: "+err.Error())
-				return 2
-			}
-			shapeFlags.in = &v
-		case arg == "--block", strings.HasPrefix(arg, "--block="):
-			var raw string
-			if arg == "--block" {
-				if i+1 >= len(argv) {
-					fmt.Fprintln(stderr, "hostsetup-bench: --block needs a value")
-					return 2
-				}
-				i++
-				raw = argv[i]
-			} else {
-				raw = strings.TrimPrefix(arg, "--block=")
-			}
-			v, err := parsePositiveInt("--block", raw)
-			if err != nil {
-				fmt.Fprintln(stderr, "hostsetup-bench: "+err.Error())
-				return 2
-			}
-			shapeFlags.block = &v
-		case arg == "--backend":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "hostsetup-bench: --backend needs a value")
-				return 2
-			}
-			i++
-			backend = argv[i]
-		case strings.HasPrefix(arg, "--backend="):
-			backend = strings.TrimPrefix(arg, "--backend=")
-		case arg == "--warmup":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "hostsetup-bench: --warmup needs a value")
-				return 2
-			}
-			i++
-			v, err := strconv.Atoi(argv[i])
-			if err != nil || v < 0 {
-				fmt.Fprintln(stderr, "hostsetup-bench: --warmup needs a non-negative integer")
-				return 2
-			}
-			warmup = v
-		case strings.HasPrefix(arg, "--warmup="):
-			v, err := strconv.Atoi(strings.TrimPrefix(arg, "--warmup="))
-			if err != nil || v < 0 {
-				fmt.Fprintln(stderr, "hostsetup-bench: --warmup needs a non-negative integer")
-				return 2
-			}
-			warmup = v
-		case arg == "--iters":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "hostsetup-bench: --iters needs a value")
-				return 2
-			}
-			i++
-			v, err := strconv.Atoi(argv[i])
-			if err != nil || v < 1 {
-				fmt.Fprintln(stderr, "hostsetup-bench: --iters needs a positive integer")
-				return 2
-			}
-			iters = v
-		case strings.HasPrefix(arg, "--iters="):
-			v, err := strconv.Atoi(strings.TrimPrefix(arg, "--iters="))
-			if err != nil || v < 1 {
-				fmt.Fprintln(stderr, "hostsetup-bench: --iters needs a positive integer")
-				return 2
-			}
-			iters = v
-		case arg == "--threshold":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "hostsetup-bench: --threshold needs a value")
-				return 2
-			}
-			i++
-			v, err := strconv.ParseFloat(argv[i], 64)
-			if err != nil || v <= 0 || v >= 1 {
-				fmt.Fprintln(stderr, "hostsetup-bench: --threshold needs a float in (0,1)")
-				return 2
-			}
-			threshold = v
-		case strings.HasPrefix(arg, "--threshold="):
-			v, err := strconv.ParseFloat(strings.TrimPrefix(arg, "--threshold="), 64)
-			if err != nil || v <= 0 || v >= 1 {
-				fmt.Fprintln(stderr, "hostsetup-bench: --threshold needs a float in (0,1)")
-				return 2
-			}
-			threshold = v
-		case arg == "--gate":
-			gate = true
-		case arg == "--json":
-			asJSON = true
-		default:
-			fmt.Fprintln(stderr, hostSetupBenchUsage)
-			return 2
-		}
-	}
+type hostSetupBenchOptions struct {
+	preset     string
+	shapeJSON  string
+	shapeFlags *hostSetupBenchShapeFlags
+	backend    string
+	warmup     int
+	iters      int
+	threshold  float64
+	gate       bool
+	asJSON     bool
+}
 
-	var shape HostSetupBenchShape
-	if shapeJSON != "" {
-		if err := json.Unmarshal([]byte(shapeJSON), &shape); err != nil {
-			fmt.Fprintf(stderr, "hostsetup-bench: parse --model-shape: %v\n", err)
-			return 2
-		}
-		if shape.Name == "" {
-			shape.Name = "custom"
-		}
-	} else {
-		ps, ok := hostSetupBenchPresets[preset]
-		if !ok {
-			names := make([]string, 0, len(hostSetupBenchPresets))
-			for n := range hostSetupBenchPresets {
-				names = append(names, n)
-			}
-			sort.Strings(names)
-			fmt.Fprintf(stderr, "hostsetup-bench: unknown preset %q (known: %s)\n", preset, strings.Join(names, ", "))
-			return 2
-		}
-		shape = ps
+func RunHostSetupBench(stdout, stderr io.Writer, argv []string) int {
+	opts, exitCode := parseHostSetupBenchOptions(stdout, stderr, argv)
+	if exitCode >= 0 {
+		return exitCode
 	}
-	shapeFlags.applyTo(&shape)
-	normed, err := shape.normalize()
-	if err != nil {
-		fmt.Fprintf(stderr, "hostsetup-bench: invalid shape: %v\n", err)
+	shape, ok := resolveHostSetupShape(stderr, opts)
+	if !ok {
 		return 2
 	}
-	shape = normed
 
-	be, planner, skips, err := resolveHostSetupBackend(backend)
+	be, planner, skips, err := resolveHostSetupBackend(opts.backend)
 	if err != nil {
 		fmt.Fprintf(stderr, "hostsetup-bench: backend resolution: %v\n", err)
 		return 2
 	}
-	requested := backend
+	requested := opts.backend
 	if requested == "" || requested == "auto" {
 		requested = "auto"
 	}
@@ -634,40 +444,213 @@ func RunHostSetupBench(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 
+	result, ok := executeHostSetupBench(stderr, opts, requested, be, planner, skips, shape, layers, x)
+	if !ok {
+		return 2
+	}
+
+	if opts.asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			fmt.Fprintf(stderr, "hostsetup-bench: encode: %v\n", err)
+			return 2
+		}
+	} else {
+		writeHostSetupBenchText(stdout, &result)
+	}
+
+	if opts.gate && result.Verdict == hostSetupVerdictDominant {
+		return 1
+	}
+	return 0
+}
+
+func parseHostSetupBenchOptions(stdout, stderr io.Writer, argv []string) (hostSetupBenchOptions, int) {
+	opts := hostSetupBenchOptions{
+		preset:     "decode-small",
+		shapeFlags: &hostSetupBenchShapeFlags{},
+		backend:    "auto",
+		warmup:     4,
+		iters:      16,
+		threshold:  defaultHostSetupThreshold,
+	}
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			fmt.Fprintln(stdout, hostSetupBenchUsage)
+			return opts, 0
+		case arg == "--preset", strings.HasPrefix(arg, "--preset="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--preset", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			opts.preset = val
+		case arg == "--model-shape", strings.HasPrefix(arg, "--model-shape="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--model-shape", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			opts.shapeJSON = val
+		case arg == "--layers", strings.HasPrefix(arg, "--layers="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--layers", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			v, err := parsePositiveInt("--layers", val)
+			if err != nil {
+				fmt.Fprintln(stderr, "hostsetup-bench: "+err.Error())
+				return opts, 2
+			}
+			opts.shapeFlags.layers = &v
+		case arg == "--out", strings.HasPrefix(arg, "--out="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--out", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			v, err := parsePositiveInt("--out", val)
+			if err != nil {
+				fmt.Fprintln(stderr, "hostsetup-bench: "+err.Error())
+				return opts, 2
+			}
+			opts.shapeFlags.out = &v
+		case arg == "--in", strings.HasPrefix(arg, "--in="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--in", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			v, err := parsePositiveInt("--in", val)
+			if err != nil {
+				fmt.Fprintln(stderr, "hostsetup-bench: "+err.Error())
+				return opts, 2
+			}
+			opts.shapeFlags.in = &v
+		case arg == "--block", strings.HasPrefix(arg, "--block="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--block", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			v, err := parsePositiveInt("--block", val)
+			if err != nil {
+				fmt.Fprintln(stderr, "hostsetup-bench: "+err.Error())
+				return opts, 2
+			}
+			opts.shapeFlags.block = &v
+		case arg == "--backend", strings.HasPrefix(arg, "--backend="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--backend", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			opts.backend = val
+		case arg == "--warmup", strings.HasPrefix(arg, "--warmup="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--warmup", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			v, err := strconv.Atoi(val)
+			if err != nil || v < 0 {
+				fmt.Fprintln(stderr, "hostsetup-bench: --warmup needs a non-negative integer")
+				return opts, 2
+			}
+			opts.warmup = v
+		case arg == "--iters", strings.HasPrefix(arg, "--iters="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--iters", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			v, err := strconv.Atoi(val)
+			if err != nil || v < 1 {
+				fmt.Fprintln(stderr, "hostsetup-bench: --iters needs a positive integer")
+				return opts, 2
+			}
+			opts.iters = v
+		case arg == "--threshold", strings.HasPrefix(arg, "--threshold="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--threshold", stderr, "hostsetup-bench")
+			if !ok {
+				return opts, 2
+			}
+			v, err := strconv.ParseFloat(val, 64)
+			if err != nil || v <= 0 || v >= 1 {
+				fmt.Fprintln(stderr, "hostsetup-bench: --threshold needs a float in (0,1)")
+				return opts, 2
+			}
+			opts.threshold = v
+		case arg == "--gate":
+			opts.gate = true
+		case arg == "--json":
+			opts.asJSON = true
+		default:
+			fmt.Fprintln(stderr, hostSetupBenchUsage)
+			return opts, 2
+		}
+	}
+	return opts, -1
+}
+
+func resolveHostSetupShape(stderr io.Writer, opts hostSetupBenchOptions) (HostSetupBenchShape, bool) {
+	var shape HostSetupBenchShape
+	if opts.shapeJSON != "" {
+		if err := json.Unmarshal([]byte(opts.shapeJSON), &shape); err != nil {
+			fmt.Fprintf(stderr, "hostsetup-bench: parse --model-shape: %v\n", err)
+			return HostSetupBenchShape{}, false
+		}
+		if shape.Name == "" {
+			shape.Name = "custom"
+		}
+	} else {
+		ps, ok := hostSetupBenchPresets[opts.preset]
+		if !ok {
+			names := make([]string, 0, len(hostSetupBenchPresets))
+			for n := range hostSetupBenchPresets {
+				names = append(names, n)
+			}
+			sort.Strings(names)
+			fmt.Fprintf(stderr, "hostsetup-bench: unknown preset %q (known: %s)\n", opts.preset, strings.Join(names, ", "))
+			return HostSetupBenchShape{}, false
+		}
+		shape = ps
+	}
+	opts.shapeFlags.applyTo(&shape)
+	normed, err := shape.normalize()
+	if err != nil {
+		fmt.Fprintf(stderr, "hostsetup-bench: invalid shape: %v\n", err)
+		return HostSetupBenchShape{}, false
+	}
+	return normed, true
+}
+
+func executeHostSetupBench(stderr io.Writer, opts hostSetupBenchOptions, requested string, be compute.Backend, planner compute.Planner, skips []HostSetupBenchSkip, shape HostSetupBenchShape, layers []hostSetupLayer, x compute.Tensor) (HostSetupBenchResult, bool) {
 	repsSetup, err := calibrateRepsPerSample(be, planner, layers, x, false)
 	if err != nil {
 		fmt.Fprintf(stderr, "hostsetup-bench: setup-only calibration: %v\n", err)
-		return 2
+		return HostSetupBenchResult{}, false
 	}
 	repsLaunch, err := calibrateRepsPerSample(be, planner, layers, x, true)
 	if err != nil {
 		fmt.Fprintf(stderr, "hostsetup-bench: setup+launch calibration: %v\n", err)
-		return 2
+		return HostSetupBenchResult{}, false
 	}
 
-	// Warm up BOTH arms at their calibrated reps: the first PrepareMatMul/Run pay
-	// allocation and icache costs that would otherwise land in the measured means.
-	if _, err := benchHostSetupArm(be, planner, layers, x, warmup, repsSetup, false); err != nil {
+	if _, err := benchHostSetupArm(be, planner, layers, x, opts.warmup, repsSetup, false); err != nil {
 		fmt.Fprintf(stderr, "hostsetup-bench: setup-only warmup: %v\n", err)
-		return 2
+		return HostSetupBenchResult{}, false
 	}
-	if _, err := benchHostSetupArm(be, planner, layers, x, warmup, repsLaunch, true); err != nil {
+	if _, err := benchHostSetupArm(be, planner, layers, x, opts.warmup, repsLaunch, true); err != nil {
 		fmt.Fprintf(stderr, "hostsetup-bench: setup+launch warmup: %v\n", err)
-		return 2
+		return HostSetupBenchResult{}, false
 	}
-	setupDurs, err := benchHostSetupArm(be, planner, layers, x, iters, repsSetup, false)
+	setupDurs, err := benchHostSetupArm(be, planner, layers, x, opts.iters, repsSetup, false)
 	if err != nil {
 		fmt.Fprintf(stderr, "hostsetup-bench: setup-only arm: %v\n", err)
-		return 2
+		return HostSetupBenchResult{}, false
 	}
-	launchDurs, err := benchHostSetupArm(be, planner, layers, x, iters, repsLaunch, true)
+	launchDurs, err := benchHostSetupArm(be, planner, layers, x, opts.iters, repsLaunch, true)
 	if err != nil {
 		fmt.Fprintf(stderr, "hostsetup-bench: setup+launch arm: %v\n", err)
-		return 2
+		return HostSetupBenchResult{}, false
 	}
 
-	// Each sample spans its arm's reps sequential N-layer walks; divide back to
-	// the per-walk (per-step) figure before reducing to per-layer microseconds.
 	setupMean := meanDuration(setupDurs) / time.Duration(repsSetup)
 	launchMean := meanDuration(launchDurs) / time.Duration(repsLaunch)
 	kernelMean := launchMean - setupMean
@@ -679,16 +662,15 @@ func RunHostSetupBench(stdout, stderr io.Writer, argv []string) int {
 		hostFraction = float64(setupMean) / float64(launchMean)
 	}
 	verdict := hostSetupVerdictBalanced
-	if hostFraction > threshold {
+	if hostFraction > opts.threshold {
 		verdict = hostSetupVerdictDominant
 	}
-
 	verification := verificationDevice
 	if be.Class() == compute.Reference {
 		verification = verificationSWVerified
 	}
 
-	result := HostSetupBenchResult{
+	return HostSetupBenchResult{
 		Schema:           hostSetupBenchSchema,
 		Root:             repoRoot(),
 		HeadSHA:          gitHeadSHA(repoRoot()),
@@ -699,8 +681,8 @@ func RunHostSetupBench(stdout, stderr io.Writer, argv []string) int {
 		Verification:     verification,
 		Skipped:          skips,
 		Shape:            shape,
-		Warmup:           warmup,
-		Iters:            iters,
+		Warmup:           opts.warmup,
+		Iters:            opts.iters,
 		RepsPerSample: HostSetupBenchReps{
 			SetupOnly:       repsSetup,
 			SetupPlusLaunch: repsLaunch,
@@ -715,26 +697,10 @@ func RunHostSetupBench(stdout, stderr io.Writer, argv []string) int {
 		},
 		KernelUsPerLayer: usPerLayer(kernelMean, shape.Layers),
 		HostFraction:     hostFraction,
-		Threshold:        threshold,
-		Gate:             gate,
+		Threshold:        opts.threshold,
+		Gate:             opts.gate,
 		Verdict:          verdict,
-	}
-
-	if asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(result); err != nil {
-			fmt.Fprintf(stderr, "hostsetup-bench: encode: %v\n", err)
-			return 2
-		}
-	} else {
-		writeHostSetupBenchText(stdout, &result)
-	}
-
-	if gate && verdict == hostSetupVerdictDominant {
-		return 1
-	}
-	return 0
+	}, true
 }
 
 func writeHostSetupBenchText(w io.Writer, r *HostSetupBenchResult) {

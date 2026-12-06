@@ -883,204 +883,228 @@ var decodeAnatomyUsage = "usage: fak-dev decode-anatomy [--receipts DIR] [--root
 	"Exit codes: 0 PASS, 1 gate FAIL, 2 usage/IO error."
 
 // RunDecodeAnatomy implements the fak-dev decode-anatomy verb.
+type decodeAnatomyOptions struct {
+	root          string
+	receiptsDir   string
+	asJSON        bool
+	failOn        string
+	snapshot      string
+	launchesCap   int
+	launchesDrift float64
+	syncsCap      float64
+	threshold     float64
+	hazardsArmed  bool
+	active        map[string]bool
+}
+
 func RunDecodeAnatomy(stdout, stderr io.Writer, argv []string) int {
-	root := repoRoot()
-	receiptsDir := "docs/benchmarks/receipts"
-	asJSON := false
-	failOn := ""
-	snapshot := ""
-	launchesCap := -1
-	launchesDrift := -1.0
-	syncsCap := -1.0
-	threshold := -1.0
-	hazardsArmed := false
-	for i := 0; i < len(argv); i++ {
-		arg := argv[i]
-		switch {
-		case arg == "-h" || arg == "--help":
-			fmt.Fprintln(stdout, decodeAnatomyUsage)
-			return 0
-		case arg == "--root":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "decode-anatomy: --root needs a value")
-				return 2
-			}
-			i++
-			root = argv[i]
-		case strings.HasPrefix(arg, "--root="):
-			root = strings.TrimPrefix(arg, "--root=")
-		case arg == "--receipts":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "decode-anatomy: --receipts needs a value")
-				return 2
-			}
-			i++
-			receiptsDir = argv[i]
-		case strings.HasPrefix(arg, "--receipts="):
-			receiptsDir = strings.TrimPrefix(arg, "--receipts=")
-		case arg == "--json":
-			asJSON = true
-		case arg == "--fail-on":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "decode-anatomy: --fail-on needs a value")
-				return 2
-			}
-			i++
-			failOn = argv[i]
-		case strings.HasPrefix(arg, "--fail-on="):
-			failOn = strings.TrimPrefix(arg, "--fail-on=")
-		case arg == "--snapshot":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "decode-anatomy: --snapshot needs a value")
-				return 2
-			}
-			i++
-			snapshot = argv[i]
-		case strings.HasPrefix(arg, "--snapshot="):
-			snapshot = strings.TrimPrefix(arg, "--snapshot=")
-		case arg == "--launches-cap":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "decode-anatomy: --launches-cap needs a value")
-				return 2
-			}
-			i++
-			v, err := strconv.Atoi(argv[i])
-			if err != nil || v <= 0 {
-				fmt.Fprintln(stderr, "decode-anatomy: --launches-cap needs a positive integer")
-				return 2
-			}
-			launchesCap = v
-		case strings.HasPrefix(arg, "--launches-cap="):
-			v, err := strconv.Atoi(strings.TrimPrefix(arg, "--launches-cap="))
-			if err != nil || v <= 0 {
-				fmt.Fprintln(stderr, "decode-anatomy: --launches-cap needs a positive integer")
-				return 2
-			}
-			launchesCap = v
-		case arg == "--launches-drift":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "decode-anatomy: --launches-drift needs a value")
-				return 2
-			}
-			i++
-			v, err := strconv.ParseFloat(argv[i], 64)
-			if err != nil || v < 0 {
-				fmt.Fprintln(stderr, "decode-anatomy: --launches-drift needs a non-negative number")
-				return 2
-			}
-			launchesDrift = v
-		case strings.HasPrefix(arg, "--launches-drift="):
-			v, err := strconv.ParseFloat(strings.TrimPrefix(arg, "--launches-drift="), 64)
-			if err != nil || v < 0 {
-				fmt.Fprintln(stderr, "decode-anatomy: --launches-drift needs a non-negative number")
-				return 2
-			}
-			launchesDrift = v
-		case arg == "--syncs-cap":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "decode-anatomy: --syncs-cap needs a value")
-				return 2
-			}
-			i++
-			v, err := strconv.ParseFloat(argv[i], 64)
-			if err != nil || v <= 0 {
-				fmt.Fprintln(stderr, "decode-anatomy: --syncs-cap needs a positive number")
-				return 2
-			}
-			syncsCap = v
-		case strings.HasPrefix(arg, "--syncs-cap="):
-			v, err := strconv.ParseFloat(strings.TrimPrefix(arg, "--syncs-cap="), 64)
-			if err != nil || v <= 0 {
-				fmt.Fprintln(stderr, "decode-anatomy: --syncs-cap needs a positive number")
-				return 2
-			}
-			syncsCap = v
-		case arg == "--threshold":
-			if i+1 >= len(argv) {
-				fmt.Fprintln(stderr, "decode-anatomy: --threshold needs a value")
-				return 2
-			}
-			i++
-			v, err := strconv.ParseFloat(argv[i], 64)
-			if err != nil || v < 0 || v > 1 {
-				fmt.Fprintln(stderr, "decode-anatomy: --threshold must be in [0,1]")
-				return 2
-			}
-			threshold = v
-		case strings.HasPrefix(arg, "--threshold="):
-			v, err := strconv.ParseFloat(strings.TrimPrefix(arg, "--threshold="), 64)
-			if err != nil || v < 0 || v > 1 {
-				fmt.Fprintln(stderr, "decode-anatomy: --threshold must be in [0,1]")
-				return 2
-			}
-			threshold = v
-		case arg == "--hazards-armed":
-			hazardsArmed = true
-		default:
-			fmt.Fprintln(stderr, decodeAnatomyUsage)
-			return 2
-		}
-	}
-	if launchesCap < 0 {
-		launchesCap = defaultLaunchesPerTokenCap()
-	}
-	if launchesDrift < 0 {
-		launchesDrift = defaultLaunchesDriftTol
-	}
-	if syncsCap < 0 {
-		syncsCap = defaultSyncsPerTokenCap
-	}
-	if threshold < 0 {
-		threshold = defaultHostShareLine
+	opts, exitCode := parseDecodeAnatomyOptions(stdout, stderr, argv)
+	if exitCode >= 0 {
+		return exitCode
 	}
 
-	active := map[string]bool{}
-	if failOn == "" {
-		for _, id := range decodeAnatomySignalIDs {
-			active[id] = true
-		}
-	} else {
-		for _, tok := range strings.Split(failOn, ",") {
-			tok = strings.TrimSpace(tok)
-			if tok == "" {
-				continue
-			}
-			if !knownSignal(tok) {
-				fmt.Fprintf(stderr, "decode-anatomy: --fail-on supports only %s (got %q)\n", strings.Join(decodeAnatomySignalIDs, ", "), tok)
-				return 2
-			}
-			active[tok] = true
-		}
-		if len(active) == 0 {
-			fmt.Fprintln(stderr, "decode-anatomy: --fail-on names no signal")
-			return 2
-		}
-	}
-
-	recs, err := scanAnatomyRecords(receiptsDir)
+	recs, err := scanAnatomyRecords(opts.receiptsDir)
 	if err != nil {
 		if os.IsNotExist(err) {
-			fmt.Fprintf(stderr, "decode-anatomy: receipts dir %q does not exist (pass --receipts DIR)\n", receiptsDir)
+			fmt.Fprintf(stderr, "decode-anatomy: receipts dir %q does not exist (pass --receipts DIR)\n", opts.receiptsDir)
 		} else {
 			fmt.Fprintf(stderr, "decode-anatomy: %v\n", err)
 		}
 		return 2
 	}
 
-	// Snapshot baseline: a prior snapshot at the same path pins the launches
-	// trend line (read before the new snapshot overwrites it).
 	var baseline *float64
-	if snapshot != "" {
-		baseline = snapshotLaunchesBaseline(snapshot)
+	if opts.snapshot != "" {
+		baseline = snapshotLaunchesBaseline(opts.snapshot)
 	}
 
-	// Aggregate the per-record witnesses.
+	result, claims, missing, err := buildDecodeAnatomyResult(opts, recs, baseline)
+	if err != nil {
+		fmt.Fprintf(stderr, "decode-anatomy: hostshare scan: %v\n", err)
+		return 2
+	}
+
+	if opts.asJSON {
+		enc := json.NewEncoder(stdout)
+		enc.SetIndent("", "  ")
+		if err := enc.Encode(result); err != nil {
+			fmt.Fprintf(stderr, "decode-anatomy: encode: %v\n", err)
+			return 2
+		}
+	} else {
+		writeDecodeAnatomyText(stdout, &result, opts.receiptsDir, claims, missing)
+	}
+
+	if opts.snapshot != "" {
+		if !writeDecodeAnatomySnapshot(stdout, stderr, opts.snapshot, result, opts.asJSON) {
+			return 2
+		}
+	}
+
+	if result.Verdict == "fail" {
+		return 1
+	}
+	return 0
+}
+
+func parseDecodeAnatomyOptions(stdout, stderr io.Writer, argv []string) (decodeAnatomyOptions, int) {
+	opts := decodeAnatomyOptions{
+		root:          repoRoot(),
+		receiptsDir:   "docs/benchmarks/receipts",
+		launchesCap:   -1,
+		launchesDrift: -1.0,
+		syncsCap:      -1.0,
+		threshold:     -1.0,
+	}
+	for i := 0; i < len(argv); i++ {
+		arg := argv[i]
+		switch {
+		case arg == "-h" || arg == "--help":
+			fmt.Fprintln(stdout, decodeAnatomyUsage)
+			return opts, 0
+		case arg == "--root", strings.HasPrefix(arg, "--root="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--root", stderr, "decode-anatomy")
+			if !ok {
+				return opts, 2
+			}
+			opts.root = val
+		case arg == "--receipts", strings.HasPrefix(arg, "--receipts="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--receipts", stderr, "decode-anatomy")
+			if !ok {
+				return opts, 2
+			}
+			opts.receiptsDir = val
+		case arg == "--json":
+			opts.asJSON = true
+		case arg == "--fail-on", strings.HasPrefix(arg, "--fail-on="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--fail-on", stderr, "decode-anatomy")
+			if !ok {
+				return opts, 2
+			}
+			opts.failOn = val
+		case arg == "--snapshot", strings.HasPrefix(arg, "--snapshot="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--snapshot", stderr, "decode-anatomy")
+			if !ok {
+				return opts, 2
+			}
+			opts.snapshot = val
+		case arg == "--launches-cap", strings.HasPrefix(arg, "--launches-cap="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--launches-cap", stderr, "decode-anatomy")
+			if !ok {
+				return opts, 2
+			}
+			v, err := strconv.Atoi(val)
+			if err != nil || v <= 0 {
+				fmt.Fprintln(stderr, "decode-anatomy: --launches-cap needs a positive integer")
+				return opts, 2
+			}
+			opts.launchesCap = v
+		case arg == "--launches-drift", strings.HasPrefix(arg, "--launches-drift="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--launches-drift", stderr, "decode-anatomy")
+			if !ok {
+				return opts, 2
+			}
+			v, err := strconv.ParseFloat(val, 64)
+			if err != nil || v < 0 {
+				fmt.Fprintln(stderr, "decode-anatomy: --launches-drift needs a non-negative number")
+				return opts, 2
+			}
+			opts.launchesDrift = v
+		case arg == "--syncs-cap", strings.HasPrefix(arg, "--syncs-cap="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--syncs-cap", stderr, "decode-anatomy")
+			if !ok {
+				return opts, 2
+			}
+			v, err := strconv.ParseFloat(val, 64)
+			if err != nil || v <= 0 {
+				fmt.Fprintln(stderr, "decode-anatomy: --syncs-cap needs a positive number")
+				return opts, 2
+			}
+			opts.syncsCap = v
+		case arg == "--threshold", strings.HasPrefix(arg, "--threshold="):
+			val, ok := nextOrInlineFlagValue(argv, &i, "--threshold", stderr, "decode-anatomy")
+			if !ok {
+				return opts, 2
+			}
+			v, err := strconv.ParseFloat(val, 64)
+			if err != nil || v < 0 || v > 1 {
+				fmt.Fprintln(stderr, "decode-anatomy: --threshold must be in [0,1]")
+				return opts, 2
+			}
+			opts.threshold = v
+		case arg == "--hazards-armed":
+			opts.hazardsArmed = true
+		default:
+			fmt.Fprintln(stderr, decodeAnatomyUsage)
+			return opts, 2
+		}
+	}
+	if opts.launchesCap < 0 {
+		opts.launchesCap = defaultLaunchesPerTokenCap()
+	}
+	if opts.launchesDrift < 0 {
+		opts.launchesDrift = defaultLaunchesDriftTol
+	}
+	if opts.syncsCap < 0 {
+		opts.syncsCap = defaultSyncsPerTokenCap
+	}
+	if opts.threshold < 0 {
+		opts.threshold = defaultHostShareLine
+	}
+	active, ok := resolveDecodeAnatomyActiveSignals(opts.failOn, stderr)
+	if !ok {
+		return opts, 2
+	}
+	opts.active = active
+	return opts, -1
+}
+
+func nextOrInlineFlagValue(argv []string, idx *int, name string, stderr io.Writer, prefix string) (string, bool) {
+	arg := argv[*idx]
+	if strings.HasPrefix(arg, name+"=") {
+		return strings.TrimPrefix(arg, name+"="), true
+	}
+	if *idx+1 >= len(argv) {
+		fmt.Fprintf(stderr, "%s: %s needs a value\n", prefix, name)
+		return "", false
+	}
+	*idx++
+	return argv[*idx], true
+}
+
+func resolveDecodeAnatomyActiveSignals(failOn string, stderr io.Writer) (map[string]bool, bool) {
+	active := map[string]bool{}
+	if failOn == "" {
+		for _, id := range decodeAnatomySignalIDs {
+			active[id] = true
+		}
+		return active, true
+	}
+	for _, tok := range strings.Split(failOn, ",") {
+		tok = strings.TrimSpace(tok)
+		if tok == "" {
+			continue
+		}
+		if !knownSignal(tok) {
+			fmt.Fprintf(stderr, "decode-anatomy: --fail-on supports only %s (got %q)\n", strings.Join(decodeAnatomySignalIDs, ", "), tok)
+			return nil, false
+		}
+		active[tok] = true
+	}
+	if len(active) == 0 {
+		fmt.Fprintln(stderr, "decode-anatomy: --fail-on names no signal")
+		return nil, false
+	}
+	return active, true
+}
+
+func buildDecodeAnatomyResult(opts decodeAnatomyOptions, recs []anatomyRecord, baseline *float64) (DecodeAnatomyResult, int, int, error) {
 	var (
 		maxLaunches, maxSyncs, maxElided, maxBarriers *float64
 		sites                                         []anatomySyncSite
 		claims, missing                               int
 		missingPaths                                  []string
-		armed                                         = hazardsArmed
+		armed                                         = opts.hazardsArmed
 	)
 	for _, r := range recs {
 		if v := r.launchesPerToken; v != nil && (maxLaunches == nil || *v > *maxLaunches) {
@@ -1108,8 +1132,7 @@ func RunDecodeAnatomy(stdout, stderr io.Writer, argv []string) int {
 		}
 	}
 
-	// Capture-eligibility drift: source pins plus the receipt-side witnesses.
-	findings := verifyCaptureEligibility(root)
+	findings := verifyCaptureEligibility(opts.root)
 	for _, r := range recs {
 		if r.oomSignature {
 			findings = append(findings, fmt.Sprintf("%s: Instantiate-OOM signature (graph instantiate failed at VRAM fit)", r.path))
@@ -1119,27 +1142,26 @@ func RunDecodeAnatomy(stdout, stderr io.Writer, argv []string) int {
 		}
 	}
 
-	// host_share through the reused internal/hostshare reader.
-	rep, err := hostshare.ScanReport([]string{receiptsDir})
+	rep, err := hostshare.ScanReport([]string{opts.receiptsDir})
 	if err != nil {
-		fmt.Fprintf(stderr, "decode-anatomy: hostshare scan: %v\n", err)
-		return 2
+		return DecodeAnatomyResult{}, 0, 0, err
 	}
-	gated, exceeded, hsOK := hostshare.Evaluate(rep.Readings, threshold)
+	gated, exceeded, hsOK := hostshare.Evaluate(rep.Readings, opts.threshold)
 
 	signals := []AnatomySignal{
-		launchesSignal(maxLaunches, launchesCap, baseline, launchesDrift),
-		syncsSignal(maxSyncs, syncsCap, sites),
+		launchesSignal(maxLaunches, opts.launchesCap, baseline, opts.launchesDrift),
+		syncsSignal(maxSyncs, opts.syncsCap, sites),
 		barriersSignal(armed, maxElided, maxBarriers),
 		profileSignal(claims, missing, missingPaths),
 		captureDriftSignal(findings),
-		hostShareSignal(gated, exceeded, hsOK, threshold),
+		hostShareSignal(gated, exceeded, hsOK, opts.threshold),
 	}
 
 	result := DecodeAnatomyResult{
 		Schema:     DecodeAnatomySchema,
 		ObservedAt: time.Now().UTC().Format(time.RFC3339),
 		Verdict:    "pass",
+		Signals:    signals,
 	}
 	for _, r := range recs {
 		row := AnatomyReceipt{Path: r.path, Model: r.model, Backend: r.backend, OOMSignature: r.oomSignature}
@@ -1151,48 +1173,33 @@ func RunDecodeAnatomy(stdout, stderr io.Writer, argv []string) int {
 		row.BarriersElidedPerToken = r.barriersElidedPT
 		result.Receipts = append(result.Receipts, row)
 	}
-	result.Signals = signals
 	for _, sig := range signals {
-		if sig.Status == AnatomyFail && active[sig.ID] {
+		if sig.Status == AnatomyFail && opts.active[sig.ID] {
 			result.Verdict = "fail"
 			result.Failures = append(result.Failures, sig.ID)
 		}
 	}
+	return result, claims, missing, nil
+}
 
-	if asJSON {
-		enc := json.NewEncoder(stdout)
-		enc.SetIndent("", "  ")
-		if err := enc.Encode(result); err != nil {
-			fmt.Fprintf(stderr, "decode-anatomy: encode: %v\n", err)
-			return 2
-		}
-	} else {
-		writeDecodeAnatomyText(stdout, &result, receiptsDir, claims, missing)
+func writeDecodeAnatomySnapshot(stdout, stderr io.Writer, snapshot string, result DecodeAnatomyResult, asJSON bool) bool {
+	body, err := json.MarshalIndent(result, "", "  ")
+	if err != nil {
+		fmt.Fprintf(stderr, "decode-anatomy: marshal snapshot: %v\n", err)
+		return false
 	}
-
-	if snapshot != "" {
-		body, err := json.MarshalIndent(result, "", "  ")
-		if err != nil {
-			fmt.Fprintf(stderr, "decode-anatomy: marshal snapshot: %v\n", err)
-			return 2
-		}
-		if err := os.MkdirAll(filepath.Dir(snapshot), 0o755); err != nil {
-			fmt.Fprintf(stderr, "decode-anatomy: mkdir snapshot dir: %v\n", err)
-			return 2
-		}
-		if err := os.WriteFile(snapshot, append(body, '\n'), 0o644); err != nil {
-			fmt.Fprintf(stderr, "decode-anatomy: write snapshot: %v\n", err)
-			return 2
-		}
-		if !asJSON {
-			fmt.Fprintf(stdout, "snapshot written: %s\n", snapshot)
-		}
+	if err := os.MkdirAll(filepath.Dir(snapshot), 0o755); err != nil {
+		fmt.Fprintf(stderr, "decode-anatomy: mkdir snapshot dir: %v\n", err)
+		return false
 	}
-
-	if result.Verdict == "fail" {
-		return 1
+	if err := os.WriteFile(snapshot, append(body, '\n'), 0o644); err != nil {
+		fmt.Fprintf(stderr, "decode-anatomy: write snapshot: %v\n", err)
+		return false
 	}
-	return 0
+	if !asJSON {
+		fmt.Fprintf(stdout, "snapshot written: %s\n", snapshot)
+	}
+	return true
 }
 
 func knownSignal(id string) bool {

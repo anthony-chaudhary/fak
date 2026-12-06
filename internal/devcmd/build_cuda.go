@@ -45,6 +45,15 @@ func runBuildCUDA(stdout, stderr io.Writer, argv []string, run func(context.Cont
 	return runBuildCUDAWith(stdout, stderr, argv, run, computebuild.RunCmd)
 }
 
+type buildCUDAOptions struct {
+	sub           string
+	cfg           *computebuild.CUDAConfig
+	jsonOut       bool
+	requireDevice string
+	hf            string
+	tokens        int
+}
+
 func runBuildCUDAWith(stdout, stderr io.Writer, argv []string, run func(context.Context, *computebuild.CUDAConfig) error, command func(context.Context, string, []string, string, []string, io.Writer, io.Writer) error) int {
 	var sub string
 	var flagArgs []string
@@ -61,6 +70,30 @@ func runBuildCUDAWith(stdout, stderr io.Writer, argv []string, run func(context.
 		return runCUDALegacy(stdout, stderr, flagArgs, run, command)
 	}
 
+	opts, exitCode := parseBuildCUDAOptions(stdout, stderr, sub, flagArgs)
+	if exitCode >= 0 {
+		return exitCode
+	}
+
+	if opts.sub == "coverage" {
+		return runCUDAV41Coverage(stdout, stderr, opts.cfg, opts.jsonOut, opts.requireDevice, command)
+	}
+	if opts.sub == "accept-model" || opts.sub == "accept" {
+		return runCUDABuildAcceptance(stdout, stderr, opts.cfg, opts.hf, opts.tokens, opts.sub == "accept", run, command)
+	}
+
+	if opts.jsonOut {
+		opts.cfg.Stdout = io.Discard
+	}
+
+	start := time.Now()
+	err := run(context.Background(), opts.cfg)
+	dur := time.Since(start).Milliseconds()
+
+	return emitCUDABuildResult(stdout, stderr, opts.sub, opts.cfg, dur, err, opts.jsonOut)
+}
+
+func parseBuildCUDAOptions(stdout, stderr io.Writer, sub string, flagArgs []string) (buildCUDAOptions, int) {
 	fs := flag.NewFlagSet("build-cuda", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 
@@ -127,30 +160,18 @@ func runBuildCUDAWith(stdout, stderr io.Writer, argv []string, run func(context.
 	tokens := fs.Int("tokens", tokensDefault, "greedy tokens for model acceptance (1..4096)")
 
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: fak-dev build-cuda [subcommand] [flags] [pkg] [out]")
-		fmt.Fprintln(stderr, "subcommands:")
-		fmt.Fprintln(stderr, "  first-light check headers, build gpucheck and require native HF model parity (--plan prints preparation only)")
-		fmt.Fprintln(stderr, "  check      run GPU-free ABI parity, arch matrix, and header syntax checks")
-		fmt.Fprintln(stderr, "  build      compile CUDA kernels to libfakcuda.a and build compute package")
-		fmt.Fprintln(stderr, "  test       run CUDA HAL device integration tests")
-		fmt.Fprintln(stderr, "  bench      run decode microbenchmarks against model weights")
-		fmt.Fprintln(stderr, "  binary     build full binary with CUDA backend enabled")
-		fmt.Fprintln(stderr, "  accept-model build gpucheck and require native model parity")
-		fmt.Fprintln(stderr, "  accept     require model parity and all isolated CUDA family witnesses")
-		fmt.Fprintln(stderr, "  coverage   report which V4.1 ops run on the device vs host fallback for this tag set (needs a built libfakcuda.a)")
-		fmt.Fprintln(stderr, "flags:")
-		fs.PrintDefaults()
+		printBuildCUDAUsage(stderr, fs)
 	}
 
 	if err := fs.Parse(flagArgs); err != nil {
 		if err == flag.ErrHelp {
-			return 0
+			return buildCUDAOptions{}, 0
 		}
-		return 2
+		return buildCUDAOptions{}, 2
 	}
 	if *compressor && *compressorPool {
 		fmt.Fprintln(stderr, "build-cuda: --v41-compressor and --v41-compressor-pool are mutually exclusive")
-		return 2
+		return buildCUDAOptions{}, 2
 	}
 
 	if sub == "" {
@@ -160,21 +181,20 @@ func runBuildCUDAWith(stdout, stderr io.Writer, argv []string, run func(context.
 			sub = fs.Arg(0)
 		}
 	}
-
 	sub = strings.ToLower(strings.TrimSpace(sub))
 	if sub == "" || sub == "help" {
 		fs.Usage()
 		if sub == "help" {
-			return 0
+			return buildCUDAOptions{}, 0
 		}
-		return 2
+		return buildCUDAOptions{}, 2
 	}
 
 	switch sub {
 	case "check", "build", "test", "bench", "binary", "accept-model", "accept", "coverage":
 	default:
 		fmt.Fprintf(stderr, "build-cuda: unknown subcommand %q (expected check, build, test, bench, binary)\n", sub)
-		return 2
+		return buildCUDAOptions{}, 2
 	}
 
 	cfg := &computebuild.CUDAConfig{
@@ -235,13 +255,11 @@ func runBuildCUDAWith(stdout, stderr io.Writer, argv []string, run func(context.
 			fmt.Fprintf(stderr, "[cuda] %s V4.1 default tags: %s (--v41-defaults=false or FAK_CUDA_V41=0 opts out)\n", cfg.Arch, strings.Join(applied, ","))
 		}
 	}
-
 	if err := computebuild.ValidateCUDAAsyncQualifications(cfg); err != nil {
 		fmt.Fprintln(stderr, "build-cuda:", err)
-		return 2
+		return buildCUDAOptions{}, 2
 	}
 
-	// For binary subcommand, allow trailing positional args: [pkg] [out]
 	posArgs := fs.Args()
 	if len(posArgs) > 0 && posArgs[0] == sub {
 		posArgs = posArgs[1:]
@@ -254,58 +272,73 @@ func runBuildCUDAWith(stdout, stderr io.Writer, argv []string, run func(context.
 			cfg.OutBin = posArgs[1]
 		}
 	}
+	applyCUDAToolchainOverrides(cfg, *cudaHome, *nvcc, *cxx, *cc, *ncclHome)
+	return buildCUDAOptions{
+		sub:           sub,
+		cfg:           cfg,
+		jsonOut:       *jsonOut,
+		requireDevice: *requireDevice,
+		hf:            *hf,
+		tokens:        *tokens,
+	}, -1
+}
 
-	// Customize toolchain if explicit overrides were passed
-	if *cudaHome != "" || *nvcc != "" || *cxx != "" || *cc != "" || *ncclHome != "" {
-		tc, _ := computebuild.DiscoverToolchain()
-		if tc == nil {
-			tc = &computebuild.Toolchain{IsWindows: runtime.GOOS == "windows"}
-		}
-		if *cudaHome != "" {
-			tc.CUDAHome = *cudaHome
-			nvccName := "nvcc"
-			if tc.IsWindows {
-				nvccName += ".exe"
-			}
-			tc.NVCC = filepath.Join(*cudaHome, "bin", nvccName)
-			tc.CUDAInc = existingCUDAPaths(*cudaHome, "include", "targets/x86_64-linux/include")
-			if tc.IsWindows {
-				tc.CUDALib = []string{filepath.Join(*cudaHome, "lib", "x64")}
-			} else {
-				tc.CUDALib = existingCUDAPaths(*cudaHome, "lib64", "lib", "targets/x86_64-linux/lib")
-			}
-		}
-		if *nvcc != "" {
-			tc.NVCC = *nvcc
-		}
-		if *cxx != "" {
-			tc.CXX = *cxx
-		}
-		if *cc != "" {
-			tc.CC = *cc
-		}
-		if *ncclHome != "" {
-			tc.CUDAInc = append(tc.CUDAInc, existingCUDAPaths(*ncclHome, "include", "usr/include")...)
-			tc.CUDALib = append(tc.CUDALib, existingCUDAPaths(*ncclHome, "lib64", "lib", "usr/lib/x86_64-linux-gnu", "usr/lib")...)
-		}
-		cfg.Toolchain = tc
-	}
-	if sub == "coverage" {
-		return runCUDAV41Coverage(stdout, stderr, cfg, *jsonOut, *requireDevice, command)
-	}
-	if sub == "accept-model" || sub == "accept" {
-		return runCUDABuildAcceptance(stdout, stderr, cfg, *hf, *tokens, sub == "accept", run, command)
-	}
+func printBuildCUDAUsage(stderr io.Writer, fs *flag.FlagSet) {
+	fmt.Fprintln(stderr, "usage: fak-dev build-cuda [subcommand] [flags] [pkg] [out]")
+	fmt.Fprintln(stderr, "subcommands:")
+	fmt.Fprintln(stderr, "  first-light check headers, build gpucheck and require native HF model parity (--plan prints preparation only)")
+	fmt.Fprintln(stderr, "  check      run GPU-free ABI parity, arch matrix, and header syntax checks")
+	fmt.Fprintln(stderr, "  build      compile CUDA kernels to libfakcuda.a and build compute package")
+	fmt.Fprintln(stderr, "  test       run CUDA HAL device integration tests")
+	fmt.Fprintln(stderr, "  bench      run decode microbenchmarks against model weights")
+	fmt.Fprintln(stderr, "  binary     build full binary with CUDA backend enabled")
+	fmt.Fprintln(stderr, "  accept-model build gpucheck and require native model parity")
+	fmt.Fprintln(stderr, "  accept     require model parity and all isolated CUDA family witnesses")
+	fmt.Fprintln(stderr, "  coverage   report which V4.1 ops run on the device vs host fallback for this tag set (needs a built libfakcuda.a)")
+	fmt.Fprintln(stderr, "flags:")
+	fs.PrintDefaults()
+}
 
-	if *jsonOut {
-		cfg.Stdout = io.Discard
+func applyCUDAToolchainOverrides(cfg *computebuild.CUDAConfig, cudaHome, nvcc, cxx, cc, ncclHome string) {
+	if cudaHome == "" && nvcc == "" && cxx == "" && cc == "" && ncclHome == "" {
+		return
 	}
+	tc, _ := computebuild.DiscoverToolchain()
+	if tc == nil {
+		tc = &computebuild.Toolchain{IsWindows: runtime.GOOS == "windows"}
+	}
+	if cudaHome != "" {
+		tc.CUDAHome = cudaHome
+		nvccName := "nvcc"
+		if tc.IsWindows {
+			nvccName += ".exe"
+		}
+		tc.NVCC = filepath.Join(cudaHome, "bin", nvccName)
+		tc.CUDAInc = existingCUDAPaths(cudaHome, "include", "targets/x86_64-linux/include")
+		if tc.IsWindows {
+			tc.CUDALib = []string{filepath.Join(cudaHome, "lib", "x64")}
+		} else {
+			tc.CUDALib = existingCUDAPaths(cudaHome, "lib64", "lib", "targets/x86_64-linux/lib")
+		}
+	}
+	if nvcc != "" {
+		tc.NVCC = nvcc
+	}
+	if cxx != "" {
+		tc.CXX = cxx
+	}
+	if cc != "" {
+		tc.CC = cc
+	}
+	if ncclHome != "" {
+		tc.CUDAInc = append(tc.CUDAInc, existingCUDAPaths(ncclHome, "include", "usr/include")...)
+		tc.CUDALib = append(tc.CUDALib, existingCUDAPaths(ncclHome, "lib64", "lib", "usr/lib/x86_64-linux-gnu", "usr/lib")...)
+	}
+	cfg.Toolchain = tc
+}
 
-	start := time.Now()
-	err := run(context.Background(), cfg)
-	dur := time.Since(start).Milliseconds()
-
-	if *jsonOut {
+func emitCUDABuildResult(stdout, stderr io.Writer, sub string, cfg *computebuild.CUDAConfig, dur int64, err error, jsonOut bool) int {
+	if jsonOut {
 		res := CUDABuildResult{
 			Schema:     "fak.cuda-build.v1",
 			Command:    sub,
@@ -318,10 +351,6 @@ func runBuildCUDAWith(stdout, stderr io.Writer, argv []string, run func(context.
 			res.Error = err.Error()
 		}
 		if (sub == "build" || sub == "binary") && cfg.Receipt != nil {
-			// Report the schema the receipt actually landed under and the
-			// observed arch lists, so consumers can tell a witnessed build from
-			// one whose provenance could not be observed. Failures keep the base
-			// schema and carry no provenance block.
 			res.ReceiptSchema = cfg.Receipt.Schema
 			res.Provenance = cfg.Receipt.CUDA
 		}

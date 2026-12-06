@@ -383,8 +383,49 @@ func CheckLayoutContracts(opts LayoutOptions) (*LayoutReport, error) {
 	sort.Strings(families)
 	rep.Families = families
 
-	// 1. integrity: closed invariants per entry, plus the closed-set rule a
-	// registry is a SET of families (duplicate tags violate it).
+	integrityBad := checkLayoutIntegrity(contracts, inScope, addViolation)
+
+	gaps, err := checkLayoutCoverage(root, opts.Family, contracts, inScope)
+	if err != nil {
+		return nil, err
+	}
+
+	pinsChecked, pinsBad := 0, 0
+	if !opts.SkipSourcePins {
+		pinsChecked, pinsBad = checkLayoutSourcePins(root, contracts, inScope, addViolation)
+	}
+
+	pairsDriven, shapesDriven, rtBad := checkLayoutRoundTrips(contracts, inScope, addViolation)
+
+	rep.Gaps = gaps
+	rep.Violations = violations
+	coverageStatus := layoutStatusOK
+	if len(gaps) > 0 {
+		coverageStatus = layoutStatusGaps
+	}
+	rep.Checks = []LayoutCheckRow{
+		{Name: layoutCheckIntegrity, Status: layoutStatusOf(integrityBad), Detail: fmt.Sprintf("%d/%d entries validate", len(families)-integrityBad, len(families))},
+		{Name: layoutCheckCoverage, Status: coverageStatus, Detail: fmt.Sprintf("%d matrix-only, %d registry-only", countGapKind(gaps, layoutGapMatrixOnly), countGapKind(gaps, layoutGapRegistryOnly))},
+		{Name: layoutCheckPins, Status: layoutStatusOf(pinsBad), Detail: layoutPinsDetail(opts.SkipSourcePins, pinsChecked-pinsBad, pinsChecked)},
+		{Name: layoutCheckRoundTrip, Status: layoutStatusOf(rtBad), Detail: fmt.Sprintf("%d pair(s) driven across %d shape(s), byte-identical", pairsDriven, shapesDriven)},
+	}
+	switch {
+	case len(violations) > 0:
+		rep.Outcome = layoutOutcomeFail
+	case len(gaps) > 0:
+		rep.Outcome = layoutOutcomeGaps
+	default:
+		rep.Outcome = layoutOutcomePass
+	}
+	if len(violations) > 0 {
+		return rep, &layoutCheckError{violations: violations}
+	}
+	return rep, nil
+}
+
+type layoutViolationRecorder func(check, family, pin, reason string, sentinel error)
+
+func checkLayoutIntegrity(contracts []layoutcontract.Contract, inScope func(string) bool, addViolation layoutViolationRecorder) int {
 	integrityBad := 0
 	seen := map[string]int{}
 	for _, c := range contracts {
@@ -402,8 +443,10 @@ func CheckLayoutContracts(opts LayoutOptions) (*LayoutReport, error) {
 			addViolation(layoutCheckIntegrity, c.Family, "", err.Error(), ErrLayoutIntegrity)
 		}
 	}
+	return integrityBad
+}
 
-	// 2. family-coverage: registry vs packing matrix deltas, explicit.
+func checkLayoutCoverage(root, family string, contracts []layoutcontract.Contract, inScope func(string) bool) ([]LayoutGapRow, error) {
 	matrixFams, err := loadPackingMatrix(root)
 	if err != nil {
 		return nil, err
@@ -419,24 +462,20 @@ func CheckLayoutContracts(opts LayoutOptions) (*LayoutReport, error) {
 		matrixSet[f] = true
 	}
 	scopedTag := ""
-	if opts.Family != "" {
-		scopedTag = layoutMatrixTag(opts.Family)
+	if family != "" {
+		scopedTag = layoutMatrixTag(family)
 	}
 	gaps := []LayoutGapRow{}
 	for _, f := range matrixFams {
-		if regSet[f] {
-			continue
-		}
-		if scopedTag != "" && f != scopedTag {
+		if regSet[f] || (scopedTag != "" && f != scopedTag) {
 			continue
 		}
 		gaps = append(gaps, LayoutGapRow{Kind: layoutGapMatrixOnly, Family: f})
 	}
 	for tag := range regSet {
-		if matrixSet[tag] {
-			continue
+		if !matrixSet[tag] {
+			gaps = append(gaps, LayoutGapRow{Kind: layoutGapRegistryOnly, Family: tag})
 		}
-		gaps = append(gaps, LayoutGapRow{Kind: layoutGapRegistryOnly, Family: tag})
 	}
 	sort.Slice(gaps, func(i, j int) bool {
 		if gaps[i].Kind != gaps[j].Kind {
@@ -444,41 +483,40 @@ func CheckLayoutContracts(opts LayoutOptions) (*LayoutReport, error) {
 		}
 		return gaps[i].Family < gaps[j].Family
 	})
+	return gaps, nil
+}
 
-	// 3. source-pins: entry Source plus every Present() Transform.Source.
-	// Skipped under SkipSourcePins (explicit --root re-base): see the
-	// LayoutOptions field comment for why a foreign root cannot falsify a pin.
+func checkLayoutSourcePins(root string, contracts []layoutcontract.Contract, inScope func(string) bool, addViolation layoutViolationRecorder) (int, int) {
 	pinsChecked, pinsBad := 0, 0
-	if !opts.SkipSourcePins {
-		for _, c := range contracts {
-			if !inScope(c.Family) {
-				continue
-			}
-			pinsChecked++
-			if _, ok, reason := layoutReadPin(root, c.Source); !ok {
-				pinsBad++
-				addViolation(layoutCheckPins, c.Family, c.Source.String(), reason, ErrLayoutStalePin)
-			}
-			if !c.Transform.Present() {
-				continue
-			}
-			pinsChecked++
-			line, ok, reason := layoutReadPin(root, c.Transform.Source)
-			if !ok {
-				pinsBad++
-				addViolation(layoutCheckPins, c.Family, c.Transform.Source.String(), reason, ErrLayoutStalePin)
-				continue
-			}
-			if name := layoutForwardName(c.Transform.Name); name != "" && !strings.Contains(line, name) {
-				pinsBad++
-				addViolation(layoutCheckPins, c.Family, c.Transform.Source.String(),
-					fmt.Sprintf("pinned line no longer cites the forward function %s", name), ErrLayoutStalePin)
-			}
+	for _, c := range contracts {
+		if !inScope(c.Family) {
+			continue
+		}
+		pinsChecked++
+		if _, ok, reason := layoutReadPin(root, c.Source); !ok {
+			pinsBad++
+			addViolation(layoutCheckPins, c.Family, c.Source.String(), reason, ErrLayoutStalePin)
+		}
+		if !c.Transform.Present() {
+			continue
+		}
+		pinsChecked++
+		line, ok, reason := layoutReadPin(root, c.Transform.Source)
+		if !ok {
+			pinsBad++
+			addViolation(layoutCheckPins, c.Family, c.Transform.Source.String(), reason, ErrLayoutStalePin)
+			continue
+		}
+		if name := layoutForwardName(c.Transform.Name); name != "" && !strings.Contains(line, name) {
+			pinsBad++
+			addViolation(layoutCheckPins, c.Family, c.Transform.Source.String(),
+				fmt.Sprintf("pinned line no longer cites the forward function %s", name), ErrLayoutStalePin)
 		}
 	}
+	return pinsChecked, pinsBad
+}
 
-	// 4. transform-roundtrip: forward then inverse on the witness shapes,
-	// byte identity required.
+func checkLayoutRoundTrips(contracts []layoutcontract.Contract, inScope func(string) bool, addViolation layoutViolationRecorder) (int, int, int) {
 	pairsDriven, shapesDriven, rtBad := 0, 0, 0
 	for _, c := range contracts {
 		if !inScope(c.Family) || !c.Transform.Present() {
@@ -518,31 +556,7 @@ func CheckLayoutContracts(opts LayoutOptions) (*LayoutReport, error) {
 			shapesDriven++
 		}
 	}
-
-	rep.Gaps = gaps
-	rep.Violations = violations
-	coverageStatus := layoutStatusOK
-	if len(gaps) > 0 {
-		coverageStatus = layoutStatusGaps // gaps are deltas, not violations
-	}
-	rep.Checks = []LayoutCheckRow{
-		{Name: layoutCheckIntegrity, Status: layoutStatusOf(integrityBad), Detail: fmt.Sprintf("%d/%d entries validate", len(families)-integrityBad, len(families))},
-		{Name: layoutCheckCoverage, Status: coverageStatus, Detail: fmt.Sprintf("%d matrix-only, %d registry-only", countGapKind(gaps, layoutGapMatrixOnly), countGapKind(gaps, layoutGapRegistryOnly))},
-		{Name: layoutCheckPins, Status: layoutStatusOf(pinsBad), Detail: layoutPinsDetail(opts.SkipSourcePins, pinsChecked-pinsBad, pinsChecked)},
-		{Name: layoutCheckRoundTrip, Status: layoutStatusOf(rtBad), Detail: fmt.Sprintf("%d pair(s) driven across %d shape(s), byte-identical", pairsDriven, shapesDriven)},
-	}
-	switch {
-	case len(violations) > 0:
-		rep.Outcome = layoutOutcomeFail
-	case len(gaps) > 0:
-		rep.Outcome = layoutOutcomeGaps
-	default:
-		rep.Outcome = layoutOutcomePass
-	}
-	if len(violations) > 0 {
-		return rep, &layoutCheckError{violations: violations}
-	}
-	return rep, nil
+	return pairsDriven, shapesDriven, rtBad
 }
 
 func layoutStatusOf(bad int) string {
