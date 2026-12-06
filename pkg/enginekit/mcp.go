@@ -240,6 +240,90 @@ func mcpToolDefinitions() []mcpToolDefinition {
 				"required": []string{},
 			},
 		},
+		{
+			Name:        "engine_spec",
+			Description: "Return the active engine specification, digest, generation, and control state.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+				"required":   []string{},
+			},
+		},
+		{
+			Name:        "engine_telemetry",
+			Description: "Return live engine telemetry, control state, active policy, and traffic observations.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+				"required":   []string{},
+			},
+		},
+		{
+			Name:        "engine_metrics",
+			Description: "Return engine runner latency, throughput, and error metrics.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+				"required":   []string{},
+			},
+		},
+		{
+			Name:        "engine_policy_apply",
+			Description: "Apply an external RSI policy with cybernetics guardrail clamping and locked-floor enforcement.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"version": map[string]any{
+						"type":        "string",
+						"description": "Policy version identifier.",
+					},
+					"author": map[string]any{
+						"type":        "string",
+						"description": "Policy author identifier.",
+					},
+					"hypothesis": map[string]any{
+						"type":        "string",
+						"description": "Hypothesis motivating the policy change.",
+					},
+					"objective": map[string]any{
+						"type":        "string",
+						"description": "Target optimization objective.",
+					},
+					"control_overrides": map[string]any{
+						"type":        "object",
+						"description": "ControlState overrides clamped by cybernetics guardrails.",
+					},
+					"workload_rules": map[string]any{
+						"type":        "array",
+						"description": "Per-workload scheduling and KV shedding rules.",
+						"items": map[string]any{
+							"type": "object",
+						},
+					},
+					"custom_params": map[string]any{
+						"type":        "object",
+						"description": "Custom policy parameters propagated to turn metadata.",
+					},
+					"disable_floors": map[string]any{
+						"type":        "array",
+						"description": "Cyber floors requested to disable (rejected if locked).",
+						"items": map[string]any{
+							"type": "string",
+						},
+					},
+				},
+				"required": []string{},
+			},
+		},
+		{
+			Name:        "engine_policy_revert",
+			Description: "Revert to the previous external RSI policy snapshot.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+				"required":   []string{},
+			},
+		},
 	}
 }
 
@@ -268,6 +352,9 @@ func handleMCPToolCall(req *http.Request, r *Runner, rawParams json.RawMessage) 
 			}
 		}
 		receipt, err := r.HotReload(req.Context(), reloadReq)
+		if receipt.Status != "" {
+			recordReloadEvent(r, receipt)
+		}
 		if err != nil {
 			if receipt.Status != "" {
 				return buildMCPToolResult(receipt, true), nil
@@ -288,6 +375,12 @@ func handleMCPToolCall(req *http.Request, r *Runner, rawParams json.RawMessage) 
 		if err != nil {
 			return buildMCPToolResult(map[string]any{"error": err.Error()}, true), nil
 		}
+		if report.WinnerIndex >= 0 && report.WinnerIndex < len(report.Results) {
+			winner := report.Results[report.WinnerIndex].Receipt
+			if winner.Status == HotReloadApplied {
+				recordReloadEvent(r, winner)
+			}
+		}
 		return buildMCPToolResult(report, false), nil
 
 	case "engine_rollback":
@@ -303,7 +396,58 @@ func handleMCPToolCall(req *http.Request, r *Runner, rawParams json.RawMessage) 
 		if err != nil {
 			return buildMCPToolResult(map[string]any{"error": err.Error()}, true), nil
 		}
+		recordRollbackEvent(r, receipt)
 		return buildMCPToolResult(receipt, false), nil
+
+	case "engine_spec":
+		eng := r.Engine()
+		spec := eng.Spec()
+		return buildMCPToolResult(map[string]any{
+			"contract_version": spec.ContractVersion,
+			"spec_digest":      eng.SpecDigest(),
+			"generation":       r.Generation(),
+			"spec":             spec,
+			"control_state":    r.State(),
+		}, false), nil
+
+	case "engine_telemetry":
+		eng := r.Engine()
+		spec := eng.Spec()
+		return buildMCPToolResult(map[string]any{
+			"contract_version":     spec.ContractVersion,
+			"engine_id":            spec.ID,
+			"spec_digest":          eng.SpecDigest(),
+			"generation":           r.Generation(),
+			"control_state":        r.State(),
+			"active_policy":        r.ActivePolicy(),
+			"policy_history_depth": r.PolicyHistoryDepth(),
+			"telemetry":            r.Observe(),
+		}, false), nil
+
+	case "engine_metrics":
+		return buildMCPToolResult(r.Metrics(), false), nil
+
+	case "engine_policy_apply":
+		var policy ExternalPolicy
+		if len(params.Arguments) > 0 && string(params.Arguments) != "null" {
+			if err := json.Unmarshal(params.Arguments, &policy); err != nil {
+				return buildMCPToolResult(map[string]any{"error": fmt.Sprintf("invalid arguments: %v", err)}, true), nil
+			}
+		}
+		tr, err := r.ApplyExternalPolicy(policy)
+		if err != nil {
+			return buildMCPToolResult(map[string]any{"error": err.Error()}, true), nil
+		}
+		recordPolicyEvent(r, tr)
+		return buildMCPToolResult(tr, false), nil
+
+	case "engine_policy_revert":
+		tr, err := r.RevertExternalPolicy()
+		if err != nil {
+			return buildMCPToolResult(map[string]any{"error": err.Error()}, true), nil
+		}
+		recordPolicyEvent(r, tr)
+		return buildMCPToolResult(tr, false), nil
 
 	default:
 		return nil, &mcpRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", params.Name)}

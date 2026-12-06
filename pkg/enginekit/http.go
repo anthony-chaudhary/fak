@@ -130,6 +130,32 @@ func NewHTTPHandler(r *Runner) http.Handler {
 		})
 	})
 
+	mux.HandleFunc("/v1/engine/schema", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet {
+			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
+			return
+		}
+		if r == nil {
+			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
+			return
+		}
+		schema := r.Schema()
+		setEngineHeaders(w, schema.EngineID, schema.SpecDigest, schema.Generation)
+		writeJSON(w, http.StatusOK, schema)
+	})
+
+	mux.HandleFunc("/v1/engine/events", func(w http.ResponseWriter, req *http.Request) {
+		if req.Method != http.MethodGet {
+			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
+			return
+		}
+		if r == nil {
+			writeHTTPError(w, http.StatusServiceUnavailable, "server_error", "runner_unavailable", "engine runner is nil")
+			return
+		}
+		serveEngineEvents(w, req, r)
+	})
+
 	mux.HandleFunc("/v1/engine/spec", func(w http.ResponseWriter, req *http.Request) {
 		if req.Method != http.MethodGet {
 			writeHTTPError(w, http.StatusMethodNotAllowed, "invalid_request_error", "method_not_allowed", "method not allowed")
@@ -324,6 +350,7 @@ func NewHTTPHandler(r *Runner) http.Handler {
 					return
 				case CodeConflict:
 					if receipt.Status != "" {
+						recordReloadEvent(r, receipt)
 						writeJSON(w, http.StatusConflict, receipt)
 						return
 					}
@@ -338,6 +365,9 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			return
 		}
 
+		if receipt.Status != "" {
+			recordReloadEvent(r, receipt)
+		}
 		if receipt.Status == HotReloadRejected || receipt.Status == HotReloadRolledBack {
 			writeJSON(w, http.StatusConflict, receipt)
 			return
@@ -385,6 +415,12 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			return
 		}
 
+		if report.WinnerIndex >= 0 && report.WinnerIndex < len(report.Results) {
+			winner := report.Results[report.WinnerIndex].Receipt
+			if winner.Status == HotReloadApplied {
+				recordReloadEvent(r, winner)
+			}
+		}
 		writeJSON(w, http.StatusOK, report)
 	})
 
@@ -426,6 +462,7 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			writeHTTPError(w, http.StatusInternalServerError, "server_error", "rollback_failed", err.Error())
 			return
 		}
+		recordRollbackEvent(r, receipt)
 		writeJSON(w, http.StatusOK, receipt)
 	})
 
@@ -476,6 +513,7 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			writeTurnError(w, err)
 			return
 		}
+		recordPolicyEvent(r, tr)
 		writeJSON(w, http.StatusOK, tr)
 	})
 
@@ -495,6 +533,7 @@ func NewHTTPHandler(r *Runner) http.Handler {
 			writeTurnError(w, err)
 			return
 		}
+		recordPolicyEvent(r, tr)
 		writeJSON(w, http.StatusOK, tr)
 	})
 

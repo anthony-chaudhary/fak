@@ -12,11 +12,15 @@ import (
 	"math"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unsafe"
 )
 
-var cudaHRSlots [3]cudaHRSlotState
+var (
+	cudaHRSlots           [3]cudaHRSlotState
+	cudaHRGraphGeneration uint64
+)
 
 func init() {
 	for i := range cudaHRSlots {
@@ -72,6 +76,7 @@ func loadPTXIntoSlot(slot int, ptx []byte, symbol string, blockDim, sharedMem in
 		}
 		return errors.New(msg)
 	}
+	atomic.AddUint64(&cudaHRGraphGeneration, 1)
 	return nil
 }
 
@@ -207,6 +212,7 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 		blockDim:       blockDim,
 		sharedMemBytes: req.SharedMemBytes,
 		digest:         digest,
+		nvrtcCompileMs: compileMs,
 	})
 	C.fcuda_graph_reset()
 	receipt.Generation = newGen
@@ -517,6 +523,7 @@ func HotReloadCUDABatch(ctx context.Context, req CUDAHotReloadBatchRequest) (CUD
 		blockDim:       winComp.blockDim,
 		sharedMemBytes: winCand.SharedMemBytes,
 		digest:         winComp.digest,
+		nvrtcCompileMs: winComp.compileMs,
 	})
 	results[winnerIdx].Generation = newGen
 	results[winnerIdx].Status = "applied"
@@ -585,20 +592,25 @@ func RollbackCUDAKernel(_ context.Context, op string, targetGen int) (CUDAHotRel
 
 func CUDAHotReloadStatus() (bool, []CUDAHotReloadSlotStatus) {
 	avail := C.fcuda_hotreload_available() != 0
+	activeGraphGen := atomic.LoadUint64(&cudaHRGraphGeneration)
 	out := make([]CUDAHotReloadSlotStatus, 0, len(cudaHROpNames))
 	for idx, name := range cudaHROpNames {
 		s := &cudaHRSlots[idx]
 		s.mu.Lock()
 		curr := s.history[len(s.history)-1]
 		s.mu.Unlock()
+		launches := uint64(C.fcuda_hotreload_launches(C.int(idx)))
 		out = append(out, CUDAHotReloadSlotStatus{
-			Op:             name,
-			Active:         C.fcuda_hotreload_active(C.int(idx)) != 0,
-			Symbol:         curr.symbol,
-			Generation:     curr.generation,
-			ArtifactDigest: curr.digest,
-			BlockDim:       curr.blockDim,
-			Launches:       uint64(C.fcuda_hotreload_launches(C.int(idx))),
+			Op:                    name,
+			Active:                C.fcuda_hotreload_active(C.int(idx)) != 0,
+			Symbol:                curr.symbol,
+			Generation:            curr.generation,
+			ActiveGraphGeneration: activeGraphGen,
+			ArtifactDigest:        curr.digest,
+			BlockDim:              curr.blockDim,
+			NVRTCCompileMs:        curr.nvrtcCompileMs,
+			Launches:              launches,
+			LiveDecodeLaunches:    launches,
 		})
 	}
 	return avail, out
@@ -610,6 +622,7 @@ func restoreCUDAHotReloadSlotLocked(slot int, entry cudaHRSlotEntry) error {
 		if rc := C.fcuda_hotreload_unload(C.int(slot)); rc != 0 {
 			return fmt.Errorf("fcuda_hotreload_unload returned %d", int(rc))
 		}
+		atomic.AddUint64(&cudaHRGraphGeneration, 1)
 		return nil
 	}
 	return loadPTXIntoSlot(slot, entry.ptx, entry.symbol, entry.blockDim, entry.sharedMemBytes)

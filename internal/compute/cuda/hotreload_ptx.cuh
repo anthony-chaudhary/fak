@@ -44,10 +44,12 @@ struct fcuda_hr_slot {
   int block_dim;
   int shared_mem_bytes;
   uint64_t launches;
+  uint64_t generation;
 };
 
 static fcuda_hr_driver_api g_hr_api = {0};
 static fcuda_hr_slot g_hr_slots[FCUDA_HR_SLOT_COUNT] = {};
+static uint64_t g_hr_graph_generation = 0;
 
 static int fcuda_hr_ensure_loaded(void) {
   if (g_hr_api.loaded) {
@@ -164,6 +166,8 @@ extern "C" int fcuda_hotreload_load_ptx(
   g_hr_slots[slot].block_dim = block_dim;
   g_hr_slots[slot].shared_mem_bytes = shared_mem_bytes;
   g_hr_slots[slot].launches = 0;
+  g_hr_graph_generation++;
+  g_hr_slots[slot].generation = g_hr_graph_generation;
   return 0;
 }
 
@@ -179,7 +183,18 @@ extern "C" int fcuda_hotreload_unload(int slot) {
   g_hr_slots[slot].block_dim = 0;
   g_hr_slots[slot].shared_mem_bytes = 0;
   g_hr_slots[slot].launches = 0;
+  g_hr_graph_generation++;
+  g_hr_slots[slot].generation = g_hr_graph_generation;
   return 0;
+}
+
+extern "C" uint64_t fcuda_hotreload_graph_generation(void) {
+  return g_hr_graph_generation;
+}
+
+extern "C" uint64_t fcuda_hotreload_slot_generation(int slot) {
+  if (slot < 0 || slot >= FCUDA_HR_SLOT_COUNT) return 0;
+  return g_hr_slots[slot].generation;
 }
 
 extern "C" uint64_t fcuda_hotreload_launches(int slot) {
@@ -254,6 +269,8 @@ extern "C" int fcuda_hotreload_load_ptx(
 extern "C" int fcuda_hotreload_unload(int) { return -3; }
 extern "C" uint64_t fcuda_hotreload_launches(int) { return 0; }
 extern "C" int fcuda_hotreload_active(int) { return 0; }
+extern "C" uint64_t fcuda_hotreload_graph_generation(void) { return 0; }
+extern "C" uint64_t fcuda_hotreload_slot_generation(int) { return 0; }
 static inline int fcuda_hotreload_try_rmsnorm(const float *, const float *, float *, int, int, float) { return 0; }
 static inline int fcuda_hotreload_try_swiglu(const float *, const float *, float *, int) { return 0; }
 static inline int fcuda_hotreload_try_add(float *, const float *, int) { return 0; }

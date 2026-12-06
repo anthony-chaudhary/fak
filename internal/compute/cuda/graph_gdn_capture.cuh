@@ -185,6 +185,10 @@ static bool graph_gdn_manifest_check(fak_graph_once *s,int phase) {
   if (!s || s->terminal || !s->gdn_plan || !s->gdn_retire ||
       phase<fak_graph_once::GDN_BEGIN || phase>fak_graph_once::GDN_COPY ||
       v41_candidates_stream_uncertain()) return false;
+#ifdef FAK_CUDA_HOTRELOAD_PTX_CUH
+  if (phase!=fak_graph_once::GDN_BEGIN &&
+      s->hotreload_generation!=fcuda_hotreload_graph_generation()) return false;
+#endif
   if (s->quant_ops!=s->gdn_quant_plan || s->quant_count!=s->gdn_quant_count) return false;
   if (phase!=fak_graph_once::GDN_BEGIN && s->gdn_cursor!=s->gdn_count) return false;
   cudaStreamCaptureStatus capture;
@@ -250,6 +254,9 @@ static int graph_gdn_record_status(fak_graph_once *s) {
 extern "C" int fak_graph_once_gdn_record(void *owner,const fak_graph_gdn_record *r) {
   fak_graph_once *s=(fak_graph_once *)owner;
   if (!graph_once_capture_admit(s)) return 1;
+#ifdef FAK_CUDA_HOTRELOAD_PTX_CUH
+  if (s->hotreload_generation!=fcuda_hotreload_graph_generation()) { s->terminal=true;return 1; }
+#endif
   if (s->gdn_plan) {
     const auto *plan=(const graph_gdn_dependency *)s->gdn_plan;
     if (s->gdn_cursor<0 || s->gdn_cursor>=s->gdn_count ||

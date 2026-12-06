@@ -547,3 +547,109 @@ func TestEngineClimbRemoteFakAPIFallbackAndBatch(t *testing.T) {
 		t.Fatalf("unexpected fak fallback report: %+v", report)
 	}
 }
+
+func TestEngineClimbGatewayFlagAndURLDetection(t *testing.T) {
+	srcDir := t.TempDir()
+	cand1 := writeCLIKernelSource(t, srcDir, "g1.go", "ok:", 2.5)
+	cand2 := writeCLIKernelSource(t, srcDir, "g2.go", "ok:", 5.0)
+
+	var gotPaths []string
+	var gotCompIDs []string
+	var gotOps []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPaths = append(gotPaths, r.URL.Path)
+		if r.URL.Path != "/v1/fak/components/reload" {
+			http.NotFound(w, r)
+			return
+		}
+		var body struct {
+			ComponentID string `json:"component_id"`
+			Payload     struct {
+				Op         string                         `json:"op"`
+				Candidates []compute.CUDAHotReloadRequest `json:"candidates"`
+			} `json:"payload"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		gotCompIDs = append(gotCompIDs, body.ComponentID)
+		gotOps = append(gotOps, body.Payload.Op)
+		if len(body.Payload.Candidates) != 2 || body.Payload.Candidates[0].Op != body.Payload.Op {
+			http.Error(w, "invalid batch candidates", http.StatusBadRequest)
+			return
+		}
+		batchRec := compute.CUDAHotReloadBatchReceipt{
+			Op:               body.Payload.Op,
+			WinnerIndex:      0,
+			WinnerGeneration: 4,
+			Results: []compute.CUDAHotReloadReceipt{
+				{
+					Op:         body.Payload.Op,
+					Symbol:     "k_" + body.Payload.Op,
+					Generation: 4,
+					Status:     "applied",
+					BaselineUs: 10000.0,
+					SwappedUs:  2500.0,
+					SpeedupX:   4.0,
+				},
+				{
+					Op:         body.Payload.Op,
+					Symbol:     "k_" + body.Payload.Op,
+					Generation: 3,
+					Status:     "rolled_back",
+					BaselineUs: 10000.0,
+					SwappedUs:  5000.0,
+					SpeedupX:   2.0,
+				},
+			},
+		}
+		summary, _ := json.Marshal(batchRec)
+		_ = json.NewEncoder(w).Encode(gateway.ComponentReloadResult{
+			ComponentID: body.ComponentID,
+			Plane:       "hardware",
+			Generation:  4,
+			Reloaded:    true,
+			Summary:     string(summary),
+		})
+	}))
+	defer srv.Close()
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "gateway_flag_with_op",
+			args: []string{"climb", "--url", srv.URL, "--gateway", "--op", "swiglu", "--candidates", cand1 + "," + cand2, "--json"},
+			want: "swiglu",
+		},
+		{
+			name: "components_url_autodetect",
+			args: []string{"climb", "--url", srv.URL + "/v1/fak/components", "--op", "add", "--candidates", cand1 + "," + cand2, "--json"},
+			want: "add",
+		},
+		{
+			name: "reload_url_autodetect",
+			args: []string{"climb", "--url", srv.URL + "/v1/fak/components/reload", "--candidates", cand1 + "," + cand2, "--json"},
+			want: "rmsnorm",
+		},
+	} {
+		var out, errOut bytes.Buffer
+		if code := runEngineCommand(&out, &errOut, tc.args); code != 0 {
+			t.Fatalf("%s code=%d stdout=%s stderr=%s", tc.name, code, out.String(), errOut.String())
+		}
+		if gotOps[len(gotOps)-1] != tc.want {
+			t.Fatalf("%s op=%q, want %q", tc.name, gotOps[len(gotOps)-1], tc.want)
+		}
+	}
+	if len(gotPaths) != 3 {
+		t.Fatalf("expected 3 direct gateway calls, got %v", gotPaths)
+	}
+	for i, p := range gotPaths {
+		if p != "/v1/fak/components/reload" || gotCompIDs[i] != "cuda-kernel" {
+			t.Fatalf("call %d path=%q component=%q", i, p, gotCompIDs[i])
+		}
+	}
+}

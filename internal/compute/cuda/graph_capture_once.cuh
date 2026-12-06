@@ -25,6 +25,7 @@ struct fak_graph_once {
   int gdn_quant_count;
   bool (*gdn_check)(fak_graph_once *,int);
   void (*gdn_retire)(fak_graph_once *);
+  uint64_t hotreload_generation;
 };
 static fak_graph_once *g_graph_once_capture = nullptr;
 static bool graph_once_quant_ready(fak_graph_once *s);
@@ -85,6 +86,11 @@ extern "C" int fak_graph_once_begin(void *owner, int pos) {
   if (!s || s->terminal || !s->position || s->graph || s->exec ||
       g_capture_open || g_graph_once_capture || pos < 0 || pos >= s->capacity ||
       v41_candidates_stream_uncertain()) return 1;
+#ifdef FAK_CUDA_HOTRELOAD_PTX_CUH
+  s->hotreload_generation = fcuda_hotreload_graph_generation();
+#else
+  s->hotreload_generation = 0;
+#endif
   if (s->gdn_check && !s->gdn_check(s,fak_graph_once::GDN_BEGIN)) { s->terminal = true; return 1; }
   if (!graph_once_quant_idle(s)) { s->terminal = true; return 1; }
   s->quant_cursor = 0;
@@ -217,6 +223,9 @@ extern "C" int fak_graph_once_end(void *owner) {
   if (!s || s != g_graph_once_capture || !g_capture_open) return 1;
   // Incomplete/invalid quant recording must close capture but never launch it.
   if (!graph_once_quant_ready(s) || s->quant_cursor != s->quant_count) s->terminal = true;
+#ifdef FAK_CUDA_HOTRELOAD_PTX_CUH
+  if (s->hotreload_generation != fcuda_hotreload_graph_generation()) s->terminal = true;
+#endif
   if (s->gdn_check && !s->gdn_check(s,fak_graph_once::GDN_END)) s->terminal = true;
   g_graph_once_capture = nullptr;
   g_capture_open = false;
@@ -229,6 +238,9 @@ extern "C" int fak_graph_once_replay(void *owner, int pos) {
   fak_graph_once *s = (fak_graph_once *)owner;
   if (!s || s->terminal || !s->exec || g_capture_open || g_graph_once_capture ||
       pos != s->next || pos < 0 || pos >= s->capacity || v41_candidates_stream_uncertain()) return 1;
+#ifdef FAK_CUDA_HOTRELOAD_PTX_CUH
+  if (s->hotreload_generation != fcuda_hotreload_graph_generation()) { s->terminal = true; return 1; }
+#endif
   if (s->gdn_check && !s->gdn_check(s,fak_graph_once::GDN_REPLAY)) { s->terminal = true; return 1; }
   if (!graph_once_quant_idle(s)) { s->terminal = true; return 1; }
   int rc = graph_once_set_position(s, pos);
@@ -269,6 +281,9 @@ extern "C" int fak_graph_once_copy_input(void *owner, void *dst, const void *src
   fak_graph_once *s = (fak_graph_once *)owner;
   if (!s || s->terminal || !s->exec || !dst || !src || !bytes || g_capture_open ||
       v41_candidates_stream_uncertain()) return 1;
+#ifdef FAK_CUDA_HOTRELOAD_PTX_CUH
+  if (s->hotreload_generation != fcuda_hotreload_graph_generation()) { s->terminal = true; return 1; }
+#endif
   if (s->gdn_check && !s->gdn_check(s,fak_graph_once::GDN_COPY)) { s->terminal = true; return 1; }
   cudaError_t e;
   FCUDA_TS("d2d_copy", dim3(0, 0), e = cudaMemcpyAsync(dst, src, bytes, cudaMemcpyDeviceToDevice, g_stream));

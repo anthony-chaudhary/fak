@@ -472,3 +472,64 @@ func main() {
 		t.Fatalf("cancel took too long: %v", time.Since(start))
 	}
 }
+
+func TestSourceKernelReloaderPersistentWorkerDefaultOnAndOptOut(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "kernel-cache")
+	srcPath := writePersistentTestKernelSource(t, srcDir, "persist_default.go", "defpw:", 2.5)
+
+	defaultReloader := NewSourceKernelReloader(SourceKernelOptions{CacheDir: cacheDir})
+	loaded, err := defaultReloader.Load(context.Background(), HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		SourcePath:  srcPath,
+	}, EngineSpec{})
+	if err != nil {
+		t.Fatalf("Load default: %v", err)
+	}
+	if loaded.Close == nil {
+		t.Fatal("expected non-nil Close when PersistentWorker is default-on")
+	}
+	for i := 0; i < 3; i++ {
+		res, err := loaded.Hooks.DecodeStep(context.Background(), EngineSpec{}, TurnRequest{
+			Prompt:    fmt.Sprintf("d%d", i),
+			MaxTokens: 2,
+		}, ScheduleDecision{BatchSize: 1}, ControlState{KVTier: "fp16"})
+		if err != nil {
+			t.Fatalf("default turn %d: %v", i, err)
+		}
+		if res.Text != fmt.Sprintf("defpw:d%d", i) {
+			t.Fatalf("default turn %d text = %q", i, res.Text)
+		}
+	}
+	if err := loaded.Close(); err != nil {
+		t.Fatalf("Close default: %v", err)
+	}
+
+	oneShotSrc := writeTestKernelSource(t, srcDir, "oneshot_optout.go", "optout:", 4.0)
+	optOutReloader := NewSourceKernelReloader(SourceKernelOptions{
+		CacheDir:                cacheDir,
+		DisablePersistentWorker: true,
+	})
+	optOutLoaded, err := optOutReloader.Load(context.Background(), HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		SourcePath:  oneShotSrc,
+	}, EngineSpec{})
+	if err != nil {
+		t.Fatalf("Load opt-out: %v", err)
+	}
+	if optOutLoaded.Close != nil {
+		t.Fatal("expected nil Close when DisablePersistentWorker is true")
+	}
+	res, err := optOutLoaded.Hooks.DecodeStep(context.Background(), EngineSpec{}, TurnRequest{
+		Prompt:    "p0",
+		MaxTokens: 2,
+	}, ScheduleDecision{BatchSize: 1}, ControlState{KVTier: "fp16"})
+	if err != nil {
+		t.Fatalf("opt-out turn: %v", err)
+	}
+	if res.Text != "optout:p0" {
+		t.Fatalf("opt-out text = %q", res.Text)
+	}
+}

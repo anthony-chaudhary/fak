@@ -40,12 +40,13 @@ type KernelResponse struct {
 }
 
 type SourceKernelOptions struct {
-	CacheDir         string
-	GoBin            string
-	Toolchain        string
-	BuildCmd         []string
-	Timeout          time.Duration
-	PersistentWorker bool
+	CacheDir                string
+	GoBin                   string
+	Toolchain               string
+	BuildCmd                []string
+	Timeout                 time.Duration
+	PersistentWorker        bool
+	DisablePersistentWorker bool
 }
 
 func resolveToolchain(explicit, sourcePath string) string {
@@ -117,6 +118,7 @@ func NewSourceKernelReloader(opts SourceKernelOptions) *SourceKernelReloader {
 	if opts.Timeout <= 0 {
 		opts.Timeout = 10 * time.Second
 	}
+	opts.PersistentWorker = !opts.DisablePersistentWorker
 	return &SourceKernelReloader{opts: opts}
 }
 
@@ -225,7 +227,7 @@ func (s *SourceKernelReloader) Load(ctx context.Context, req HotReloadRequest, c
 		pw      *persistentWorker
 		closeFn func() error
 	)
-	if s.opts.PersistentWorker {
+	if !s.opts.DisablePersistentWorker {
 		pw = &persistentWorker{binPath: binPath}
 		closeFn = pw.close
 	}

@@ -9,7 +9,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/enginecli"
 )
 
-const engineUsage = "usage: fak engine <init|gallery|selfcheck|components|reload|rollback|watch|climb|rsi>"
+const engineUsage = "usage: fak engine <init|gallery|selfcheck|components|reload|rollback|watch|dev|climb|rsi>"
 
 func cmdEngineCommand(argv []string) { os.Exit(runEngineCommand(os.Stdout, os.Stderr, argv)) }
 
@@ -25,6 +25,8 @@ func runEngineCommand(stdout, stderr io.Writer, argv []string) int {
 		return runEngineRollback(stdout, stderr, argv[1:])
 	case "watch":
 		return runEngineWatch(stdout, stderr, argv[1:])
+	case "dev":
+		return runEngineDev(stdout, stderr, argv[1:])
 	case "climb":
 		return runEngineClimb(stdout, stderr, argv[1:])
 	case "components":

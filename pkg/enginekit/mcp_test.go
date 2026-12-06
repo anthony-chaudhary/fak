@@ -105,8 +105,8 @@ func TestMCPInitializeToolsListAndHotReloadLifecycle(t *testing.T) {
 		if err := json.Unmarshal(resBytes, &listRes); err != nil {
 			t.Fatalf("decode tools/list: %v", err)
 		}
-		if len(listRes.Tools) != 4 {
-			t.Fatalf("tools count = %d, want 4", len(listRes.Tools))
+		if len(listRes.Tools) != 9 {
+			t.Fatalf("tools count = %d, want 9", len(listRes.Tools))
 		}
 		byName := make(map[string]mcpToolDefinition, len(listRes.Tools))
 		for _, tool := range listRes.Tools {
@@ -118,7 +118,17 @@ func TestMCPInitializeToolsListAndHotReloadLifecycle(t *testing.T) {
 				t.Fatalf("tool %s missing required", tool.Name)
 			}
 		}
-		for _, name := range []string{"engine_components", "engine_reload", "engine_reload_batch", "engine_rollback"} {
+		for _, name := range []string{
+			"engine_components",
+			"engine_reload",
+			"engine_reload_batch",
+			"engine_rollback",
+			"engine_spec",
+			"engine_telemetry",
+			"engine_metrics",
+			"engine_policy_apply",
+			"engine_policy_revert",
+		} {
 			if _, ok := byName[name]; !ok {
 				t.Fatalf("missing tool %s", name)
 			}
@@ -261,6 +271,78 @@ func TestMCPInitializeToolsListAndHotReloadLifecycle(t *testing.T) {
 		}
 		if len(batchReport.Results) != 2 {
 			t.Fatalf("len(Results) = %d, want 2", len(batchReport.Results))
+		}
+
+		resSpec := callTool(11, "engine_spec", map[string]any{})
+		if resSpec.IsError {
+			t.Fatalf("engine_spec returned error: %s", resSpec.Content[0].Text)
+		}
+		var specPayload struct {
+			SpecDigest string `json:"spec_digest"`
+			Generation int    `json:"generation"`
+		}
+		if err := json.Unmarshal([]byte(resSpec.Content[0].Text), &specPayload); err != nil {
+			t.Fatalf("decode engine_spec: %v", err)
+		}
+		if specPayload.SpecDigest == "" || specPayload.Generation == 0 {
+			t.Fatalf("unexpected engine_spec payload: %+v", specPayload)
+		}
+
+		resTelemetry := callTool(12, "engine_telemetry", map[string]any{})
+		if resTelemetry.IsError {
+			t.Fatalf("engine_telemetry returned error: %s", resTelemetry.Content[0].Text)
+		}
+		var telPayload struct {
+			EngineID string `json:"engine_id"`
+		}
+		if err := json.Unmarshal([]byte(resTelemetry.Content[0].Text), &telPayload); err != nil {
+			t.Fatalf("decode engine_telemetry: %v", err)
+		}
+		if telPayload.EngineID != eng.Spec().ID {
+			t.Fatalf("engine_id = %q, want %q", telPayload.EngineID, eng.Spec().ID)
+		}
+
+		resMetrics := callTool(13, "engine_metrics", map[string]any{})
+		if resMetrics.IsError {
+			t.Fatalf("engine_metrics returned error: %s", resMetrics.Content[0].Text)
+		}
+
+		resPolicyApply := callTool(14, "engine_policy_apply", map[string]any{
+			"version":    "v1",
+			"hypothesis": "mcp-test",
+			"control_overrides": map[string]any{
+				"batch_size":      2,
+				"draft_depth":     1,
+				"kv_tier":         "fp16",
+				"max_concurrency": 2,
+			},
+		})
+		if resPolicyApply.IsError {
+			t.Fatalf("engine_policy_apply returned error: %s", resPolicyApply.Content[0].Text)
+		}
+		var applyTr PolicyTransition
+		if err := json.Unmarshal([]byte(resPolicyApply.Content[0].Text), &applyTr); err != nil {
+			t.Fatalf("decode policy apply: %v", err)
+		}
+		if applyTr.Action != "apply" || applyTr.HistoryDepth != 1 {
+			t.Fatalf("unexpected apply transition: %+v", applyTr)
+		}
+
+		resPolicyRevert := callTool(15, "engine_policy_revert", map[string]any{})
+		if resPolicyRevert.IsError {
+			t.Fatalf("engine_policy_revert returned error: %s", resPolicyRevert.Content[0].Text)
+		}
+		var revertTr PolicyTransition
+		if err := json.Unmarshal([]byte(resPolicyRevert.Content[0].Text), &revertTr); err != nil {
+			t.Fatalf("decode policy revert: %v", err)
+		}
+		if revertTr.Action != "revert" || revertTr.HistoryDepth != 0 {
+			t.Fatalf("unexpected revert transition: %+v", revertTr)
+		}
+
+		resEmptyRevert := callTool(16, "engine_policy_revert", map[string]any{})
+		if !resEmptyRevert.IsError {
+			t.Fatalf("expected empty policy revert to set isError=true")
 		}
 	})
 }

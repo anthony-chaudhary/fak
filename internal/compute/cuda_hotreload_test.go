@@ -517,3 +517,100 @@ func TestCUDAHotReloadPTXCacheKeyCompilerIdentityAndTmpCleanup(t *testing.T) {
 		}
 	}
 }
+
+func TestCUDAHotReloadGraphGenerationContract(t *testing.T) {
+	hotreloadSrc, err := os.ReadFile(filepath.Join("cuda", "hotreload_ptx.cuh"))
+	if err != nil {
+		t.Fatalf("read cuda/hotreload_ptx.cuh: %v", err)
+	}
+	hotreloadText := string(hotreloadSrc)
+	for _, required := range []string{
+		"uint64_t generation;",
+		"static uint64_t g_hr_graph_generation = 0;",
+		"fcuda_hotreload_graph_generation",
+		"fcuda_hotreload_slot_generation",
+		"g_hr_graph_generation++;",
+		"g_hr_slots[slot].generation = g_hr_graph_generation;",
+	} {
+		if !strings.Contains(hotreloadText, required) {
+			t.Fatalf("cuda/hotreload_ptx.cuh missing %q", required)
+		}
+	}
+	if strings.Count(hotreloadText, "g_hr_graph_generation++;") != 2 {
+		t.Fatalf("expected g_hr_graph_generation++ in both load and unload, got %d", strings.Count(hotreloadText, "g_hr_graph_generation++;"))
+	}
+
+	graphOnceSrc, err := os.ReadFile(filepath.Join("cuda", "graph_capture_once.cuh"))
+	if err != nil {
+		t.Fatalf("read cuda/graph_capture_once.cuh: %v", err)
+	}
+	graphOnceText := string(graphOnceSrc)
+	if !strings.Contains(graphOnceText, "uint64_t hotreload_generation;") {
+		t.Fatal("cuda/graph_capture_once.cuh missing hotreload_generation field")
+	}
+	for _, fn := range []string{"fak_graph_once_begin", "fak_graph_once_end", "fak_graph_once_replay", "fak_graph_once_copy_input"} {
+		body := cudaFunctionBody(t, graphOnceText, fn)
+		if !strings.Contains(body, "fcuda_hotreload_graph_generation()") {
+			t.Fatalf("%s missing fcuda_hotreload_graph_generation() check", fn)
+		}
+	}
+
+	gdnSrc, err := os.ReadFile(filepath.Join("cuda", "graph_gdn_capture.cuh"))
+	if err != nil {
+		t.Fatalf("read cuda/graph_gdn_capture.cuh: %v", err)
+	}
+	gdnText := string(gdnSrc)
+	for _, fn := range []string{"graph_gdn_manifest_check", "fak_graph_once_gdn_record"} {
+		body := cudaFunctionBody(t, gdnText, fn)
+		if !strings.Contains(body, "fcuda_hotreload_graph_generation()") {
+			t.Fatalf("%s missing fcuda_hotreload_graph_generation() check", fn)
+		}
+	}
+}
+
+func TestCUDAHotReloadSlotStatusTelemetry(t *testing.T) {
+	status := CUDAHotReloadSlotStatus{
+		Op:                    "rmsnorm",
+		Active:                true,
+		Symbol:                "k_rmsnorm",
+		Generation:            2,
+		ActiveGraphGeneration: 5,
+		NVRTCCompileMs:        12.5,
+		Launches:              42,
+		LiveDecodeLaunches:    42,
+	}
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatalf("marshal CUDAHotReloadSlotStatus: %v", err)
+	}
+	var decoded map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal CUDAHotReloadSlotStatus: %v", err)
+	}
+	for _, key := range []string{"active_graph_generation", "nvrtc_compile_ms", "live_decode_launches"} {
+		if _, ok := decoded[key]; !ok {
+			t.Fatalf("CUDAHotReloadSlotStatus JSON missing %q: %s", key, string(raw))
+		}
+	}
+
+	_, slots := CUDAHotReloadStatus()
+	if len(slots) != 3 {
+		t.Fatalf("CUDAHotReloadStatus len = %d, want 3", len(slots))
+	}
+
+	cudaSrc, err := os.ReadFile("cuda_hotreload_cuda.go")
+	if err != nil {
+		t.Fatalf("read cuda_hotreload_cuda.go: %v", err)
+	}
+	cudaText := string(cudaSrc)
+	for _, required := range []string{
+		"cudaHRGraphGeneration",
+		"ActiveGraphGeneration:",
+		"NVRTCCompileMs:",
+		"LiveDecodeLaunches:",
+	} {
+		if !strings.Contains(cudaText, required) {
+			t.Fatalf("cuda_hotreload_cuda.go missing %q", required)
+		}
+	}
+}

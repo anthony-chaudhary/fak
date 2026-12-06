@@ -1,12 +1,15 @@
 package enginekit
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+	"time"
 )
 
 func testHTTPEngine(t *testing.T, tenantIsolation bool) Engine {
@@ -260,4 +263,153 @@ func TestHTTPHandlerComponentRoutes(t *testing.T) {
 			t.Fatalf("len(Results) = %d, want 2", len(report.Results))
 		}
 	})
+}
+
+func TestHTTPHandlerSchema(t *testing.T) {
+	eng := testHTTPEngine(t, true)
+	r := NewRunner(eng, Hooks{})
+	h := NewHTTPHandler(r)
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/engine/schema", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body = %s", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("X-Fak-Engine-ID") != "http-test-engine" || rec.Header().Get("X-Fak-Spec-Digest") != eng.SpecDigest() {
+		t.Fatalf("missing engine headers: %v", rec.Header())
+	}
+
+	var schema EngineSchema
+	if err := json.Unmarshal(rec.Body.Bytes(), &schema); err != nil {
+		t.Fatalf("decode schema: %v", err)
+	}
+	if schema.ContractVersion != ContractVersion || schema.EngineID != "http-test-engine" || schema.Generation != 1 {
+		t.Fatalf("unexpected schema header fields: %+v", schema)
+	}
+	if len(schema.Planes) != len(SupportedPlanes()) {
+		t.Fatalf("planes = %d, want %d", len(schema.Planes), len(SupportedPlanes()))
+	}
+	if len(schema.MCPTools) != 9 {
+		t.Fatalf("mcp_tools = %d, want 9", len(schema.MCPTools))
+	}
+	paths := make(map[string]bool, len(schema.Endpoints))
+	for _, ep := range schema.Endpoints {
+		paths[ep.Method+" "+ep.Path] = true
+	}
+	for _, want := range []string{"GET /v1/engine/schema", "GET /v1/engine/events", "POST /v1/engine/mcp"} {
+		if !paths[want] {
+			t.Fatalf("missing endpoint %q in schema", want)
+		}
+	}
+}
+
+func TestHTTPHandlerEventsSnapshotAndSSE(t *testing.T) {
+	eng := testHTTPEngine(t, true)
+	r := NewRunner(eng, Hooks{})
+	srv := httptest.NewServer(NewHTTPHandler(r))
+	defer srv.Close()
+	client := srv.Client()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	sseReq, err := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/engine/events?stream=1", nil)
+	if err != nil {
+		t.Fatalf("NewRequest: %v", err)
+	}
+	sseResp, err := client.Do(sseReq)
+	if err != nil {
+		t.Fatalf("GET events stream: %v", err)
+	}
+	defer sseResp.Body.Close()
+	if sseResp.StatusCode != http.StatusOK {
+		t.Fatalf("sse status = %d, want 200", sseResp.StatusCode)
+	}
+	if ct := sseResp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/event-stream") {
+		t.Fatalf("Content-Type = %q, want text/event-stream", ct)
+	}
+
+	evCh := make(chan EngineEvent, 16)
+	go func() {
+		scanner := bufio.NewScanner(sseResp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var ev EngineEvent
+			if json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev) == nil {
+				evCh <- ev
+			}
+		}
+	}()
+
+	reloadResp, err := client.Post(srv.URL+"/v1/engine/components/reload", "application/json", bytes.NewBufferString(`{"component_id":"sched-1","plane":"scheduler","config":{"policy":"fifo"}}`))
+	if err != nil {
+		t.Fatalf("POST reload: %v", err)
+	}
+	reloadResp.Body.Close()
+	if reloadResp.StatusCode != http.StatusOK {
+		t.Fatalf("reload status = %d, want 200", reloadResp.StatusCode)
+	}
+
+	rbResp, err := client.Post(srv.URL+"/v1/engine/components/rollback", "application/json", bytes.NewBufferString(`{}`))
+	if err != nil {
+		t.Fatalf("POST rollback: %v", err)
+	}
+	rbResp.Body.Close()
+	if rbResp.StatusCode != http.StatusOK {
+		t.Fatalf("rollback status = %d, want 200", rbResp.StatusCode)
+	}
+
+	polResp, err := client.Post(srv.URL+"/v1/engine/rsi/policy", "application/json", bytes.NewBufferString(`{"version":"v1","hypothesis":"batch-2","control_overrides":{"batch_size":2,"draft_depth":1,"kv_tier":"fp16","max_concurrency":2}}`))
+	if err != nil {
+		t.Fatalf("POST policy: %v", err)
+	}
+	polResp.Body.Close()
+	if polResp.StatusCode != http.StatusOK {
+		t.Fatalf("policy status = %d, want 200", polResp.StatusCode)
+	}
+
+	revResp, err := client.Post(srv.URL+"/v1/engine/rsi/revert", "application/json", bytes.NewBufferString(`{}`))
+	if err != nil {
+		t.Fatalf("POST revert: %v", err)
+	}
+	revResp.Body.Close()
+	if revResp.StatusCode != http.StatusOK {
+		t.Fatalf("revert status = %d, want 200", revResp.StatusCode)
+	}
+
+	wantTypes := []string{EventTypeReload, EventTypeRollback, EventTypePolicyTransition, EventTypePolicyTransition}
+	got := make([]EngineEvent, 0, len(wantTypes))
+	deadline := time.After(3 * time.Second)
+	for len(got) < len(wantTypes) {
+		select {
+		case ev := <-evCh:
+			got = append(got, ev)
+		case <-deadline:
+			t.Fatalf("timed out waiting for SSE events, got %d (%+v)", len(got), got)
+		}
+	}
+	for i, want := range wantTypes {
+		if got[i].Type != want {
+			t.Fatalf("event[%d].Type = %q, want %q", i, got[i].Type, want)
+		}
+	}
+
+	snapResp, err := client.Get(srv.URL + "/v1/engine/events")
+	if err != nil {
+		t.Fatalf("GET events snapshot: %v", err)
+	}
+	defer snapResp.Body.Close()
+	if snapResp.StatusCode != http.StatusOK {
+		t.Fatalf("snapshot status = %d, want 200", snapResp.StatusCode)
+	}
+	var snap EngineEventsSnapshot
+	if err := json.NewDecoder(snapResp.Body).Decode(&snap); err != nil {
+		t.Fatalf("decode snapshot: %v", err)
+	}
+	if len(snap.Events) < 4 {
+		t.Fatalf("snapshot events = %d, want >= 4", len(snap.Events))
+	}
 }

@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -552,13 +553,27 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	concurrency := fs.Int("concurrency", 0, "max concurrent candidate compilations")
 	continueOnErr := fs.Bool("continue-on-error", false, "record compile/load errors as rejected rungs instead of aborting")
 	timeout := fs.Duration("timeout", defaultRemoteClimbHTTPTimeout, "HTTP timeout for remote climb requests")
+	gatewayMode := fs.Bool("gateway", false, "drive live fak serve /v1/fak/components/reload CUDA batch climb")
+	op := fs.String("op", "", "CUDA kernel op slot (rmsnorm, swiglu, add) for --gateway mode")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(argv); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*candidatesCSV) == "" {
-		fmt.Fprintln(stderr, "usage: fak engine climb --candidates <p1,p2,...> [--url <addr>] [--baseline <path>] [--component decode-kernel] [--plane hardware] [--toolchain go] [--build-cmd \"...\"] [--promote-out <path>] [--tournament] [--concurrency N] [--continue-on-error] [--json]")
+		fmt.Fprintln(stderr, "usage: fak engine climb --candidates <p1,p2,...> [--url <addr>] [--baseline <path>] [--component decode-kernel] [--plane hardware] [--toolchain go] [--build-cmd \"...\"] [--promote-out <path>] [--tournament] [--concurrency N] [--continue-on-error] [--gateway] [--op rmsnorm] [--json]")
 		return 2
+	}
+
+	useGateway := *gatewayMode || isGatewayURL(*addr)
+	compID := strings.TrimSpace(*component)
+	if useGateway && (compID == "" || compID == "decode-kernel") {
+		compID = "cuda-kernel"
+	} else if compID == "" {
+		compID = "decode-kernel"
+	}
+	opName := strings.TrimSpace(*op)
+	if useGateway && opName == "" {
+		opName = "rmsnorm"
 	}
 
 	var candidates []climb.HotReloadCandidate
@@ -568,13 +583,18 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 		if p == "" {
 			continue
 		}
+		var candCfg map[string]string
+		if opName != "" {
+			candCfg = map[string]string{"op": opName}
+		}
 		candidates = append(candidates, climb.HotReloadCandidate{
 			Name:        filepath.Base(p),
-			ComponentID: *component,
+			ComponentID: compID,
 			Plane:       enginekit.EnginePlane(*plane),
 			SourcePath:  p,
 			Toolchain:   *toolchain,
 			BuildCmd:    buildArgs,
+			Config:      candCfg,
 		})
 	}
 	if len(candidates) == 0 {
@@ -587,7 +607,11 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 		err    error
 	)
 	if strings.TrimSpace(*addr) != "" {
-		report, err = runRemoteEngineClimbWithTimeout(*addr, *component, enginekit.EnginePlane(*plane), strings.TrimSpace(*baseline), candidates, *tournament, *concurrency, *continueOnErr, *timeout)
+		if useGateway {
+			report, err = runRemoteGatewayClimb(*addr, compID, enginekit.EnginePlane(*plane), opName, strings.TrimSpace(*baseline), candidates, *concurrency, *continueOnErr, *timeout)
+		} else {
+			report, err = runRemoteEngineClimbWithTimeout(*addr, compID, enginekit.EnginePlane(*plane), strings.TrimSpace(*baseline), candidates, *tournament, *concurrency, *continueOnErr, *timeout)
+		}
 	} else {
 		eng, buildErr := enginekit.New("cli-climb-engine", "0.1.0").
 			WithHardware(enginekit.HardwareTarget{Backend: "cpu", Device: "host"}).
@@ -945,8 +969,121 @@ func runRemoteEngineClimbWithTimeout(
 	return report, nil
 }
 
+func isGatewayURL(raw string) bool {
+	return strings.Contains(normalizeEngineURL(raw), "/v1/fak/components")
+}
+
+func resolveGatewayReloadURL(raw string) string {
+	u := normalizeEngineURL(raw)
+	switch {
+	case strings.HasSuffix(u, "/components/reload"):
+		return u
+	case strings.HasSuffix(u, "/v1/fak/components"):
+		return u + "/reload"
+	default:
+		return u + "/v1/fak/components/reload"
+	}
+}
+
+func runRemoteGatewayClimb(
+	addr string,
+	component string,
+	plane enginekit.EnginePlane,
+	op string,
+	baseline string,
+	candidates []climb.HotReloadCandidate,
+	concurrency int,
+	continueOnErr bool,
+	timeout time.Duration,
+) (climb.HotReloadClimbReport, error) {
+	if timeout <= 0 {
+		timeout = defaultRemoteClimbHTTPTimeout
+	}
+	reloadURL := resolveGatewayReloadURL(addr)
+	totalStart := time.Now()
+	report := climb.HotReloadClimbReport{
+		Schema:          climb.HotReloadClimbSchema,
+		EngineID:        "fak-serve",
+		OverallSpeedupX: 1.0,
+		Rungs:           make([]climb.HotReloadRungResult, 0, len(candidates)),
+	}
+	compID := strings.TrimSpace(component)
+	if compID == "" {
+		compID = "cuda-kernel"
+	}
+	if baseline != "" {
+		parity := true
+		fakReq := map[string]any{
+			"component_id": compID,
+			"payload": compute.CUDAHotReloadRequest{
+				Op:         op,
+				SourcePath: baseline,
+				Parity:     &parity,
+			},
+		}
+		status, raw, err := doEngineJSONRequestWithTimeout(http.MethodPost, reloadURL, fakReq, timeout)
+		if err != nil {
+			return report, fmt.Errorf("seed baseline: %w", err)
+		}
+		if status != http.StatusOK {
+			return report, fmt.Errorf("seed baseline: %s", extractEngineHTTPError(status, raw))
+		}
+		baseRec, ok := decodeHotReloadReceipt(status, raw, true)
+		if !ok {
+			return report, fmt.Errorf("decode baseline receipt: unexpected payload")
+		}
+		if baseRec.Status != enginekit.HotReloadApplied {
+			return report, fmt.Errorf("seed baseline status %s: %s", baseRec.Status, baseRec.Reason)
+		}
+		report.BaselineGeneration = baseRec.Generation
+		report.BestGeneration = baseRec.Generation
+		report.BaselineTauMs = baseRec.Candidate.TauMsPerTok
+		report.BestTauMs = baseRec.Candidate.TauMsPerTok
+	}
+
+	reqs := make([]enginekit.HotReloadRequest, 0, len(candidates))
+	for _, c := range candidates {
+		cfg := maps.Clone(c.Config)
+		if op != "" {
+			if cfg == nil {
+				cfg = make(map[string]string, 1)
+			}
+			if strings.TrimSpace(cfg["op"]) == "" {
+				cfg["op"] = op
+			}
+		}
+		reqs = append(reqs, enginekit.HotReloadRequest{
+			ComponentID:          compID,
+			Plane:                plane,
+			SourcePath:           c.SourcePath,
+			ArtifactPath:         c.ArtifactPath,
+			Toolchain:            c.Toolchain,
+			BuildCmd:             c.BuildCmd,
+			Config:               cfg,
+			RequireParity:        true,
+			RollbackOnRegression: true,
+		})
+	}
+	return runRemoteFakBatchClimbToURL(reloadURL, compID, plane, candidates, reqs, concurrency, continueOnErr, timeout, report, totalStart)
+}
+
 func runRemoteFakBatchClimb(
 	baseURL string,
+	component string,
+	plane enginekit.EnginePlane,
+	candidates []climb.HotReloadCandidate,
+	reqs []enginekit.HotReloadRequest,
+	concurrency int,
+	continueOnErr bool,
+	timeout time.Duration,
+	report climb.HotReloadClimbReport,
+	totalStart time.Time,
+) (climb.HotReloadClimbReport, error) {
+	return runRemoteFakBatchClimbToURL(baseURL+"/v1/fak/components/reload", component, plane, candidates, reqs, concurrency, continueOnErr, timeout, report, totalStart)
+}
+
+func runRemoteFakBatchClimbToURL(
+	reloadURL string,
 	component string,
 	plane enginekit.EnginePlane,
 	candidates []climb.HotReloadCandidate,
@@ -987,7 +1124,7 @@ func runRemoteFakBatchClimb(
 			ContinueOnError: continueOnErr,
 		},
 	}
-	status, raw, err := doEngineJSONRequestWithTimeout(http.MethodPost, baseURL+"/v1/fak/components/reload", fakReq, timeout)
+	status, raw, err := doEngineJSONRequestWithTimeout(http.MethodPost, reloadURL, fakReq, timeout)
 	if err != nil {
 		return report, err
 	}

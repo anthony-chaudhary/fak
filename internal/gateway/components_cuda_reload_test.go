@@ -37,6 +37,11 @@ func TestCUDAKernelComponentReloaderSurface(t *testing.T) {
 			if !strings.Contains(c.Source, "rmsnorm:") {
 				t.Fatalf("expected rmsnorm slot summary in Source, got %q", c.Source)
 			}
+			for _, field := range []string{"active_graph_generation=", "nvrtc_compile_ms=", "live_decode_launches="} {
+				if !strings.Contains(c.Source, field) {
+					t.Fatalf("expected %q in cuda-kernel Source, got %q", field, c.Source)
+				}
+			}
 		}
 	}
 	if !found {
