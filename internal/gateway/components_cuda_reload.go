@@ -22,6 +22,7 @@ type cudaKernelComponentReloader struct {
 	lastStatus   string
 	lastReloadAt string
 	lastError    string
+	rollbackFn   func(context.Context, string, int) (compute.CUDAHotReloadReceipt, error)
 }
 
 func NewCUDAKernelComponentReloader() ComponentReloader {
@@ -139,14 +140,25 @@ func (r *cudaKernelComponentReloader) Reload(ctx context.Context, payload json.R
 }
 
 func (r *cudaKernelComponentReloader) Rollback(ctx context.Context, generation int) (ComponentReloadResult, error) {
+	return r.RollbackOp(ctx, "", generation)
+}
+
+func (r *cudaKernelComponentReloader) RollbackOp(ctx context.Context, op string, generation int) (ComponentReloadResult, error) {
+	op = strings.TrimSpace(op)
 	r.mu.Lock()
-	op := r.lastOp
+	if op == "" {
+		op = r.lastOp
+	}
+	rollbackFn := r.rollbackFn
 	r.mu.Unlock()
 	if op == "" {
 		op = "rmsnorm"
 	}
+	if rollbackFn == nil {
+		rollbackFn = compute.RollbackCUDAKernel
+	}
 
-	receipt, err := compute.RollbackCUDAKernel(ctx, op, generation)
+	receipt, err := rollbackFn(ctx, op, generation)
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	r.mu.Lock()

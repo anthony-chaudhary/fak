@@ -45,6 +45,7 @@ type ComponentReloadRequest struct {
 type ComponentRollbackRequest struct {
 	ComponentID string `json:"component_id"`
 	Generation  int    `json:"generation"`
+	Op          string `json:"op,omitempty"`
 }
 
 type ComponentListResponse struct {
@@ -57,6 +58,10 @@ type ComponentReloader interface {
 	Status() ComponentReloadStatus
 	Reload(ctx context.Context, payload json.RawMessage) (ComponentReloadResult, error)
 	Rollback(ctx context.Context, generation int) (ComponentReloadResult, error)
+}
+
+type ComponentOpRollbacker interface {
+	RollbackOp(ctx context.Context, op string, generation int) (ComponentReloadResult, error)
 }
 
 type ComponentRegistry struct {
@@ -445,7 +450,21 @@ func (s *Server) handleFakComponentsRollback(w http.ResponseWriter, r *http.Requ
 		writeErr(w, http.StatusNotFound, "unknown component: "+componentID)
 		return
 	}
-	res, err := reloader.Rollback(r.Context(), req.Generation)
+	op := strings.TrimSpace(req.Op)
+	var (
+		res ComponentReloadResult
+		err error
+	)
+	if op != "" {
+		opRollbacker, ok := reloader.(ComponentOpRollbacker)
+		if !ok {
+			writeErr(w, http.StatusBadRequest, "component rollback does not support op selector: "+componentID)
+			return
+		}
+		res, err = opRollbacker.RollbackOp(r.Context(), op, req.Generation)
+	} else {
+		res, err = reloader.Rollback(r.Context(), req.Generation)
+	}
 	if err != nil {
 		s.logf("gateway: component %s rollback failed: %v", componentID, err)
 		writeErr(w, http.StatusBadRequest, "component rollback failed: "+err.Error())

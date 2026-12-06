@@ -340,3 +340,113 @@ func TestComponentReloadConcurrentSafety(t *testing.T) {
 		}
 	}
 }
+
+type stubOpComponentReloader struct {
+	stubComponentReloader
+	lastRollbackOp  string
+	lastRollbackGen int
+	rollbackCalls   int
+	rollbackOpCalls int
+}
+
+func (s *stubOpComponentReloader) Rollback(_ context.Context, generation int) (ComponentReloadResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rollbackCalls++
+	s.lastRollbackOp = ""
+	s.lastRollbackGen = generation
+	s.generation = generation
+	s.rollbacks++
+	s.lastStatus = "rolled_back"
+	return ComponentReloadResult{
+		ComponentID: s.id,
+		Plane:       s.plane,
+		Generation:  generation,
+		RolledBack:  true,
+		Source:      "default",
+	}, nil
+}
+
+func (s *stubOpComponentReloader) RollbackOp(_ context.Context, op string, generation int) (ComponentReloadResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.rollbackOpCalls++
+	s.lastRollbackOp = op
+	s.lastRollbackGen = generation
+	s.generation = generation
+	s.rollbacks++
+	s.lastStatus = "rolled_back"
+	return ComponentReloadResult{
+		ComponentID: s.id,
+		Plane:       s.plane,
+		Generation:  generation,
+		RolledBack:  true,
+		Source:      op,
+	}, nil
+}
+
+func TestComponentReloadRollbackOpSelector(t *testing.T) {
+	srv := newTestServer(t)
+	opStub := &stubOpComponentReloader{
+		stubComponentReloader: stubComponentReloader{id: "kernel-ops", plane: "hardware"},
+	}
+	plainStub := &stubComponentReloader{id: "scheduler", plane: "control", generation: 2}
+	srv.RegisterComponentReloader(opStub)
+	srv.RegisterComponentReloader(plainStub)
+
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	t.Run("explicit_op_routes_to_RollbackOp", func(t *testing.T) {
+		resp, err := http.Post(ts.URL+"/v1/fak/components/rollback", "application/json", strings.NewReader(`{"component_id":"kernel-ops","op":"rmsnorm","generation":1}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		var res ComponentReloadResult
+		if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if !res.RolledBack || res.Generation != 1 || res.Source != "rmsnorm" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if opStub.rollbackOpCalls != 1 || opStub.lastRollbackOp != "rmsnorm" || opStub.lastRollbackGen != 1 {
+			t.Fatalf("unexpected opStub state: calls=%d op=%q gen=%d", opStub.rollbackOpCalls, opStub.lastRollbackOp, opStub.lastRollbackGen)
+		}
+	})
+
+	t.Run("empty_op_routes_to_legacy_Rollback", func(t *testing.T) {
+		resp, err := http.Post(ts.URL+"/v1/fak/components/rollback", "application/json", strings.NewReader(`{"component_id":"kernel-ops","generation":2}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("status = %d, want 200", resp.StatusCode)
+		}
+		var res ComponentReloadResult
+		if err := json.NewDecoder(resp.Body).Decode(&res); err != nil {
+			t.Fatalf("decode: %v", err)
+		}
+		if !res.RolledBack || res.Generation != 2 || res.Source != "default" {
+			t.Fatalf("unexpected result: %+v", res)
+		}
+		if opStub.rollbackCalls != 1 || opStub.lastRollbackGen != 2 {
+			t.Fatalf("unexpected legacy rollback state: calls=%d gen=%d", opStub.rollbackCalls, opStub.lastRollbackGen)
+		}
+	})
+
+	t.Run("unsupported_op_selector_returns_400", func(t *testing.T) {
+		resp, err := http.Post(ts.URL+"/v1/fak/components/rollback", "application/json", strings.NewReader(`{"component_id":"scheduler","op":"rmsnorm","generation":1}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("status = %d, want 400", resp.StatusCode)
+		}
+	})
+}
