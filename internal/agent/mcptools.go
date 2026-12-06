@@ -580,41 +580,11 @@ func handleSyscall(ctx context.Context, m map[string]any) map[string]any {
 
 	v := adjudicator.Default.Adjudicate(ctx, call)
 	if v.Kind == abi.VerdictDeny {
-		reason := abi.ReasonName(v.Reason)
-		if v.Reason == 0 {
-			reason = "POLICY_BLOCK"
-		}
-		by := v.By
-		if by == "" {
-			by = "adjudicator"
-		}
-		return map[string]any{
-			"verdict": "deny",
-			"result": map[string]any{
-				"error":  "tool call denied by policy",
-				"reason": reason,
-				"by":     by,
-			},
-		}
+		return syscallDenyResult(v, "tool call denied by policy")
 	}
 
 	if v.Kind != abi.VerdictAllow && v.Kind != abi.VerdictTransform {
-		reason := abi.ReasonName(v.Reason)
-		if v.Reason == 0 {
-			reason = "POLICY_BLOCK"
-		}
-		by := v.By
-		if by == "" {
-			by = "adjudicator"
-		}
-		return map[string]any{
-			"verdict": "deny",
-			"result": map[string]any{
-				"error":  "tool call not executable",
-				"reason": reason,
-				"by":     by,
-			},
-		}
+		return syscallDenyResult(v, "tool call not executable")
 	}
 
 	verdictStr := "allow"
@@ -652,7 +622,19 @@ func handleSyscall(ctx context.Context, m map[string]any) map[string]any {
 		}
 	}
 
-	// Allowed or Transformed — determine engine
+	if strings.EqualFold(toolName, "Write") {
+		if errMsg := validateSyscallWriteArgs(argBytes); errMsg != "" {
+			return map[string]any{
+				"verdict": "deny",
+				"result": map[string]any{
+					"error":  errMsg,
+					"reason": "MALFORMED",
+					"by":     "mcp",
+				},
+			}
+		}
+	}
+
 	norm := normalizeMCPTool(toolName)
 	if norm == "fak_read" {
 		call.Engine = FakReadEngineID
@@ -662,9 +644,15 @@ func handleSyscall(ctx context.Context, m map[string]any) map[string]any {
 	}
 	if call.Engine == "" {
 		for _, adj := range abi.AdjudicatorsFor(call) {
-			_ = adj.Adjudicate(ctx, call)
-			if call.Engine != "" {
-				break
+			if adj == adjudicator.Default {
+				continue
+			}
+			av := adj.Adjudicate(ctx, call)
+			if av.Kind == abi.VerdictDeny {
+				return syscallDenyResult(av, "tool call denied by policy")
+			}
+			if av.Kind != abi.VerdictAllow && av.Kind != abi.VerdictTransform && av.Kind != abi.VerdictDefer {
+				return syscallDenyResult(av, "tool call not executable")
 			}
 		}
 	}
@@ -708,6 +696,40 @@ func handleSyscall(ctx context.Context, m map[string]any) map[string]any {
 		out["repaired_arguments"] = repairedArgs
 	}
 	return out
+}
+
+func syscallDenyResult(v abi.Verdict, errMsg string) map[string]any {
+	reason := abi.ReasonName(v.Reason)
+	if v.Reason == 0 {
+		reason = "POLICY_BLOCK"
+	}
+	by := v.By
+	if by == "" {
+		by = "adjudicator"
+	}
+	return map[string]any{
+		"verdict": "deny",
+		"result": map[string]any{
+			"error":  errMsg,
+			"reason": reason,
+			"by":     by,
+		},
+	}
+}
+
+func validateSyscallWriteArgs(argBytes []byte) string {
+	var parsed map[string]any
+	if err := json.Unmarshal(argBytes, &parsed); err != nil || parsed == nil {
+		return "Write: arguments must be a JSON object"
+	}
+	rawContent, hasContent := parsed["content"]
+	if !hasContent {
+		return "Write: missing required field: content"
+	}
+	if _, ok := rawContent.(string); !ok {
+		return "Write: content must be a string"
+	}
+	return ""
 }
 
 func handleCapabilities(_ map[string]any) map[string]any {
@@ -854,7 +876,13 @@ func GetSandboxWorkspace() string {
 	if ws != "" {
 		return ws
 	}
+	if ts := armedCodeTools.Load(); ts != nil && ts.Root() != "" {
+		return ts.Root()
+	}
 	if envWs := os.Getenv("FAK_WORKSPACE"); envWs != "" {
+		return envWs
+	}
+	if envWs := os.Getenv("FAK_WORKSPACE_ROOT"); envWs != "" {
 		return envWs
 	}
 	if cwd, err := os.Getwd(); err == nil {
@@ -933,6 +961,11 @@ func handleSandboxExec(ctx context.Context, m map[string]any) (map[string]any, e
 
 	inst := GetActiveSandbox()
 	if inst != nil {
+		wsDir := inst.Spec().WorkspaceDir
+		if wsDir == "" {
+			wsDir = GetSandboxWorkspace()
+		}
+		req.WorkingDir = resolveSandboxWorkingDir(wsDir, cwd)
 		res, err := inst.Execute(ctx, req)
 		if err != nil && res.ExitCode == 0 {
 			return nil, err
@@ -947,10 +980,8 @@ func handleSandboxExec(ctx context.Context, m map[string]any) (map[string]any, e
 		}, nil
 	}
 
-	wsDir := cwd
-	if wsDir == "" || wsDir == "/workspace" {
-		wsDir = GetSandboxWorkspace()
-	}
+	wsDir := GetSandboxWorkspace()
+	req.WorkingDir = resolveSandboxWorkingDir(wsDir, cwd)
 	tier, enabled, err := resolveSandboxTier()
 	if err != nil {
 		return nil, err
@@ -962,7 +993,7 @@ func handleSandboxExec(ctx context.Context, m map[string]any) (map[string]any, e
 		Tier:             tier,
 		WorkspaceDir:     wsDir,
 		EgressPolicy:     sandbox.EgressBlocked,
-		MemoryLimitBytes: 512 * 1024 * 1024,
+		MemoryLimitBytes: 4 * 1024 * 1024 * 1024,
 		TimeoutMS:        30000,
 	}
 	res, err := sandbox.DefaultRegistry().Execute(ctx, spec, req)
@@ -977,6 +1008,22 @@ func handleSandboxExec(ctx context.Context, m map[string]any) (map[string]any, e
 		"normalized_stderr": string(res.NormalizedStderr),
 		"duration_ms":       res.DurationMS,
 	}, nil
+}
+
+func resolveSandboxWorkingDir(wsDir, rawCWD string) string {
+	ws := filepath.Clean(wsDir)
+	trimmed := strings.TrimSpace(rawCWD)
+	if trimmed == "" || trimmed == "." || trimmed == "/workspace" || trimmed == "/workspace/" {
+		return ws
+	}
+	if strings.HasPrefix(trimmed, "/workspace/") {
+		sub := strings.TrimPrefix(trimmed, "/workspace/")
+		return filepath.Clean(filepath.Join(ws, filepath.FromSlash(sub)))
+	}
+	if !filepath.IsAbs(trimmed) {
+		return filepath.Clean(filepath.Join(ws, filepath.FromSlash(trimmed)))
+	}
+	return filepath.Clean(trimmed)
 }
 
 func handleSandboxRead(_ context.Context, m map[string]any) (map[string]any, error) {

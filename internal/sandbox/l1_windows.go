@@ -21,6 +21,7 @@ const (
 	processTerminate                       = 0x0001
 	createNewProcessGroup                  = 0x00000200
 	createNoWindow                         = 0x08000000
+	windowsMinJobMemoryLimitBytes          = int64(2 * 1024 * 1024 * 1024)
 )
 
 var (
@@ -70,9 +71,9 @@ func newOSConfinement(spec Spec) (osConfinement, error) {
 
 	info := jobExtendedLimit{}
 	info.BasicLimitInformation.LimitFlags = jobObjectLimitKillOnJobClose
-	if spec.MemoryLimitBytes > 0 {
+	if limit := effectiveWindowsJobMemoryLimit(spec.MemoryLimitBytes); limit > 0 {
 		info.BasicLimitInformation.LimitFlags |= jobObjectLimitJobMemory
-		info.JobMemoryLimit = uintptr(spec.MemoryLimitBytes)
+		info.JobMemoryLimit = limit
 	}
 
 	ok, _, ce := procSetInformationJobObject.Call(
@@ -160,4 +161,14 @@ func (w *windowsConfinement) Close() error {
 		return fmt.Errorf("CloseHandle: %w", ce)
 	}
 	return nil
+}
+
+func effectiveWindowsJobMemoryLimit(requested int64) uintptr {
+	if requested <= 0 {
+		return 0
+	}
+	if requested < windowsMinJobMemoryLimitBytes {
+		return uintptr(windowsMinJobMemoryLimitBytes)
+	}
+	return uintptr(requested)
 }

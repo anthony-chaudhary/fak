@@ -125,13 +125,9 @@ func (inst *L1Instance) Snapshot(ctx context.Context) (SnapshotHandle, error) {
 func (inst *L1Instance) Execute(ctx context.Context, req ExecutionRequest) (ExecutionResult, error) {
 	startTime := time.Now()
 
-	workingDir := req.WorkingDir
-	if strings.TrimSpace(workingDir) == "" {
-		workingDir = inst.spec.WorkspaceDir
-	}
-	workingDir = filepath.Clean(workingDir)
+	ws := cleanWorkspaceDir(inst.spec.WorkspaceDir)
+	workingDir := resolveL1WorkingDir(ws, req.WorkingDir)
 
-	// 1. Confinement checks (working directory and operand path checks)
 	audit, err := inst.checkConfinement(workingDir, req)
 	if err != nil {
 		durationMS := time.Since(startTime).Milliseconds()
@@ -164,10 +160,7 @@ func (inst *L1Instance) Execute(ctx context.Context, req ExecutionRequest) (Exec
 	// Setup environment: every child starts from the allowlisted minimal host
 	// environment; req/spec Env are explicit per-spec additions, and gateway key
 	// variable names are denied even when a spec tries to add them (#14450).
-	extra := req.Env
-	if len(extra) == 0 {
-		extra = inst.spec.Env
-	}
+	extra := buildL1ChildExtraEnv(workingDir, inst.spec.Env, req.Env)
 	cmd.Env = envchild.ChildEnv(os.Environ(), envchild.Options{Extra: extra, Protected: inst.spec.ProtectedEnv})
 	// Setup stdin
 	if len(req.Stdin) > 0 {
@@ -225,7 +218,7 @@ func (inst *L1Instance) Execute(ctx context.Context, req ExecutionRequest) (Exec
 // ---------------------------------------------------------------------------
 
 func (inst *L1Instance) checkConfinement(workingDir string, req ExecutionRequest) (*Audit, error) {
-	ws := filepath.Clean(inst.spec.WorkspaceDir)
+	ws := cleanWorkspaceDir(inst.spec.WorkspaceDir)
 
 	// 1. Check WorkingDir against WorkspaceDir
 	relWd, err := filepath.Rel(ws, workingDir)
@@ -587,4 +580,133 @@ func prepareCommand(ctx context.Context, req ExecutionRequest) *exec.Cmd {
 	}
 
 	return exec.CommandContext(ctx, name, args...)
+}
+
+func cleanWorkspaceDir(ws string) string {
+	cleaned := filepath.Clean(strings.TrimSpace(ws))
+	if cleaned == "" || cleaned == "." {
+		if cwd, err := os.Getwd(); err == nil && cwd != "" {
+			return filepath.Clean(cwd)
+		}
+	}
+	if abs, err := filepath.Abs(cleaned); err == nil {
+		return filepath.Clean(abs)
+	}
+	return cleaned
+}
+
+func resolveL1WorkingDir(ws, raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" || trimmed == "." || trimmed == "/workspace" || trimmed == "/workspace/" {
+		return ws
+	}
+	if strings.HasPrefix(trimmed, "/workspace/") {
+		sub := strings.TrimPrefix(trimmed, "/workspace/")
+		return filepath.Clean(filepath.Join(ws, filepath.FromSlash(sub)))
+	}
+	if !filepath.IsAbs(trimmed) {
+		return filepath.Clean(filepath.Join(ws, filepath.FromSlash(trimmed)))
+	}
+	return filepath.Clean(trimmed)
+}
+
+func buildL1ChildExtraEnv(workingDir string, specEnv, reqEnv []string) []string {
+	out := defaultL1ToolchainEnv()
+	appendEnv := func(entries []string) {
+		for _, entry := range entries {
+			name, val, ok := strings.Cut(entry, "=")
+			if !ok || name == "" {
+				continue
+			}
+			if strings.EqualFold(name, "GOCACHE") {
+				v := strings.TrimSpace(val)
+				if v == "" {
+					continue
+				}
+				if !strings.EqualFold(v, "off") && !filepath.IsAbs(v) {
+					v = filepath.Clean(filepath.Join(workingDir, filepath.FromSlash(v)))
+				}
+				out = append(out, "GOCACHE="+v)
+				continue
+			}
+			out = append(out, entry)
+		}
+	}
+	appendEnv(specEnv)
+	appendEnv(reqEnv)
+	return out
+}
+
+func defaultL1ToolchainEnv() []string {
+	var out []string
+	if gc := resolveAbsoluteGoCache(); gc != "" {
+		out = append(out, "GOCACHE="+gc)
+	}
+	if gp := resolveAbsoluteGoPath(); gp != "" {
+		out = append(out, "GOPATH="+gp)
+	}
+	if gmc := strings.TrimSpace(os.Getenv("GOMODCACHE")); gmc != "" && filepath.IsAbs(gmc) {
+		out = append(out, "GOMODCACHE="+filepath.Clean(gmc))
+	}
+	if tmp := resolveAbsoluteTempDir(); tmp != "" {
+		out = append(out, "TEMP="+tmp, "TMP="+tmp)
+	}
+	if runtime.GOOS == "windows" {
+		userProfile := strings.TrimSpace(os.Getenv("USERPROFILE"))
+		if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" && filepath.IsAbs(localAppData) {
+			out = append(out, "LOCALAPPDATA="+filepath.Clean(localAppData))
+		} else if userProfile != "" && filepath.IsAbs(userProfile) {
+			out = append(out, "LOCALAPPDATA="+filepath.Join(userProfile, "AppData", "Local"))
+		}
+		if appData := strings.TrimSpace(os.Getenv("APPDATA")); appData != "" && filepath.IsAbs(appData) {
+			out = append(out, "APPDATA="+filepath.Clean(appData))
+		} else if userProfile != "" && filepath.IsAbs(userProfile) {
+			out = append(out, "APPDATA="+filepath.Join(userProfile, "AppData", "Roaming"))
+		}
+		for _, k := range []string{"SYSTEMDRIVE", "WINDIR", "COMSPEC", "PROCESSOR_ARCHITECTURE", "NUMBER_OF_PROCESSORS"} {
+			if v := strings.TrimSpace(os.Getenv(k)); v != "" {
+				out = append(out, k+"="+v)
+			}
+		}
+	}
+	return out
+}
+
+func resolveAbsoluteGoCache() string {
+	for _, key := range []string{"FAK_SHARED_GOCACHE", "GOCACHE"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" && filepath.IsAbs(v) {
+			return filepath.Clean(v)
+		}
+	}
+	if cacheDir, err := os.UserCacheDir(); err == nil && filepath.IsAbs(cacheDir) {
+		return filepath.Join(filepath.Clean(cacheDir), "go-build")
+	}
+	if tmp := resolveAbsoluteTempDir(); tmp != "" {
+		return filepath.Join(tmp, "fak-gocache")
+	}
+	return ""
+}
+
+func resolveAbsoluteGoPath() string {
+	if v := strings.TrimSpace(os.Getenv("GOPATH")); v != "" && filepath.IsAbs(v) {
+		return filepath.Clean(v)
+	}
+	if home, err := os.UserHomeDir(); err == nil && filepath.IsAbs(home) {
+		return filepath.Join(filepath.Clean(home), "go")
+	}
+	return ""
+}
+
+func resolveAbsoluteTempDir() string {
+	for _, key := range []string{"TEMP", "TMP", "TMPDIR"} {
+		if v := strings.TrimSpace(os.Getenv(key)); v != "" && filepath.IsAbs(v) {
+			return filepath.Clean(v)
+		}
+	}
+	if td := strings.TrimSpace(os.TempDir()); td != "" {
+		if abs, err := filepath.Abs(td); err == nil && filepath.IsAbs(abs) {
+			return filepath.Clean(abs)
+		}
+	}
+	return ""
 }
