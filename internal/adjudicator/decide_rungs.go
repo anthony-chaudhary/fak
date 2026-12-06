@@ -163,10 +163,10 @@ func egressRungVerdict(p Policy, egressList *egresslist.List, tool string, args 
 // witness names only the first finding, never the file content. Returns the
 // verdict and whether it decided this call.
 func lintWriteRungVerdict(p Policy, c *abi.ToolCall, args map[string]any, advisoryNotes []string, cl class, pr *RungProfile) (abi.Verdict, bool) {
-	if !pr.runs(cl, rungLintWrite) || !p.LintWrites || !wholeFileWrite(c.Tool) {
+	if !pr.runs(cl, rungLintWrite) || !p.LintWrites || (!wholeFileWrite(c.Tool) && !editTool(c.Tool)) {
 		return abi.Verdict{}, false
 	}
-	if w := lintWriteMalformed(targetPath(args), args); w != "" {
+	if w := lintMutationMalformed(c.Tool, targetPath(args), args); w != "" {
 		return p.soften(abi.Verdict{
 			Kind:    abi.VerdictDeny,
 			Reason:  abi.ReasonMalformed,

@@ -21,13 +21,7 @@ package adjudicator
 // decide path subprocess-free.
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
-	"go/parser"
-	"go/scanner"
-	"go/token"
-	"path/filepath"
 	"strings"
 )
 
@@ -60,58 +54,13 @@ func writeContent(args map[string]any) (string, bool) {
 	return "", false
 }
 
-// lintWriteMalformed parses the content of a whole-file write with the in-process
-// grammar its extension implies and returns a bounded file:line:col witness for
-// the first hard parse error, or "" when the write is clean OR in a language the
-// decide path has no in-process checker for (.py/.cu/unlinted) — those DEFER
-// (fail open), since lint is a quality signal, never a security gate.
 func lintWriteMalformed(path string, args map[string]any) string {
 	content, ok := writeContent(args)
 	if !ok {
-		return "" // no content to lint: defer
+		return ""
 	}
-	switch strings.ToLower(filepath.Ext(path)) {
-	case ".go":
-		return goParseWitness(path, []byte(content))
-	case ".json":
-		return jsonParseWitness(path, []byte(content))
-	default:
-		return "" // no in-process checker owns this language: defer (fail open)
-	}
-}
-
-// goParseWitness parses Go source and returns a bounded "<path>:<line>:<col>:
-// <msg>" witness for the first syntax error, or "" when the source parses. It
-// mirrors codelint's goCheck (parser.AllErrors) but reports only the FIRST error
-// (bounded disclosure). Semantic/type errors are intentionally not surfaced — a
-// single file in isolation has no package context, so flagging them would
-// false-deny perfectly good code.
-func goParseWitness(name string, src []byte) string {
-	fset := token.NewFileSet()
-	if _, err := parser.ParseFile(fset, name, src, parser.AllErrors); err != nil {
-		var el scanner.ErrorList
-		if errors.As(err, &el) && len(el) > 0 {
-			e := el[0] // first error only — bounded disclosure
-			return findingLine(name, e.Pos.Line, e.Pos.Column, "invalid Go syntax")
-		}
-		return findingLine(name, 0, 0, "invalid Go syntax")
-	}
-	return ""
-}
-
-// jsonParseWitness parses JSON and returns a bounded "<path>:<line>:<col>: <msg>"
-// witness for the first syntax error, or "" when the JSON is well-formed. Mirrors
-// codelint's jsonCheck (the stdlib decoder surfaces a byte offset, converted to
-// line:col).
-func jsonParseWitness(name string, src []byte) string {
-	var v any
-	if err := json.Unmarshal(src, &v); err != nil {
-		line, col := 0, 0
-		var se *json.SyntaxError
-		if errors.As(err, &se) {
-			line, col = offsetToLineCol(src, int(se.Offset))
-		}
-		return findingLine(name, line, col, "invalid JSON syntax")
+	if err := ValidateSyntax(path, []byte(content)); err != nil {
+		return err.Error()
 	}
 	return ""
 }
