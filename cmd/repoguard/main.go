@@ -135,6 +135,7 @@ func runHookMode(stdin io.Reader, stdout, stderr io.Writer, flagMode string, sle
 		LiveMonitorIDs:   liveMonitorIDsForRead(payload, workspaceRoot, stderr),
 		LeafDeclarations: leafDeclarationsForWrite(payload, workspaceRoot),
 		SleepThresholdS:  sleepThresholdS,
+		IssueBodyFiles:   issueBodyFilesForCommand(payload, cwd),
 	}
 	violations := repoguard.EvaluateWithHints(payload.ToolName, payload.ToolInput, workspaceRoot, safeRoots, hints)
 	if len(violations) == 0 {
@@ -336,6 +337,7 @@ func runCheck(command, workspace string, asJSON bool, stdout io.Writer, sleepThr
 	violations = append(violations, repoguard.ClassifySleepWaitThreshold(command, sleepThresholdS)...)
 	violations = append(violations, repoguard.ClassifyForegroundNetworkLoop(command)...)
 	violations = append(violations, repoguard.ClassifyForegroundPowerShellInventory(command)...)
+	violations = append(violations, repoguard.ClassifyGhIssueCreate(command, issueBodyFilesForRawCommand(command, orCwd(workspace)))...)
 	violations = append(violations, repoguard.ClassifySearchHazard(command, ws)...)
 	if violations == nil {
 		violations = []repoguard.Violation{} // marshal as [] (matches the Python --json shape), never null
@@ -509,3 +511,30 @@ func runSelftest(stdout io.Writer) int {
 
 func cmd(c string) map[string]any { return map[string]any{"command": c} }
 func fp(p string) map[string]any  { return map[string]any{"file_path": p} }
+
+func issueBodyFilesForCommand(payload hookPayload, cwd string) map[string]string {
+	if payload.ToolName != "Bash" {
+		return nil
+	}
+	command, _ := payload.ToolInput["command"].(string)
+	return issueBodyFilesForRawCommand(command, cwd)
+}
+
+func issueBodyFilesForRawCommand(command, cwd string) map[string]string {
+	paths := repoguard.ExtractGhIssueBodyFiles(command)
+	if len(paths) == 0 {
+		return nil
+	}
+	out := make(map[string]string, len(paths))
+	for _, p := range paths {
+		resolved := p
+		if !filepath.IsAbs(p) && cwd != "" {
+			resolved = filepath.Join(cwd, p)
+		}
+		data, err := os.ReadFile(resolved)
+		if err == nil {
+			out[p] = string(data)
+		}
+	}
+	return out
+}

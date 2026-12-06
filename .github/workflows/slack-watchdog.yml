@@ -149,6 +149,7 @@ jobs:
             echo "Modes: AUTH_FAIL (token rotated/revoked) · INCOMPLETE (channel var unset) · STALE (no recent post inside cadence)."
             echo
             echo "- dispatchability: \`triage_only\`"
+            echo "Process cause: infrastructure-lag"
             echo
             echo '```'
             cat slack-health.txt

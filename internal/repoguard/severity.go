@@ -85,6 +85,7 @@ var defaultSeverity = map[string]Severity{
 	ReasonForegroundPowerShellInventory: SeverityWarn,   // bounded host inventory avoids the two-minute foreground kill
 	ReasonSearchHazard:                  SeverityWarn,   // a root-level recursive grep is rare and catastrophic (orphaned .worktrees crawl); the Grep-tool hint genuinely helps
 	ReasonUndeclaredLeaf:                SeverityWarn,   // #2082: the declare-it-now hint at edit time beats a refused commit many turns later
+	ReasonMissingProcessCause:           SeverityDeny,
 }
 
 // DefaultSeverity returns the default severity for a reason. An UNKNOWN reason

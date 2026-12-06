@@ -725,6 +725,8 @@ type Hints struct {
 	// SleepThresholdS overrides the FOREGROUND_SLEEP threshold in seconds
 	// (FAK_SLEEP_THRESHOLD_S); 0 means DefaultForegroundSleepThresholdS.
 	SleepThresholdS float64
+	// IssueBodyFiles maps --body-file paths from `gh issue create` to file contents.
+	IssueBodyFiles map[string]string
 }
 
 func evaluate(toolName string, toolInput map[string]any, workspaceRoot string, safeRoots []string) []Violation {
@@ -746,6 +748,7 @@ func evaluateWithHints(toolName string, toolInput map[string]any, workspaceRoot 
 		violations = append(violations, classifyWorkspaceCd(command, workspaceRoot)...)
 		violations = append(violations, foregroundSleeps(command, toolInput, hints)...)
 		violations = append(violations, classifyForegroundNetworkLoop(command)...)
+		violations = append(violations, ClassifyGhIssueCreate(command, hints.IssueBodyFiles)...)
 		return append(violations, classifySearchHazard(command, workspaceRoot)...)
 	case "PowerShell":
 		// PowerShell has its own syntax-aware inventory rung in addition to
@@ -818,7 +821,7 @@ func readPath(m map[string]any) string {
 }
 
 func renderReason(violations []Violation) string {
-	var outOfTree, buildCacheCleans, interactive, sleeps, liveMonitorReads, workspaceCd, networkLoops, undeclaredLeaves, searchHazards []Violation
+	var outOfTree, buildCacheCleans, interactive, sleeps, liveMonitorReads, workspaceCd, networkLoops, undeclaredLeaves, searchHazards, missingProcessCauses []Violation
 	for _, v := range violations {
 		switch v.Reason {
 		case ReasonBuildCacheCleanRace:
@@ -837,6 +840,8 @@ func renderReason(violations []Violation) string {
 			networkLoops = append(networkLoops, v)
 		case ReasonSearchHazard:
 			searchHazards = append(searchHazards, v)
+		case ReasonMissingProcessCause:
+			missingProcessCauses = append(missingProcessCauses, v)
 		default:
 			outOfTree = append(outOfTree, v)
 		}
@@ -868,6 +873,9 @@ func renderReason(violations []Violation) string {
 	}
 	if len(undeclaredLeaves) > 0 {
 		blocks = append(blocks, renderUndeclaredLeafReason(undeclaredLeaves))
+	}
+	if len(missingProcessCauses) > 0 {
+		blocks = append(blocks, renderMissingProcessCauseReason(missingProcessCauses))
 	}
 	return strings.Join(blocks, " | ")
 }
