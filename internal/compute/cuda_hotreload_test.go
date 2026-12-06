@@ -66,8 +66,10 @@ func TestCUDAHotReloadSlotParsingAndDefaults(t *testing.T) {
 	if req.benchmarkItersOrDefault() != 50 {
 		t.Fatalf("benchmarkItersOrDefault() = %d, want 50", req.benchmarkItersOrDefault())
 	}
-	if got := defaultCUDAHotReloadSymbol("rmsnorm"); got != "k_rmsnorm" {
-		t.Fatalf("defaultCUDAHotReloadSymbol(rmsnorm) = %q, want k_rmsnorm", got)
+	for _, op := range []string{"rmsnorm", "gdn_decode", "routed_expert_gemv", "qknorm_rope_cache", "ple_hash"} {
+		if got := defaultCUDAHotReloadSymbol(op); got != "k_"+op {
+			t.Fatalf("defaultCUDAHotReloadSymbol(%s) = %q, want k_%s", op, got, op)
+		}
 	}
 }
 
@@ -714,6 +716,7 @@ func TestCUDAHotReloadHybridSlotsWiring(t *testing.T) {
 		file   string
 		needle string
 	}{
+		{filepath.Join("cuda", "qwen35_gdn.cuh"), "fcuda_hotreload_try_gdn_decode("},
 		{filepath.Join("cuda", "gdn_decode_vllm.cuh"), "fcuda_hotreload_try_gdn_decode("},
 		{filepath.Join("cuda", "inkling2_expert_gemv.cuh"), "fcuda_hotreload_try_routed_expert_gemv("},
 		{filepath.Join("cuda", "qwen35_qknorm_rope_cache_vllm.cuh"), "fcuda_hotreload_try_qknorm_rope_cache("},
@@ -730,6 +733,33 @@ func TestCUDAHotReloadHybridSlotsWiring(t *testing.T) {
 		}
 		if !strings.Contains(string(b), chk.needle) {
 			t.Fatalf("%s missing %q", chk.file, chk.needle)
+		}
+	}
+
+	kernelsCU, err := os.ReadFile("cuda_kernels.cu")
+	if err != nil {
+		t.Fatalf("read cuda_kernels.cu: %v", err)
+	}
+	kernelsStr := string(kernelsCU)
+	hrIdx := strings.Index(kernelsStr, `#include "cuda/hotreload_ptx.cuh"`)
+	if hrIdx < 0 {
+		t.Fatal(`cuda_kernels.cu missing #include "cuda/hotreload_ptx.cuh"`)
+	}
+	for _, inc := range []string{
+		`#include "cuda/qwen35_gdn.cuh"`,
+		`#include "cuda/quant_matmul.cuh"`,
+		`#include "cuda/transformer_ops.cuh"`,
+		`#include "cuda/qwen35_qknorm_rope_cache_vllm.cuh"`,
+		`#include "cuda/attention.cuh"`,
+		`#include "cuda/spec_graph.cuh"`,
+		`#include "cuda/inkling2_loop.cuh"`,
+	} {
+		idx := strings.Index(kernelsStr, inc)
+		if idx < 0 {
+			t.Fatalf("cuda_kernels.cu missing %s", inc)
+		}
+		if hrIdx >= idx {
+			t.Fatalf("cuda_kernels.cu must include cuda/hotreload_ptx.cuh before %s", inc)
 		}
 	}
 }

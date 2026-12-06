@@ -1169,12 +1169,37 @@ func runCUDAHotReloadOpBench(slotIdx, iters int) ([]float32, float64, error) {
 		if err != nil {
 			return nil, 0, err
 		}
-		xHost := make([]float32, hidden)
-		for i := range xHost {
-			xHost[i] = float32(((i*11)%43)-21) * 0.02
+		fillDet := func(dst unsafe.Pointer, count int, mult, bias, scale float32) error {
+			buf := make([]float32, count)
+			for i := range buf {
+				buf[i] = (float32(((i*int(mult))%43)-21)*scale + bias)
+			}
+			if rc := C.fcuda_h2d_checked(dst, unsafe.Pointer(&buf[0]), C.size_t(count*4)); rc != 0 {
+				return fmt.Errorf("h2d failed: %d", int(rc))
+			}
+			return nil
 		}
-		if rc := C.fcuda_h2d_checked(dX, unsafe.Pointer(&xHost[0]), C.size_t(hidden*4)); rc != 0 {
-			return nil, 0, fmt.Errorf("h2d x failed: %d", int(rc))
+		for _, spec := range []struct {
+			dst   unsafe.Pointer
+			count int
+			mult  float32
+			bias  float32
+			scale float32
+		}{
+			{dX, hidden, 11, 0.0, 0.02},
+			{dInQKV, convDim * hidden, 7, 0.0, 0.01},
+			{dInZ, valueDim * hidden, 13, 0.0, 0.01},
+			{dInB, nV * hidden, 5, 0.0, 0.01},
+			{dInA, nV * hidden, 3, 0.0, 0.01},
+			{dConvW, convDim * convKernel, 17, 0.25, 0.01},
+			{dALog, nV, 19, -1.0, 0.01},
+			{dDtBias, nV, 23, 0.1, 0.01},
+			{dNorm, vHd, 29, 1.0, 0.01},
+			{dOutW, hidden * valueDim, 31, 0.0, 0.01},
+		} {
+			if err := fillDet(spec.dst, spec.count, spec.mult, spec.bias, spec.scale); err != nil {
+				return nil, 0, err
+			}
 		}
 		runOne := func() error {
 			rc := C.fcuda_qwen35_gdn_decode_f32(

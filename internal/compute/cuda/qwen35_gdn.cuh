@@ -1322,8 +1322,13 @@ extern "C" int fcuda_qwen35_gdn_decode_f32(
   status = qwen35_gdn_launch_status(3);
   if (status != 0) return qwen35_gdn_drain_after_error(status);
 
-  // Explicit candidate until physical state/logit parity and net benefit qualify it.
   if (!g_qwen35_gdn_decode_global_state_test &&
+      kHd == 128 && vHd == 128 && nK > 0 && nV > 0 && nV % nK == 0 &&
+      fcuda_hotreload_try_gdn_decode(dConvOut, dA, dB, dALog, dDtBias,
+          dRecurrentState, dZ, dNorm, dCore, 1, nK, nV, convDim, rmsEps)) {
+    status = qwen35_gdn_launch_status(5);
+    if (status != 0) return qwen35_gdn_drain_after_error(status);
+  } else if (!g_qwen35_gdn_decode_global_state_test &&
       fak_gdn_vllm::eligible(getenv("FAK_CUDA_GDN_POST_CONV"), 1, nK, nV, kHd, vHd, g_capture_open)) {
     status = qwen35_gdn_launch_status(4);
     if (status != 0) return qwen35_gdn_drain_after_error(status);
