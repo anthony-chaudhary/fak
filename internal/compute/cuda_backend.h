@@ -1269,6 +1269,9 @@ int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, co
 int fcuda_hotreload_unload(int slot);
 uint64_t fcuda_hotreload_launches(int slot);
 int fcuda_hotreload_active(int slot);
+int fcuda_nvrtc_init(void);
+int fcuda_nvrtc_compile(const char *src, const char *arch_opt, char **out_ptx, size_t *out_ptx_len, char **out_log);
+void fcuda_nvrtc_free(void *p);
 
 #ifdef __cplusplus
 }

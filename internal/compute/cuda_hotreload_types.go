@@ -282,7 +282,14 @@ func ptxDiskCacheWrite(key string, ptx []byte) {
 	_ = os.Rename(tmpName, filepath.Join(dir, key+".ptx"))
 }
 
+var errNVRTCUnavailable = errors.New("libnvrtc unavailable")
+
 func runNVCCCompile(ctx context.Context, sourcePath, sourceCode string, srcBytes []byte, arch string) ([]byte, error) {
+	if ptxBytes, err := compilePTXViaNVRTC(srcBytes, arch); err == nil && len(ptxBytes) > 0 {
+		return ptxBytes, nil
+	} else if err != nil && !errors.Is(err, errNVRTCUnavailable) {
+		return nil, err
+	}
 	nvcc, err := findNVCCBinary()
 	if err != nil {
 		return nil, err
