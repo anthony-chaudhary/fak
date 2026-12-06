@@ -1063,3 +1063,17 @@ Matching `fak superloop trigger --help`:
 - `-value-floor float`: minimum useful movement (default `0`)
 
 Precedence is evaluated fail-closed in order: demand (`NO_DEMAND`), freshness (`INPUT_STALE`), ownership (`ALREADY_OWNED`), capacity (`NO_CAPACITY`), cooldown (`COOLDOWN`), value floor (`BELOW_VALUE_FLOOR`), then deadline/readiness (`DEADLINE` / `DEMAND_READY`). Invalid or negative counts/durations, non-positive `--required-capacity`, blank `--loop` or `--evidence` items, non-RFC3339 `--observed-at`, and unexpected positional arguments exit `2`.
+## `fak release`
+
+Front door for release status, promotion planning, and release cutting (`cmd/fak/release.go`, `cmd/fak/release_status.go`).
+
+```text
+fak release [status flags...]
+fak release status [--json] [--limit-commits 50] [--require-ci-green] [--force] [--skip-cut-plan] [--skip-gh] [--stable-window-days 3] [--check-ready]
+fak release next [--sync] [--check] [--json]
+fak release ship [--execute] [--json] [ship flags...]
+fak release dispatch [--execute] [--wait] [--timeout 30m] [--json] [--ref main] [--plan-only]
+fak release prplan [--json] [--base <ref>] [--head <ref>] [--check]
+```
+
+`fak release status` (also the default `fak release` verb) folds rolling release readiness, actionable CI base-red diagnosis, and stable-candidate soak state. Pass `--check-ready` to exit `1` unless the rolling release decision is `release`.
