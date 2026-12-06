@@ -279,6 +279,7 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #include "prefill_paged.cu"
 #include "cuda/kv_precision.cuh"
 #include "cuda/spec_graph.cuh"
+#include "cuda/kernel_slot.cuh"
 #ifdef FAK_CUDA_CAPTURE_ONCE_QUALIFICATION
 #include "cuda/graph_capture_once.cuh"
 #endif

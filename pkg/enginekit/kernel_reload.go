@@ -38,10 +38,47 @@ type KernelResponse struct {
 }
 
 type SourceKernelOptions struct {
-	CacheDir string
-	GoBin    string
-	BuildCmd []string
-	Timeout  time.Duration
+	CacheDir  string
+	GoBin     string
+	Toolchain string
+	BuildCmd  []string
+	Timeout   time.Duration
+}
+
+func resolveToolchain(explicit, sourcePath string) string {
+	tc := strings.ToLower(strings.TrimSpace(explicit))
+	if tc != "" {
+		return tc
+	}
+	switch strings.ToLower(filepath.Ext(sourcePath)) {
+	case ".c":
+		return "c-cc"
+	case ".cu", ".ptx":
+		return "nvcc-ptx"
+	default:
+		return "go"
+	}
+}
+
+func ResolveToolchainBuildCmd(toolchain string) ([]string, error) {
+	switch strings.ToLower(strings.TrimSpace(toolchain)) {
+	case "", "go":
+		return nil, nil
+	case "c-cc":
+		cc := strings.TrimSpace(os.Getenv("CC"))
+		if cc == "" {
+			cc = "cc"
+		}
+		return []string{cc, "-O3", "{source}", "-o", "{output}"}, nil
+	case "nvcc-ptx":
+		return []string{"nvcc", "-ptx", "{source}", "-o", "{output}"}, nil
+	default:
+		return nil, &Error{
+			Code: CodeUnsupported,
+			Op:   "kernel.toolchain",
+			Err:  fmt.Errorf("unsupported toolchain %q", toolchain),
+		}
+	}
 }
 
 type SourceKernelReloader struct {
@@ -72,11 +109,18 @@ func (s *SourceKernelReloader) Load(ctx context.Context, req HotReloadRequest, c
 		err            error
 	)
 
+	explicitTC := strings.TrimSpace(req.Toolchain)
+	if explicitTC == "" {
+		explicitTC = strings.TrimSpace(s.opts.Toolchain)
+	}
+	toolchain := ""
 	switch {
 	case strings.TrimSpace(req.ArtifactPath) != "":
 		binPath, artifactDigest, err = s.loadArtifact(req.ArtifactPath)
+		toolchain = resolveToolchain(explicitTC, req.ArtifactPath)
 	case strings.TrimSpace(req.SourcePath) != "":
 		binPath, artifactDigest, err = s.buildFromSource(ctx, req)
+		toolchain = resolveToolchain(explicitTC, req.SourcePath)
 	default:
 		return LoadedComponent{}, &Error{
 			Code: CodeInvalid,
@@ -113,6 +157,21 @@ func (s *SourceKernelReloader) Load(ctx context.Context, req HotReloadRequest, c
 		comp.Provenance.Version = "hotreload"
 	}
 	comp.Provenance.Digest = artifactDigest
+
+	if toolchain == "nvcc-ptx" || strings.TrimSpace(comp.Config[ConfigKernelSlot]) != "" {
+		if comp.Config == nil {
+			comp.Config = make(map[string]string, 2)
+		}
+		comp.Config["ptx_path"] = binPath
+		comp.Config["toolchain"] = toolchain
+		if strings.TrimSpace(comp.Config[ConfigKernelSlot]) != "" {
+			return stageKernelSlot(ctx, comp, binPath, artifactDigest)
+		}
+		return LoadedComponent{
+			Component:      comp,
+			ArtifactDigest: artifactDigest,
+		}, nil
+	}
 
 	cfg := maps.Clone(comp.Config)
 	timeout := s.opts.Timeout
@@ -222,13 +281,24 @@ func (s *SourceKernelReloader) buildFromSource(ctx context.Context, req HotReloa
 		return "", "", &Error{Code: CodeInvalid, Op: "kernel.cache", Err: err}
 	}
 
-	keyHash := sha256.Sum256([]byte(srcHash + "|" + req.Toolchain + "|" + strings.Join(req.BuildCmd, "\x00")))
+	explicitTC := strings.TrimSpace(req.Toolchain)
+	if explicitTC == "" {
+		explicitTC = strings.TrimSpace(s.opts.Toolchain)
+	}
+	tc := resolveToolchain(explicitTC, absSource)
+	keyHash := sha256.Sum256([]byte(srcHash + "|" + tc + "|" + strings.Join(req.BuildCmd, "\x00")))
 	hexPart := hex.EncodeToString(keyHash[:])[:16]
 	ext := ""
-	if runtime.GOOS == "windows" {
+	if tc == "nvcc-ptx" {
+		ext = ".ptx"
+	} else if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	binPath := filepath.Join(absCache, hexPart+ext)
+	namePart := hexPart
+	if tc != "" && tc != "go" {
+		namePart = hexPart + "-" + tc
+	}
+	binPath := filepath.Join(absCache, namePart+ext)
 
 	if _, statErr := os.Stat(binPath); statErr != nil {
 		args, workDir, cmdErr := s.resolveBuildCommand(req, absSource, binPath, info.IsDir())
@@ -278,17 +348,11 @@ func (s *SourceKernelReloader) resolveBuildCommand(req HotReloadRequest, absSour
 		}
 		return args, "", nil
 	}
-	tc := strings.ToLower(strings.TrimSpace(req.Toolchain))
-	if tc == "" {
-		switch strings.ToLower(filepath.Ext(absSource)) {
-		case ".c":
-			tc = "c-cc"
-		case ".cu":
-			tc = "nvcc-ptx"
-		default:
-			tc = "go"
-		}
+	explicitTC := strings.TrimSpace(req.Toolchain)
+	if explicitTC == "" {
+		explicitTC = strings.TrimSpace(s.opts.Toolchain)
 	}
+	tc := resolveToolchain(explicitTC, absSource)
 	switch tc {
 	case "go":
 		if isDir {
@@ -298,7 +362,7 @@ func (s *SourceKernelReloader) resolveBuildCommand(req HotReloadRequest, absSour
 	case "c-cc":
 		return []string{"cc", "-O2", absSource, "-o", binPath}, "", nil
 	case "nvcc-ptx":
-		return []string{"nvcc", "-O3", absSource, "-o", binPath}, "", nil
+		return []string{"nvcc", "--ptx", "-O3", absSource, "-o", binPath}, "", nil
 	default:
 		return nil, "", &Error{Code: CodeInvalid, Op: "kernel.build", Err: fmt.Errorf("unsupported toolchain %q (use go, c-cc, nvcc-ptx, or build_cmd)", req.Toolchain)}
 	}

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -283,5 +284,38 @@ func TestEngineClimbCLIAndPromote(t *testing.T) {
 	want, _ := os.ReadFile(fastPath)
 	if string(promoted) != string(want) {
 		t.Fatalf("promoted file does not match winning candidate")
+	}
+}
+
+func TestEngineReloadKernelSlotFlags(t *testing.T) {
+	var got enginekit.HotReloadRequest
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(enginekit.HotReloadReceipt{
+			Schema:      enginekit.HotReloadSchema,
+			Status:      enginekit.HotReloadApplied,
+			ComponentID: got.ComponentID,
+			Generation:  2,
+		})
+	}))
+	defer srv.Close()
+
+	var out, errOut bytes.Buffer
+	code := runEngineCommand(&out, &errOut, []string{
+		"reload", "--url", srv.URL, "--component", "argmax", "--plane", "hardware",
+		"--toolchain", "nvcc-ptx", "--artifact", "argmax.ptx",
+		"--kernel-slot", "argmax_f32", "--kernel-entry", "fak_custom_argmax_f32", "--json",
+	})
+	if code != 0 {
+		t.Fatalf("reload code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
+	}
+	if got.Config[enginekit.ConfigKernelSlot] != "argmax_f32" {
+		t.Fatalf("kernel_slot=%q want argmax_f32", got.Config[enginekit.ConfigKernelSlot])
+	}
+	if got.Config[enginekit.ConfigKernelEntry] != "fak_custom_argmax_f32" {
+		t.Fatalf("kernel_entry=%q want fak_custom_argmax_f32", got.Config[enginekit.ConfigKernelEntry])
 	}
 }

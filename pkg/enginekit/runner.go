@@ -104,10 +104,11 @@ type Hooks struct {
 }
 
 type runnerSnapshot struct {
-	generation int
-	engine     Engine
-	hooks      Hooks
-	components []ComponentState
+	generation    int
+	engine        Engine
+	hooks         Hooks
+	components    []ComponentState
+	slotRollbacks map[string]func() error
 }
 
 // Runner executes turns and offline selfchecks against an immutable Engine.

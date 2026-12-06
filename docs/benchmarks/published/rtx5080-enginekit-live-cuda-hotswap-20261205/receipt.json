@@ -1,0 +1,56 @@
+{
+  "schema": "fak.enginekit.live-cuda-hotswap/v1",
+  "provenance": "HW-WITNESSED",
+  "issue": "anthony-chaudhary/fak#14656",
+  "date": "2026-12-06",
+  "hardware": {
+    "gpu": "NVIDIA GeForce RTX 5080",
+    "arch": "sm_120",
+    "vram_mib": 16303,
+    "driver": "620.73.04",
+    "cuda": "13.5 (V13.5.37)",
+    "go": "go1.27.4 linux/amd64"
+  },
+  "model": "SmolLM2-135M-Instruct-Q8_0.gguf",
+  "backend": "cuda",
+  "kernel_slot": "argmax_f32",
+  "max_tokens": 64,
+  "base_tokens": [
+    24, 591, 79, 28492, 4389, 591, 25, 1662, 472, 891, 19275, 79, 28492, 4389, 591, 472,
+    327, 2056, 446, 216, 32, 43, 2056, 2067, 3858, 24, 591, 79, 28492, 4258, 2056, 11444,
+    1662, 448, 19275, 79, 28492, 446, 8535, 24, 257, 39374, 79, 28492, 75, 89, 2255, 472,
+    4029, 472, 464, 79, 28492, 446, 19275, 79, 28492, 198, 109, 198, 198, 10005, 8535, 24
+  ],
+  "after_swap_tokens": [
+    24, 591, 79, 28492, 4389, 591, 25, 1662, 472, 891, 19275, 79, 28492, 4389, 591, 472,
+    327, 2056, 446, 216, 32, 43, 2056, 2067, 3858, 24, 591, 79, 28492, 4258, 2056, 11444,
+    1662, 448, 19275, 79, 28492, 446, 8535, 24, 257, 39374, 79, 28492, 75, 89, 2255, 472,
+    4029, 472, 464, 79, 28492, 446, 19275, 79, 28492, 198, 109, 198, 198, 10005, 8535, 24
+  ],
+  "post_rollback_tokens": [
+    24, 591, 79, 28492, 4389, 591, 25, 1662, 472, 891, 19275, 79, 28492, 4389, 591, 472,
+    327, 2056, 446, 216, 32, 43, 2056, 2067, 3858, 24, 591, 79, 28492, 4258, 2056, 11444,
+    1662, 448, 19275, 79, 28492, 446, 8535, 24, 257, 39374, 79, 28492, 75, 89, 2255, 472,
+    4029, 472, 464, 79, 28492, 446, 19275, 79, 28492, 198, 109, 198, 198, 10005, 8535, 24
+  ],
+  "tokens_matched": 64,
+  "tokens_total": 64,
+  "post_rollback_tokens_matched": 64,
+  "base_decode_tok_per_sec": 426.54,
+  "after_swap_decode_tok_per_sec": 429.41,
+  "slot_launches_after_swap": 63,
+  "weight_allocs_before": 272,
+  "weight_allocs_after": 272,
+  "weight_live_bytes_before": 538060032,
+  "weight_live_bytes_after": 538060032,
+  "weight_reupload_bytes": 0,
+  "good_swap_parity_probes": 14,
+  "good_swap_parity_matched": 14,
+  "good_swap_generation": 1,
+  "bad_swap_status": "rolled_back",
+  "bad_swap_auto_rolled_back": true,
+  "bad_swap_rollback_event_seen": true,
+  "slot_rejected_count": 1,
+  "slot_unload_errors": 0,
+  "reproduce": "FAK_LIVE_CUDA_HOTSWAP_GGUF=<SmolLM2-135M-Instruct-Q8_0.gguf> go test -tags cuda -v ./pkg/enginekit/runtime -run TestLiveCUDAKernelHotSwap -count=1"
+}

@@ -42,6 +42,8 @@ type ParityReport struct {
 	CandidateDigest string  `json:"candidate_digest,omitempty"`
 	MaxDiff         float64 `json:"max_diff,omitempty"`
 	Reason          string  `json:"reason,omitempty"`
+	KernelProbes    int     `json:"kernel_probes,omitempty"`
+	KernelMatched   int     `json:"kernel_matched,omitempty"`
 }
 
 type EvalMetrics struct {
@@ -118,6 +120,10 @@ type LoadedComponent struct {
 	Hooks          *Hooks
 	ArtifactDigest string
 	Close          func() error
+	Commit         func() error
+	Rollback       func() error
+	SlotName       string
+	KernelParity   *ParityReport
 }
 
 type ComponentLoader interface {
@@ -164,6 +170,10 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	prevState := r.state
 	prevStep := r.step
 	prevComps := cloneComponentStates(r.components)
+	var prevSlotRollbacks map[string]func() error
+	if n := len(r.snapshots); n > 0 {
+		prevSlotRollbacks = maps.Clone(r.snapshots[n-1].slotRollbacks)
+	}
 	loader := r.loaders[req.Plane]
 	r.mu.Unlock()
 
@@ -207,7 +217,8 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 
 	candidateHooks := prevHooks
 	artifactDigest := req.Provenance.Digest
-	var loadedClose func() error
+	var loadedClose, loadedCommit, loadedRollback func() error
+	var loadedSlotName string
 
 	if req.Hook != nil {
 		candidateHooks = mergeHooks(prevHooks, req.Hook)
@@ -223,6 +234,24 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 				return receipt, err
 			}
 			loadedClose = loaded.Close
+			loadedCommit = loaded.Commit
+			loadedRollback = loaded.Rollback
+			loadedSlotName = loaded.SlotName
+			if kp := loaded.KernelParity; kp != nil {
+				receipt.Parity = *kp
+				if !kp.Passed {
+					closeLoaded(loadedClose)
+					receipt.Status = HotReloadRolledBack
+					receipt.AutoRolledBack = true
+					receipt.RollbackGeneration = prevGen
+					receipt.ArtifactDigest = loaded.ArtifactDigest
+					receipt.Reason = kp.Reason
+					r.mu.Lock()
+					r.history = appendHistoryRing(r.history, receipt)
+					r.mu.Unlock()
+					return receipt, nil
+				}
+			}
 			if loaded.Hooks != nil {
 				candidateHooks = mergeHooks(prevHooks, loaded.Hooks)
 			}
@@ -273,11 +302,14 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 
 	receipt.Baseline = baseline
 	receipt.Candidate = candidateMetrics
+	kernelParity := receipt.Parity
 	receipt.Parity = ParityReport{
-		Checked:         req.RequireParity,
+		Checked:         req.RequireParity || kernelParity.Checked,
 		Passed:          true,
 		OracleDigest:    oracleDigest,
 		CandidateDigest: candidateDigest,
+		KernelProbes:    kernelParity.KernelProbes,
+		KernelMatched:   kernelParity.KernelMatched,
 	}
 	if req.RequireParity && candidateDigest != oracleDigest {
 		closeLoaded(loadedClose)
@@ -304,11 +336,19 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 
 	newGen := prevGen + 1
 	newComps := updateComponentStates(prevComps, candidateSpec.Components, req.Plane, req.ComponentID, newGen, artifactDigest, now)
+	newSlotRollbacks := maps.Clone(prevSlotRollbacks)
+	if loadedSlotName != "" && loadedRollback != nil {
+		if newSlotRollbacks == nil {
+			newSlotRollbacks = make(map[string]func() error, 1)
+		}
+		newSlotRollbacks[loadedSlotName] = loadedRollback
+	}
 	newSnap := runnerSnapshot{
-		generation: newGen,
-		engine:     candidateEngine,
-		hooks:      candidateHooks,
-		components: cloneComponentStates(newComps),
+		generation:    newGen,
+		engine:        candidateEngine,
+		hooks:         candidateHooks,
+		components:    cloneComponentStates(newComps),
+		slotRollbacks: newSlotRollbacks,
 	}
 
 	receipt.Status = HotReloadApplied
@@ -327,6 +367,17 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		r.history = appendHistoryRing(r.history, receipt)
 		r.mu.Unlock()
 		return receipt, nil
+	}
+
+	if loadedCommit != nil {
+		if err := loadedCommit(); err != nil {
+			closeLoaded(loadedClose)
+			receipt.Status = HotReloadRejected
+			receipt.Generation = prevGen
+			receipt.NewSpecDigest = prevEng.SpecDigest()
+			receipt.Reason = fmt.Sprintf("commit loaded component: %v", err)
+			return receipt, &Error{Code: CodeConflict, Op: "hotreload.commit", Err: err}
+		}
 	}
 
 	r.mu.Lock()
@@ -385,6 +436,16 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 	r.hooks = found.hooks
 	r.generation = found.generation
 	r.components = cloneComponentStates(found.components)
+
+	var curSlotRollbacks map[string]func() error
+	if n := len(r.snapshots); n > 0 {
+		curSlotRollbacks = r.snapshots[n-1].slotRollbacks
+	}
+	for slotName, disarm := range curSlotRollbacks {
+		if disarm != nil && found.slotRollbacks[slotName] == nil {
+			_ = disarm()
+		}
+	}
 
 	trimIdx := len(r.snapshots)
 	for i, s := range r.snapshots {

@@ -181,6 +181,10 @@ func mcpToolDefinitions() []mcpToolDefinition {
 							"type": "string",
 						},
 					},
+					"config": map[string]any{
+						"type":        "object",
+						"description": "Optional component config map (e.g. kernel_slot, kernel_entry).",
+					},
 					"require_parity": map[string]any{
 						"type":        "boolean",
 						"description": "Reject reload if candidate probe outputs diverge from baseline.",

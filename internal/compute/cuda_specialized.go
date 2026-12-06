@@ -104,6 +104,10 @@ func (c *cudaBackend) attentionNaive(q Tensor, kv KVStore, layer int, grp int, s
 func (c *cudaBackend) Argmax(logits Tensor) int {
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
+	if id, ok := c.slotArgmaxLocked(logits); ok {
+		atomic.AddUint64(&c.fenceGen, 1)
+		return id
+	}
 	id := int(C.fcuda_argmax_f32(c.cf(logits), C.int(logits.Numel())))
 	atomic.AddUint64(&c.fenceGen, 1)
 	return id

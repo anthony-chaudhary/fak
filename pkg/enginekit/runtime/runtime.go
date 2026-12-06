@@ -37,6 +37,9 @@ type Runtime struct {
 	backend        Backend
 	computeBackend compute.Backend
 	eng            *modelengine.Engine
+	mdl            *model.Model
+	tok            modelengine.NLTokenizer
+	dev            deviceState
 	synthetic      bool
 	closed         atomic.Bool
 }
@@ -52,6 +55,14 @@ func Open(ctx context.Context, cfg Config) (*Runtime, error) {
 	}
 	eng := modelengine.New()
 	synthetic := true
+	var (
+		mdl *model.Model
+		tok modelengine.NLTokenizer
+	)
+	setTok := func(t *tokenizer.Tokenizer) {
+		eng.SetTokenizer(t)
+		tok = t
+	}
 
 	switch {
 	case cfg.GGUFPath != "":
@@ -60,13 +71,14 @@ func Open(ctx context.Context, cfg Config) (*Runtime, error) {
 			return nil, fmt.Errorf("enginekit/runtime: load gguf %q: %w", cfg.GGUFPath, err)
 		}
 		if tok, ok := loadGGUFTokenizer(cfg.GGUFPath); ok {
-			eng.SetTokenizer(tok)
+			setTok(tok)
 		} else if cfg.ModelPath != "" {
 			if tok, ok := loadDirTokenizer(cfg.ModelPath); ok {
-				eng.SetTokenizer(tok)
+				setTok(tok)
 			}
 		}
 		eng.Preload(m)
+		mdl = m
 		synthetic = false
 	case cfg.ModelPath != "":
 		if strings.HasSuffix(strings.ToLower(cfg.ModelPath), ".gguf") {
@@ -75,18 +87,20 @@ func Open(ctx context.Context, cfg Config) (*Runtime, error) {
 				return nil, fmt.Errorf("enginekit/runtime: load gguf %q: %w", cfg.ModelPath, err)
 			}
 			if tok, ok := loadGGUFTokenizer(cfg.ModelPath); ok {
-				eng.SetTokenizer(tok)
+				setTok(tok)
 			}
 			eng.Preload(m)
+			mdl = m
 		} else {
 			m, err := model.Load(cfg.ModelPath)
 			if err != nil {
 				return nil, fmt.Errorf("enginekit/runtime: load model %q: %w", cfg.ModelPath, err)
 			}
 			if tok, ok := loadDirTokenizer(cfg.ModelPath); ok {
-				eng.SetTokenizer(tok)
+				setTok(tok)
 			}
 			eng.Preload(m)
+			mdl = m
 		}
 		synthetic = false
 	}
@@ -94,12 +108,15 @@ func Open(ctx context.Context, cfg Config) (*Runtime, error) {
 	if cfg.MaxBatchSize > 0 {
 		eng.SetMaxRunning(cfg.MaxBatchSize)
 	}
+	registerComputeKernelSlots()
 
 	return &Runtime{
 		cfg:            cfg,
 		backend:        resolved,
 		computeBackend: cb,
 		eng:            eng,
+		mdl:            mdl,
+		tok:            tok,
 		synthetic:      synthetic,
 	}, nil
 }
@@ -161,6 +178,9 @@ func (r *Runtime) decodeStep(ctx context.Context, _ enginekit.EngineSpec, req en
 	}
 	if err := ctx.Err(); err != nil {
 		return enginekit.DecodeResult{}, err
+	}
+	if r.deviceDecodeEnabled() {
+		return r.decodeDevice(ctx, req)
 	}
 	promptBytes := []byte(req.Prompt)
 	call := &abi.ToolCall{

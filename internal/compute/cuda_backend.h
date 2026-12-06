@@ -9,6 +9,7 @@
 #ifndef FAK_CUDA_BACKEND_H
 #define FAK_CUDA_BACKEND_H
 #include <stddef.h>  /* size_t */
+#include <stdlib.h>  /* free */
 #include <stdint.h>  /* uint8_t — needed by the AWQ kernels below; do NOT rely on a
                       * transitive include (WSL's nvcc pulls it in via <stddef.h>, but a
                       * datacenter CUDA toolchain — GCP DLVM, DGX — does not, and the
@@ -1248,6 +1249,13 @@ int fcuda_vmm_h2d_copy(void *dst_device, const void *src_host, size_t bytes);
 int fcuda_slab_pinned_alloc(size_t bytes, void **host_ptr);
 void fcuda_slab_pinned_free(void *host_ptr);
 int fcuda_slab_h2d_multistream(void *dst_slab, const void *pinned_host_slab, size_t bytes, int num_streams);
+
+/* Hot-swappable PTX kernel slots (CUDA runtime library API, CUDA 12+). load: 0 ok,
+ * 2 unsupported toolkit, else 1000+cudaError_t. argmax returns the index or < 0. */
+int fcuda_kslot_supported(void);
+int fcuda_kslot_load(const void *image, const char *entry, void **out_lib, void **out_kern);
+int fcuda_kslot_unload(void *lib);
+int fcuda_kslot_argmax_f32(void *kern, const float *d_logits, int n);
 
 #ifdef __cplusplus
 }

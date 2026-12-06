@@ -87,6 +87,8 @@ func runEngineReload(stdout, stderr io.Writer, argv []string) int {
 	buildCmd := fs.String("build-cmd", "", "custom space-separated build command with {source}/{output}")
 	var cfg kvFlags
 	fs.Var(&cfg, "config", "component config key=value (repeatable)")
+	kernelSlot := fs.String("kernel-slot", "", "live in-process kernel slot for nvcc-ptx images (e.g. argmax_f32)")
+	kernelEntry := fs.String("kernel-entry", "", "PTX entry symbol for --kernel-slot (default: slot's entry)")
 	parity := fs.Bool("parity", false, "require output parity against baseline")
 	rollbackOnReg := fs.Bool("rollback-on-regression", false, "automatically roll back on latency regression")
 	dryRun := fs.Bool("dry-run", false, "validate and evaluate without committing generation")
@@ -95,7 +97,7 @@ func runEngineReload(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*addr) == "" || strings.TrimSpace(*component) == "" {
-		fmt.Fprintln(stderr, "usage: fak engine reload --url <addr> --component <id> [--plane hardware] [--source <path>] [--artifact <path>] [--config k=v] [--parity] [--rollback-on-regression] [--dry-run] [--json]")
+		fmt.Fprintln(stderr, "usage: fak engine reload --url <addr> --component <id> [--plane hardware] [--source <path>] [--artifact <path>] [--config k=v] [--kernel-slot <slot>] [--kernel-entry <sym>] [--parity] [--rollback-on-regression] [--dry-run] [--json]")
 		return 2
 	}
 
@@ -110,6 +112,15 @@ func runEngineReload(stdout, stderr io.Writer, argv []string) int {
 		RequireParity:        *parity,
 		RollbackOnRegression: *rollbackOnReg,
 		DryRun:               *dryRun,
+	}
+	if slot := strings.TrimSpace(*kernelSlot); slot != "" {
+		if reqBody.Config == nil {
+			reqBody.Config = make(map[string]string, 2)
+		}
+		reqBody.Config[enginekit.ConfigKernelSlot] = slot
+		if entry := strings.TrimSpace(*kernelEntry); entry != "" {
+			reqBody.Config[enginekit.ConfigKernelEntry] = entry
+		}
 	}
 	status, raw, err := doEngineJSONRequest(http.MethodPost, normalizeEngineURL(*addr)+"/v1/engine/components/reload", reqBody)
 	if err != nil {
