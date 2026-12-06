@@ -75,8 +75,14 @@ func TestSassCorpusQueryAndShow(t *testing.T) {
 
 	t.Run("summary includes cross-axis pending captures", func(t *testing.T) {
 		sum := c.Summary()
-		if sum.HWPendingCaptures <= len(c.Kernels) {
-			t.Fatalf("HWPendingCaptures = %d, want > %d (should include microarch + cross_vendor)", sum.HWPendingCaptures, len(c.Kernels))
+		kernelPending := 0
+		for _, k := range c.Kernels {
+			if k.CaptureTicket != "" {
+				kernelPending++
+			}
+		}
+		if sum.HWPendingCaptures <= kernelPending {
+			t.Fatalf("HWPendingCaptures = %d, want > kernelPending %d (should include microarch + cross_vendor)", sum.HWPendingCaptures, kernelPending)
 		}
 		if len(sum.CaptureTickets) != 3 {
 			t.Fatalf("CaptureTickets len = %d, want 3", len(sum.CaptureTickets))

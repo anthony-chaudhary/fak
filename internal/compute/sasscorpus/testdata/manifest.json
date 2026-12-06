@@ -1,67 +1,67 @@
 {
-  "schema": "fak.sass-corpus-manifest/1",
-  "version": 1,
-  "generated_at": "2026-12-06",
   "baseline_commit": "5ebbc76d12c33021bf2230a52c2be2203d9c6d44",
   "baseline_structured_count": 57,
-  "total_records": 801,
-  "expansion_factor": 14.052631578947368,
-  "provenance_vocab": [
-    "source",
-    "measured",
-    "derived"
-  ],
   "disasm_status_vocab": [
     "verified_nvdisasm",
     "hw_pending_nvdisasm",
     "hw_pending_counter",
     "native_asm_source"
   ],
+  "expansion_factor": 14.052631578947368,
+  "files": [
+    {
+      "axis": "a_fak_kernel_corpus",
+      "bytes": 447801,
+      "file": "docs/data/sass/fak_kernel_sass_corpus.jsonl",
+      "record_count": 508,
+      "schema": "fak.sass-corpus/1",
+      "sha256": "1d87070cfa2baa2c834f0f0155f1706e9b2ef44b0944b79448f6724240d3547e"
+    },
+    {
+      "axis": "a_before_after_climbs",
+      "bytes": 22256,
+      "file": "docs/data/sass/fak_climb_pairs.jsonl",
+      "record_count": 23,
+      "schema": "fak.sass-climb-pairs/1",
+      "sha256": "133d7001d85a6b2fbf9e596393cd34aafafa3380d962e6a6aec6666eb8034873"
+    },
+    {
+      "axis": "b_ptx_to_sass_lowering",
+      "bytes": 72373,
+      "file": "docs/data/sass/ptx_cuda_to_sass_lowering.jsonl",
+      "record_count": 80,
+      "schema": "fak.ptx-sass-lowering/1",
+      "sha256": "6c112e6dcbcaabd23580ef33f97b5f5f0bba183d283c9c1b4bbe9821d0c96f3d"
+    },
+    {
+      "axis": "c_microarch_and_cubin_abi",
+      "bytes": 63665,
+      "file": "docs/data/sass/nvidia_microarch_and_cubin_abi.jsonl",
+      "record_count": 107,
+      "schema": "fak.gpu-microarch-abi/1",
+      "sha256": "9dd82bdbc0c88375bec86b42f094d55d137e6d8134ddfa9b8f0cc81029d14ee7"
+    },
+    {
+      "axis": "d_cross_vendor_baremetal",
+      "bytes": 64314,
+      "file": "docs/data/sass/cross_vendor_baremetal_isa.jsonl",
+      "record_count": 83,
+      "schema": "fak.cross-vendor-isa/1",
+      "sha256": "32ddaa338ac16fdf1c9c651a091d140113af4fd7a111e20a5cad16bbf13116fc"
+    }
+  ],
+  "generated_at": "2026-12-06",
   "pending_capture_queues": [
     "pending-nvdisasm-corpus-capture",
     "pending-blackwell-sched-sweep",
     "pending-metal-cpu-isa-capture"
   ],
-  "files": [
-    {
-      "file": "docs/data/sass/fak_kernel_sass_corpus.jsonl",
-      "schema": "fak.sass-corpus/1",
-      "axis": "a_fak_kernel_corpus",
-      "record_count": 508,
-      "sha256": "820745a949aca43c69e4e0f7030ce90c3c0073ca0c14d40c3a5f8e03cd9e930b",
-      "bytes": 322106
-    },
-    {
-      "file": "docs/data/sass/fak_climb_pairs.jsonl",
-      "schema": "fak.sass-climb-pairs/1",
-      "axis": "a_before_after_climbs",
-      "record_count": 23,
-      "sha256": "133d7001d85a6b2fbf9e596393cd34aafafa3380d962e6a6aec6666eb8034873",
-      "bytes": 22256
-    },
-    {
-      "file": "docs/data/sass/ptx_cuda_to_sass_lowering.jsonl",
-      "schema": "fak.ptx-sass-lowering/1",
-      "axis": "b_ptx_to_sass_lowering",
-      "record_count": 80,
-      "sha256": "78ceb1f5fddc28ec0cfbbf478164d1302d8b1deccdd8ade3f5f262993b6646a9",
-      "bytes": 71023
-    },
-    {
-      "file": "docs/data/sass/nvidia_microarch_and_cubin_abi.jsonl",
-      "schema": "fak.gpu-microarch-abi/1",
-      "axis": "c_microarch_and_cubin_abi",
-      "record_count": 107,
-      "sha256": "979e06f7d5b3e45584207045cb0caf8ee37ccaabd89d0b35e1a2f9687750a58a",
-      "bytes": 58568
-    },
-    {
-      "file": "docs/data/sass/cross_vendor_baremetal_isa.jsonl",
-      "schema": "fak.cross-vendor-isa/1",
-      "axis": "d_cross_vendor_baremetal",
-      "record_count": 83,
-      "sha256": "637e999d8ca6d8eecabe8d052c33e87b0070e6ba54a9cb605cd584f633f245ce",
-      "bytes": 62320
-    }
-  ]
+  "provenance_vocab": [
+    "source",
+    "measured",
+    "derived"
+  ],
+  "schema": "fak.sass-corpus-manifest/1",
+  "total_records": 801,
+  "version": 1
 }
