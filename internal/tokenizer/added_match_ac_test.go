@@ -5,6 +5,7 @@ import (
 	"math/rand"
 	"strings"
 	"testing"
+	"unsafe"
 )
 
 func assertAddedMatcherParity(t *testing.T, tokens []specialToken, vocabLen int, texts []string) {
@@ -427,6 +428,9 @@ func TestSPMNextMatchParity(t *testing.T) {
 }
 
 func TestAddedMatcherCompactSlices(t *testing.T) {
+	if got := unsafe.Sizeof(daState{}); got != 12 {
+		t.Fatalf("sizeof(daState) = %d, want 12", got)
+	}
 	tokens := make([]specialToken, 0, 550)
 	for i := 0; i < 550; i++ {
 		tokens = append(tokens, specialToken{
@@ -435,13 +439,94 @@ func TestAddedMatcherCompactSlices(t *testing.T) {
 		})
 	}
 	m := compileAddedMatcher(tokens, 2000)
-	if cap(m.trans) != len(m.trans) {
-		t.Fatalf("trans capacity %d != len %d", cap(m.trans), len(m.trans))
+	if cap(m.da.states) != len(m.da.states) {
+		t.Fatalf("da.states capacity %d != len %d", cap(m.da.states), len(m.da.states))
 	}
-	if cap(m.stateDepth) != len(m.stateDepth) {
-		t.Fatalf("stateDepth capacity %d != len %d", cap(m.stateDepth), len(m.stateDepth))
+}
+
+func TestAddedMatcherMemoryReduction(t *testing.T) {
+	const numTokens = 1024
+	tokens := make([]specialToken, 0, numTokens)
+	for i := 0; i < numTokens; i++ {
+		prefix := byte('!' + (i % 90))
+		mid := byte('a' + ((i / 90) % 26))
+		tokens = append(tokens, specialToken{
+			content: fmt.Sprintf("%c%c_added_token_%04d|>", prefix, mid, i),
+			id:      2000 + i,
+		})
 	}
-	if cap(m.stateOut) != len(m.stateOut) {
-		t.Fatalf("stateOut capacity %d != len %d", cap(m.stateOut), len(m.stateOut))
+	m := compileAddedMatcher(tokens, 4000)
+	if m.bigramMask == nil {
+		t.Fatalf("expected 2-gram prefilter enabled for %d diverse tokens", numTokens)
 	}
+	const denseBytesPerState = 256*4 + 4 + 4
+	denseBytes := m.da.trieNodes * denseBytesPerState
+	daBytes := len(m.da.states) * int(unsafe.Sizeof(daState{}))
+	ratio := float64(denseBytes) / float64(daBytes)
+	t.Logf("trieNodes=%d daStates=%d denseBytes=%d daBytes=%d reduction=%.2fx",
+		m.da.trieNodes, len(m.da.states), denseBytes, daBytes, ratio)
+	if ratio < 20.0 {
+		t.Fatalf("memory reduction %.2fx < 20x (dense=%d, da=%d)", ratio, denseBytes, daBytes)
+	}
+	texts := []string{
+		"",
+		"x",
+		"ordinary prose with no matching tokens anywhere in the string",
+		"prefix !a_added_token_0000|> suffix",
+		"near !a_added_token_9999|> then ~l_added_token_1023|>",
+		"trailing match at end " + tokens[511].content,
+	}
+	assertAddedMatcherParity(t, tokens, 4000, texts)
+}
+
+func TestAddedMatcherBigramPrefilterEdgeCases(t *testing.T) {
+	t.Run("enabled_when_many_first_bytes_len_ge_2", func(t *testing.T) {
+		tokens := []specialToken{
+			{content: "ab", id: 1},
+			{content: "cd", id: 2},
+			{content: "efg", id: 3},
+			{content: "xy", id: 4},
+		}
+		m := compileAddedMatcher(tokens, 16)
+		if m.bigramMask == nil {
+			t.Fatal("expected bigramMask != nil")
+		}
+		texts := []string{
+			"", "a", "x", "zz", "zab", "zzcd", "ef", "zefg", "zzxy", "acde", "abefg",
+		}
+		assertAddedMatcherParity(t, tokens, 16, texts)
+	})
+
+	t.Run("disabled_when_single_byte_token_present", func(t *testing.T) {
+		tokens := []specialToken{
+			{content: "ab", id: 1},
+			{content: "cd", id: 2},
+			{content: "e", id: 3},
+		}
+		m := compileAddedMatcher(tokens, 16)
+		if m.bigramMask != nil {
+			t.Fatal("expected bigramMask == nil when minPatLen == 1")
+		}
+		texts := []string{"", "e", "ze", "zab", "zcd", "a", "c"}
+		assertAddedMatcherParity(t, tokens, 16, texts)
+	})
+
+	t.Run("full_256_branching_node", func(t *testing.T) {
+		tokens := make([]specialToken, 256)
+		for b := 0; b < 256; b++ {
+			tokens[b] = specialToken{
+				content: string([]byte{'<', byte(b), '>'}),
+				id:      b + 1,
+			}
+		}
+		texts := []string{
+			"",
+			"no match",
+			"hit <\x00> end",
+			"hit <\xff> end",
+			"hit <A> end",
+			"false <x then <\x7f>",
+		}
+		assertAddedMatcherParity(t, tokens, 300, texts)
+	})
 }
