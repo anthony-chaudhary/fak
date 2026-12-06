@@ -613,7 +613,17 @@ func (s *SourceKernelReloader) buildFromSource(ctx context.Context, req HotReloa
 
 func (s *SourceKernelReloader) compileBinary(ctx context.Context, req HotReloadRequest, absSource, binPath string, isDir bool) (string, string, error) {
 	if _, statErr := os.Stat(binPath); statErr != nil {
-		args, workDir, cmdErr := s.resolveBuildCommand(req, absSource, binPath, isDir)
+		tmpFile, tmpErr := os.CreateTemp(filepath.Dir(binPath), filepath.Base(binPath)+".tmp-*"+filepath.Ext(binPath))
+		if tmpErr != nil {
+			return "", "", &Error{Code: CodeInvalid, Op: "kernel.build", Err: fmt.Errorf("create temp binary: %w", tmpErr)}
+		}
+		tmpPath := tmpFile.Name()
+		_ = tmpFile.Close()
+		defer func() {
+			_ = os.Remove(tmpPath)
+		}()
+
+		args, workDir, cmdErr := s.resolveBuildCommand(req, absSource, tmpPath, isDir)
 		if cmdErr != nil {
 			return "", "", cmdErr
 		}
@@ -630,6 +640,9 @@ func (s *SourceKernelReloader) compileBinary(ctx context.Context, req HotReloadR
 				return "", "", &Error{Code: CodeInvalid, Op: "kernel.build", Err: fmt.Errorf("%w: %s", err, errMsg)}
 			}
 			return "", "", &Error{Code: CodeInvalid, Op: "kernel.build", Err: err}
+		}
+		if err := os.Rename(tmpPath, binPath); err != nil {
+			return "", "", &Error{Code: CodeInvalid, Op: "kernel.build", Err: fmt.Errorf("rename built binary: %w", err)}
 		}
 	}
 

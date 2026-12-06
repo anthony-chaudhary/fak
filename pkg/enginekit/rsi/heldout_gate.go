@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 )
@@ -225,7 +226,9 @@ func (g *HeldOutReplayGate) evalTraces(ctx context.Context, traces []WorkloadPro
 func (g *HeldOutReplayGate) rollbackClient(ctx context.Context, rec *ExperimentRecord, reason string) error {
 	rec.Promoted = false
 	if g.Client != nil {
-		if _, err := g.Client.RevertPolicy(ctx); err != nil {
+		rCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		if _, err := g.Client.RevertPolicy(rCtx); err != nil {
 			rec.RolledBack = false
 			rec.Reason = fmt.Sprintf("%s; rollback failed: %v", reason, err)
 			return err

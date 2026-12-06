@@ -498,3 +498,59 @@ func TestHeldOutReplayGateLiveRunnerIntegration(t *testing.T) {
 		t.Fatalf("ReproduceDecision(promoteRec) error = %v", err)
 	}
 }
+
+func TestHeldOutReplayGateRevertsPolicyWhenEvalContextCanceled(t *testing.T) {
+	t.Parallel()
+
+	srv := newRSITestDeployment(t)
+	defer srv.Close()
+
+	client := NewClient(srv.URL)
+	initialTel, err := client.GetTelemetry(context.Background())
+	if err != nil {
+		t.Fatalf("GetTelemetry() error = %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	gate := &HeldOutReplayGate{
+		Client: client,
+		Objective: Objective{
+			Name:         "min_ttft",
+			TargetMetric: "p95_ttft_ms",
+			Direction:    "minimize",
+		},
+		TrainTraces:     testReplayProbes("train", 2),
+		HeldOutTraces:   testReplayProbes("heldout", 2),
+		BaselinePolicy:  initialTel.ActivePolicy,
+		BaselineTrain:   &EvalResult{Score: 100.0},
+		BaselineHeldOut: &EvalResult{Score: 100.0},
+		Evaluator: &scriptedTraceEvaluator{
+			fn: func(evalCtx context.Context, _ *Client, _ Objective, _ []WorkloadProbe) (EvalResult, error) {
+				cancel()
+				return EvalResult{}, evalCtx.Err()
+			},
+		},
+	}
+
+	candidate := enginekit.ExternalPolicy{
+		Author:     "rsi",
+		Hypothesis: "canceled eval should still revert",
+		WorkloadRules: []enginekit.WorkloadRule{
+			{Name: "int", Workload: "interactive", BatchCap: 2},
+		},
+	}
+	rec, err := gate.EvaluateCandidate(ctx, candidate)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("EvaluateCandidate() error = %v, want context.Canceled", err)
+	}
+	if rec.Promoted || !rec.RolledBack {
+		t.Fatalf("expected rolled_back=true promoted=false, got %+v", rec)
+	}
+	afterTel, err := client.GetTelemetry(context.Background())
+	if err != nil {
+		t.Fatalf("GetTelemetry() after cancel error = %v", err)
+	}
+	if afterTel.ActivePolicy.PolicyDigest != initialTel.ActivePolicy.PolicyDigest {
+		t.Fatalf("expected active policy reverted to %q, got %q", initialTel.ActivePolicy.PolicyDigest, afterTel.ActivePolicy.PolicyDigest)
+	}
+}

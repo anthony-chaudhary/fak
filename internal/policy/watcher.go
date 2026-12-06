@@ -39,6 +39,7 @@ type PolicyWatcher struct {
 	prepare  func(Runtime) (Runtime, error)
 	apply    func(Runtime)
 
+	reloadMu sync.Mutex
 	mu       sync.Mutex
 	lastSig  fileSig
 	lastGood []byte
@@ -124,6 +125,8 @@ func (w *PolicyWatcher) Run(ctx context.Context) error {
 }
 
 func (w *PolicyWatcher) poll() ReloadEvent {
+	w.reloadMu.Lock()
+	defer w.reloadMu.Unlock()
 	fi, err := os.Stat(w.path)
 	if err != nil {
 		return ReloadEvent{Path: w.path}
@@ -145,6 +148,8 @@ func (w *PolicyWatcher) poll() ReloadEvent {
 }
 
 func (w *PolicyWatcher) Reload() ReloadEvent {
+	w.reloadMu.Lock()
+	defer w.reloadMu.Unlock()
 	if fi, err := os.Stat(w.path); err == nil {
 		w.mu.Lock()
 		w.lastSig = sigOf(fi)

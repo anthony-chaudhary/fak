@@ -533,3 +533,49 @@ func TestSourceKernelReloaderPersistentWorkerDefaultOnAndOptOut(t *testing.T) {
 		t.Fatalf("opt-out text = %q", res.Text)
 	}
 }
+
+func TestSourceKernelReloaderFailedBuildLeavesNoCorruptCacheBinary(t *testing.T) {
+	srcDir := t.TempDir()
+	cacheDir := filepath.Join(t.TempDir(), "kernel-cache")
+	srcPath := writeTestKernelSource(t, srcDir, "kernel.go", "ok:", 2.0)
+
+	helperPath := filepath.Join(srcDir, "fail_writer.go")
+	helperSrc := `package main
+
+import "os"
+
+func main() {
+	if len(os.Args) > 1 {
+		_ = os.WriteFile(os.Args[1], []byte("corrupt-partial"), 0o600)
+	}
+	os.Exit(1)
+}
+`
+	if err := os.WriteFile(helperPath, []byte(helperSrc), 0o644); err != nil {
+		t.Fatalf("write helper: %v", err)
+	}
+
+	reloader := NewSourceKernelReloader(SourceKernelOptions{CacheDir: cacheDir})
+	req := HotReloadRequest{
+		ComponentID: "decode-v1",
+		Plane:       PlaneDecoding,
+		SourcePath:  srcPath,
+		BuildCmd:    []string{"go", "run", helperPath, "{out}"},
+	}
+
+	if _, _, err := reloader.Precompile(context.Background(), req); err == nil {
+		t.Fatal("first Precompile unexpectedly succeeded")
+	}
+
+	entries, err := os.ReadDir(cacheDir)
+	if err != nil {
+		t.Fatalf("ReadDir(%s): %v", cacheDir, err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("expected empty cache dir after failed build, found %d entries", len(entries))
+	}
+
+	if _, _, err := reloader.Precompile(context.Background(), req); err == nil {
+		t.Fatal("second Precompile unexpectedly succeeded using partial binary")
+	}
+}
