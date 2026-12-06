@@ -363,6 +363,7 @@ func nodeRenderUnit(name, text string, d any) (string, error) {
 	tmpl, err := template.New(name).Funcs(template.FuncMap{
 		"x":    nodeXMLEscape,
 		"sd":   nodeSystemdEscape,
+		"sdq":  cronSystemdQuote,
 		"cmdv": nodeCmdEscape,
 	}).Parse(text)
 	if err != nil {
@@ -665,7 +666,7 @@ Description=fak serve gateway (always-on adjudicating proxy for {{.BaseURL}})
 After=network.target
 
 [Service]
-ExecStart={{.FakBin}} serve --provider {{.Provider}} --base-url {{.BaseURL}}{{if .Model}} --model {{.Model}}{{end}} --addr {{.Addr}} --policy {{.PolicyPath}}{{if .RequireKeyEnv}} --require-key-env {{.RequireKeyEnv}}{{end}}
+ExecStart={{sdq .FakBin}} serve --provider {{sdq .Provider}} --base-url {{sdq .BaseURL}}{{if .Model}} --model {{sdq .Model}}{{end}} --addr {{sdq .Addr}} --policy {{sdq .PolicyPath}}{{if .RequireKeyEnv}} --require-key-env {{sdq .RequireKeyEnv}}{{end}}
 Restart=always
 RestartSec=3
 Environment=FAK_AUDIT_JOURNAL={{.LogDir}}/serve_audit.jsonl
