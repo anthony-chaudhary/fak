@@ -40,6 +40,12 @@ import (
 )
 
 func main() {
+	if nextArgs, err := applyLeadingChdir(os.Args, os.Chdir); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	} else {
+		os.Args = nextArgs
+	}
 	if code, handled := runStrixKnownHostsBrokerEarly(os.Stdout, os.Stderr, os.Args[1:], amdgpu.RunStrixKnownHostsBrokerChild); handled {
 		os.Exit(code)
 	}
@@ -67,6 +73,37 @@ func main() {
 	printUnknownVerb(os.Stderr, os.Args[1])
 	recordUsage(verb, argv, 2, start)
 	os.Exit(2)
+}
+
+func applyLeadingChdir(args []string, chdir func(string) error) ([]string, error) {
+	if len(args) == 0 {
+		return args, nil
+	}
+	rest := args[1:]
+	for len(rest) > 0 {
+		arg := rest[0]
+		var dir string
+		switch {
+		case arg == "-C":
+			if len(rest) < 2 || rest[1] == "" {
+				return nil, fmt.Errorf("fak: -C requires a directory argument")
+			}
+			dir = rest[1]
+			rest = rest[2:]
+		case strings.HasPrefix(arg, "-C="):
+			dir = strings.TrimPrefix(arg, "-C=")
+			if dir == "" {
+				return nil, fmt.Errorf("fak: -C= requires a directory argument")
+			}
+			rest = rest[1:]
+		default:
+			return append([]string{args[0]}, rest...), nil
+		}
+		if err := chdir(dir); err != nil {
+			return nil, fmt.Errorf("fak: -C %s: %w", dir, err)
+		}
+	}
+	return []string{args[0]}, nil
 }
 
 func runStrixKnownHostsBrokerEarly(stdout, stderr io.Writer, argv []string, child func(string, string, io.Writer) error) (int, bool) {
