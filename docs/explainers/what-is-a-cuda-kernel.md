@@ -169,6 +169,7 @@ fak's optimization costing already encodes the answer: **S** = a config flag,
 
 ## Related pages
 
+- [PTX and SASS in fak](ptx-and-sass.md) — how fak packages native SASS and a PTX floor, when it drops to inline PTX, and how SASS inspection guides kernel climbs.
 - [Hardware portability via the compute HAL](hardware-portability.md) — how the
   CUDA backend registers behind `internal/compute` instead of forking the
   forward pass.
