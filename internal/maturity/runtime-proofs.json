@@ -3463,9 +3463,11 @@
             "lane": "taskdecision"
         },
         {
-            "command": "fak dev devindex leaf taskgraph",
-            "output_contains": "taskgraph",
-            "lane": "taskgraph"
+            "command": "fak tasks sample --json",
+            "output_contains": "\"schema\": \"fak.taskgraph-table.v1\"",
+            "lane": "taskgraph",
+            "default_on": true,
+            "default_reason": "fak tasks sample --json folds the built-in taskgraph journal by default without opt-in flags, model, or network"
         },
         {
             "command": "fak dev devindex leaf taskmgr",
