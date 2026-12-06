@@ -125,3 +125,40 @@ func TestLiveRepositoryWitness(t *testing.T) {
 		t.Logf("rank=%d kind=%s producer=%s reach=%d consequence=%s provenance=%v", gap.Rank, gap.Kind, gap.Producer, gap.Reach, gap.Consequence, gap.Provenance)
 	}
 }
+
+func TestLiveCacheHealthBoundInPortfolio(t *testing.T) {
+	root, err := filepath.Abs(filepath.Join("..", ".."))
+	if err != nil {
+		t.Fatal(err)
+	}
+	report, err := Audit(DefaultConfig(root))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !set(report.Inventory.GoScoreRoutes)["cache-health"] {
+		t.Fatal("cache-health missing from GoScoreRoutes")
+	}
+	if !set(report.Inventory.BoundScoreRoutes)["cache-health"] {
+		t.Fatal("cache-health missing from BoundScoreRoutes")
+	}
+	if !set(report.Inventory.GoPaneBindings)["cache_health"] {
+		t.Fatal("cache_health missing from GoPaneBindings")
+	}
+	if !set(report.Inventory.PythonPaneBindings)["cache_health"] {
+		t.Fatal("cache_health missing from PythonPaneBindings")
+	}
+	if !set(report.Inventory.BaselineEntries)["cache_health"] {
+		t.Fatal("cache_health missing from BaselineEntries")
+	}
+	if got := report.Inventory.DetectorVersions["cache_health"]; got != "fak-cache-health-scorecard/1" {
+		t.Fatalf("DetectorVersions[cache_health] = %q, want fak-cache-health-scorecard/1", got)
+	}
+	if len(report.Inventory.DuplicateBindings) != 0 {
+		t.Fatalf("unexpected duplicate pane bindings: %v", report.Inventory.DuplicateBindings)
+	}
+	for _, gap := range report.Gaps {
+		if gap.Producer == "cache-health" || gap.Producer == "cache_health" {
+			t.Fatalf("unexpected portfolio gap remaining for cache-health: %#v", gap)
+		}
+	}
+}

@@ -100,6 +100,7 @@ var DebtOwners = map[string]DebtOwner{
 	"negation_operator_debt": {Leaf: "negframe", Lane: "negframe", Pathspec: "internal/negframe/**"},
 	"residual_count":         {Leaf: "steerpr", Lane: "steerpr", Pathspec: "internal/steerpr/**"},
 	"token_defaults_debt":    {Leaf: "cmd", Lane: "cmd", Pathspec: "cmd/fak/token_defaults.go"},
+	"cache_health_debt":      {Leaf: "cmd", Lane: "cmd", Pathspec: "cmd/fak/cachehealthscore.go,pkg/scorecard/cachehealth.go"},
 }
 
 // OwnerForDebt returns the registered DebtOwner for a scorecard debt key. The

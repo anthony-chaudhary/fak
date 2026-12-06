@@ -114,6 +114,17 @@ def test_support_maturity_scorecard_registered() -> None:
     }
 
 
+def test_cache_health_scorecard_registered() -> None:
+    matches = [c for c in scp.SCORECARDS if c["key"] == "cache_health" or c["debt"] == "cache_health_debt"]
+    assert matches == [{
+        "key": "cache_health",
+        "debt": "cache_health_debt",
+        "script": "",
+        "cmd": "go run ./cmd/fak score cache-health --json",
+        "label": "cache-health",
+    }]
+
+
 def test_maturity_scorecard_registered() -> None:
     card = next(c for c in scp.SCORECARDS if c["key"] == "maturity")
     assert card == {
