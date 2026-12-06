@@ -3575,7 +3575,9 @@
         {
             "command": "fak dev devindex leaf toolproc",
             "output_contains": "toolproc",
-            "lane": "toolproc"
+            "lane": "toolproc",
+            "default_on": true,
+            "default_reason": "fak guard arms toolproc reuse in reads mode and installs toolproc observation hooks and exit summary by default on loopback without opt-in flags"
         },
         {
             "command": "fak dev devindex leaf toolprocgate",
