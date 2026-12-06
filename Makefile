@@ -9,6 +9,7 @@ GO ?= go
 TEST_DURATION_LEDGER ?= .fak/test-duration-ledger.json
 TEST_PACKAGE_BUDGET ?= 30s
 TEST_TEST_BUDGET ?= 5s
+FAK ?= $(if $(wildcard ./fak),./fak,fak)
 SMOKE_FAK ?= ./fak
 SMOKE_UP_PLAN ?= .fak/smoke-up-plan.txt
 ARCHITEST_GATE_RE ?= ^(TestEveryPackageDeclaresTier|TestNoUpwardImports|TestRootImportsNothingInternal|TestSingleOpenAIChatClient)$$
@@ -90,7 +91,7 @@ build-race:
 # to keep the tree from bloating; `make clean -- --dry-run`-style previews are available
 # via `go run ./cmd/fak clean-bins --dry-run`.
 clean:
-	go run ./cmd/fak clean-bins
+	$(FAK) clean-bins
 
 
 # Compile every harness-resource platform reader even when CI runs on one GOOS.
@@ -141,11 +142,11 @@ test-fast: smoke-build test-fast-build-regression vet architest-gate smoke-exec
 # (not -short) on every change. The full `test` target stays the authoritative gate; this
 # never DROPS coverage on what you changed, it only skips packages your change can't reach.
 test-affected: build
-	go run ./cmd/fak affected --budget $(VERIFY_LOOP_BUDGET) --report .fak/verify-loop-affected.json
+	$(FAK) affected --budget $(VERIFY_LOOP_BUDGET) --report .fak/verify-loop-affected.json
 	@echo "test-affected OK (affected packages only, budget $(VERIFY_LOOP_BUDGET); run 'make test' for the full oracle)"
 
 test-durations:
-	go run ./cmd/fak test durations --run fast --out $(TEST_DURATION_LEDGER) --package-budget $(TEST_PACKAGE_BUDGET) --test-budget $(TEST_TEST_BUDGET)
+	$(FAK) test durations --run fast --out $(TEST_DURATION_LEDGER) --package-budget $(TEST_PACKAGE_BUDGET) --test-budget $(TEST_TEST_BUDGET)
 	@echo "test-durations OK (ledger: $(TEST_DURATION_LEDGER); budgets package=$(TEST_PACKAGE_BUDGET) test=$(TEST_TEST_BUDGET))"
 
 # test-race (#1311): the fast LOCAL correctness gate for the inner loop — the
@@ -237,16 +238,16 @@ status-check:
 # operator runs `make release-staleness` to see the lag, `make release-staleness-check`
 # to gate on it. Read-only. The release-readiness scorecard credits this wiring.
 release-staleness:
-	@go run ./cmd/fak release-staleness --json
+	@$(FAK) release-staleness --json
 
 release-staleness-check:
-	@go run ./cmd/fak release-staleness --check
+	@$(FAK) release-staleness --check
 
 # release-readiness: the deterministic release-debt scorecard — can fak cut, validate,
 # publish, and roll back a release at agentic speed? Re-derived from git + the tracked
 # tree + live release signals; folds into the scorecard control pane. Pure-stdlib.
 release-readiness:
-	@go run ./cmd/fak release readiness
+	@$(FAK) release readiness
 
 # garden: the default-on gardening bundle — ONE read-only fold over the repo's
 # self-maintenance passes (the scorecard control pane + fresh status), so "run the
@@ -260,10 +261,10 @@ release-readiness:
 # a gating member regressed or a pass failed to run). Full design:
 # docs/notes/GARDENING-BUNDLE-DEFAULT-ON-2026-06-25.md.
 garden:
-	@go run ./cmd/fak garden
+	@$(FAK) garden
 
 garden-check:
-	@go run ./cmd/fak garden --check
+	@$(FAK) garden --check
 
 dogfood-recent:
 	@python3 tools/recent_feature_dogfood.py
@@ -304,7 +305,7 @@ test-integration: build
 # named debt evidence from the issue-9768 dogfood receipt. This grades the
 # measurement/improvement loop; it does not claim the parent 100x target.
 performance-rsi-health:
-	@go run ./cmd/fak performance-rsi-scorecard --input docs/_witnesses/issue-9768-performance-rsi-dogfood/input.json --json
+	@$(FAK) performance-rsi-scorecard --input docs/_witnesses/issue-9768-performance-rsi-dogfood/input.json --json
 
 # vcache-gate: the repeatable vCache scorecard dogfood gate (#791). The recent-feature
 # dogfood packet RUNS the score for daily visibility; this is the dedicated, fast,
@@ -384,7 +385,7 @@ claims-lint:
 # internal/cacheheadlines), no dos/Python dependency, so it runs unconditionally.
 cache-headline-lint:
 	@go test -count=1 ./internal/cacheheadlines/
-	@go run ./cmd/fak check-cache-headlines --audit-tree
+	@$(FAK) check-cache-headlines --audit-tree
 
 # cachedoc-numbers-lint: the checking layer for RECENT-OPERATIONAL cachevalue docs
 # (e.g. docs/integrations/fable5-more-usage-for-free.md). BENCHMARK-AUTHORITY.md is the
@@ -402,7 +403,7 @@ cache-headline-lint:
 # logic in internal/cachedocaudit), no dos/Python dependency -- runs unconditionally.
 cachedoc-numbers-lint:
 	@go test -count=1 ./internal/cachedocaudit/
-	@go run ./cmd/fak cachedoc-numbers-audit
+	@$(FAK) cachedoc-numbers-audit
 
 # salience (dos-kernel docs/391): the first WIRED consumer of the `dos salience` verdict
 # (it was built-but-latent — nothing routed on it; see the usefulness audit in
@@ -477,7 +478,7 @@ index-sync:
 # (witnessed by internal/hooks/gofmt_check_script_test.go), the way `build:` delegates to
 # scripts/build.sh.
 disambiguation-generated-check:
-	go run ./cmd/fak disambiguation generate --check --json
+	$(FAK) disambiguation generate --check --json
 
 gofmt-check:
 	@sh scripts/gofmt-check.sh
@@ -756,4 +757,4 @@ cuda-occupancy:
 BASE ?= origin/main
 .PHONY: negframe-ratchet
 negframe-ratchet:
-	@go run ./cmd/fak score negframe --since $(BASE)
+	@$(FAK) score negframe --since $(BASE)

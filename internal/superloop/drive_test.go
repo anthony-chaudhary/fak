@@ -53,7 +53,7 @@ func TestDriveCarriesMemberAllocation(t *testing.T) {
 	rep := WalkReport{
 		Name: "drain-throughput",
 		Worklist: []WorkItem{
-			{Rank: 1, Member: Member{Kind: KindLoop, Ref: "throughput", Enter: "go run ./cmd/fak dispatch auto"}, Debt: 5, Allocation: alloc},
+			{Rank: 1, Member: Member{Kind: KindLoop, Ref: "throughput", Enter: "fak dispatch auto"}, Debt: 5, Allocation: alloc},
 		},
 	}
 	dec := Drive(rep)

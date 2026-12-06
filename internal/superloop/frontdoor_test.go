@@ -27,13 +27,13 @@ func TestFrontDoorForClassifiesEachKind(t *testing.T) {
 		},
 		{
 			name: "runnable shell command",
-			dec:  DriveDecision{Member: Member{Kind: KindLoop, Ref: "throughput", Enter: "go run ./cmd/fak dispatch auto --goal throughput"}},
-			want: FrontRunnable, wantCmd: "go run ./cmd/fak git-daily --root . && go run ./cmd/fak dispatch auto --goal throughput",
+			dec:  DriveDecision{Member: Member{Kind: KindLoop, Ref: "throughput", Enter: "fak dispatch auto --goal throughput"}},
+			want: FrontRunnable, wantCmd: "fak git-daily --root . && fak dispatch auto --goal throughput",
 		},
 		{
 			name: "compound command line is still runnable (a shell runs it)",
-			dec:  DriveDecision{Member: Member{Kind: KindUtilization, Ref: "account-limits", Enter: "go run ./cmd/fak accounts next && go run ./cmd/fak dispatch auto --goal throughput"}},
-			want: FrontRunnable, wantCmd: "go run ./cmd/fak git-daily --root . && go run ./cmd/fak accounts next && go run ./cmd/fak dispatch auto --goal throughput",
+			dec:  DriveDecision{Member: Member{Kind: KindUtilization, Ref: "account-limits", Enter: "fak accounts next && fak dispatch auto --goal throughput"}},
+			want: FrontRunnable, wantCmd: "fak git-daily --root . && fak accounts next && fak dispatch auto --goal throughput",
 		},
 		{
 			name: "python scorecard is runnable",
@@ -49,8 +49,8 @@ func TestFrontDoorForClassifiesEachKind(t *testing.T) {
 			// #4955: an ENUMERATED fleet loop (KindLoopFleet expands one member into one
 			// status per ledgered loop) classifies like any leaf — a concrete Enter runs.
 			name: "loop-fleet enumerated member with a command is runnable",
-			dec:  DriveDecision{Member: Member{Kind: KindLoopFleet, Ref: "dispatch", Enter: "go run ./cmd/fak dispatch auto --goal throughput"}},
-			want: FrontRunnable, wantCmd: "go run ./cmd/fak git-daily --root . && go run ./cmd/fak dispatch auto --goal throughput",
+			dec:  DriveDecision{Member: Member{Kind: KindLoopFleet, Ref: "dispatch", Enter: "fak dispatch auto --goal throughput"}},
+			want: FrontRunnable, wantCmd: "fak git-daily --root . && fak dispatch auto --goal throughput",
 		},
 		{
 			name: "loop-fleet enumerated member without a command is surfaced, not run",
@@ -87,7 +87,7 @@ func TestFrontDoorForClassifiesEachKind(t *testing.T) {
 // invokes the once-per-day Git hygiene verb, without requiring an operator prompt.
 // A front door already carrying the hook stays single-fired.
 func TestFrontDoorAutomaticallyRunsGitDailyBeforeDispatch(t *testing.T) {
-	const daily = "go run ./cmd/fak git-daily --root ."
+	const daily = "fak git-daily --root ."
 	cases := []struct {
 		name  string
 		enter string
@@ -95,23 +95,23 @@ func TestFrontDoorAutomaticallyRunsGitDailyBeforeDispatch(t *testing.T) {
 	}{
 		{
 			name:  "direct dispatch",
-			enter: "go run ./cmd/fak dispatch auto --goal high-priority",
-			want:  daily + " && go run ./cmd/fak dispatch auto --goal high-priority",
+			enter: "fak dispatch auto --goal high-priority",
+			want:  daily + " && fak dispatch auto --goal high-priority",
 		},
 		{
 			name:  "dispatch after account rotation",
-			enter: "go run ./cmd/fak accounts next && go run ./cmd/fak dispatch auto --goal throughput",
-			want:  daily + " && go run ./cmd/fak accounts next && go run ./cmd/fak dispatch auto --goal throughput",
+			enter: "fak accounts next && fak dispatch auto --goal throughput",
+			want:  daily + " && fak accounts next && fak dispatch auto --goal throughput",
 		},
 		{
 			name:  "already hooked does not double fire",
-			enter: daily + " && go run ./cmd/fak dispatch auto --goal throughput",
-			want:  daily + " && go run ./cmd/fak dispatch auto --goal throughput",
+			enter: daily + " && fak dispatch auto --goal throughput",
+			want:  daily + " && fak dispatch auto --goal throughput",
 		},
 		{
 			name:  "non-dispatch command remains unchanged",
-			enter: "go run ./cmd/fak accounts next",
-			want:  "go run ./cmd/fak accounts next",
+			enter: "fak accounts next",
+			want:  "fak accounts next",
 		},
 	}
 
@@ -134,7 +134,7 @@ func TestFrontDoorAutomaticallyRunsGitDailyBeforeDispatch(t *testing.T) {
 	dispatchMembers := 0
 	for _, loop := range Registry() {
 		for _, member := range loop.Members {
-			if !strings.Contains(member.Enter, "go run ./cmd/fak dispatch auto") {
+			if !strings.Contains(member.Enter, "fak dispatch auto") {
 				continue
 			}
 			dispatchMembers++

@@ -556,8 +556,8 @@ var registry = []Super{
 		Budget: GenerationBudget{Stream: "gen/next", MaxMinutes: 20, TokenCeiling: 150000, MaxWorkers: 2},
 		Members: []Member{
 			{Kind: KindScorecard, Ref: "loopindex", Why: "the agentic-coding loop-index: orient->plan->act->verify->ship->learn stages not yet witnessed at floor"},
-			{Kind: KindScorecard, Ref: "dogfood", Why: "dogfood-loop debt: are we running our own loops, and does packet friction reach the tracker before an outsider does?", Enter: "go run ./cmd/fak dogfood-score"},
-			{Kind: KindLoop, Ref: "loopmgr:recent-feature-dogfood", Why: "the recent-feature packet loop that probes fak like an outsider — dark means friction is found by outsiders, not by the loop", Enter: "make dogfood-recent && go run ./cmd/fak dogfood-issues --live"},
+			{Kind: KindScorecard, Ref: "dogfood", Why: "dogfood-loop debt: are we running our own loops, and does packet friction reach the tracker before an outsider does?", Enter: "fak dogfood-score"},
+			{Kind: KindLoop, Ref: "loopmgr:recent-feature-dogfood", Why: "the recent-feature packet loop that probes fak like an outsider — dark means friction is found by outsiders, not by the loop", Enter: "make dogfood-recent && fak dogfood-issues --live"},
 			{Kind: KindSuperloop, Ref: "drain-issues", Why: "issue dispatch has multiple operator goals now; descend to see throughput and high-priority loops separately"},
 			{Kind: KindLoop, Ref: "cadence", Why: "the regular-cadence report loop — dark means the pacing pulse stopped"},
 			{Kind: KindLoop, Ref: "dojo", Why: "the dojo gym loop — dark means calibration stopped"},
@@ -583,7 +583,7 @@ var registry = []Super{
 		Floor:  0,
 		Budget: GenerationBudget{Stream: "gen/now", MaxMinutes: 15, TokenCeiling: 100000, MaxWorkers: 2},
 		Members: []Member{
-			{Kind: KindLoop, Ref: "loopmgr:issue-resolve-dispatch/claude/throughput", Why: "the named throughput dispatch goal: move open tasks by lane pressure while preserving its own ledger identity", Enter: "go run ./cmd/fak dispatch auto --goal throughput"},
+			{Kind: KindLoop, Ref: "loopmgr:issue-resolve-dispatch/claude/throughput", Why: "the named throughput dispatch goal: move open tasks by lane pressure while preserving its own ledger identity", Enter: "fak dispatch auto --goal throughput"},
 		},
 	},
 	{
@@ -593,7 +593,7 @@ var registry = []Super{
 		Floor:  0,
 		Budget: GenerationBudget{Stream: "gen/now", MaxMinutes: 15, TokenCeiling: 100000, MaxWorkers: 2, ReviewSlots: 1},
 		Members: []Member{
-			{Kind: KindLoop, Ref: "loopmgr:issue-resolve-dispatch/claude/high-priority", Why: "the named high-priority dispatch goal: favor the strongest priority label while sharing the same lane/tree lease fabric", Enter: "go run ./cmd/fak dispatch auto --goal high-priority"},
+			{Kind: KindLoop, Ref: "loopmgr:issue-resolve-dispatch/claude/high-priority", Why: "the named high-priority dispatch goal: favor the strongest priority label while sharing the same lane/tree lease fabric", Enter: "fak dispatch auto --goal high-priority"},
 		},
 	},
 	{
@@ -630,8 +630,8 @@ var registry = []Super{
 		Budget:      GenerationBudget{Stream: "gen/now", MaxMinutes: 60, TokenCeiling: 400000, MaxWorkers: 4, ReviewSlots: 1},
 		Members: []Member{
 			{Kind: KindSuperloop, Ref: "drain-issues", Why: "the night's headline output: open issues progressed toward the ~200-issue target, by throughput and high-priority goals"},
-			{Kind: KindUtilization, Ref: "account-limits", Why: "account-limit utilization: offerable seats sitting idle are limits the night is paying for and not spending", Enter: "go run ./cmd/fak accounts next && go run ./cmd/fak dispatch auto --goal throughput"},
-			{Kind: KindUtilization, Ref: "node-resources", Why: "lab/node resource utilization: boxes (Mac, A100s, dgx) up but idle are silicon the night is wasting", Enter: "go run ./cmd/fak lab status --all"},
+			{Kind: KindUtilization, Ref: "account-limits", Why: "account-limit utilization: offerable seats sitting idle are limits the night is paying for and not spending", Enter: "fak accounts next && fak dispatch auto --goal throughput"},
+			{Kind: KindUtilization, Ref: "node-resources", Why: "lab/node resource utilization: boxes (Mac, A100s, dgx) up but idle are silicon the night is wasting", Enter: "fak lab status --all"},
 		},
 	},
 	{
@@ -689,11 +689,11 @@ var registry = []Super{
 		Floor:  0,
 		Budget: GenerationBudget{Stream: "gen/next", MaxMinutes: 15, TokenCeiling: 100000, MaxWorkers: 1},
 		Members: []Member{
-			{Kind: KindScorecard, Ref: "product", Why: "product-scorecard debt: the #product feed publishes a stale or incomplete product number", Enter: "go run ./cmd/fak product-scorecard --json"},
+			{Kind: KindScorecard, Ref: "product", Why: "product-scorecard debt: the #product feed publishes a stale or incomplete product number", Enter: "fak product-scorecard --json"},
 			{Kind: KindScorecard, Ref: "release", Why: "release-readiness debt: the release-cadence feed reports an unready release", Enter: "python tools/release_readiness_scorecard.py --json"},
 			{Kind: KindScorecard, Ref: "steer", Why: "steerability debt: the steering-guard feed reports the fleet is hard to steer", Enter: "/steerability-score"},
 			{Kind: KindScorecard, Ref: "milestone", Why: "milestone debt: the milestone feed reports the roadmap climb has stalled", Enter: "/milestone-score"},
-			{Kind: KindScorecard, Ref: "osp_residual", Why: "operator-steerability residual debt (#5022): forming units in the pending dev->release delta the kernel could not witness — the pile that owes an operator a look, which without a posted number only exists in an ad-hoc command run", Enter: "go run ./cmd/fak steer prs --json"},
+			{Kind: KindScorecard, Ref: "osp_residual", Why: "operator-steerability residual debt (#5022): forming units in the pending dev->release delta the kernel could not witness — the pile that owes an operator a look, which without a posted number only exists in an ad-hoc command run", Enter: "fak steer prs --json"},
 			{Kind: KindLoop, Ref: "steerpr-overlay", Why: "operator-steerability overlay liveness (#5039): the maintenance loop (#5023) that re-folds the pending dev->release delta as commits land — dark or unread means the residual pile an operator steers by stopped being recomputed, and an unwitnessed claim can sit unseen for a week", Enter: "fak steer prs"},
 			{Kind: KindSurface, Ref: "fak slack beat", Why: "reporting-feed delivery liveness: are the scoreboard channels actually receiving the posts the feeds send (blockers, cachevalue, capacity, node-usage, backlog have no scorecard, only a delivery pulse)?"},
 		},

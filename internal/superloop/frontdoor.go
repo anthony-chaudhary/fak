@@ -16,8 +16,8 @@ package superloop
 import "strings"
 
 const (
-	gitDailyDispatchPrefix = "go run ./cmd/fak git-daily --root . && "
-	dispatchAutoCommand    = "go run ./cmd/fak dispatch auto"
+	gitDailyDispatchPrefix = "fak git-daily --root . && "
+	dispatchAutoCommand    = "fak dispatch auto"
 )
 
 // FrontDoorKind classifies a member's front door by whether a headless drive can run it.
