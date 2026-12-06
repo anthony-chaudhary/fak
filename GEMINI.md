@@ -1,4 +1,4 @@
-<!-- fak-generated: projectassets guidance gemini; canonical=AGENTS.md sha256=2ab5333df5e13bac848c0c03b1e08203064a2b7f94a26f889384374f7017fec2; generator=.claude/project-assets.json; do not edit -->
+<!-- fak-generated: projectassets guidance gemini; canonical=AGENTS.md sha256=8a3b74247dfab19a7bb0eee4c70fcac778ca2d3ebe79e2d0187629d2c2bd8f42; generator=.claude/project-assets.json; do not edit -->
 # Gemini CLI context: fak
 
 > Thin generated adapter. The canonical build, test, repo-map, and rules live in [`AGENTS.md`](AGENTS.md); read it first. Humans: [`README.md`](README.md) and [`CONTRIBUTING.md`](CONTRIBUTING.md).
