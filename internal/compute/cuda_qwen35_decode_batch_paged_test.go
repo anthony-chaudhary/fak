@@ -262,3 +262,17 @@ func main(){
  fmt.Println("actual StepBatch/paged independent decode controls PASS")
 }
 `
+
+func TestCUDAQwen35DecodeBatchFFNReusesGateStorage(t *testing.T) {
+	src, err := os.ReadFile("cuda_qwen35_decode_batch.go")
+	if err != nil {
+		t.Fatalf("read cuda_qwen35_decode_batch.go: %v", err)
+	}
+	text := string(src)
+	if strings.Contains(text, `"batch-ffn-swiglu"`) {
+		t.Fatal("independent decode batch FFN still allocates separate batch-ffn-swiglu buffer instead of reusing gate")
+	}
+	if !strings.Contains(text, "C.fcuda_swiglu_f32(c.cf(gate), c.cf(up), c.cf(gate), C.int(lanes*intermediate))") {
+		t.Fatal("independent decode batch FFN must run SwiGLU in-place into gate")
+	}
+}

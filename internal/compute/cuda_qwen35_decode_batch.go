@@ -464,17 +464,13 @@ func (c *cudaBackend) runCUDADecodeBatchLayerFFNLocked(
 	if uerr != nil {
 		return uerr
 	}
-	activated, activatedBuf, allocErr := c.qwen35SequenceAllocLocked([]int{lanes, intermediate}, "batch-ffn-swiglu")
-	if allocErr != nil {
-		return allocErr
-	}
-	C.fcuda_swiglu_f32(c.cf(gate), c.cf(up), c.cf(activated), C.int(lanes*intermediate))
-	delta, deltaBuf, derr := project(layer.Down, activated, "batch-ffn-down")
+	C.fcuda_swiglu_f32(c.cf(gate), c.cf(up), c.cf(gate), C.int(lanes*intermediate))
+	delta, deltaBuf, derr := project(layer.Down, gate, "batch-ffn-down")
 	if derr != nil {
 		return derr
 	}
 	C.fcuda_add_f32(c.cf(x), c.cf(delta), C.int(lanes*hidden))
-	c.releaseTransientBuffers([]*cudaBuf{postNormBuf, gateBuf, upBuf, activatedBuf, deltaBuf})
+	c.releaseTransientBuffers([]*cudaBuf{postNormBuf, gateBuf, upBuf, deltaBuf})
 	return nil
 }
 
