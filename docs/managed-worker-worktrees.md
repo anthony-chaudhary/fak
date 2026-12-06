@@ -7,18 +7,33 @@ description: "Operator guide and runbook for detached build-isolation worker wor
 
 Managed worker worktrees provide filesystem and build isolation for concurrent
 autonomous coding agents. A **git worktree** is an additional linked working
-tree checked out from the same repository; in fak, each worker receives its own
-private working directory checked out at a **detached HEAD** (a specific commit
-hash rather than a branch name). This architecture allows parallel workers to edit,
-build, and test code simultaneously without race conditions, while preserving the
-repository's strict single-trunk discipline.
+tree checked out from the same repository (Git worktrees isolate `HEAD`, the
+index, and working-tree files while still sharing the common `.git` object database
+and refs; see [`git-worktree`](https://git-scm.com/docs/git-worktree), reviewed
+September 5, 2026). In `fak`, each worker receives its own private working directory
+checked out at a **detached HEAD** (a specific commit hash rather than a branch name).
+This separates three concerns:
+
+1. **Integration topology:** `fak` preserves a single `main` integration trunk and the
+   `OFF_TRUNK` prohibition on feature/branch worktrees.
+2. **Checkout isolation:** Parallel workers edit, build, and test in separate
+   detached working directories with isolated build paths (`WorktreeEnv`), trading
+   worktree creation and private cache disk overhead for reduced working-tree and
+   shared-index interference.
+3. **Review and merge automation:** Distinct from checkout isolation; GitHub
+   repositories can use [merge queues](https://docs.github.com/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+   (reviewed September 5, 2026) for automated checked integration on branch flows,
+   whereas `fak` serializes verified worker diffs directly onto `main` via optimistic
+   compare-and-swap (CAS) landing (`internal/workerworktree/land.go`) with bounded
+   retries and explicit refusal/reconciliation paths rather than silent overwrites.
 
 This guide provides the complete operator reference and runbook for discovering
 defaults, configuring environment variables, driving lifecycle operations, and
 recovering from crashes. See also the [CLI reference](cli-reference.md),
 [AGENTS.md](../AGENTS.md) for shared-trunk rules, [CONTRIBUTING.md](../CONTRIBUTING.md)
-for the contributor workflow, and [WIP inventory](operator/wip-inventory.md) for
-tracking uncommitted work across checkouts.
+for the contributor workflow, [Shared live trunk positioning](notes/SHARED-TRUNK-VS-PER-AGENT-ISOLATION-2026-06-25.md)
+for how detached checkout isolation supersedes the original shared-checkout note,
+and [WIP inventory](operator/wip-inventory.md) for tracking uncommitted work across checkouts.
 
 ## Architecture and core principles
 
@@ -31,7 +46,7 @@ when multiple workers execute in the same working tree (#1334 / #1333):
 3. **Dirty working tree cross-talk:** In-flight uncommitted edits from one session
    leak into diffs and status checks of another session.
 
-Managed worker worktrees eliminate these issues while adhering to the
+Managed worker worktrees mitigate these checkout and index-lock bottlenecks while adhering to the
 single-source-of-truth trunk law (`OFF_TRUNK`):
 
 - **Detached HEAD at trunk commit:** Worktrees are created at a detached commit
@@ -41,10 +56,15 @@ single-source-of-truth trunk law (`OFF_TRUNK`):
 - **Private build isolation by default:** `GOCACHE`, `GOTMPDIR`, and
   `DISPATCH_WORKSPACE` point inside the worker's directory. An explicit shared
   cache opt-in changes only `GOCACHE`; temporary files and source remain isolated.
-- **Single-writer landing (`land_worktree_diff`):** When a worker finishes, its
-  diff-since-base is serialized and applied back onto `main` under its acquired
-  lane lease. An isolated temporary index (`GIT_INDEX_FILE`) and compare-and-swap
-  (CAS) ref updates prevent race conditions against concurrent trunk changes.
+- **Optimistic CAS landing (`land_worktree_diff` / `internal/workerworktree/land.go`):**
+  When a worker finishes, its diff-since-base is staged using an isolated temporary
+  index (`GIT_INDEX_FILE`, `internal/workerworktree/workerworktree.go`) and committed
+  to `main` with `git update-ref` compare-and-swap (CAS). This uses optimistic
+  concurrency control rather than claiming unconditional race freedom: if `main` moves
+  concurrently or the worker's base becomes stale, `land` performs bounded CAS retries
+  (`IsolatedLandRetryEnv`, jittered backoff, in-memory 3-way merge tree resolution)
+  and refuses with `stale_base` or isolated reconciliation states when conflicts,
+  divergence, or verification failures prevent safe landing.
 
 ## Portable defaults discovery
 

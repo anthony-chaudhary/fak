@@ -9,6 +9,32 @@ Date: 2026-06-25
 Epic: [#822](https://github.com/anthony-chaudhary/fak/issues/822) (git-admin) — the
 positioning half of the acceptance checklist. Child: [#834](https://github.com/anthony-chaudhary/fak/issues/834).
 
+> **Supersession & Current Architecture (updated 2026-09-05):** The Sections 1–3
+> prose below captures the **historical 2026-06-25 position** before
+> `internal/workerworktree` was added and is **superseded** where it states that
+> `fak` has no per-agent worktree or zero isolation cost, or implies universal
+> manual merges for all isolated fleets. Current `fak` separates three axes
+> (see [Managed worker worktrees](../managed-worker-worktrees.md)):
+> 1. **Integration topology:** single live `main` integration trunk — feature/branch
+>    worktrees remain prohibited (`OFF_TRUNK`; no policy expansion).
+> 2. **Checkout isolation:** concurrent workers run in **managed detached-HEAD
+>    worker worktrees** outside the repository root with private `GOCACHE`, `GOTMPDIR`,
+>    and `DISPATCH_WORKSPACE` (`internal/workerworktree/workerworktree.go`), and land
+>    via isolated `GIT_INDEX_FILE` staging and compare-and-swap (`git update-ref`)
+>    with bounded retries, in-memory 3-way merge tree resolution, and explicit
+>    stale-base/reconciliation refusals (`internal/workerworktree/land.go`). Per
+>    [`git-worktree`](https://git-scm.com/docs/git-worktree) (reviewed September 5,
+>    2026), Git worktrees isolate `HEAD`, the index, and working-tree files while
+>    still sharing the common `.git` object store and refs, and setup/private caches
+>    incur real disk and creation cost rather than zero overhead.
+> 3. **Review and merge automation:** distinct from checkout isolation. Platforms
+>    such as GitHub support automated checked integration via
+>    [merge queues](https://docs.github.com/repositories/configuring-branches-and-merges-in-your-repository/configuring-pull-request-merges/managing-a-merge-queue)
+>    (reviewed September 5, 2026) without requiring a manual human merge click on
+>    every branch (without asserting what any specific external agent product uses).
+>
+> The historical note and its synthetic-evidence caveats below are preserved verbatim.
+
 ## 1. The field has converged, and it converged away from us
 
 Ask any production agent fleet how it stops two agents from clobbering each other's
@@ -24,16 +50,23 @@ the principle does not.
 - **Google's GitFarm** — per-agent isolation at fleet scale:
   <https://research.google/pubs/gitfarm/>.
 
-Every one of them then gates integration through a **human merge**. Isolation removes
-the concurrency hazard by construction; the merge re-introduces a serialization point a
-person owns. The conflict never happens on a shared tree because there is no shared tree
-until a human says so.
+Many workflows then gate integration through a **human merge** (though the historical
+generalization here overstated universality: repository platforms such as GitHub
+merge queues support automated status-checked integration without requiring a person
+to click merge on each branch; see the supersession note above). Where a human merge
+gate is used, isolation moves the serialization point to merge review rather than a
+shared mutable working tree.
 
-## 2. fak takes the other side
+## 2. fak takes the other side (historical 2026-06-25 design; superseded by managed detached worktrees)
 
-fak runs a **single live trunk (`main`)** that every session commits to directly. There
-is no per-agent branch, no per-agent worktree, no VM. Concurrency safety comes from two
-mechanisms that fire *before* a hazardous action, not from isolating the tree:
+At the time of this 2026-06-25 note, fak ran a **single live trunk (`main`)** that
+sessions committed to directly in one shared working tree, with no per-agent branch,
+no per-agent worktree, and no VM. (Today, `fak` retains the single `main` integration
+trunk and branch-worktree ban while giving concurrent workers detached-HEAD checkouts
+and optimistic CAS landing; see the supersession banner and
+[Managed worker worktrees](../managed-worker-worktrees.md).) Concurrency safety in that
+initial shared-checkout design came from two mechanisms that fire *before* a hazardous
+action, not from isolating the checkout:
 
 1. **Pre-call adjudication.** The kernel inspects every git command at the tool-call
    boundary and refuses a structurally-decidable hazard (force-push, `commit --amend`,
@@ -52,14 +85,14 @@ of N divergent branches awaiting a merge.
 
 ## 3. The trade, named
 
-| | Branch / worktree / VM per agent (the field) | Shared live trunk (fak) |
+| | Branch / worktree / VM per agent (the field, as framed 2026-06-25) | Single live trunk (`main`), current (`fak` w/ detached worktrees) vs. 2026-06-25 baseline |
 |---|---|---|
-| Concurrency hazard | Removed by construction (no shared state) | Refused pre-call + admitted by disjoint lease |
-| Integration | Human merge per agent | Direct commit; merge gate not required for safety |
-| Divergence | N branches drift from trunk until merged | Trunk is always current; no drift to reconcile |
-| Cost of isolation | A workspace/container/VM per agent | None — one tree |
-| Failure mode | Merge backlog; stale branches; conflict at merge time | A laundered or stateful hazard that the prefilter cannot decide |
-| What a person still owns | The merge | Review (the trunk is shared, not unreviewed) |
+| Concurrency hazard | Checkout state isolated per unit; shared `.git` refs/repo resources still exist for `git-worktree` | Refused pre-call + admitted by disjoint lease + detached checkout & optimistic CAS landing (bounded retries/refusal on contention) |
+| Integration | Human merge or automated merge queue / checked gate | Single `main` integration trunk (`OFF_TRUNK` forbids branch worktrees); verified candidate CAS onto `main` |
+| Divergence | Long-lived branches drift from trunk until integrated | No feature branches; detached worker checkouts can still go stale vs. moving `main` and trigger CAS retry/reconciliation |
+| Cost of isolation | A branch/worktree/container/VM per agent | 2026-06-25 shared tree: none; current managed worktrees: checkout creation, private Go cache/temp disk, and validation overhead |
+| Failure mode | Merge backlog; stale branches; conflict at integration time | Prefilter bypass/stateful hazard, or CAS contention / stale-base refusal requiring worker reconciliation |
+| What a person still owns | Merge policy or review gate | Review and escalation on CAS/verification failure (single trunk is shared, not unreviewed) |
 
 Neither side is free. The field pays for isolation with divergence and a merge backlog;
 fak pays for a shared trunk with the burden of deciding hazards *before* they run. The
