@@ -149,8 +149,12 @@ func installManagedNativeHooksForProfile(command []string, profile harnessprofil
 	}
 	if profile.Name == "codex" {
 		q := strings.ReplaceAll(exe, `\`, `\\`)
-		config := fmt.Sprintf(`hooks={Stop=[{hooks=[{type="command",command="%s manage hook --harness codex --event Stop"}]}],PreCompact=[{hooks=[{type="command",command="%s manage hook --harness codex --event PreCompact"}]}],PreToolUse=[{hooks=[{type="command",command="%s manage hook --harness codex --event PreToolUse"}]}],PostToolUse=[{hooks=[{type="command",command="%s manage hook --harness codex --event PostToolUse"}]}]}`, q, q, q, q)
-		return append([]string{command[0], "--config", config}, command[1:]...), func() {}, nil
+		out := []string{command[0]}
+		for _, event := range []string{"Stop", "PreCompact", "PreToolUse", "PostToolUse"} {
+			config := fmt.Sprintf(`hooks.%s=[{hooks=[{type="command",command="%s manage hook --harness codex --event %s"}]}]`, event, q, event)
+			out = append(out, "--config", config)
+		}
+		return append(out, command[1:]...), func() {}, nil
 	}
 	if !profile.HasRepoint(harnessprofile.RepointSystemSettingsEnv) {
 		return command, func() {}, nil
