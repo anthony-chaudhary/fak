@@ -697,6 +697,7 @@ var tier = map[string]int{
 	"fleetsearch":           3, // read-only join over lifecycle/sessionjournal/toolproc evidence; no runtime kernel.
 	"discoveryrouter":       3, // bounded read-only composition over existing discovery sources; no storage or runtime kernel.
 	"nativefirst":           1, // stdlib-only native-engine substitution policy shared by CLI lint and commit gates.
+	"actionsrunway":         1,
 	"agentqueue":            2, // bounded agent desired-state planner and crash-safe store (#8875, #8876); composes flock for serialized durable state updates.
 	"supervisionpolicy":     2, // typed fault-domain, bounded restart, and epoch-fenced adoption policy (#8909, #9053); composes flock for cross-process child takeover.
 	"hostdiag":              3,

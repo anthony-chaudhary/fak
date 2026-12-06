@@ -442,6 +442,8 @@ func dispatchCoreVerbB(name string, args []string) bool {
 		// documented `fak chatops` since it landed, but the verb was never routed here, so
 		// every invocation fell through to the unknown-verb path.
 		cmdChatOps(args)
+	case "actions":
+		os.Exit(runActions(os.Stdout, os.Stderr, args))
 	case "release":
 		cmdRelease(args)
 	case "release-lock":
