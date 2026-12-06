@@ -293,3 +293,70 @@ func TestConcurrentAppendUnderAutoCompactRemainsSafe(t *testing.T) {
 		t.Fatalf("expected non-empty journal after concurrent appends")
 	}
 }
+
+func TestConcurrentAppendAndLoadFileReportNoNotFoundWindow(t *testing.T) {
+	const budget int64 = 2048
+	t.Setenv(EnvMaxBytes, fmt.Sprintf("%d", budget))
+
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.jsonl")
+	base := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+
+	if err := Append(path, Event{
+		Kind:  KindOpen,
+		ID:    "active-keep",
+		TS:    base.Format(time.RFC3339),
+		PID:   1001,
+		Agent: "codex",
+	}); err != nil {
+		t.Fatalf("seed append: %v", err)
+	}
+
+	stop := make(chan struct{})
+	readErrs := make(chan string, 16)
+	var readerWG sync.WaitGroup
+	for r := 0; r < 2; r++ {
+		readerWG.Add(1)
+		go func() {
+			defer readerWG.Done()
+			for {
+				select {
+				case <-stop:
+					return
+				default:
+					_, health := LoadFileReport(path)
+					if health.ReadError == "not_found" {
+						select {
+						case readErrs <- health.ReadError:
+						default:
+						}
+						return
+					}
+				}
+			}
+		}()
+	}
+
+	for i := 0; i < 120; i++ {
+		id := fmt.Sprintf("sess-%03d", i)
+		tsOpen := base.Add(time.Duration(i*2+1) * time.Second).Format(time.RFC3339)
+		tsClose := base.Add(time.Duration(i*2+2) * time.Second).Format(time.RFC3339)
+		if err := Append(path, Event{Kind: KindOpen, ID: id, TS: tsOpen, PID: 2000 + i, Agent: "worker"}); err != nil {
+			close(stop)
+			readerWG.Wait()
+			t.Fatalf("append open %d: %v", i, err)
+		}
+		if err := Append(path, Event{Kind: KindClose, ID: id, TS: tsClose, Reason: "done"}); err != nil {
+			close(stop)
+			readerWG.Wait()
+			t.Fatalf("append close %d: %v", i, err)
+		}
+	}
+
+	close(stop)
+	readerWG.Wait()
+	close(readErrs)
+	for kind := range readErrs {
+		t.Fatalf("LoadFileReport observed read error during compaction: %s", kind)
+	}
+}

@@ -301,6 +301,7 @@ func defaultBuildCommandRunner(ctx context.Context, dir string, env []string, ar
 	cmd := exec.CommandContext(ctx, argv[0], argv[1:]...)
 	cmd.Dir = dir
 	cmd.Env = env
+	configureBuildProcessTree(cmd)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr

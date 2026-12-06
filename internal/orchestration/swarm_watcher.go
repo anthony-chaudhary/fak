@@ -37,16 +37,17 @@ type SwarmWatcherStats struct {
 }
 
 type SwarmRemoteWatcher struct {
-	cfg       SwarmWatcherConfig
-	client    *http.Client
-	lastSeq   uint64
-	lastETag  string
-	stateETag string
-	swarmID   string
-	posts     []SwarmPost
-	polls     int
-	notMod    int
-	resyncs   int
+	cfg               SwarmWatcherConfig
+	client            *http.Client
+	lastSeq           uint64
+	lastETag          string
+	stateETag         string
+	swarmID           string
+	posts             []SwarmPost
+	polls             int
+	notMod            int
+	resyncs           int
+	mirrorInitialized bool
 }
 
 func NewSwarmRemoteWatcher(cfg SwarmWatcherConfig) (*SwarmRemoteWatcher, error) {
@@ -127,7 +128,7 @@ func (w *SwarmRemoteWatcher) PollOnce(ctx context.Context) (SwarmBoardDeltaRespo
 	}
 	delta.Posts = appended
 
-	if err := w.syncMirror(); err != nil {
+	if err := w.syncMirror(appended, needFullResync || !w.mirrorInitialized); err != nil {
 		return delta, true, err
 	}
 	if w.cfg.OnDelta != nil {
@@ -236,7 +237,7 @@ func (w *SwarmRemoteWatcher) Run(ctx context.Context, interval time.Duration) er
 	}
 }
 
-func (w *SwarmRemoteWatcher) syncMirror() error {
+func (w *SwarmRemoteWatcher) syncMirror(appended []SwarmPost, fullRewrite bool) error {
 	dir := strings.TrimSpace(w.cfg.MirrorDir)
 	if dir == "" {
 		return nil
@@ -244,8 +245,58 @@ func (w *SwarmRemoteWatcher) syncMirror() error {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
+	boardPath := filepath.Join(dir, "board.jsonl")
+	if fullRewrite {
+		buf, err := marshalBoardMirrorLines(w.posts)
+		if err != nil {
+			return err
+		}
+		tmpFile, err := os.CreateTemp(dir, ".board-*.tmp")
+		if err != nil {
+			return err
+		}
+		tmpName := tmpFile.Name()
+		if _, err := tmpFile.Write(buf); err != nil {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpName)
+			return err
+		}
+		if err := tmpFile.Close(); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+		if err := os.Chmod(tmpName, 0o600); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+		if err := os.Rename(tmpName, boardPath); err != nil {
+			_ = os.Remove(tmpName)
+			return err
+		}
+		w.mirrorInitialized = true
+		return nil
+	}
+	if len(appended) == 0 {
+		return nil
+	}
+	buf, err := marshalBoardMirrorLines(appended)
+	if err != nil {
+		return err
+	}
+	f, err := os.OpenFile(boardPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err != nil {
+		return err
+	}
+	if _, err := f.Write(buf); err != nil {
+		_ = f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func marshalBoardMirrorLines(posts []SwarmPost) ([]byte, error) {
 	var buf bytes.Buffer
-	for _, p := range w.posts {
+	for _, p := range posts {
 		row := SwarmBoardLine{
 			Seq:     p.Seq,
 			Agent:   p.Author,
@@ -255,10 +306,10 @@ func (w *SwarmRemoteWatcher) syncMirror() error {
 		}
 		b, err := json.Marshal(row)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		buf.Write(b)
 		buf.WriteByte('\n')
 	}
-	return os.WriteFile(filepath.Join(dir, "board.jsonl"), buf.Bytes(), 0o600)
+	return buf.Bytes(), nil
 }

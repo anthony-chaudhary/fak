@@ -359,3 +359,144 @@ func BenchmarkSwarmJSONLTailerAppend(b *testing.B) {
 		}
 	}
 }
+
+func TestSwarmTranscriptTailerIncrementalParity(t *testing.T) {
+	dir := t.TempDir()
+	trPath := filepath.Join(dir, "transcript.jsonl")
+	if err := os.WriteFile(trPath, nil, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	tailer := NewSwarmTranscriptTailer(trPath)
+
+	appendAndCheck := func(chunk string) {
+		t.Helper()
+		f, err := os.OpenFile(trPath, os.O_APPEND|os.O_WRONLY, 0o600)
+		if err != nil {
+			t.Fatalf("OpenFile: %v", err)
+		}
+		if _, err := f.WriteString(chunk); err != nil {
+			_ = f.Close()
+			t.Fatalf("WriteString: %v", err)
+		}
+		_ = f.Close()
+
+		got, _, err := tailer.Refresh()
+		if err != nil {
+			t.Fatalf("Refresh: %v", err)
+		}
+		want, err := SummarizeTranscriptFile(trPath)
+		if err != nil {
+			t.Fatalf("SummarizeTranscriptFile: %v", err)
+		}
+		got.ModTime = time.Time{}
+		want.ModTime = time.Time{}
+		if got != want {
+			t.Fatalf("incremental summary mismatch:\n got: %+v\nwant: %+v", got, want)
+		}
+	}
+
+	appendAndCheck(`{"step_index":0,"type":"USER_INPUT","content":"hello"}` + "\n")
+	appendAndCheck(`{"step_index":1,"type":"PLANNER_RESPONSE","thinking":"# Planning\nDetails"}` + "\n")
+	appendAndCheck(`{"step_index":2,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"run_command","toolSummary":"Running tests"}]}` + "\n")
+	appendAndCheck(`{"step_index":3,"type":"GENERIC","status":"DONE"}` + "\n")
+	appendAndCheck(`{"step_index":4,"type":"PLANNER_RESPONSE","tool_calls":[{"name":"swarm_wait"}]}` + "\n")
+	appendAndCheck(`{"step_index":5,"type":"GENERIC","status":"DONE"}` + "\n")
+	appendAndCheck("\nnot-json\n")
+	appendAndCheck(`{"step_index":6,"type":"PLANNER_RESPONSE","content":"Should we proceed?","tool_calls":[]}` + "\n")
+
+	if err := os.WriteFile(trPath, []byte(`{"step_index":0,"type":"PLANNER_RESPONSE","content":"Reset done","tool_calls":[]}`+"\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile reset: %v", err)
+	}
+	got, delta, err := tailer.Refresh()
+	if err != nil {
+		t.Fatalf("Refresh after reset: %v", err)
+	}
+	if !delta.Reset {
+		t.Fatalf("expected delta.Reset=true after rewrite")
+	}
+	want, err := SummarizeTranscriptFile(trPath)
+	if err != nil {
+		t.Fatalf("SummarizeTranscriptFile after reset: %v", err)
+	}
+	got.ModTime = time.Time{}
+	want.ModTime = time.Time{}
+	if got != want {
+		t.Fatalf("reset summary mismatch:\n got: %+v\nwant: %+v", got, want)
+	}
+}
+
+func TestSwarmRemoteWatcherMirrorAppendsWithoutRewrite(t *testing.T) {
+	dir := t.TempDir()
+	mirrorDir := filepath.Join(t.TempDir(), "mirror")
+	now := time.Date(2026, 12, 6, 3, 0, 0, 0, time.UTC)
+	st := NewSwarm("mirror-sw", "qwen3.8", now)
+	if _, err := st.Add(SwarmAddRequest{Name: "worker", Brief: "First"}, now); err != nil {
+		t.Fatalf("Add: %v", err)
+	}
+	if err := SaveSwarmState(dir, st); err != nil {
+		t.Fatalf("SaveSwarmState: %v", err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	srv, err := StartSwarmSidecar(ctx, "127.0.0.1:0", SwarmSidecarOptions{Dir: dir})
+	if err != nil {
+		t.Fatalf("StartSwarmSidecar: %v", err)
+	}
+	defer srv.Close(context.Background())
+
+	watcher, err := NewSwarmRemoteWatcher(SwarmWatcherConfig{
+		BaseURL:   srv.URL(),
+		MirrorDir: mirrorDir,
+	})
+	if err != nil {
+		t.Fatalf("NewSwarmRemoteWatcher: %v", err)
+	}
+
+	if _, changed, err := watcher.PollOnce(ctx); err != nil || !changed {
+		t.Fatalf("poll 1: changed=%v err=%v", changed, err)
+	}
+	boardPath := filepath.Join(mirrorDir, "board.jsonl")
+	info1, err := os.Stat(boardPath)
+	if err != nil {
+		t.Fatalf("stat board.jsonl 1: %v", err)
+	}
+
+	if _, _, err := st.Post("worker", "@coordinator second", now.Add(time.Second)); err != nil {
+		t.Fatalf("Post: %v", err)
+	}
+	if err := SaveSwarmState(dir, st); err != nil {
+		t.Fatalf("SaveSwarmState 2: %v", err)
+	}
+	if _, changed, err := watcher.PollOnce(ctx); err != nil || !changed {
+		t.Fatalf("poll 2: changed=%v err=%v", changed, err)
+	}
+	info2, err := os.Stat(boardPath)
+	if err != nil {
+		t.Fatalf("stat board.jsonl 2: %v", err)
+	}
+	if !os.SameFile(info1, info2) {
+		t.Fatalf("expected incremental mirror append to preserve board.jsonl file identity")
+	}
+	if info2.Size() <= info1.Size() {
+		t.Fatalf("expected board.jsonl size to grow: %d -> %d", info1.Size(), info2.Size())
+	}
+
+	fresh := NewSwarm("mirror-sw-reset", "qwen3.8", now.Add(2*time.Second))
+	if _, err := fresh.Add(SwarmAddRequest{Name: "worker", Brief: "Fresh"}, now.Add(2*time.Second)); err != nil {
+		t.Fatalf("Add fresh: %v", err)
+	}
+	if err := SaveSwarmState(dir, fresh); err != nil {
+		t.Fatalf("SaveSwarmState fresh: %v", err)
+	}
+	if d, changed, err := watcher.PollOnce(ctx); err != nil || !changed || !d.Reset {
+		t.Fatalf("poll 3 reset: d=%+v changed=%v err=%v", d, changed, err)
+	}
+	info3, err := os.Stat(boardPath)
+	if err != nil {
+		t.Fatalf("stat board.jsonl 3: %v", err)
+	}
+	if os.SameFile(info2, info3) {
+		t.Fatalf("expected full resync to atomically replace board.jsonl")
+	}
+}

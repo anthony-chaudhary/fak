@@ -179,14 +179,148 @@ func (t *SwarmJSONLTailer) captureAnchors(f *os.File, offset int64) error {
 }
 
 type SwarmTranscriptTailer struct {
-	tailer  *SwarmJSONLTailer
-	lines   []string
-	summary SwarmTranscriptSummary
-	hasSum  bool
+	tailer           *SwarmJSONLTailer
+	totalLines       int
+	nonEmptyLines    int
+	lastStep         *transcriptStep
+	lastStepLineIdx  int
+	activity         string
+	activityKind     string
+	turnBroken       bool
+	turnPlanner      *transcriptStep
+	turnGenericCount int
+	turnWaitIdx      int
+	turnWaitDone     bool
+	summary          SwarmTranscriptSummary
+	hasSum           bool
 }
 
 func NewSwarmTranscriptTailer(path string) *SwarmTranscriptTailer {
-	return &SwarmTranscriptTailer{tailer: NewSwarmJSONLTailer(path)}
+	return &SwarmTranscriptTailer{
+		tailer:      NewSwarmJSONLTailer(path),
+		turnWaitIdx: -1,
+	}
+}
+
+func (t *SwarmTranscriptTailer) resetSummary() {
+	t.totalLines = 0
+	t.nonEmptyLines = 0
+	t.lastStep = nil
+	t.lastStepLineIdx = 0
+	t.activity = ""
+	t.activityKind = ""
+	t.turnBroken = false
+	t.turnPlanner = nil
+	t.turnGenericCount = 0
+	t.turnWaitIdx = -1
+	t.turnWaitDone = false
+	t.summary = SwarmTranscriptSummary{}
+	t.hasSum = false
+}
+
+func (t *SwarmTranscriptTailer) breakTurn() {
+	t.turnBroken = true
+	t.turnPlanner = nil
+	t.turnGenericCount = 0
+	t.turnWaitIdx = -1
+	t.turnWaitDone = false
+}
+
+func (t *SwarmTranscriptTailer) foldLines(lines []string) {
+	for _, raw := range lines {
+		idx := t.totalLines
+		t.totalLines++
+		if strings.TrimSpace(raw) == "" {
+			t.breakTurn()
+			continue
+		}
+		t.nonEmptyLines++
+		var st transcriptStep
+		if err := json.Unmarshal([]byte(raw), &st); err != nil || st.Type == "" {
+			t.breakTurn()
+			continue
+		}
+		stepCopy := st
+		t.lastStep = &stepCopy
+		t.lastStepLineIdx = idx
+		switch st.Type {
+		case "USER_INPUT":
+			t.activity = ""
+			t.activityKind = ""
+			t.breakTurn()
+		case "PLANNER_RESPONSE":
+			hasWait := false
+			var lastLabel string
+			waitIdx := -1
+			for tcIdx, tc := range st.ToolCalls {
+				if tc.Name == "swarm_wait" {
+					hasWait = true
+					if waitIdx < 0 {
+						waitIdx = tcIdx
+					}
+				}
+				if lbl := describeTranscriptToolCall(tc); lbl != "" {
+					lastLabel = lbl
+				}
+			}
+			if hasWait {
+				t.activity = ""
+				t.activityKind = ""
+			} else if lastLabel != "" {
+				t.activity = lastLabel
+				t.activityKind = "tool"
+			} else if heading := thinkingHeading(st.Thinking); heading != "" {
+				t.activity = heading
+				t.activityKind = "thinking"
+			}
+			t.turnBroken = false
+			t.turnPlanner = &stepCopy
+			t.turnGenericCount = 0
+			t.turnWaitIdx = waitIdx
+			t.turnWaitDone = false
+		case "GENERIC":
+			if t.turnPlanner != nil && !t.turnBroken {
+				if t.turnWaitIdx >= 0 && t.turnGenericCount == t.turnWaitIdx {
+					t.turnWaitDone = st.Status == "DONE"
+				}
+				t.turnGenericCount++
+			}
+		default:
+			t.breakTurn()
+		}
+	}
+}
+
+func (t *SwarmTranscriptTailer) buildSummary(mtime time.Time) SwarmTranscriptSummary {
+	out := SwarmTranscriptSummary{
+		Steps:        t.nonEmptyLines,
+		Activity:     t.activity,
+		ActivityKind: t.activityKind,
+		ModTime:      mtime.UTC(),
+	}
+	if t.lastStep != nil {
+		out.LastType = t.lastStep.Type
+		out.LastStatus = t.lastStep.Status
+		out.LastError = oneLine(t.lastStep.Error, 240)
+		if t.lastStep.StepIndex != nil && *t.lastStep.StepIndex >= 0 {
+			inferred := *t.lastStep.StepIndex + 1 + (t.totalLines - 1 - t.lastStepLineIdx)
+			if inferred > out.Steps {
+				out.Steps = inferred
+			}
+		}
+		if t.lastStep.Type == "PLANNER_RESPONSE" && len(t.lastStep.ToolCalls) == 0 {
+			out.Replied = true
+			out.ReplyAsk = extractReplyQuestion(t.lastStep.Content)
+		}
+	}
+	if !t.turnBroken && t.turnPlanner != nil {
+		if len(t.turnPlanner.ToolCalls) == 0 {
+			out.Idle = t.turnGenericCount == 0
+		} else {
+			out.Idle = t.turnWaitIdx >= 0 && t.turnGenericCount >= len(t.turnPlanner.ToolCalls) && t.turnWaitDone
+		}
+	}
+	return out
 }
 
 func (t *SwarmTranscriptTailer) Refresh() (SwarmTranscriptSummary, SwarmJSONLDelta, error) {
@@ -198,20 +332,19 @@ func (t *SwarmTranscriptTailer) Refresh() (SwarmTranscriptSummary, SwarmJSONLDel
 		return SwarmTranscriptSummary{}, delta, err
 	}
 	if delta.Reset {
-		t.lines = nil
-		t.hasSum = false
+		t.resetSummary()
 	}
 	if len(delta.Lines) == 0 && t.hasSum && !delta.Reset {
 		return t.summary, delta, nil
 	}
 	if len(delta.Lines) > 0 {
-		t.lines = append(t.lines, delta.Lines...)
+		t.foldLines(delta.Lines)
 	}
 	var mtime time.Time
 	if t.tailer.lastInfo != nil {
 		mtime = t.tailer.lastInfo.ModTime().UTC()
 	}
-	t.summary = SummarizeTranscriptLines(t.lines, mtime)
+	t.summary = t.buildSummary(mtime)
 	t.hasSum = true
 	return t.summary, delta, nil
 }

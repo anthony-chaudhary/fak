@@ -9,8 +9,10 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRollupBuildExecutor(t *testing.T) {
@@ -249,4 +251,91 @@ func main() {
 			t.Fatalf("fetch required: code=%q err=%v res=%+v", Code(err), err, res)
 		}
 	})
+}
+
+func TestDefaultBuildCommandRunnerKillsProcessTreeOnCancel(t *testing.T) {
+	switch os.Getenv("FAKPACK_TEST_HELPER") {
+	case "child":
+		time.Sleep(30 * time.Second)
+		return
+	case "parent":
+		exe, err := os.Executable()
+		if err != nil {
+			t.Fatal(err)
+		}
+		child := exec.Command(exe, "-test.run=^TestDefaultBuildCommandRunnerKillsProcessTreeOnCancel$")
+		child.Env = append(os.Environ(), "FAKPACK_TEST_HELPER=child")
+		if err := child.Start(); err != nil {
+			t.Fatal(err)
+		}
+		pidFile := os.Getenv("FAKPACK_CHILD_PID_FILE")
+		if err := os.WriteFile(pidFile, []byte(strconv.Itoa(child.Process.Pid)), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		readyFile := os.Getenv("FAKPACK_READY_FILE")
+		if err := os.WriteFile(readyFile, []byte("ok"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(30 * time.Second)
+		return
+	}
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	pidFile := filepath.Join(dir, "child.pid")
+	readyFile := filepath.Join(dir, "ready")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	env := append(os.Environ(),
+		"FAKPACK_TEST_HELPER=parent",
+		"FAKPACK_CHILD_PID_FILE="+pidFile,
+		"FAKPACK_READY_FILE="+readyFile,
+	)
+
+	done := make(chan error, 1)
+	go func() {
+		_, _, runErr := defaultBuildCommandRunner(ctx, dir, env, []string{exe, "-test.run=^TestDefaultBuildCommandRunnerKillsProcessTreeOnCancel$"})
+		done <- runErr
+	}()
+
+	deadline := time.Now().Add(10 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, statErr := os.Stat(readyFile); statErr == nil {
+			break
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	pidBytes, err := os.ReadFile(pidFile)
+	if err != nil {
+		t.Fatalf("read child pid: %v", err)
+	}
+	childPID, err := strconv.Atoi(strings.TrimSpace(string(pidBytes)))
+	if err != nil {
+		t.Fatalf("parse child pid %q: %v", pidBytes, err)
+	}
+
+	cancel()
+
+	select {
+	case runErr := <-done:
+		if runErr == nil {
+			t.Fatalf("expected error on canceled command")
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("defaultBuildCommandRunner did not return promptly after cancel")
+	}
+
+	exitDeadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(exitDeadline) {
+		if !testProcessAlive(childPID) {
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("grandchild process %d still alive after context cancel", childPID)
 }

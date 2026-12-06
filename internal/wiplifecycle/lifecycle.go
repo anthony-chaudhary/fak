@@ -406,7 +406,7 @@ func pruneStore(store string, now time.Time, protectedID string, policy Retentio
 		if isStagingTempDir(name) {
 			if policy.StaleTmpAge > 0 {
 				info, infoErr := entry.Info()
-				if infoErr == nil && now.Sub(info.ModTime()) >= policy.StaleTmpAge {
+				if infoErr == nil && now.Sub(newestDirModTime(path, info.ModTime())) >= policy.StaleTmpAge {
 					size := dirSize(path)
 					if removeErr := os.RemoveAll(path); removeErr == nil {
 						result.RemovedTempDirs++
@@ -423,8 +423,10 @@ func pruneStore(store string, now time.Time, protectedID string, policy Retentio
 		if infoErr != nil {
 			continue
 		}
-		ts := operationTimestamp(path, name, info)
-		protected := name == protectedID || (policy.MinProtectAge > 0 && now.Sub(ts) < policy.MinProtectAge)
+		receipt, receiptErr := Read(filepath.Join(path, receiptFile))
+		inFlight := receiptErr == nil && strings.TrimSpace(receipt.FinishedAt) == ""
+		ts := operationTimestampFromReceipt(receipt, receiptErr, name, info)
+		protected := inFlight || name == protectedID || (policy.MinProtectAge > 0 && now.Sub(ts) < policy.MinProtectAge)
 		ops = append(ops, storedOperation{
 			name:      name,
 			path:      path,
@@ -472,7 +474,12 @@ func isStagingTempDir(name string) bool {
 }
 
 func operationTimestamp(dirPath, name string, info os.FileInfo) time.Time {
-	if receipt, err := Read(filepath.Join(dirPath, receiptFile)); err == nil {
+	receipt, err := Read(filepath.Join(dirPath, receiptFile))
+	return operationTimestampFromReceipt(receipt, err, name, info)
+}
+
+func operationTimestampFromReceipt(receipt Receipt, err error, name string, info os.FileInfo) time.Time {
+	if err == nil {
 		if receipt.FinishedAt != "" {
 			if parsed, parseErr := time.Parse(time.RFC3339Nano, receipt.FinishedAt); parseErr == nil {
 				return parsed
@@ -490,6 +497,20 @@ func operationTimestamp(dirPath, name string, info os.FileInfo) time.Time {
 		}
 	}
 	return info.ModTime()
+}
+
+func newestDirModTime(path string, dirMtime time.Time) time.Time {
+	newest := dirMtime
+	_ = filepath.WalkDir(path, func(_ string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if info, infoErr := d.Info(); infoErr == nil && info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	return newest
 }
 
 func dirSize(path string) int64 {

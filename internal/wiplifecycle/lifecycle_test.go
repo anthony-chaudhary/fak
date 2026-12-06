@@ -1,6 +1,7 @@
 package wiplifecycle
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -391,6 +392,9 @@ func TestPruneStoreReapsStaleTempDirsAndPreservesFresh(t *testing.T) {
 	}
 	staleTime := now.Add(-2 * time.Hour)
 	freshTime := now.Add(-10 * time.Minute)
+	if err := os.Chtimes(filepath.Join(staleDir, "before.json"), staleTime, staleTime); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chtimes(staleDir, staleTime, staleTime); err != nil {
 		t.Fatal(err)
 	}
@@ -494,5 +498,95 @@ func TestBeginAndFinishAutomaticallyPruneExpiredAndStaleEntries(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(store, receipt.OperationID)); err != nil {
 		t.Fatalf("Finish pruned active operation: %v", err)
+	}
+}
+
+func TestPruneStoreProtectsInFlightOperationsAndFreshTempDirChildren(t *testing.T) {
+	now := time.Date(2026, 12, 6, 18, 0, 0, 0, time.UTC)
+	store := t.TempDir()
+
+	inFlightID := "op-inflight"
+	inFlightDir := filepath.Join(store, inFlightID)
+	if err := os.MkdirAll(inFlightDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	inFlightReceipt := Receipt{
+		OperationID: inFlightID,
+		Kind:        "clear-out",
+		StartedAt:   now.Add(-3 * time.Hour).UTC().Format(time.RFC3339Nano),
+	}
+	rawReceipt, err := json.Marshal(inFlightReceipt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inFlightDir, receiptFile), rawReceipt, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(inFlightDir, "payload.bin"), make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	seedStoredOperation(t, store, "op-recent-finished", now.Add(-10*time.Minute), 4096)
+	seedStoredOperation(t, store, "op-old-finished", now.Add(-3*time.Hour), 4096)
+
+	activeTmp := filepath.Join(store, ".operation-active.tmp")
+	nestedDir := filepath.Join(activeTmp, "nested")
+	if err := os.MkdirAll(nestedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	activeChild := filepath.Join(nestedDir, "receipt.json")
+	if err := os.WriteFile(activeChild, []byte("{}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := now.Add(-2 * time.Hour)
+	freshTime := now.Add(-5 * time.Minute)
+	if err := os.Chtimes(activeTmp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(nestedDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(activeChild, freshTime, freshTime); err != nil {
+		t.Fatal(err)
+	}
+
+	staleTmp := filepath.Join(store, ".operation-stale.tmp")
+	if err := os.MkdirAll(staleTmp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	staleChild := filepath.Join(staleTmp, "before.json")
+	if err := os.WriteFile(staleChild, []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleChild, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(staleTmp, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := PruneStore(store, now, RetentionPolicy{
+		MaxOperations: 1,
+		MaxTotalBytes: 1,
+		MinProtectAge: time.Hour,
+		StaleTmpAge:   time.Hour,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.RemovedOperations != 1 || res.RemovedTempDirs != 1 {
+		t.Fatalf("unexpected prune result: %+v", res)
+	}
+	if _, err := os.Stat(inFlightDir); err != nil {
+		t.Fatalf("in-flight operation was pruned: %v", err)
+	}
+	if _, err := os.Stat(activeTmp); err != nil {
+		t.Fatalf("temp dir with fresh child was pruned: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(store, "op-old-finished")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("old finished operation was not pruned: err=%v", err)
+	}
+	if _, err := os.Stat(staleTmp); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("stale temp dir was not pruned: err=%v", err)
 	}
 }

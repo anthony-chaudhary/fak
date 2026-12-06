@@ -436,17 +436,12 @@ func marshalEventLines(evs []Event) ([][]byte, int64, error) {
 func replaceJournalFile(tmpName, path string) error {
 	var lastErr error
 	for attempt := 0; attempt < 20; attempt++ {
-		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := os.Rename(tmpName, path); err == nil {
+			return nil
+		} else {
 			lastErr = err
-			time.Sleep(5 * time.Millisecond)
-			continue
 		}
-		if err := os.Rename(tmpName, path); err != nil {
-			lastErr = err
-			time.Sleep(5 * time.Millisecond)
-			continue
-		}
-		return nil
+		time.Sleep(5 * time.Millisecond)
 	}
 	return lastErr
 }
