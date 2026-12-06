@@ -980,6 +980,7 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 	expectedRecipeDigest := fs.String("expected-recipe-digest", "", "expected lowercase sha256 recipe digest (required by accept-pending)")
 	var paths repeatedString
 	fs.Var(&paths, "paths", "path to scope the commit to (repeatable); omit to commit the whole applied diff")
+	pathsFile := fs.String("paths-file", "", "JSON string-array file of paths to scope the commit to (merged with --paths)")
 	var verifyClosures repeatedString
 	fs.Var(&verifyClosures, "verify-closure",
 		"path glob declaring the pre-land verification's dependency closure (repeatable); on a lost-CAS retry a GREEN verdict is reused only when the trunk delta touches none of these")
@@ -990,6 +991,13 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 		return returnEarly(workerworktree.Result{OK: false, Code: "LAND_STRAY_ARGS",
 			Reason: "unexpected positional arguments; pass one --paths flag per path",
 			Detail: strings.Join(fs.Args(), " ")}, 2)
+	}
+	if pf := strings.TrimSpace(*pathsFile); pf != "" {
+		filePaths, err := loadWorktreeWorkerPathsFile(pf)
+		if err != nil {
+			return returnEarly(workerworktree.Result{OK: false, Code: "LAND_PATHS_FILE_INVALID", Reason: err.Error()}, 2)
+		}
+		paths = append(paths, filePaths...)
 	}
 	sourceRequested := false
 	fs.Visit(func(f *flag.Flag) {
@@ -1276,6 +1284,18 @@ func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, wor
 	}
 	runBoundedAutomaticColdReapHook(repoRoot)
 	return res, 0
+}
+
+func loadWorktreeWorkerPathsFile(path string) ([]string, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read --paths-file %q: %w", path, err)
+	}
+	var items []string
+	if err := json.Unmarshal(raw, &items); err != nil {
+		return nil, fmt.Errorf("decode --paths-file %q as JSON string array: %w", path, err)
+	}
+	return items, nil
 }
 
 func worktreeWorkerLand(argv []string) {
