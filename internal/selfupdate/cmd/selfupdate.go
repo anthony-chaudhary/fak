@@ -77,6 +77,7 @@ func Run(argv []string) {
 	sourceRef := fs.String("ref", "origin/main", "origin branch or tag to build (mutually exclusive with --revision)")
 	sourceRevision := fs.String("revision", "", "full 40-hex source commit to build (mutually exclusive with --ref)")
 	buildGC := fs.Bool("build-gc", false, "plan stale self-update build-worktree GC and exit (JSON; dry-run by default)")
+	scoreCandidateCache := fs.String("score-candidate-cache", "", "score self-update candidate cache adoption/health from a JSONL receipts file and exit (JSON)")
 	recoverIdentity := fs.Bool("recover-identity", false, "quarantine malformed install identity under the normal self-update lock and exit (JSON)")
 	applyBuildGC := fs.Bool("apply", false, "apply --build-gc removals after conservative revalidation")
 	manifestURL := fs.String("manifest-url", "", "opt in to signed conditional update selection from this HTTPS endpoint")
@@ -157,6 +158,12 @@ func Run(argv []string) {
 		fmt.Fprintln(os.Stderr, "self-update:", sourceErr)
 		emitSelfUpdateOutcome(outcomePrepareFailed, installTargetOr(*target), sourceErr.Error())
 		os.Exit(2)
+	}
+	if strings.TrimSpace(*scoreCandidateCache) != "" {
+		if code := runSelfUpdateCandidateCacheScorecard(*scoreCandidateCache, os.Stdout, os.Stderr); code != 0 {
+			os.Exit(code)
+		}
+		return
 	}
 	if handleBuildGC(*root, *buildGC, *applyBuildGC, *check) {
 		return
