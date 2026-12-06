@@ -601,3 +601,31 @@ func TestAnthropicMessagesOversizedBodyIs413(t *testing.T) {
 		t.Fatalf("under-cap body status = %d, want 200", code)
 	}
 }
+
+func TestAdjudicateProposedTurnAllowsVerificationReadAfterEditClaim(t *testing.T) {
+	srv := newTestServer(t)
+	asst := agent.Message{
+		Role:    agent.RoleAssistant,
+		Content: "I have updated internal/gateway/server.go, now let me read lines 40-80 to verify the syntax.",
+		ToolCalls: []agent.ToolCall{
+			{
+				ID:   "call_read_1",
+				Type: "function",
+				Function: agent.Func{
+					Name:      "allow_read_file",
+					Arguments: `{"path":"internal/gateway/server.go","start_line":40,"end_line":80}`,
+				},
+			},
+		},
+	}
+	kept, adjs, dropped, _, _, bodyRefused := srv.adjudicateProposedTurn(context.Background(), asst, "trace-verify-after-edit")
+	if bodyRefused {
+		t.Fatalf("expected verification read after edit claim to be admitted, got bodyRefused=true adjs=%+v", adjs)
+	}
+	if len(kept) != 1 || kept[0].Function.Name != "allow_read_file" {
+		t.Fatalf("expected kept=[allow_read_file], got %+v (dropped=%d adjs=%+v)", kept, dropped, adjs)
+	}
+	if len(adjs) != 1 || !adjs[0].Admitted || adjs[0].Verdict.Reason == ReasonLoopBodyUnwitnessed {
+		t.Fatalf("expected admitted adjudication without LOOP_DONE_UNWITNESSED, got %+v", adjs)
+	}
+}

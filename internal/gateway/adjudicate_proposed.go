@@ -1058,7 +1058,7 @@ func conflictingArgumentAliasGroup(args map[string]json.RawMessage, aliases []st
 
 func (s *Server) adjudicateProposedTurn(ctx context.Context, asst agent.Message, reqTrace string) (kept []agent.ToolCall, adjs []ToolAdjudication, dropped int, servedText string, servedHits int, bodyRefused bool) {
 	kept, adjs, dropped, servedText, servedHits = s.adjudicateProposedServed(ctx, asst.ToolCalls, reqTrace)
-	if !turnBodyClaimsCompletedEdit(asst.Content) || !turnHasAdmittedCall(adjs) || turnHasEffectCapableCall(kept) {
+	if !turnBodyClaimsCompletedEdit(asst.Content) || !turnHasAdmittedCall(adjs) || turnHasEffectCapableCall(kept) || (turnHasVerificationCall(asst.ToolCalls) && turnBodyIndicatesVerification(asst.Content)) {
 		return kept, adjs, dropped, servedText, servedHits, false
 	}
 	residual := WireVerdict{
@@ -1142,6 +1142,27 @@ func turnBodyNamesEditableArtifact(body string) bool {
 func turnHasAdmittedCall(adjs []ToolAdjudication) bool {
 	for _, adj := range adjs {
 		if adj.Admitted {
+			return true
+		}
+	}
+	return false
+}
+
+func turnBodyIndicatesVerification(content string) bool {
+	body := " " + strings.ToLower(strings.Join(strings.Fields(content), " ")) + " "
+	return containsAnySubstring(body, []string{
+		" verify", " check", " confirm", " inspect", " validate", " review",
+		" let me read ", " now read ", " reading ", " test ", " tests ",
+	})
+}
+
+func turnHasVerificationCall(calls []agent.ToolCall) bool {
+	for _, tc := range calls {
+		name := strings.ToLower(tc.Function.Name)
+		if containsAnySubstring(name, []string{
+			"read", "view", "grep", "glob", "diff", "test",
+			"inspect", "vet", "lint", "list",
+		}) {
 			return true
 		}
 	}
