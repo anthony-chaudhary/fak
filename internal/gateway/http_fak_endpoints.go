@@ -129,6 +129,7 @@ type EventsRequest struct {
 
 var eventsFilterKeys = map[string]bool{
 	"since": true, "verdict": true, "tool": true, "trace_id": true, "kind": true,
+	"stream": true, "subsystem": true,
 }
 
 type eventsFilter struct {
@@ -155,6 +156,30 @@ func (f eventsFilter) match(row journal.Row) bool {
 }
 
 func (s *Server) handleFakEvents(w http.ResponseWriter, r *http.Request) {
+	if r.Method == http.MethodGet {
+		q := r.URL.Query()
+		streamVal := strings.TrimSpace(q.Get("stream"))
+		if streamVal == "1" || strings.EqualFold(streamVal, "true") {
+			for key := range q {
+				if !eventsFilterKeys[key] {
+					writeErr(w, http.StatusBadRequest, "unknown query parameter "+strconv.Quote(key)+
+						"; supported: since, verdict, tool, trace_id, kind, stream, subsystem")
+					return
+				}
+			}
+			var since uint64
+			if v := q.Get("since"); v != "" {
+				n, err := strconv.ParseUint(v, 10, 64)
+				if err != nil {
+					writeErr(w, http.StatusBadRequest, "since must be a non-negative integer")
+					return
+				}
+				since = n
+			}
+			s.handleFakEventsStream(w, r, since, q.Get("subsystem"))
+			return
+		}
+	}
 	j := activeJournal()
 	if j == nil {
 		writeErr(w, http.StatusNotFound, "audit journal not enabled (set FAK_AUDIT_JOURNAL to a path)")

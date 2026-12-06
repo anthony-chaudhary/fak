@@ -141,6 +141,7 @@ var epFanoutExemptRoutes = map[string]string{
 	"/v1/fak/admit":                 epExemptNoDecode,
 	"/v1/fak/changes":               epExemptNoDecode,
 	"/v1/fak/events":                epExemptNoDecode,
+	"/v1/fak/mcp":                   epExemptNoDecode,
 	"/v1/fak/vcache/score":          epExemptNoDecode,
 	"/v1/fak/vcache/actions":        epExemptNoDecode,
 	"/v1/fak/usage/cache-alignment": epExemptNoDecode,

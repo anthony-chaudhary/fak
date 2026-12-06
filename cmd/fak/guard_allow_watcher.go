@@ -185,7 +185,11 @@ func startGuardAllowWatcher(ctx context.Context, reload gateway.PolicyReloadFunc
 // installing the base floor and beginning transport service. It never reloads
 // the base/profile or general allow/deny overlays.
 func startOperatorApprovalWatcherWithInitialRefresh(ctx context.Context, reload gateway.PolicyReloadFunc) context.CancelFunc {
-	w := newLoggedGuardAllowWatcher(reload)
+	return startServerOperatorApprovalWatcherWithInitialRefresh(ctx, reload, nil)
+}
+
+func startServerOperatorApprovalWatcherWithInitialRefresh(ctx context.Context, reload gateway.PolicyReloadFunc, srv *gateway.Server) context.CancelFunc {
+	w := newServerGuardAllowWatcher(reload, srv)
 	w.signature = guardOperatorApprovalLayersSignature
 	w.onSignatureError = clearServeOperatorApprovals
 	w.lastGood = ""
@@ -194,11 +198,32 @@ func startOperatorApprovalWatcherWithInitialRefresh(ctx context.Context, reload 
 }
 
 func newLoggedGuardAllowWatcher(reload gateway.PolicyReloadFunc) *guardAllowWatcher {
+	return newServerGuardAllowWatcher(reload, nil)
+}
+
+func newServerGuardAllowWatcher(reload gateway.PolicyReloadFunc, srv *gateway.Server) *guardAllowWatcher {
 	return newGuardAllowWatcher(guardAllowWatchInterval, reload, func(e guardAllowWatchEvent) {
-		if !e.Rejected {
+		if e.Rejected {
+			fmt.Fprintf(os.Stderr, "fak guard allow watcher: rejected; keeping last-good floor: %s\n", e.Detail)
+			if srv != nil {
+				srv.PublishWatcherEvent(gateway.WatcherEvent{
+					Subsystem:         "guard",
+					Status:            "rejected",
+					Error:             e.Detail,
+					Detail:            e.Detail,
+					LastGoodPreserved: true,
+				})
+			}
 			return
 		}
-		fmt.Fprintf(os.Stderr, "fak guard allow watcher: rejected; keeping last-good floor: %s\n", e.Detail)
+		if e.Reloaded && srv != nil {
+			srv.PublishWatcherEvent(gateway.WatcherEvent{
+				Subsystem:         "guard",
+				Status:            "reloaded",
+				Detail:            e.Detail,
+				LastGoodPreserved: true,
+			})
+		}
 	})
 }
 

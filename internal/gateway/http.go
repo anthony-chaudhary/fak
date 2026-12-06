@@ -82,6 +82,7 @@ func (s *Server) routeTable() []gatewayRoute {
 		{"/v1/fak/admit", s.handleFakAdmit},
 		{"/v1/fak/changes", s.handleFakChanges},
 		{"/v1/fak/events", s.handleFakEvents},
+		{"/v1/fak/mcp", s.handleFakControlMCP},
 		{"/v1/fak/vcache/score", s.handleFakVCacheScore},
 		{"/v1/fak/vcache/actions", s.handleFakVCacheActions},
 		{"/v1/fak/usage/cache-alignment", s.handleFakUsageCacheAlignment},

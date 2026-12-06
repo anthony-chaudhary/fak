@@ -52,19 +52,34 @@ func armRouteHotReload(ctx context.Context, srv *gateway.Server, manifestPath, a
 		return nil
 	}
 	watcher := modelroute.NewWatcher(manifestPath, live, 0, func(ev modelroute.ReloadEvent) {
+		digest := configFileDigest(ev.Path)
 		if ev.Err != nil {
 			fmt.Fprintf(os.Stderr, "fak: route-manifest reload REJECTED: %v\n", ev.Err)
-			// A rejected route swap kept last-good, but the refused edit is exactly what
-			// an auditor asks about (#3959): record it with the digest of the malformed
-			// bytes on disk. Nil journal → no-op, unjournaled serve stays byte-identical.
-			journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, ev.Path, configFileDigest(ev.Path), journal.ConfigSwapRejected, ev.Err.Error())
+			journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, ev.Path, digest, journal.ConfigSwapRejected, ev.Err.Error())
+			srv.PublishWatcherEvent(gateway.WatcherEvent{
+				Subsystem:         "route",
+				Status:            "rejected",
+				Path:              ev.Path,
+				Digest:            digest,
+				Error:             ev.Err.Error(),
+				LastGoodPreserved: true,
+				Reloads:           ev.Reloads,
+				Rejects:           ev.Rejects,
+			})
 			return
 		}
 		if ev.Reloaded {
 			fmt.Fprintf(os.Stderr, "fak: model-routing policy hot-reloaded from %s (reload #%d)\n", ev.Path, ev.Reloads)
-			// The live model-routing boundary just changed: record which bytes became
-			// authoritative (source path + sha256) as a durable CONFIG_SWAP row (#3959).
-			journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, ev.Path, configFileDigest(ev.Path), journal.ConfigSwapOK, "")
+			journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, ev.Path, digest, journal.ConfigSwapOK, "")
+			srv.PublishWatcherEvent(gateway.WatcherEvent{
+				Subsystem:         "route",
+				Status:            "reloaded",
+				Path:              ev.Path,
+				Digest:            digest,
+				LastGoodPreserved: true,
+				Reloads:           ev.Reloads,
+				Rejects:           ev.Rejects,
+			})
 		}
 	})
 	// Publish the SAME watcher behind POST /v1/fak/route/reload (#4003). Without this the
@@ -172,7 +187,20 @@ func (w *routeAccountsWatcher) applyFromFile() (modelroute.ReloadEvent, bool) {
 		reloads, rejects := w.reloads, w.rejects
 		w.mu.Unlock()
 		fmt.Fprintf(os.Stderr, "fak: route-accounts reload REJECTED: %v\n", perr)
-		journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, w.path, configFileDigest(w.path), journal.ConfigSwapRejected, perr.Error())
+		digest := configFileDigest(w.path)
+		journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, w.path, digest, journal.ConfigSwapRejected, perr.Error())
+		if w.srv != nil {
+			w.srv.PublishWatcherEvent(gateway.WatcherEvent{
+				Subsystem:         "route_accounts",
+				Status:            "rejected",
+				Path:              w.path,
+				Digest:            digest,
+				Error:             perr.Error(),
+				LastGoodPreserved: true,
+				Reloads:           reloads,
+				Rejects:           rejects,
+			})
+		}
 		return modelroute.ReloadEvent{
 			Path:    w.path,
 			Changed: true,
@@ -188,7 +216,19 @@ func (w *routeAccountsWatcher) applyFromFile() (modelroute.ReloadEvent, bool) {
 	reloads, rejects := w.reloads, w.rejects
 	w.mu.Unlock()
 	fmt.Fprintf(os.Stderr, "fak: route-accounts roster hot-reloaded from %s (reload #%d)\n", w.path, reloads)
-	journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, w.path, configFileDigest(w.path), journal.ConfigSwapOK, "")
+	digest := configFileDigest(w.path)
+	journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, w.path, digest, journal.ConfigSwapOK, "")
+	if w.srv != nil {
+		w.srv.PublishWatcherEvent(gateway.WatcherEvent{
+			Subsystem:         "route_accounts",
+			Status:            "reloaded",
+			Path:              w.path,
+			Digest:            digest,
+			LastGoodPreserved: true,
+			Reloads:           reloads,
+			Rejects:           rejects,
+		})
+	}
 	return modelroute.ReloadEvent{
 		Path:     w.path,
 		Changed:  true,

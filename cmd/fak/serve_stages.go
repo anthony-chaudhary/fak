@@ -832,7 +832,7 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 	// watcher performs a synchronous initial refresh before either transport accepts a
 	// request, closing the policy-load -> watcher-construction race, and its stop joins
 	// the polling goroutine before run returns.
-	stopAllowWatcher := startOperatorApprovalWatcherWithInitialRefresh(ctx, serveOperatorApprovalReloader())
+	stopAllowWatcher := startServerOperatorApprovalWatcherWithInitialRefresh(ctx, serveOperatorApprovalReloader(), rt.srv)
 	defer stopAllowWatcher()
 
 	// Hot-reload the routing policy (#842): when a manifest is installed, follow the
@@ -860,6 +860,9 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 	var kvReloadCtrl *kvReloadController
 	if rt.srv != nil && rt.srv.Planner() != nil {
 		kvReloadCtrl = newKVReloadController(rt.srv.Planner(), resolveKVReloadConfig(sf, os.Getenv), os.Stderr)
+		kvReloadCtrl.SetEventSink(func(ev gateway.WatcherEvent) {
+			rt.srv.PublishWatcherEvent(ev)
+		})
 		rt.srv.SetKVReloader(kvReloadCtrl)
 	}
 

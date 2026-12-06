@@ -123,6 +123,7 @@ func (s *Server) Close() {
 	if s.cacheStream != nil {
 		vdso.Default.SetCacheEventSink(nil)
 	}
+	s.closeWatcherEventBus()
 	s.kvEvictorMu.Lock()
 	ev := s.kvEvictor
 	s.kvEvictor = nil

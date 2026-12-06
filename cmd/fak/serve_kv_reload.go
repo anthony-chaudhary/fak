@@ -52,6 +52,28 @@ type kvReloadController struct {
 	lastAgentsHash string
 	prevIdentities map[string]string
 	status         gateway.KVReloadStatus
+	onEvent        func(gateway.WatcherEvent)
+}
+
+func (c *kvReloadController) SetEventSink(fn func(gateway.WatcherEvent)) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	c.onEvent = fn
+	c.mu.Unlock()
+}
+
+func (c *kvReloadController) emitEvent(ev gateway.WatcherEvent) {
+	if c == nil {
+		return
+	}
+	c.mu.Lock()
+	fn := c.onEvent
+	c.mu.Unlock()
+	if fn != nil {
+		fn(ev)
+	}
 }
 
 func resolveKVReloadConfig(sf *serveFlags, getenv func(string) string) kvReloadConfig {
@@ -390,9 +412,20 @@ func (c *kvReloadController) Reload(ctx context.Context, req gateway.KVReloadReq
 	out := c.status
 	c.mu.Unlock()
 
+	digest := ""
 	if promptPath != "" {
-		journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, promptPath, configFileDigest(promptPath), journal.ConfigSwapOK, "")
+		digest = configFileDigest(promptPath)
+		journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, promptPath, digest, journal.ConfigSwapOK, "")
 	}
+	c.emitEvent(gateway.WatcherEvent{
+		Subsystem:         "kv",
+		Status:            "reloaded",
+		Path:              promptPath,
+		Digest:            digest,
+		LastGoodPreserved: true,
+		Reloads:           out.Reloads,
+		Rejects:           out.Rejects,
+	})
 	return out, nil
 }
 
@@ -403,11 +436,24 @@ func (c *kvReloadController) recordReject(path string, err error) {
 	c.mu.Lock()
 	c.status.Rejects++
 	c.status.LastError = err.Error()
+	reloads, rejects := c.status.Reloads, c.status.Rejects
 	c.mu.Unlock()
 	c.logf("fak serve: kv reload REJECTED: %v\n", err)
+	digest := ""
 	if path != "" {
-		journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, path, configFileDigest(path), journal.ConfigSwapRejected, err.Error())
+		digest = configFileDigest(path)
+		journal.Active().AppendConfigSwap(journal.ConfigSwapRoute, path, digest, journal.ConfigSwapRejected, err.Error())
 	}
+	c.emitEvent(gateway.WatcherEvent{
+		Subsystem:         "kv",
+		Status:            "rejected",
+		Path:              path,
+		Digest:            digest,
+		Error:             err.Error(),
+		LastGoodPreserved: true,
+		Reloads:           reloads,
+		Rejects:           rejects,
+	})
 }
 
 func kvReloadSHA256Hex(b []byte) string {

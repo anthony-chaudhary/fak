@@ -134,7 +134,7 @@ func operatorPlaneRoute(path string) bool {
 		return true
 	}
 	switch route {
-	case "/v1/fak/policy/reload", "/v1/fak/route/reload", "/v1/fak/kv/reload", "/v1/fak/components", "/v1/fak/components/reload", "/v1/fak/components/rollback", "/v1/fak/revoke":
+	case "/v1/fak/policy/reload", "/v1/fak/route/reload", "/v1/fak/kv/reload", "/v1/fak/mcp", "/v1/fak/components", "/v1/fak/components/reload", "/v1/fak/components/rollback", "/v1/fak/revoke":
 		return true
 	}
 	return strings.HasPrefix(route, "/v1/control/") || strings.HasPrefix(route, "/v1/fak/control/")
