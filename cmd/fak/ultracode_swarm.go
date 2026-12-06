@@ -34,6 +34,7 @@ Subcommands:
   analytics Compute communication graph, member metrics, and tail projection
   plan      Get or set the declarative swarm plan (goal, tasks, threads)
   overview  Sanitize an untrusted narrator overview against the live board
+  eval      Run deterministic agent-swarm evaluation suite
   kill      Permanently terminate a worker (--landed required for share/branch)
   --selfcheck  Run deterministic offline swarm lifecycle verification`
 
@@ -87,6 +88,8 @@ func runUltracodeSwarm(stdout, stderr io.Writer, args []string) int {
 		return runUltracodeSwarmPlan(stdout, stderr, args[1:])
 	case "overview":
 		return runUltracodeSwarmOverview(stdout, stderr, args[1:])
+	case "eval":
+		return runEvalAgentSwarm(stdout, stderr, args[1:])
 	case "kill":
 		return runUltracodeSwarmKill(stdout, stderr, args[1:])
 	default:

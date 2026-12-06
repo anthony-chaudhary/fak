@@ -60,6 +60,9 @@ type agentFlags struct {
 	sysTools              *bool
 	mcpTools              *bool
 	subagents             *bool
+	swarm                 *bool
+	swarmDir              *string
+	swarmID               *string
 	routeManifest         *string
 	routeAccounts         *string
 	keepAwake             *string
@@ -111,6 +114,9 @@ func newAgentFlagSet() (*flag.FlagSet, *agentFlags) {
 	af.sysTools = fs.Bool("sys-tools", true, "arm safe read-only system and web utility tools (get_time, fetch_web, web_search); use --sys-tools=false to disable")
 	af.mcpTools = fs.Bool("mcp-tools", true, "arm native fak MCP features (fak_read, fak_tools_search, fak_adjudicate, fak_syscall); use --mcp-tools=false to disable")
 	af.subagents = fs.Bool("subagents", true, "arm kernel-mediated child subagent task tools (task_spawn, task_wait, task_status, task_cancel); enabled by default")
+	af.swarm = fs.Bool("swarm", true, "arm first-class board-coordinated swarm tool (swarm) backed by native subagents; use --swarm=false to disable")
+	af.swarmDir = fs.String("swarm-dir", "", "optional directory to persist swarm-state.json plus Antigravity swarm_board mirrors (board.jsonl, members.json)")
+	af.swarmID = fs.String("swarm-id", "", "optional swarm identifier (defaults to session id or agent-swarm)")
 	af.routeManifest = fs.String("route-manifest", "", "model-routing policy to install for the fak arm; each tool call is classified and a single-model PICK binds abi.ToolCall.Engine before kernel submit")
 	af.routeAccounts = fs.String("route-accounts", "", "model-account roster used to resolve routed model ids to account-bound engine routes")
 	af.keepAwake = fs.String("keep-awake", KeepAwakeOff, "prevent OS sleep during execution: off|while-active|always (default off)")
@@ -665,8 +671,9 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		planner = p
 	}
 
+	prof := agent.ResolveSubagentEffortProfile(*af.effort)
+	var swarmRunner agent.ChildTaskRunner
 	if *af.subagents {
-		prof := agent.ResolveSubagentEffortProfile(*af.effort)
 		if prof.SubagentsEnabled {
 			if isNative || interactive {
 				childOpts := []agent.RunOption{
@@ -680,14 +687,14 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 				if opt := agentReasoningProfileRunOption(af); opt != nil {
 					childOpts = append(childOpts, opt)
 				}
-				runner := newNativeChildTaskRunner(
+				swarmRunner = newNativeChildTaskRunner(
 					planner,
 					*af.maxTurns,
 					childOpts,
 					catalog,
 					adjudicator.Default.PolicySnapshot(),
 				)
-				runOpts = append(runOpts, agent.WithChildTaskRunner(prof.MaxActiveTasks, prof.MaxBacklogTasks, runner))
+				runOpts = append(runOpts, agent.WithChildTaskRunner(prof.MaxActiveTasks, prof.MaxBacklogTasks, swarmRunner))
 			} else {
 				taskCatalog, taskErr := agent.ArmTaskToolsWithLimits(prof.MaxActiveTasks, prof.MaxBacklogTasks)
 				must(taskErr)
@@ -695,6 +702,22 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 				catalog = append(catalog, taskCatalog...)
 			}
 		}
+	}
+	if *af.swarm && (isNative || interactive) {
+		swarmID := strings.TrimSpace(*af.swarmID)
+		if swarmID == "" {
+			swarmID = strings.TrimSpace(*af.session)
+		}
+		if swarmID == "" {
+			swarmID = "agent-swarm"
+		}
+		runOpts = append(runOpts, agent.WithSwarmRuntime(agent.SwarmRunConfig{
+			ID:           swarmID,
+			Dir:          *af.swarmDir,
+			DefaultModel: planner.Model(),
+			MaxActive:    prof.MaxActiveTasks,
+			Runner:       swarmRunner,
+		}))
 	}
 	if len(catalog) > 0 {
 		runOpts = append(runOpts, agent.WithToolCatalog(catalog))

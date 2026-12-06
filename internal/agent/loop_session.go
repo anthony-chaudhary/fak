@@ -239,6 +239,9 @@ type runConfig struct {
 	taskTools      bool
 	childTasks     *childTaskRunConfig
 	taskState      *TaskState
+	swarmTools     bool
+	swarmConfig    *SwarmRunConfig
+	swarmRuntime   *SwarmRuntime
 	isolatedPolicy *adjudicator.Policy
 	contextControl bool
 	systemPrompt   string

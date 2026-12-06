@@ -610,6 +610,8 @@ func runArm(ctx context.Context, task string, fak bool, maxTurns int, log *[]tra
 	}
 	ctx = cfg.bindChildTaskState(ctx)
 	defer cfg.closeChildTaskState()
+	ctx = cfg.bindSwarmRuntime(ctx)
+	defer cfg.closeSwarmRuntime()
 	// Mid-flight mailbox (#5158): seal the verb mailbox on EVERY return path once the arm
 	// finishes, so a finished run refuses further mid-flight verbs with the closed
 	// terminal-session token. Nil-safe: no mailbox wired => a no-op.
@@ -620,7 +622,7 @@ func runArm(ctx context.Context, task string, fak bool, maxTurns int, log *[]tra
 	}
 	var k *kernel.Kernel
 	if fak {
-		isolated := cfg.taskState != nil || cfg.isolatedPolicy != nil
+		isolated := cfg.taskState != nil || cfg.swarmRuntime != nil || cfg.isolatedPolicy != nil
 		configureRuntime(!isolated)
 		if !isolated {
 			if cfg.policySnapshot != nil {
@@ -635,14 +637,21 @@ func runArm(ctx context.Context, task string, fak bool, maxTurns int, log *[]tra
 			if cfg.isolatedPolicy != nil {
 				policy = *cfg.isolatedPolicy
 			}
-			if cfg.taskState != nil {
-				allow := make(map[string]bool, len(policy.Allow)+4)
+			if cfg.taskState != nil || cfg.swarmRuntime != nil {
+				allow := make(map[string]bool, len(policy.Allow)+5)
 				for name, admitted := range policy.Allow {
 					allow[name] = admitted
 				}
-				for _, name := range taskToolNames() {
-					if _, denied := policy.Deny[name]; !denied {
-						allow[name] = true
+				if cfg.taskState != nil {
+					for _, name := range taskToolNames() {
+						if _, denied := policy.Deny[name]; !denied {
+							allow[name] = true
+						}
+					}
+				}
+				if cfg.swarmRuntime != nil {
+					if _, denied := policy.Deny[ToolSwarm]; !denied {
+						allow[ToolSwarm] = true
 					}
 				}
 				policy.Allow = allow
@@ -675,6 +684,7 @@ func runArm(ctx context.Context, task string, fak bool, maxTurns int, log *[]tra
 	messages := cfg.seedMessages(task)
 	tools := cfg.seedTools()
 	cfg.taskState.setChildPreamble(messages, tools)
+	cfg.swarmRuntime.setChildPreamble(messages, tools)
 
 	var terminated func() bool
 	ctx, terminated, cleanupTerminate := watchArmTermination(ctx, cfg.terminateSignal())

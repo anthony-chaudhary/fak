@@ -218,6 +218,18 @@ func (c runConfig) seedTools() []ToolDef {
 			base = append(append([]ToolDef(nil), base...), taskDefs...)
 		}
 	}
+	if c.swarmTools {
+		hasSwarm := false
+		for _, t := range base {
+			if t.Function.Name == ToolSwarm {
+				hasSwarm = true
+				break
+			}
+		}
+		if !hasSwarm {
+			base = append(append([]ToolDef(nil), base...), swarmToolDefs()...)
+		}
+	}
 	if c.contextControl {
 		hasCC := false
 		for _, t := range base {

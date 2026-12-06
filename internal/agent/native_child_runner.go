@@ -103,7 +103,7 @@ func NativeChildToolCatalog(parent []ToolDef, readOnly bool) []ToolDef {
 	for _, def := range parent {
 		name := def.Function.Name
 		switch name {
-		case ToolTaskSpawn, ToolTaskWait, ToolTaskStatus, ToolTaskCancel:
+		case ToolTaskSpawn, ToolTaskWait, ToolTaskStatus, ToolTaskCancel, ToolSwarm:
 			continue
 		}
 		if readOnly {

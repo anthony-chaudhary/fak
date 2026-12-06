@@ -33,6 +33,7 @@ type nativeAgentToolCapabilities struct {
 	MCP    bool `json:"mcp"`
 	Skills bool `json:"skills"`
 	Memory bool `json:"memory"`
+	Swarm  bool `json:"swarm,omitempty"`
 }
 
 type nativeAgentEnforcement struct {
