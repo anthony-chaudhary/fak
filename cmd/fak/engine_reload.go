@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/compute/sassclimb"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit/climb"
@@ -555,12 +556,16 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	timeout := fs.Duration("timeout", defaultRemoteClimbHTTPTimeout, "HTTP timeout for remote climb requests")
 	gatewayMode := fs.Bool("gateway", false, "drive live fak serve /v1/fak/components/reload CUDA batch climb")
 	op := fs.String("op", "", "CUDA kernel op slot (rmsnorm, swiglu, add) for --gateway mode")
+	sassPriors := fs.Bool("sass-priors", false, "rank candidates using embedded SASS corpus priors")
+	sassStaticGate := fs.Bool("sass-static-gate", false, "reject candidates failing static SASS audit before execution")
+	sassArch := fs.String("sass-arch", sassclimb.DefaultArch, "target SM architecture for SASS priors and static gate")
+	sassWinnerOut := fs.String("sass-winner-out", "", "append winning fak.sass-climb-pairs/1 JSONL records to this path")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(argv); err != nil {
 		return 2
 	}
 	if fs.NArg() != 0 || strings.TrimSpace(*candidatesCSV) == "" {
-		fmt.Fprintln(stderr, "usage: fak engine climb --candidates <p1,p2,...> [--url <addr>] [--baseline <path>] [--component decode-kernel] [--plane hardware] [--toolchain go] [--build-cmd \"...\"] [--promote-out <path>] [--tournament] [--concurrency N] [--continue-on-error] [--gateway] [--op rmsnorm] [--json]")
+		fmt.Fprintln(stderr, "usage: fak engine climb --candidates <p1,p2,...> [--url <addr>] [--baseline <path>] [--component decode-kernel] [--plane hardware] [--toolchain go] [--build-cmd \"...\"] [--promote-out <path>] [--tournament] [--concurrency N] [--continue-on-error] [--gateway] [--op rmsnorm] [--sass-priors] [--sass-static-gate] [--sass-arch sm_120] [--sass-winner-out <path>] [--json]")
 		return 2
 	}
 
@@ -578,6 +583,11 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 
 	var candidates []climb.HotReloadCandidate
 	buildArgs := strings.Fields(*buildCmd)
+	targetArch := strings.TrimSpace(*sassArch)
+	if targetArch == "" {
+		targetArch = sassclimb.DefaultArch
+	}
+	useSASS := *sassPriors || *sassStaticGate || strings.TrimSpace(*sassWinnerOut) != ""
 	for _, rawPath := range strings.Split(*candidatesCSV, ",") {
 		p := strings.TrimSpace(rawPath)
 		if p == "" {
@@ -587,6 +597,10 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 		if opName != "" {
 			candCfg = map[string]string{"op": opName}
 		}
+		candArch := ""
+		if useSASS {
+			candArch = targetArch
+		}
 		candidates = append(candidates, climb.HotReloadCandidate{
 			Name:        filepath.Base(p),
 			ComponentID: compID,
@@ -595,11 +609,35 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 			Toolchain:   *toolchain,
 			BuildCmd:    buildArgs,
 			Config:      candCfg,
+			OpFamily:    opName,
+			Arch:        candArch,
 		})
 	}
 	if len(candidates) == 0 {
 		fmt.Fprintln(stderr, "fak engine climb: at least one candidate is required")
 		return 2
+	}
+
+	var (
+		priorScorer climb.PriorScorer
+		staticGate  climb.StaticGate
+		winnerSink  climb.WinnerPairSink
+	)
+	if *sassPriors || *sassStaticGate {
+		adapter, adapterErr := sassclimb.NewEmbeddedAdapter(targetArch)
+		if adapterErr != nil {
+			fmt.Fprintf(stderr, "fak engine climb: %v\n", adapterErr)
+			return 1
+		}
+		if *sassPriors {
+			priorScorer = adapter
+		}
+		if *sassStaticGate {
+			staticGate = adapter
+		}
+	}
+	if outPath := strings.TrimSpace(*sassWinnerOut); outPath != "" {
+		winnerSink = sassclimb.NewCorpusFileWinnerPairSink(outPath)
 	}
 
 	var (
@@ -637,6 +675,9 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 			Tournament:         *tournament,
 			MaxConcurrency:     *concurrency,
 			ContinueOnError:    *continueOnErr,
+			PriorScorer:        priorScorer,
+			StaticGate:         staticGate,
+			WinnerPairSink:     winnerSink,
 		})
 	}
 	if err != nil {
@@ -645,11 +686,23 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	}
 
 	if *promoteOut != "" && report.BestGeneration > report.BaselineGeneration {
+		candByName := make(map[string]string, len(candidates))
+		for _, c := range candidates {
+			if c.Name != "" {
+				candByName[c.Name] = c.SourcePath
+			}
+		}
 		var winnerPath string
 		for i, rung := range report.Rungs {
-			if rung.Kept && rung.Receipt.Generation == report.BestGeneration && i < len(candidates) {
-				winnerPath = candidates[i].SourcePath
-				break
+			if rung.Kept && rung.Receipt.Generation == report.BestGeneration {
+				if p, ok := candByName[rung.Name]; ok && p != "" {
+					winnerPath = p
+					break
+				}
+				if i < len(candidates) {
+					winnerPath = candidates[i].SourcePath
+					break
+				}
 			}
 		}
 		if winnerPath != "" {

@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"sort"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 )
@@ -27,12 +28,15 @@ type Objective struct {
 }
 
 type Config struct {
-	Objective   Objective             `json:"objective"`
-	WarmupRuns  int                   `json:"warmup_runs"`
-	MeasureRuns int                   `json:"measure_runs"`
-	MinDeltaPct float64               `json:"min_delta_pct"`
-	EvalGates   []enginekit.EvalGate  `json:"-"`
-	ReceiptSink enginekit.ReceiptSink `json:"-"`
+	Objective      Objective             `json:"objective"`
+	WarmupRuns     int                   `json:"warmup_runs"`
+	MeasureRuns    int                   `json:"measure_runs"`
+	MinDeltaPct    float64               `json:"min_delta_pct"`
+	EvalGates      []enginekit.EvalGate  `json:"-"`
+	ReceiptSink    enginekit.ReceiptSink `json:"-"`
+	PriorScorer    PriorScorer           `json:"-"`
+	StaticGate     StaticGate            `json:"-"`
+	WinnerPairSink WinnerPairSink        `json:"-"`
 }
 
 type Measurement struct {
@@ -41,24 +45,37 @@ type Measurement struct {
 }
 
 type Rung struct {
-	ID          string
-	Description string
-	Apply       func(context.Context) error
-	Measure     func(context.Context) (Measurement, error)
-	Revert      func(context.Context) error
+	ID             string
+	Description    string
+	KernelName     string            `json:"kernel_name,omitempty"`
+	OpFamily       string            `json:"op_family,omitempty"`
+	Arch           string            `json:"arch,omitempty"`
+	SourcePath     string            `json:"source_path,omitempty"`
+	ArtifactPath   string            `json:"artifact_path,omitempty"`
+	Disasm         string            `json:"disasm,omitempty"`
+	RegCount       int               `json:"reg_count,omitempty"`
+	LocalSizeBytes int               `json:"local_size_bytes,omitempty"`
+	Cost           float64           `json:"cost,omitempty"`
+	Config         map[string]string `json:"config,omitempty"`
+	Apply          func(context.Context) error
+	Measure        func(context.Context) (Measurement, error)
+	Revert         func(context.Context) error
 }
 
 type RungResult struct {
-	ID            string                 `json:"id"`
-	Description   string                 `json:"description,omitempty"`
-	BaselineValue float64                `json:"baseline_value"`
-	MeasuredValue float64                `json:"measured_value"`
-	DeltaPct      float64                `json:"delta_pct"`
-	GatesPassed   bool                   `json:"gates_passed"`
-	GateResults   []enginekit.EvalResult `json:"gate_results,omitempty"`
-	Kept          bool                   `json:"kept"`
-	Reverted      bool                   `json:"reverted"`
-	Reason        string                 `json:"reason,omitempty"`
+	ID             string                 `json:"id"`
+	Description    string                 `json:"description,omitempty"`
+	BaselineValue  float64                `json:"baseline_value"`
+	MeasuredValue  float64                `json:"measured_value"`
+	DeltaPct       float64                `json:"delta_pct"`
+	GatesPassed    bool                   `json:"gates_passed"`
+	GateResults    []enginekit.EvalResult `json:"gate_results,omitempty"`
+	PriorScore     *PriorScore            `json:"prior_score,omitempty"`
+	StaticRejected bool                   `json:"static_rejected,omitempty"`
+	StaticFindings []string               `json:"static_findings,omitempty"`
+	Kept           bool                   `json:"kept"`
+	Reverted       bool                   `json:"reverted"`
+	Reason         string                 `json:"reason,omitempty"`
 }
 
 type ClimbReceipt struct {
@@ -106,8 +123,63 @@ func (r *Runner) Run(ctx context.Context, measureBaseline func(context.Context) 
 		Rungs:         make([]RungResult, 0, len(rungs)),
 	}
 
+	type scheduledRung struct {
+		rung       Rung
+		priorScore *PriorScore
+		origIdx    int
+	}
+	ordered := make([]scheduledRung, len(rungs))
+	for i, rung := range rungs {
+		ordered[i] = scheduledRung{rung: rung, origIdx: i}
+		if r.cfg.PriorScorer != nil {
+			ps, err := r.cfg.PriorScorer.Score(ctx, priorCandidateFromRung(rung))
+			if err != nil {
+				return receipt, fmt.Errorf("climb: prior score rung %q: %w", rung.ID, err)
+			}
+			psCopy := ps
+			ordered[i].priorScore = &psCopy
+		}
+	}
+	if r.cfg.PriorScorer != nil && len(ordered) > 1 {
+		sort.SliceStable(ordered, func(i, j int) bool {
+			si := ordered[i].priorScore.EffectiveScore()
+			sj := ordered[j].priorScore.EffectiveScore()
+			if si != sj {
+				return si > sj
+			}
+			return ordered[i].origIdx < ordered[j].origIdx
+		})
+	}
+
 	currentBest := baseline.Value
-	for _, rung := range rungs {
+	prevKernel := "baseline"
+	prevDisasm := ""
+	for _, entry := range ordered {
+		rung := entry.rung
+		if r.cfg.StaticGate != nil {
+			sgRes, err := r.cfg.StaticGate.Check(ctx, staticCheckInputFromRung(rung))
+			if err != nil {
+				return receipt, fmt.Errorf("climb: static gate rung %q: %w", rung.ID, err)
+			}
+			if !sgRes.Passed {
+				reason := sgRes.Reason
+				if reason == "" {
+					reason = "rejected by static gate"
+				}
+				receipt.Rungs = append(receipt.Rungs, RungResult{
+					ID:             rung.ID,
+					Description:    rung.Description,
+					BaselineValue:  currentBest,
+					MeasuredValue:  currentBest,
+					PriorScore:     entry.priorScore,
+					StaticRejected: true,
+					StaticFindings: sgRes.Findings,
+					Reason:         reason,
+				})
+				continue
+			}
+		}
+
 		if rung.Measure == nil {
 			return receipt, fmt.Errorf("climb: rung %q has nil Measure function", rung.ID)
 		}
@@ -133,14 +205,55 @@ func (r *Runner) Run(ctx context.Context, measureBaseline func(context.Context) 
 			DeltaPct:      deltaPct,
 			GatesPassed:   gatesPassed,
 			GateResults:   gateResults,
+			PriorScore:    entry.priorScore,
 		}
 
 		if gatesPassed && deltaPct > r.cfg.MinDeltaPct {
+			prevBest := currentBest
 			res.Kept = true
 			res.Reason = fmt.Sprintf("improved by %.2f%% (min %.2f%%) with all gates green", deltaPct, r.cfg.MinDeltaPct)
 			currentBest = measured.Value
 			receipt.FinalValue = measured.Value
 			receipt.WinnerRungID = rung.ID
+
+			kernelAfter := rung.KernelName
+			if kernelAfter == "" {
+				kernelAfter = rung.ID
+			}
+			if r.cfg.WinnerPairSink != nil {
+				rootCause := ""
+				if entry.priorScore != nil {
+					rootCause = entry.priorScore.RootCausePipe
+				}
+				fixSummary := rung.Description
+				if fixSummary == "" {
+					fixSummary = res.Reason
+				}
+				pair := WinnerClimbPair{
+					Schema:         WinnerClimbPairSchema,
+					ID:             "climb-" + rung.ID,
+					OpFamily:       rung.OpFamily,
+					KernelBefore:   prevKernel,
+					KernelAfter:    kernelAfter,
+					TargetArch:     rung.Arch,
+					RootCausePipe:  rootCause,
+					BeforeSASSOrIR: splitDisasmLines(prevDisasm),
+					AfterSASSOrIR:  splitDisasmLines(rung.Disasm),
+					BeforeMetric:   fmt.Sprintf("%s=%.4f", r.cfg.Objective.Metric, prevBest),
+					AfterMetric:    fmt.Sprintf("%s=%.4f", r.cfg.Objective.Metric, measured.Value),
+					SpeedupNote:    fmt.Sprintf("%.2f%% improvement", deltaPct),
+					FixSummary:     fixSummary,
+					BitExactSafe:   gatesPassed,
+					ProvenanceTag:  "climb-runner",
+					LessonOrCommit: rung.ID,
+					SourceRef:      rung.SourcePath,
+				}
+				if err := r.cfg.WinnerPairSink.RecordWinnerPair(ctx, pair); err != nil {
+					return receipt, fmt.Errorf("climb: record winner pair %q: %w", rung.ID, err)
+				}
+			}
+			prevKernel = kernelAfter
+			prevDisasm = rung.Disasm
 		} else {
 			res.Reason = rejectionReason(gatesPassed, gateResults, deltaPct, r.cfg.MinDeltaPct)
 			if rung.Revert != nil {

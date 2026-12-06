@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
+	"github.com/anthony-chaudhary/fak/pkg/enginekit/climb"
 )
 
 type ScriptedProposer struct {
@@ -116,7 +117,9 @@ func (t *TrafficHeuristicProposer) Propose(_ context.Context, input ProposalInpu
 	return candidates[idx].prop, nil
 }
 
-type AdaptiveHeuristicProposer struct{}
+type AdaptiveHeuristicProposer struct {
+	PriorScorer climb.PriorScorer
+}
 
 func (a *AdaptiveHeuristicProposer) Name() string {
 	return "adaptive-heuristic"
@@ -133,7 +136,7 @@ func (a *AdaptiveHeuristicProposer) Propose(ctx context.Context, input ProposalI
 	return batch[0], nil
 }
 
-func (a *AdaptiveHeuristicProposer) ProposeBatch(_ context.Context, input ProposalInput, k int) ([]Proposal, error) {
+func (a *AdaptiveHeuristicProposer) ProposeBatch(ctx context.Context, input ProposalInput, k int) ([]Proposal, error) {
 	if k <= 0 {
 		k = 1
 	}
@@ -143,6 +146,28 @@ func (a *AdaptiveHeuristicProposer) ProposeBatch(_ context.Context, input Propos
 			Hypothesis: "retain incumbent best policy",
 			Policy:     input.BestPolicy,
 		}}, nil
+	}
+	if a.PriorScorer != nil {
+		for i := range ranked {
+			pc := climb.PriorCandidate{
+				ID:         canonicalPolicyDigest(ranked[i].prop.Policy),
+				Name:       ranked[i].prop.Policy.Hypothesis,
+				OpFamily:   input.Objective.Name,
+				Hypothesis: ranked[i].prop.Hypothesis,
+				Config:     ranked[i].prop.Policy.CustomParams,
+			}
+			ps, err := a.PriorScorer.Score(ctx, pc)
+			if err != nil {
+				return nil, fmt.Errorf("rsi: prior scorer: %w", err)
+			}
+			ranked[i].score += ps.EffectiveScore()
+		}
+		sort.SliceStable(ranked, func(i, j int) bool {
+			if ranked[i].score != ranked[j].score {
+				return ranked[i].score > ranked[j].score
+			}
+			return ranked[i].order < ranked[j].order
+		})
 	}
 	if k > len(ranked) {
 		k = len(ranked)

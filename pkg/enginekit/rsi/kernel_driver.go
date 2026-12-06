@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
+	"github.com/anthony-chaudhary/fak/pkg/enginekit/climb"
 )
 
 type JointRSIDriver struct{}
@@ -25,6 +26,7 @@ type jointLoopState struct {
 	incumbentScore  float64
 	activeDigest    string
 	bestPolicy      enginekit.ExternalPolicy
+	prevKernelName  string
 	seen            map[string]bool
 	seenDigests     []string
 	failureLessons  []string
@@ -78,6 +80,7 @@ func (d *JointRSIDriver) Run(ctx context.Context, cfg JointLoopConfig) (JointLoo
 		incumbentScore: baseEval.Score,
 		activeDigest:   activePolicy.PolicyDigest,
 		bestPolicy:     activePolicy,
+		prevKernelName: "baseline",
 		seen:           make(map[string]bool),
 		report: JointLoopReport{
 			Schema:             JointReportSchema,
@@ -240,6 +243,31 @@ func (s *jointLoopState) runJointBatchRound(ctx context.Context, round int, prop
 			continue
 		}
 		s.markSeen(digest)
+
+		if s.cfg.StaticGate != nil && prop.Kernel != nil {
+			sgIn := staticCheckInputFromKernelProposal(prop)
+			sgRes, sgErr := s.cfg.StaticGate.Check(ctx, sgIn)
+			if sgErr != nil {
+				lastRejectReason = fmt.Sprintf("static gate error: %v", sgErr)
+				lastRejectHypothesis = prop.Hypothesis
+				lastRejectKind = kind
+				lastRejectDigest = digest
+				s.addFailureLesson(fmt.Sprintf("round %d static gate error (%s): %v", round, prop.Hypothesis, sgErr))
+				continue
+			}
+			if !sgRes.Passed {
+				reason := sgRes.Reason
+				if reason == "" {
+					reason = "rejected by static gate"
+				}
+				lastRejectReason = "static gate: " + reason
+				lastRejectHypothesis = prop.Hypothesis
+				lastRejectKind = kind
+				lastRejectDigest = digest
+				s.addFailureLesson(fmt.Sprintf("round %d static gate rejected (%s): %s", round, prop.Hypothesis, reason))
+				continue
+			}
+		}
 
 		item := indexedJointProposal{
 			prop:   prop,
@@ -533,6 +561,13 @@ func (s *jointLoopState) runJointBatchRound(ctx context.Context, round int, prop
 		s.activeDigest = s.cfg.Runner.ActivePolicy().PolicyDigest
 		s.report.FinalScore = best.eval.Score
 		s.report.KeptRounds++
+		if s.cfg.WinnerPairSink != nil && best.prop.Kernel != nil {
+			pair := buildJointWinnerPair(round, s.cfg, s.prevKernelName, prevScore, best)
+			if err := s.cfg.WinnerPairSink.RecordWinnerPair(ctx, pair); err != nil {
+				return false, fmt.Errorf("round %d record winner pair: %w", round, err)
+			}
+			s.prevKernelName = pair.KernelAfter
+		}
 		s.report.Rounds = append(s.report.Rounds, JointRoundReceipt{
 			Round:             round,
 			Hypothesis:        best.prop.Hypothesis,
@@ -827,4 +862,71 @@ func evaluateRunner(
 		Observation:  obs,
 		GateFailures: failures,
 	}, nil
+}
+
+func staticCheckInputFromKernelProposal(prop JointProposal) climb.StaticCheckInput {
+	k := prop.Kernel
+	kernelName := k.Config["kernel_name"]
+	if kernelName == "" {
+		kernelName = k.ComponentID
+	}
+	return climb.StaticCheckInput{
+		CandidateName: prop.Hypothesis,
+		KernelName:    kernelName,
+		OpFamily:      k.Config["op_family"],
+		Arch:          k.Config["arch"],
+		SourcePath:    k.SourcePath,
+		ArtifactPath:  k.ArtifactPath,
+		Disasm:        k.Config["disasm"],
+		Config:        k.Config,
+	}
+}
+
+func buildJointWinnerPair(round int, cfg JointLoopConfig, prevKernel string, prevScore float64, best *jointBatchCandidate) climb.WinnerClimbPair {
+	k := best.prop.Kernel
+	kernelAfter := k.Config["kernel_name"]
+	if kernelAfter == "" {
+		kernelAfter = k.ComponentID
+	}
+	if kernelAfter == "" {
+		kernelAfter = best.prop.Hypothesis
+	}
+	opFamily := k.Config["op_family"]
+	if opFamily == "" {
+		opFamily = cfg.Objective.Name
+	}
+	hw := cfg.Runner.Engine().Spec().Hardware
+	backend := hw.Backend
+	arch := k.Config["arch"]
+	if arch == "" {
+		arch = hw.Device
+	}
+	afterDisasm := []string{}
+	if dis := strings.TrimSpace(k.Config["disasm"]); dis != "" {
+		for _, line := range strings.Split(dis, "\n") {
+			if trimmed := strings.TrimSpace(line); trimmed != "" {
+				afterDisasm = append(afterDisasm, trimmed)
+			}
+		}
+	}
+	return climb.WinnerClimbPair{
+		Schema:         climb.WinnerClimbPairSchema,
+		ID:             fmt.Sprintf("joint-round-%d", round),
+		OpFamily:       opFamily,
+		KernelBefore:   prevKernel,
+		KernelAfter:    kernelAfter,
+		Backend:        backend,
+		TargetArch:     arch,
+		RootCausePipe:  k.Config["root_cause_pipe"],
+		BeforeSASSOrIR: []string{},
+		AfterSASSOrIR:  afterDisasm,
+		BeforeMetric:   fmt.Sprintf("%s=%.4f", cfg.Objective.TargetMetric, prevScore),
+		AfterMetric:    fmt.Sprintf("%s=%.4f", cfg.Objective.TargetMetric, best.eval.Score),
+		SpeedupNote:    fmt.Sprintf("%.2f%% improvement", best.deltaPct),
+		FixSummary:     best.prop.Hypothesis,
+		BitExactSafe:   !best.parityChecked || best.parityPassed,
+		ProvenanceTag:  "joint-rsi-driver",
+		LessonOrCommit: best.digest,
+		SourceRef:      k.SourcePath,
+	}
 }

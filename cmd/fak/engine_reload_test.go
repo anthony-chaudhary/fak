@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/compute/sasscorpus"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
+	"github.com/anthony-chaudhary/fak/pkg/enginekit/climb"
 )
 
 func writeCLIKernelSource(t *testing.T, dir, name, prefix string, tau float64) string {
@@ -651,5 +653,72 @@ func TestEngineClimbGatewayFlagAndURLDetection(t *testing.T) {
 		if p != "/v1/fak/components/reload" || gotCompIDs[i] != "cuda-kernel" {
 			t.Fatalf("call %d path=%q component=%q", i, p, gotCompIDs[i])
 		}
+	}
+}
+
+func TestEngineClimbCLISassPriorsStaticGateAndWinnerOut(t *testing.T) {
+	srcDir := t.TempDir()
+	basePath := writeCLIKernelSource(t, srcDir, "base.go", "ok:", 10.0)
+	slowPath := writeCLIKernelSource(t, srcDir, "generic_slow.go", "ok:", 12.0)
+	fastPath := writeCLIKernelSource(t, srcDir, "iq_gemv_eliminate_i2f_u64_lop3.go", "ok:", 4.0)
+	promotePath := filepath.Join(srcDir, "promoted", "winner.go")
+	winnerOutPath := filepath.Join(srcDir, "winners", "pairs.jsonl")
+
+	var out, errOut bytes.Buffer
+	code := runEngineCommand(&out, &errOut, []string{
+		"climb",
+		"--baseline", basePath,
+		"--candidates", strings.Join([]string{slowPath, fastPath}, ","),
+		"--sass-priors",
+		"--sass-static-gate",
+		"--sass-arch", "sm_120",
+		"--sass-winner-out", winnerOutPath,
+		"--promote-out", promotePath,
+		"--json",
+	})
+	if code != 0 {
+		t.Fatalf("climb with sass flags code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
+	}
+
+	var report climb.HotReloadClimbReport
+	if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+		t.Fatalf("decode climb report: %v", err)
+	}
+	if report.KeptRungs != 1 || len(report.Rungs) != 2 {
+		t.Fatalf("unexpected report: kept=%d rungs=%d", report.KeptRungs, len(report.Rungs))
+	}
+	if report.Rungs[0].Name != filepath.Base(fastPath) {
+		t.Fatalf("expected prior-boosted %q to run first, got %q", filepath.Base(fastPath), report.Rungs[0].Name)
+	}
+	if report.Rungs[0].PriorScore == nil || report.Rungs[1].PriorScore == nil {
+		t.Fatalf("expected PriorScore on all rungs: %+v", report.Rungs)
+	}
+	if report.Rungs[0].PriorScore.Score <= report.Rungs[1].PriorScore.Score {
+		t.Fatalf("expected first rung score (%v) > second rung score (%v)", report.Rungs[0].PriorScore.Score, report.Rungs[1].PriorScore.Score)
+	}
+
+	promoted, err := os.ReadFile(promotePath)
+	if err != nil {
+		t.Fatalf("read promoted winner: %v", err)
+	}
+	wantWinner, _ := os.ReadFile(fastPath)
+	if string(promoted) != string(wantWinner) {
+		t.Fatalf("promoted winner does not match re-ordered winning candidate")
+	}
+
+	rawWinners, err := os.ReadFile(winnerOutPath)
+	if err != nil {
+		t.Fatalf("read winner jsonl: %v", err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(rawWinners)), "\n")
+	if len(lines) != 1 {
+		t.Fatalf("expected 1 winner jsonl line, got %d: %s", len(lines), string(rawWinners))
+	}
+	var pair sasscorpus.ClimbPairRecord
+	if err := json.Unmarshal([]byte(lines[0]), &pair); err != nil {
+		t.Fatalf("unmarshal ClimbPairRecord: %v", err)
+	}
+	if pair.Schema != sasscorpus.ClimbPairSchema || pair.TargetArch != "sm_120" || pair.ProvenanceTag != "measured" {
+		t.Fatalf("unexpected winner ClimbPairRecord: %+v", pair)
 	}
 }

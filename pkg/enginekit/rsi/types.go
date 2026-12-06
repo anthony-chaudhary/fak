@@ -4,6 +4,7 @@ import (
 	"context"
 
 	"github.com/anthony-chaudhary/fak/pkg/enginekit"
+	"github.com/anthony-chaudhary/fak/pkg/enginekit/climb"
 )
 
 const ReportSchema = "fak.engine.rsi.report/v1alpha1"
@@ -168,6 +169,8 @@ type JointLoopConfig struct {
 	Probes         []WorkloadProbe
 	Proposer       JointProposer
 	ScoreFunc      func(obj Objective, obs enginekit.TrafficObservation, interactiveTTFT []float64) float64
+	StaticGate     climb.StaticGate
+	WinnerPairSink climb.WinnerPairSink
 }
 
 type JointLoopReport struct {
