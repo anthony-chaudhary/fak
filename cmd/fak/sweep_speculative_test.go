@@ -434,8 +434,8 @@ func TestSweepSpeculativeTableFormatting(t *testing.T) {
 	requiredHeaders := []string{
 		"SPECULATIVE COMBINATORIAL SWEEP & PARETO FRONTIER",
 		"Hardware:     NVIDIA L4",
-		"Target Model: Qwen2.5-7B",
-		"Draft Model:  Qwen2.5-0.5B",
+		"Target Model: Qwen3.8-7B",
+		"Draft Model:  Qwen3.8-0.5B",
 		"PARETO OPTIMAL FRONTIER",
 		"Step Lat (ms)",
 		"TPOT (ms)",

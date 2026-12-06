@@ -55,9 +55,6 @@ type Config struct {
 
 	// Pressure-driven rebalancing
 	VacuumPressureRebalancing bool    `json:"vacuum_pressure_rebalancing"`
-	VacuumDampingFactor       float64 `json:"vacuum_damping_factor"`
-	VacuumDriftThreshold      float64 `json:"vacuum_drift_threshold"`
-	VacuumMinClassWeight      float64 `json:"vacuum_min_class_weight"`
 	VacuumEvictionRateNorm    float64 `json:"vacuum_eviction_rate_norm"`
 	VacuumWatermarkThreshold  float64 `json:"vacuum_watermark_threshold"`
 
@@ -65,11 +62,6 @@ type Config struct {
 	MigrateBatchSize        int `json:"migrate_batch_size"`
 	MaxConcurrentMigrations int `json:"max_concurrent_migrations"`
 	MigrateDrainBudget      int `json:"migrate_drain_budget"`
-
-	// Adaptive migration rate
-	MigrationP99TargetUs  int64 `json:"migration_p99_target_us"`
-	MigrationMinBatchSize int   `json:"migration_min_batch_size"`
-	MigrationMaxBatchSize int   `json:"migration_max_batch_size"`
 
 	// Observability
 	VerboseShardLogging bool   `json:"verbose_shard_logging"`
@@ -199,16 +191,11 @@ func DefaultConfig() Config {
 		VacuumUtilizationThreshold: 0.50,
 		VacuumMinAgeSeconds:        30,
 		VacuumPressureRebalancing:  true,
-		VacuumDampingFactor:        0.3,
-		VacuumDriftThreshold:       0.15,
-		VacuumMinClassWeight:       0.5,
 		VacuumEvictionRateNorm:     10.0,
 		VacuumWatermarkThreshold:   0.50,
 		MigrateBatchSize:           512,
 		MaxConcurrentMigrations:    2,
 		MigrateDrainBudget:         64,
-		MigrationMinBatchSize:      32,
-		MigrationMaxBatchSize:      2048,
 		ReplicaCount:               1,
 		GossipPort:                 19000,
 		GossipPingMs:               500,
@@ -545,25 +532,6 @@ func (c *Config) Validate() error {
 
 	if c.MemPressureThresholdPct < 0 || c.MemPressureThresholdPct > 50 {
 		return fmt.Errorf("mem_pressure_threshold_pct must be in [0, 50], got %.1f", c.MemPressureThresholdPct)
-	}
-
-	if c.MigrationP99TargetUs > 0 {
-		log.Printf("WARNING: migration_p99_target_us is deprecated and ignored (adaptive migration rate removed)")
-	}
-	if c.jsonKeys != nil && (c.jsonKeys["migration_min_batch_size"] || c.jsonKeys["migration_max_batch_size"]) {
-		log.Printf("WARNING: migration_min_batch_size / migration_max_batch_size are deprecated and ignored")
-	}
-
-	if c.jsonKeys != nil {
-		if c.jsonKeys["vacuum_damping_factor"] {
-			log.Printf("WARNING: vacuum_damping_factor is deprecated and ignored (pressure rebalancing simplified)")
-		}
-		if c.jsonKeys["vacuum_drift_threshold"] {
-			log.Printf("WARNING: vacuum_drift_threshold is deprecated and ignored (pressure rebalancing simplified)")
-		}
-		if c.jsonKeys["vacuum_min_class_weight"] {
-			log.Printf("WARNING: vacuum_min_class_weight is deprecated and ignored (pressure rebalancing simplified)")
-		}
 	}
 
 	if c.BudgetHeadroomGB < 1.0 {

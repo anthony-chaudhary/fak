@@ -54,8 +54,6 @@ func mkResults(live map[string]bool, models map[string][]string) []localProbeRes
 func TestGuardChooseLocalBackendPrecedence(t *testing.T) {
 	ollamaV1 := guardOpenAIV1Base("http://127.0.0.1:11434")
 	lmstudioV1 := guardOpenAIV1Base("http://127.0.0.1:1234")
-	qwen36V1 := guardOpenAIV1Base("http://127.0.0.1:8131")
-	llamaV1 := guardOpenAIV1Base("http://127.0.0.1:8080")
 
 	cases := []struct {
 		name      string
@@ -72,24 +70,6 @@ func TestGuardChooseLocalBackendPrecedence(t *testing.T) {
 			wantFound: false,
 		},
 		{
-			name:      "FAK Strix Halo server wins when live",
-			live:      map[string]bool{"FAK Strix Halo": true, "Ollama": true},
-			models:    map[string][]string{"FAK Strix Halo": {"qwen-2.5-coder-32b-instruct"}, "Ollama": {"llama3"}},
-			wantBase:  guardOpenAIV1Base("http://127.0.0.1:8080"),
-			wantModel: "qwen-2.5-coder-32b-instruct",
-			wantLabel: "FAK Strix Halo",
-			wantFound: true,
-		},
-		{
-			name:      "only llama.cpp live",
-			live:      map[string]bool{"llama.cpp": true},
-			models:    map[string][]string{"llama.cpp": {"local-model"}},
-			wantBase:  llamaV1,
-			wantModel: "local-model",
-			wantLabel: "llama.cpp",
-			wantFound: true,
-		},
-		{
 			name:      "ollama wins over lm studio when both live",
 			live:      map[string]bool{"Ollama": true, "LM Studio": true},
 			models:    map[string][]string{"Ollama": {"llama3"}, "LM Studio": {"phi"}},
@@ -104,24 +84,6 @@ func TestGuardChooseLocalBackendPrecedence(t *testing.T) {
 			models:    map[string][]string{"LM Studio": {"qwen2.5-coder:7b"}},
 			wantBase:  lmstudioV1,
 			wantModel: "qwen2.5-coder:7b",
-			wantLabel: "LM Studio",
-			wantFound: true,
-		},
-		{
-			name:      "qwen36 dogfood port is discoverable",
-			live:      map[string]bool{"Qwen3.6 local": true},
-			models:    map[string][]string{"Qwen3.6 local": {"lmstudio-community/Qwen3.6-27B-GGUF:Q4_K_M"}},
-			wantBase:  qwen36V1,
-			wantModel: "lmstudio-community/Qwen3.6-27B-GGUF:Q4_K_M",
-			wantLabel: "Qwen3.6 local",
-			wantFound: true,
-		},
-		{
-			name:      "lm studio default port wins over qwen dogfood port",
-			live:      map[string]bool{"LM Studio": true, "Qwen3.6 local": true},
-			models:    map[string][]string{"LM Studio": {"local-default"}, "Qwen3.6 local": {"qwen3.6"}},
-			wantBase:  lmstudioV1,
-			wantModel: "local-default",
 			wantLabel: "LM Studio",
 			wantFound: true,
 		},
@@ -146,9 +108,9 @@ func TestGuardChooseLocalBackendPrecedence(t *testing.T) {
 	}
 }
 
-func TestGuardLocalNothingDetectedMessageMentionsQwen36Port(t *testing.T) {
+func TestGuardLocalNothingDetectedMessage(t *testing.T) {
 	msg := guardLocalNothingDetectedMessage()
-	for _, want := range []string{"Ollama 127.0.0.1:11434", "LM Studio 127.0.0.1:1234", "Qwen3.6 dogfood 127.0.0.1:8131", "llama.cpp 127.0.0.1:8080"} {
+	for _, want := range []string{"Ollama 127.0.0.1:11434", "LM Studio 127.0.0.1:1234"} {
 		if !strings.Contains(msg, want) {
 			t.Fatalf("message missing %q:\n%s", want, msg)
 		}

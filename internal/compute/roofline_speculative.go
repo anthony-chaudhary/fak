@@ -118,9 +118,9 @@ func LookupModelCostProfile(name string) (ModelCostProfile, bool) {
 	norm = strings.ReplaceAll(norm, " ", "_")
 
 	switch norm {
-	case "qwen_7b", "qwen2_5_7b", "qwen7b", "7b":
+	case "qwen_7b", "qwen3_8_7b", "qwen7b", "7b":
 		return ModelCostProfile{
-			Name:           "Qwen2.5-7B",
+			Name:           "Qwen3.8-7B",
 			ActiveParams:   7_615_616_512,
 			NLayers:        28,
 			HiddenDim:      3584,
@@ -131,9 +131,9 @@ func LookupModelCostProfile(name string) (ModelCostProfile, bool) {
 			BytesPerKVElem: 2.0, // FP16/BF16 KV cache
 		}, true
 
-	case "qwen_0_5b", "qwen2_5_0_5b", "qwen_05b", "0_5b", "05b":
+	case "qwen_0_5b", "qwen3_8_0_5b", "qwen_05b", "0_5b", "05b":
 		return ModelCostProfile{
-			Name:           "Qwen2.5-0.5B",
+			Name:           "Qwen3.8-0.5B",
 			ActiveParams:   494_032_768,
 			NLayers:        24,
 			HiddenDim:      896,
@@ -144,9 +144,9 @@ func LookupModelCostProfile(name string) (ModelCostProfile, bool) {
 			BytesPerKVElem: 2.0,
 		}, true
 
-	case "qwen_72b", "qwen2_5_72b", "qwen72b", "72b":
+	case "qwen_72b", "qwen3_8_72b", "qwen72b", "72b":
 		return ModelCostProfile{
-			Name:           "Qwen2.5-72B",
+			Name:           "Qwen3.8-72B",
 			ActiveParams:   72_711_000_000,
 			NLayers:        80,
 			HiddenDim:      8192,

@@ -23,9 +23,6 @@ type VacuumConfig struct {
 
 	// Pressure-driven rebalancing (v0.13.0)
 	PressureRebalancing bool    // enable pressure-based weight adjustment (default true)
-	DampingFactor       float64 // 0.0-1.0: how fast weights adjust per cycle (default 0.3)
-	DriftThreshold      float64 // min relative change to trigger rebuild (default 0.15)
-	MinClassWeight      float64 // floor weight for any class (default 0.5)
 	EvictionRateNorm    float64 // evictions/sec that maps to pressure=1.0 (default 10.0)
 
 	// Proactive watermark (v0.24.0)

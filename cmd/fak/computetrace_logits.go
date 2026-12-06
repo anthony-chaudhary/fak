@@ -13,7 +13,6 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
-	computestrix "github.com/anthony-chaudhary/fak/internal/compute/strix"
 	"github.com/anthony-chaudhary/fak/internal/logitoracle"
 	fakmodel "github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/pathutil"
@@ -118,7 +117,6 @@ func runComputeTraceLogitsDump(stdout, stderr io.Writer, args []string) int {
 			return 1
 		}
 	}
-	halo, _, _ := computestrix.DetectPhysicalGFX1151("", "")
 	newSession := func() (logitoracle.Session, func(), error) {
 		var s *fakmodel.Session
 		if backend != nil {
@@ -129,13 +127,10 @@ func runComputeTraceLogitsDump(stdout, stderr io.Writer, args []string) int {
 		} else {
 			s = m.NewSession()
 		}
-		if halo && backend != nil {
-			s.SetExecutionPolicy(fakmodel.ExecutionPolicyDeviceOnly)
-		}
 		configureLogitDumpSession(s, q4k, *cpuOffloadExperts)
 		return s, s.Close, nil
 	}
-	identity := logitDumpIdentity(*gguf, backend, q4k, halo)
+	identity := logitDumpIdentity(*gguf, backend, q4k)
 	manifest, err := logitoracle.Dump(specs, logitoracle.DumpOptions{
 		Dir: *out, Label: *label, PrefillChunk: *chunk, DefaultPositions: *positions, TopK: *topK,
 		Teacher: teacherManifest, NewSession: newSession, Decode: decode,
@@ -201,8 +196,8 @@ func logitDumpEnv(environ []string) map[string]string {
 	return out
 }
 
-func logitDumpIdentity(gguf string, backend compute.Backend, q4k, halo bool) map[string]string {
-	id := map[string]string{"model_path": gguf, "q4k": strconv.FormatBool(q4k), "halo": strconv.FormatBool(halo),
+func logitDumpIdentity(gguf string, backend compute.Backend, q4k bool) map[string]string {
+	id := map[string]string{"model_path": gguf, "q4k": strconv.FormatBool(q4k),
 		"goos": runtime.GOOS, "goarch": runtime.GOARCH, "backend": "cpu"}
 	if info, err := os.Stat(gguf); err == nil {
 		id["model_bytes"] = strconv.FormatInt(info.Size(), 10)

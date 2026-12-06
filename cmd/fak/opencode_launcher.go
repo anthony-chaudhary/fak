@@ -41,7 +41,6 @@ type opencodeLaunchOptions struct {
 	noAudit         bool
 	quiet           bool
 	localAuto       bool
-	halo            bool
 	metal           bool
 	ggufPath        string
 	gpuBackend      string
@@ -219,8 +218,6 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 	noAudit := fs.Bool("no-audit", false, "disable guard's decision journal")
 	quiet := fs.Bool("quiet", false, "suppress guard's startup banner and exit summary")
 	localAuto := fs.Bool("local", false, "auto-detect a local OpenAI-compatible model server for guard's upstream")
-	halo := fs.Bool("halo", false, "target local AMD Strix Halo appliance server (http://127.0.0.1:8080/v1)")
-	strix := fs.Bool("strix", false, "alias for --halo")
 	metal := fs.Bool("metal", false, "with --gguf: require Apple Silicon Metal GPU acceleration")
 	ggufPath := fs.String("gguf", "", "run a local in-kernel GGUF model as guard's upstream")
 	gpuBackend := fs.String("backend", "", "with --gguf: compute backend")
@@ -274,30 +271,6 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 
-	if *halo || *strix {
-		if *baseURL == "" {
-			host := os.Getenv("FAK_HALO_HOST")
-			if host == "" {
-				host = os.Getenv("FAK_STRIX_HOST")
-			}
-			if host == "" {
-				host = "127.0.0.1:8080"
-			}
-			if !strings.HasPrefix(host, "http://") && !strings.HasPrefix(host, "https://") {
-				host = "http://" + host
-			}
-			if !strings.HasSuffix(host, "/v1") {
-				host = strings.TrimSuffix(host, "/") + "/v1"
-			}
-			*baseURL = host
-		}
-		if *model == "" {
-			*model = projectassets.ResolveDynamicHaloModel(resolvedWorkDir)
-		}
-		if !*quiet {
-			fmt.Fprintf(stderr, "fak opencode: targeting local Halo server at %s (model: %s)\n", *baseURL, *model)
-		}
-	}
 	*ggufPath = pathutil.ExpandTilde(*ggufPath)
 	*tokenizerPath = pathutil.ExpandTilde(*tokenizerPath)
 
@@ -362,7 +335,6 @@ func runOpencode(stdout, stderr io.Writer, argv []string) int {
 		noAudit:         *noAudit,
 		quiet:           *quiet,
 		localAuto:       *localAuto,
-		halo:            *halo || *strix,
 		metal:           *metal,
 		ggufPath:        *ggufPath,
 		gpuBackend:      *gpuBackend,
@@ -855,14 +827,12 @@ func runOpencodeConfig(stdout, stderr io.Writer, argv []string) int {
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", "127.0.0.1:8080", "fak serve gateway listen address")
 	model := fs.String("model", projectassets.DefaultOpenCodeModelID, "served model ID")
-	halo := fs.Bool("halo", false, "configure opencode.json for local AMD Strix Halo server")
-	strix := fs.Bool("strix", false, "alias for --halo")
 	mac := fs.Bool("mac", false, "configure opencode.json for native in-kernel Apple Silicon Metal inference")
 	nativeMetal := fs.Bool("native-metal", false, "alias for --mac")
 	write := fs.Bool("write", false, "write or update opencode.json in the current workspace")
 	dir := fs.String("dir", ".", "workspace directory containing opencode.json")
 	fs.Usage = func() {
-		fmt.Fprintln(stderr, "usage: fak opencode config [--write] [--addr ADDR] [--model MODEL] [--halo|--strix|--mac|--native-metal]")
+		fmt.Fprintln(stderr, "usage: fak opencode config [--write] [--addr ADDR] [--model MODEL] [--mac|--native-metal]")
 		fmt.Fprintln(stderr, "  e.g. fak opencode config --mac --write")
 		fmt.Fprintln(stderr, "")
 		fs.PrintDefaults()
@@ -876,8 +846,6 @@ func runOpencodeConfig(stdout, stderr io.Writer, argv []string) int {
 		if *model == projectassets.DefaultOpenCodeModelID || *model == "fak-local" {
 			*model = projectassets.DefaultOpenCodeMacModelID
 		}
-	} else if (*halo || *strix) && *model == projectassets.DefaultOpenCodeModelID {
-		*model = projectassets.ResolveDynamicHaloModel(*dir)
 	}
 	baseURL := *addr
 	if !strings.HasPrefix(baseURL, "http://") && !strings.HasPrefix(baseURL, "https://") {
@@ -887,11 +855,8 @@ func runOpencodeConfig(stdout, stderr io.Writer, argv []string) int {
 		baseURL = strings.TrimSuffix(baseURL, "/") + "/v1"
 	}
 	mode := projectassets.OpenCodeModeGateway
-	switch {
-	case macMode:
+	if macMode {
 		mode = projectassets.OpenCodeModeMac
-	case *halo || *strix:
-		mode = projectassets.OpenCodeModeHalo
 	}
 
 	if *write {

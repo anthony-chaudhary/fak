@@ -42,19 +42,9 @@ type localBackend struct {
 	parseModels func([]byte) []string
 }
 
-// guardLocalBackends is the ordered probe list. Precedence: Ollama (the most common local
-// runner) first, then LM Studio's default port, then fak's Qwen3.6 dogfood port, then a
-// bare llama.cpp server. Honored env overrides are applied in guardDetectLocalBackend
-// (OLLAMA_HOST for Ollama) rather than baked here, so this stays a pure data table.
+// guardLocalBackends returns the ordered local model server probe list.
 func guardLocalBackends() []localBackend {
 	return []localBackend{
-		{
-			name:        "FAK Strix Halo",
-			base:        "http://127.0.0.1:8080",
-			modelsPath:  "/v1/models",
-			healthPath:  "/healthz",
-			parseModels: parseOpenAIModels,
-		},
 		{
 			name:        "Ollama",
 			base:        "http://127.0.0.1:11434",
@@ -64,18 +54,6 @@ func guardLocalBackends() []localBackend {
 		{
 			name:        "LM Studio",
 			base:        "http://127.0.0.1:1234",
-			modelsPath:  "/v1/models",
-			parseModels: parseOpenAIModels,
-		},
-		{
-			name:        "Qwen3.6 local",
-			base:        "http://127.0.0.1:8131",
-			modelsPath:  "/v1/models",
-			parseModels: parseOpenAIModels,
-		},
-		{
-			name:        "llama.cpp",
-			base:        "http://127.0.0.1:8080",
 			modelsPath:  "/v1/models",
 			parseModels: parseOpenAIModels,
 		},
@@ -221,15 +199,7 @@ const guardLocalProbeTimeout = 300 * time.Millisecond
 // the I/O half; the decision half is guardChooseLocalBackend.
 func guardDetectLocalBackend() (base, model, label string, found bool) {
 	backends := guardLocalBackends()
-	// Apply env overrides on the backend bases (Ollama honors OLLAMA_HOST, Halo honors FAK_HALO_HOST/FAK_STRIX_HOST).
 	for i := range backends {
-		if backends[i].name == "FAK Strix Halo" {
-			if h := os.Getenv("FAK_HALO_HOST"); h != "" {
-				backends[i].base = guardNormalizeHost(h, "8080")
-			} else if h := os.Getenv("FAK_STRIX_HOST"); h != "" {
-				backends[i].base = guardNormalizeHost(h, "8080")
-			}
-		}
 		if backends[i].name == "Ollama" {
 			if h := guardOllamaHostBase(os.Getenv("OLLAMA_HOST")); h != "" {
 				backends[i].base = h
@@ -277,9 +247,6 @@ func guardProbeLocalBackend(client *http.Client, b localBackend) localProbeResul
 			}
 		}
 		res.models = b.parseModels(buf)
-	}
-	if len(res.models) == 0 && b.name == "FAK Strix Halo" {
-		res.models = []string{"qwen-2.5-coder-32b-instruct"}
 	}
 	return res
 }
@@ -334,9 +301,9 @@ func guardLocalDetectedBanner(label, base, model string) string {
 func guardLocalNothingDetectedMessage() string {
 	return fmt.Sprintf(
 		"fak guard --local: no local model server detected on the conventional ports "+
-			"(FAK Strix Halo %s, Ollama %s, LM Studio %s, Qwen3.6 dogfood %s, llama.cpp %s).\n"+
+			"(Ollama %s, LM Studio %s).\n"+
 			"  Start one (e.g. `fak serve` or `ollama run %s`), or use the no-server in-kernel path: `fak guard --gguf %s -- <agent>`.",
-		"127.0.0.1:8080", "127.0.0.1:11434", "127.0.0.1:1234", "127.0.0.1:8131", "127.0.0.1:8080",
+		"127.0.0.1:11434", "127.0.0.1:1234",
 		"qwen2.5-coder:7b", "qwen2.5-coder:3b",
 	)
 }

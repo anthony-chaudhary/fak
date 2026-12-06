@@ -517,9 +517,6 @@ func TestVacuumPressureRebalancing(t *testing.T) {
 			UtilizationThreshold: 0.85,
 			MinAgeSeconds:        0,
 			PressureRebalancing:  true,
-			DampingFactor:        0.3,
-			DriftThreshold:       0.01, // low threshold so test triggers
-			MinClassWeight:       0.5,
 			EvictionRateNorm:     1.0, // low norm so eviction rate is significant
 		},
 		startedAt: time.Now().Add(-time.Hour),
@@ -901,9 +898,6 @@ func TestVacuumSkipsShardsDuringWarmup(t *testing.T) {
 			UtilizationThreshold: 0.50,
 			MinAgeSeconds:        0,
 			PressureRebalancing:  true,
-			DampingFactor:        0.3,
-			DriftThreshold:       0.01, // very low â€” would trigger if not skipped
-			MinClassWeight:       0.5,
 			EvictionRateNorm:     1.0,
 		},
 		startedAt:        time.Now().Add(-time.Hour),
@@ -969,9 +963,6 @@ func TestVacuumPressureNoOscillation(t *testing.T) {
 			UtilizationThreshold: 0.85,
 			MinAgeSeconds:        0,
 			PressureRebalancing:  true,
-			DampingFactor:        0.3,
-			DriftThreshold:       0.15, // standard threshold
-			MinClassWeight:       0.5,
 			EvictionRateNorm:     10.0,
 		},
 		startedAt:        time.Now().Add(-time.Hour),

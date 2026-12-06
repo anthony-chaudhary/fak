@@ -339,16 +339,6 @@ func (c *Collector) writeWireProtocol(b *strings.Builder, totals *shardTotals) {
 		b.WriteString("# TYPE l3_wire_effective_gb_sent_total counter\n")
 		fmt.Fprintf(b, "l3_wire_effective_gb_sent_total %.6f\n", float64(effectiveSent)/gb)
 
-		// Backward compatibility: deprecated in v0.22.0, kept for existing dashboards
-		b.WriteString("\n# HELP l3_wire_payload_gb_recv Payload bytes received (excluding framing) in GiB (DEPRECATED: use l3_server_payload_gb_in).\n")
-		b.WriteString("# TYPE l3_wire_payload_gb_recv counter\n")
-		fmt.Fprintf(b, "l3_wire_payload_gb_recv %.6f\n", float64(totals.bytesIn)/gb)
-
-		// Backward compatibility: deprecated in v0.22.0, kept for existing dashboards
-		b.WriteString("\n# HELP l3_wire_payload_gb_sent Logical payload less recorded completed RDMA bytes in GiB, not measured inline traffic (DEPRECATED: use l3_server_payload_gb_out).\n")
-		b.WriteString("# TYPE l3_wire_payload_gb_sent counter\n")
-		fmt.Fprintf(b, "l3_wire_payload_gb_sent %.6f\n", float64(logicalPayloadResidual)/gb)
-
 		b.WriteString("\n# HELP l3_wire_ops_gb_recv Framing/opcode overhead bytes received in GiB.\n")
 		b.WriteString("# TYPE l3_wire_ops_gb_recv counter\n")
 		fmt.Fprintf(b, "l3_wire_ops_gb_recv %.6f\n", float64(opsRecv)/gb)

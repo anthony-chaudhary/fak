@@ -1029,7 +1029,6 @@ func TestHandleGetWithAllocPayloadAccounting(t *testing.T) {
 		{"wire JSON accounting", exported.Wire["accounting"], []string{"logical", "estimate", "not measured"}},
 		{"logical payload HELP", help["l3_server_payload_gb_out"], []string{"logical"}},
 		{"RDMA HELP", help["l3_server_rdma_read_gb_out"], []string{"completed", "unavailable"}},
-		{"legacy payload HELP", help["l3_wire_payload_gb_sent"], []string{"logical", "not measured"}},
 		{"derived overhead HELP", help["l3_wire_ops_gb_sent"], []string{"estimate"}},
 		{"effective wire HELP", help["l3_wire_effective_gb_sent_total"], []string{"completed", "unavailable"}},
 	} {

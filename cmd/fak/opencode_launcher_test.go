@@ -2,7 +2,6 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
 	"io"
 	"net"
 	"net/http"
@@ -661,172 +660,20 @@ func TestOpencodeLaunchSplit(t *testing.T) {
 	})
 }
 
-func TestOpencodeLauncherHaloFlag(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "")
-	t.Setenv("FAK_HALO_HOST", "")
-	t.Setenv("FAK_STRIX_HOST", "")
-
-	t.Setenv("FAK_HALO_MODEL", "")
-	t.Setenv("FAK_MODEL", "")
-
+func TestOpencodeLauncherHaloStrixFlagsRetired(t *testing.T) {
 	for _, flag := range []string{"--halo", "--strix"} {
 		t.Run(flag, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			args := []string{"--guard", "--dry-run", "--split", "off", flag}
-			code := runOpencode(&stdout, &stderr, args)
-			if code != 0 {
-				t.Fatalf("runOpencode %s returned %d, stderr: %s", flag, code, stderr.String())
-			}
-			out := stdout.String()
-			if !strings.Contains(out, "--base-url http://127.0.0.1:8080/v1") {
-				t.Errorf("expected '--base-url http://127.0.0.1:8080/v1' in dry-run stdout: %s", out)
-			}
-			if !strings.Contains(out, "--model qwen-2.5-coder-32b-instruct") {
-				t.Errorf("expected '--model qwen-2.5-coder-32b-instruct' in dry-run stdout: %s", out)
-			}
-			errOut := stderr.String()
-			if !strings.Contains(errOut, "targeting local Halo server") {
-				t.Errorf("expected targeting diagnostics in stderr: %s", errOut)
+			if code := runOpencode(&stdout, &stderr, []string{"--dry-run", "--split", "off", flag}); code != 2 {
+				t.Fatalf("runOpencode %s = %d, want 2", flag, code)
 			}
 		})
-
-		// The direct launch (default since f856f7b0d2, #13485) carries the Halo
-		// endpoint in the session config OpenCode reads from
-		// OPENCODE_CONFIG_CONTENT, not on a guard argv.
-		t.Run(flag+" direct", func(t *testing.T) {
-			origRun := opencodeLaunchRun
-			t.Cleanup(func() { opencodeLaunchRun = origRun })
-			var gotArgv, gotEnv []string
-			opencodeLaunchRun = func(_, _ io.Writer, argv, env []string) int {
-				gotArgv = append([]string(nil), argv...)
-				gotEnv = append([]string(nil), env...)
-				return 0
-			}
+		t.Run("config "+flag, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			if code := runOpencode(&stdout, &stderr, []string{"--split", "off", flag}); code != 0 {
-				t.Fatalf("runOpencode %s returned %d, stderr: %s", flag, code, stderr.String())
-			}
-			if len(gotArgv) == 0 || gotArgv[0] != "opencode" || argvHas(gotArgv, "--model") {
-				t.Fatalf("direct %s argv = %v, want bare opencode (the session config pins the model)", flag, gotArgv)
-			}
-			var content string
-			for _, kv := range gotEnv {
-				if v, ok := strings.CutPrefix(kv, "OPENCODE_CONFIG_CONTENT="); ok {
-					content = v
-				}
-			}
-			var cfg struct {
-				Model    string `json:"model"`
-				Provider struct {
-					Fak struct {
-						Options struct {
-							BaseURL string `json:"baseURL"`
-						} `json:"options"`
-					} `json:"fak"`
-				} `json:"provider"`
-			}
-			if err := json.Unmarshal([]byte(content), &cfg); err != nil {
-				t.Fatalf("direct %s OPENCODE_CONFIG_CONTENT is not JSON (%v): %q", flag, err, content)
-			}
-			if cfg.Provider.Fak.Options.BaseURL != "http://127.0.0.1:8080/v1" || cfg.Model != "fak/qwen-2.5-coder-32b-instruct" {
-				t.Errorf("direct %s session config baseURL=%q model=%q, want the local Halo endpoint and model", flag, cfg.Provider.Fak.Options.BaseURL, cfg.Model)
-			}
-			if !strings.Contains(stderr.String(), "targeting local Halo server") {
-				t.Errorf("expected targeting diagnostics in stderr: %s", stderr.String())
+			if code := runOpencode(&stdout, &stderr, []string{"config", flag}); code != 2 {
+				t.Fatalf("runOpencode config %s = %d, want 2", flag, code)
 			}
 		})
-	}
-}
-
-func TestOpencodeConfigHaloFlag(t *testing.T) {
-	tmp := t.TempDir()
-	var stdout, stderr bytes.Buffer
-	args := []string{"config", "--halo", "--write", "--dir", tmp}
-	code := runOpencode(&stdout, &stderr, args)
-	if code != 0 {
-		t.Fatalf("runOpencode config --halo returned %d, stderr: %s", code, stderr.String())
-	}
-	data, err := os.ReadFile(filepath.Join(tmp, "opencode.json"))
-	if err != nil {
-		t.Fatalf("failed to read created config: %v", err)
-	}
-	var parsed map[string]interface{}
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		t.Fatalf("failed to parse config: %v", err)
-	}
-	prov := parsed["provider"].(map[string]interface{})
-	fak := prov["fak"].(map[string]interface{})
-	opts := fak["options"].(map[string]interface{})
-	if opts["baseURL"] != "http://127.0.0.1:8080/v1" {
-		t.Errorf("expected baseURL http://127.0.0.1:8080/v1, got %v", opts["baseURL"])
-	}
-	models := fak["models"].(map[string]interface{})
-	if models["qwen-2.5-coder-32b-instruct"] == nil {
-		t.Errorf("expected qwen-2.5-coder-32b-instruct in models: %v", models)
-	}
-}
-
-func TestOpencodeLauncherHaloDynamicModel(t *testing.T) {
-	t.Setenv("OPENAI_API_KEY", "")
-	t.Setenv("FAK_HALO_HOST", "")
-	t.Setenv("FAK_STRIX_HOST", "")
-	t.Setenv("FAK_HALO_MODEL", "my-custom-qwen-70b")
-
-	// Guarded: guard receives the model; direct (default since f856f7b0d2,
-	// #13485): the OpenCode child is pinned to the fak/ provider model.
-	for _, mode := range []struct {
-		name, wantModel string
-		args            []string
-	}{
-		{name: "guard", args: []string{"--guard"}, wantModel: "--model my-custom-qwen-70b"},
-		{name: "direct", args: []string{"--probe", "hi"}, wantModel: "opencode run --model fak/my-custom-qwen-70b"},
-	} {
-		var stdout, stderr bytes.Buffer
-		args := append(append([]string{}, mode.args...), "--dry-run", "--split", "off", "--halo")
-		code := runOpencode(&stdout, &stderr, args)
-		if code != 0 {
-			t.Fatalf("%s: runOpencode --halo returned %d, stderr: %s", mode.name, code, stderr.String())
-		}
-		out := stdout.String()
-		if !strings.Contains(out, mode.wantModel) {
-			t.Errorf("%s: expected dynamic model %q in dry-run stdout: %s", mode.name, mode.wantModel, out)
-		}
-	}
-}
-
-func TestOpencodeConfigHaloDynamicModelFromDir(t *testing.T) {
-	tmp := t.TempDir()
-	initialConfig := `{"model": "fak/qwen-2.5-coder-7b"}`
-	if err := os.WriteFile(filepath.Join(tmp, "opencode.json"), []byte(initialConfig), 0644); err != nil {
-		t.Fatal(err)
-	}
-
-	t.Setenv("FAK_HALO_MODEL", "")
-	t.Setenv("FAK_MODEL", "")
-
-	var stdout, stderr bytes.Buffer
-	args := []string{"config", "--halo", "--write", "--dir", tmp}
-	code := runOpencode(&stdout, &stderr, args)
-	if code != 0 {
-		t.Fatalf("runOpencode config --halo returned %d, stderr: %s", code, stderr.String())
-	}
-
-	data, err := os.ReadFile(filepath.Join(tmp, "opencode.json"))
-	if err != nil {
-		t.Fatalf("failed to read created config: %v", err)
-	}
-	var parsed map[string]interface{}
-	if err := json.Unmarshal(data, &parsed); err != nil {
-		t.Fatalf("failed to parse config: %v", err)
-	}
-	if parsed["model"] != "fak/qwen-2.5-coder-7b" {
-		t.Errorf("expected model fak/qwen-2.5-coder-7b, got %v", parsed["model"])
-	}
-	prov := parsed["provider"].(map[string]interface{})
-	fak := prov["fak"].(map[string]interface{})
-	models := fak["models"].(map[string]interface{})
-	if models["qwen-2.5-coder-7b"] == nil {
-		t.Errorf("expected qwen-2.5-coder-7b in models: %v", models)
 	}
 }
 
