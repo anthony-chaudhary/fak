@@ -6,6 +6,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -25,19 +26,35 @@ const (
 	CUDANVMeOpcodeRead uint8 = 0x02
 )
 
-// Architectural constants for NVIDIA Blackwell sm_120 (RTX 5090 FE).
 const (
-	// CUDABlackwellArch designates the NVIDIA Blackwell sm_120 microarchitecture.
-	CUDABlackwellArch = "sm_120"
-	// CUDARTX5090DeviceName represents the flagship consumer Blackwell device node.
-	CUDARTX5090DeviceName = "NVIDIA GeForce RTX 5090 FE"
-	// CUDADefaultBAR1BaseAddr represents the 512 GiB BAR1 virtual base aperture.
-	CUDADefaultBAR1BaseAddr = uintptr(0x8000000000)
-	// CUDADefaultBlockSize is the default 64 KiB storage block size.
-	CUDADefaultBlockSize = 64 * 1024
-	// CUDADefaultPeakP2PDMAGBps represents PCIe Gen5 x4 peak NVMe throughput (Crucial T705 / Samsung 990 PRO).
-	CUDADefaultPeakP2PDMAGBps = 14.5
+	CUDABlackwellArch           = "sm_120"
+	CUDABlackwellDatacenterArch = "sm_100"
+	CUDABlackwellUltraArch      = "sm_103"
+	CUDARTX5090DeviceName       = "NVIDIA GeForce RTX 5090 FE"
+	CUDADefaultBAR1BaseAddr     = uintptr(0x8000000000)
+	CUDADefaultBlockSize        = 64 * 1024
+	CUDADefaultPeakP2PDMAGBps   = 14.5
 )
+
+// NormalizeBlackwellArch canonicalizes a Blackwell arch string to "sm_100", "sm_103", or "sm_120".
+func NormalizeBlackwellArch(arch string) string {
+	s := strings.ToLower(strings.TrimSpace(arch))
+	s = strings.TrimSuffix(s, "a")
+	switch s {
+	case "sm_100", "sm100":
+		return CUDABlackwellDatacenterArch
+	case "sm_103", "sm103":
+		return CUDABlackwellUltraArch
+	case "sm_120", "sm120":
+		return CUDABlackwellArch
+	default:
+		return ""
+	}
+}
+
+func IsBlackwellArchString(arch string) bool {
+	return NormalizeBlackwellArch(arch) != ""
+}
 
 // CUDANVMeSubmissionQueueEntry represents a 64-byte NVMe submission queue entry (SQE)
 // mapped directly in NVIDIA CUDA BAR1 VRAM in accordance with the NVMe specification and BaM (ASPLOS 2023).

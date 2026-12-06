@@ -80,8 +80,10 @@ func TestCUDABlockScaledWKVConsentBoundary(t *testing.T) {
 					t.Fatalf("%s missing %q", path, required)
 				}
 			}
-		} else if !strings.Contains(src, "if (enabled != 1) return BSW_UNSUPPORTED;") || strings.Count(src, "capability(enabled,") != 3 {
-			t.Fatal("native probe/upload/run must independently require explicit consent")
+		} else if !strings.Contains(src, "if (enabled != 1) return BSW_UNSUPPORTED;") ||
+			!strings.Contains(src, "is_blackwell_sm(p.major, p.minor)") ||
+			strings.Count(src, "capability(enabled,") != 3 {
+			t.Fatal("native probe/upload/run must independently require explicit consent and admit Blackwell SM")
 		}
 	}
 }
@@ -119,6 +121,15 @@ func TestCudaBlockscaledWKVDefaultActivation(t *testing.T) {
 	}
 	if got := SelectWKVProjectionPath(FP8, 120, true, false, nil); got != WKVPathBlockScaled {
 		t.Fatalf("SM120 FP8 default path = %q, want %q", got, WKVPathBlockScaled)
+	}
+	if got := SelectWKVProjectionPath(FP8, 103, true, false, nil); got != WKVPathBlockScaled {
+		t.Fatalf("SM103 FP8 default path = %q, want %q", got, WKVPathBlockScaled)
+	}
+	if got := SelectWKVProjectionPath(FP8, 100, true, false, nil); got != WKVPathBlockScaled {
+		t.Fatalf("SM100 FP8 default path = %q, want %q", got, WKVPathBlockScaled)
+	}
+	if got := SelectWKVProjectionPath(NVFP4, 103, false, true, nil); got != WKVPathDeepGEMM {
+		t.Fatalf("SM103 NVFP4 default path = %q, want %q", got, WKVPathDeepGEMM)
 	}
 	if got := SelectWKVProjectionPath(NVFP4, 100, false, true, nil); got != WKVPathDeepGEMM {
 		t.Fatalf("SM100 NVFP4 default path = %q, want %q", got, WKVPathDeepGEMM)

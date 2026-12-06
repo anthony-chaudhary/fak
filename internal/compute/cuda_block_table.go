@@ -49,10 +49,6 @@ const (
 	// (4 bytes). Every arch not admitted to the FP8 branch pages on it, including
 	// unknown compute capabilities — the generic path is the always-available fallback.
 	CUDAPagedPrefillGeneric CUDAPagedPrefillPath = "generic"
-	// CUDAPagedPrefillFP8 is the arch-gated paged path: one FP8 (E4M3) element per slot
-	// (1 byte). It is enabled only where the arch admits it (sm_120 today). It changes
-	// byte accounting, never block topology: the same page boundaries, IDs, and
-	// refcounts the generic path produces.
 	CUDAPagedPrefillFP8 CUDAPagedPrefillPath = "fp8"
 )
 
@@ -64,22 +60,9 @@ func (p CUDAPagedPrefillPath) elementBytes() int {
 	return 4
 }
 
-// flashinfer-ai/flashinfer's SM120 FMHA paged prefill
-// (flashinfer/attention/cute_dsl/sm120_fmha.py, Apache-2.0): an FP8 paged prefill
-// path exists only where the architecture covers it; every other arch falls back to
-// the generic path. This file adds no kernel — it selects and accounts the path on
-// the host side.
-const (
-	cudaFP8PagedPrefillMajor = 12
-	cudaFP8PagedPrefillMinor = 0
-)
-
-// SelectCUDAPagedPrefillPath reports which paged-prefill dtype path a device of
-// compute capability (major, minor) runs. Only sm_120 is admitted to the FP8
-// branch; every other known arch, and any unknown capability (major <= 0), keeps
-// the generic path. Pure: no cgo, no GPU.
+// SelectCUDAPagedPrefillPath reports the paged-prefill dtype path for (major, minor).
 func SelectCUDAPagedPrefillPath(major, minor int) CUDAPagedPrefillPath {
-	if major > 0 && major == cudaFP8PagedPrefillMajor && minor == cudaFP8PagedPrefillMinor {
+	if major > 0 && IsBlackwellCUDAArch(major, minor) {
 		return CUDAPagedPrefillFP8
 	}
 	return CUDAPagedPrefillGeneric
@@ -104,9 +87,6 @@ func NewCUDABlockTable(blockSize, stride int) *CUDABlockTable {
 	return newCUDABlockTable(blockSize, stride, CUDAPagedPrefillGeneric)
 }
 
-// NewCUDABlockTableForArch creates a block table whose paged-prefill dtype path is
-// selected by the device's compute capability: sm_120 admits the FP8 paged branch,
-// every other arch (and an unknown capability) keeps the generic path.
 func NewCUDABlockTableForArch(blockSize, stride, major, minor int) *CUDABlockTable {
 	return newCUDABlockTable(blockSize, stride, SelectCUDAPagedPrefillPath(major, minor))
 }

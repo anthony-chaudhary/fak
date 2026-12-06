@@ -19,6 +19,13 @@ func TestSM100FP8SparseIndexScorerSelectorFailsClosed(t *testing.T) {
 	if got := selectSparseIndexScorer(valid); got != sparseIndexScorerSM100FP8 {
 		t.Fatalf("valid SM100 FP8 request selected %v, want %v", got, sparseIndexScorerSM100FP8)
 	}
+	for _, sm := range []int{103, 120} {
+		req := valid
+		req.SMVersion = sm
+		if got := selectSparseIndexScorer(req); got != sparseIndexScorerSM100FP8 {
+			t.Fatalf("valid SM%d FP8 request selected %v, want %v", sm, got, sparseIndexScorerSM100FP8)
+		}
+	}
 
 	tests := []struct {
 		name   string

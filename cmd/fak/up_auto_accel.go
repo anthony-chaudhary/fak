@@ -460,13 +460,18 @@ func solveTurnkeyServeEnvelope(plan macfit.TurnkeyProfile, kvPrec fakmodel.KVPre
 	freeBytes := upFreeMemoryForEnvelope(topo, backend, plan.MemoryBytes)
 
 	_, sm, hasCUDA := upCUDAArchitectureSM(backend)
-	hw := ggufload.HardwareEnvelope{
-		FreeVRAMBytes:  freeBytes,
-		SMArch:         sm,
-		HasFP16:        backendName != "cpu" && backendName != "cpu-ref",
-		HasFP8:         hasCUDA && sm >= 89,
-		HasNVFP4:       hasCUDA && sm >= 100,
-		HasDSparkDraft: mtpAdmitted,
+	var hw ggufload.HardwareEnvelope
+	if hasCUDA && sm > 0 {
+		hw = ggufload.HardwareEnvelopeForCUDA(sm/10, sm%10, freeBytes, 120900, mtpAdmitted)
+	} else {
+		hw = ggufload.HardwareEnvelope{
+			FreeVRAMBytes:  freeBytes,
+			SMArch:         sm,
+			HasFP16:        backendName != "cpu" && backendName != "cpu-ref",
+			HasFP8:         false,
+			HasNVFP4:       false,
+			HasDSparkDraft: mtpAdmitted,
+		}
 	}
 	intent := ggufload.ServeIntent{
 		Profile: ggufload.ServeProfileCoding,
@@ -627,6 +632,60 @@ func upBackendLabel(be compute.Backend) string {
 	return be.Name()
 }
 
+type upCUDASOTADefaults struct {
+	Enabled         bool
+	SM              int
+	Blackwell       bool
+	Q4KPrefillArm   string
+	PagedFP8Prefill bool
+	AutoCUDAGraph   bool
+	SupportsFP8KV   bool
+	NVFP4Eligible   bool
+	Summary         string
+}
+
+func resolveUpCUDASOTADefaults(backend compute.Backend, lookup func(string) (string, bool)) upCUDASOTADefaults {
+	if backend == nil || upBackendLabel(backend) != "cuda" {
+		return upCUDASOTADefaults{}
+	}
+	_, sm, ok := upCUDAArchitectureSM(backend)
+	if !ok || sm <= 0 {
+		return upCUDASOTADefaults{}
+	}
+	major, minor := sm/10, sm%10
+	resolved := compute.ResolveCUDASOTADefaults(major, minor, 120900, lookup)
+	if resolved.KillSwitched {
+		return upCUDASOTADefaults{Summary: "disabled via FAK_CUDA_SOTA_DEFAULTS=0"}
+	}
+	graphDisabled := false
+	if lookup != nil {
+		if v, exists := lookup("FAK_CUDA_GRAPH"); exists {
+			s := strings.ToLower(strings.TrimSpace(v))
+			graphDisabled = s == "0" || s == "false" || s == "off" || s == "no"
+		}
+	}
+	autoGraph := !graphDisabled
+	pagedFP8 := resolved.PagedPrefillPath == compute.CUDAPagedPrefillFP8
+	pagedLabel := string(resolved.PagedPrefillPath)
+	archLabel := fmt.Sprintf("sm_%d", sm)
+	if resolved.Blackwell {
+		archLabel = fmt.Sprintf("sm_%d (Blackwell)", sm)
+	}
+	summary := fmt.Sprintf("%s: q4k_arm=%s, paged_prefill=%s, cuda_graph=%t, fp8_kv=%t, nvfp4=%t",
+		archLabel, resolved.Q4KPrefillArm, pagedLabel, autoGraph, resolved.SupportsFP8KV, resolved.NVFP4Eligible)
+	return upCUDASOTADefaults{
+		Enabled:         true,
+		SM:              sm,
+		Blackwell:       resolved.Blackwell,
+		Q4KPrefillArm:   string(resolved.Q4KPrefillArm),
+		PagedFP8Prefill: pagedFP8,
+		AutoCUDAGraph:   autoGraph,
+		SupportsFP8KV:   resolved.SupportsFP8KV,
+		NVFP4Eligible:   resolved.NVFP4Eligible,
+		Summary:         summary,
+	}
+}
+
 func upConfigureCUDAGraphAndMMQ(backend compute.Backend, m *fakmodel.Model, q4k bool, contextTokens int, freeBytes int64) (graphActive bool, graphReason string, mmqArm string, mmqActive bool, mmqReason string) {
 	bName := upBackendLabel(backend)
 	if bName != "cuda" {
@@ -634,6 +693,8 @@ func upConfigureCUDAGraphAndMMQ(backend compute.Backend, m *fakmodel.Model, q4k 
 		mmqReason = fmt.Sprintf("backend is %s (CUDA MMQ prefill kernels require CUDA)", bName)
 		return false, graphReason, "", false, mmqReason
 	}
+
+	sota := resolveUpCUDASOTADefaults(backend, os.LookupEnv)
 
 	if upEnvFalse("FAK_CUDA_GRAPH") {
 		graphReason = fmt.Sprintf("disabled via FAK_CUDA_GRAPH=%s", strings.TrimSpace(os.Getenv("FAK_CUDA_GRAPH")))
@@ -679,7 +740,11 @@ func upConfigureCUDAGraphAndMMQ(backend compute.Backend, m *fakmodel.Model, q4k 
 	if hasRcpt && rcpt.DeviceName != "" {
 		devLabel = fmt.Sprintf("%s (%s)", rcpt.DeviceName, rcpt.Tier)
 	}
-	mmqReason = fmt.Sprintf("resident Q4_K MMQ prefill arm %q active on %s", arm, devLabel)
+	if sota.Enabled && sota.Summary != "" {
+		mmqReason = fmt.Sprintf("resident Q4_K MMQ prefill arm %q active on %s [%s]", arm, devLabel, sota.Summary)
+	} else {
+		mmqReason = fmt.Sprintf("resident Q4_K MMQ prefill arm %q active on %s", arm, devLabel)
+	}
 	return graphActive, graphReason, arm, mmqActive, mmqReason
 }
 
@@ -954,6 +1019,24 @@ func buildTurnkeyAccelerationReport(topo upGPUTopology, plan macfit.TurnkeyProfi
 	features["batch_coalesce"] = upAccelerationFeature{
 		Status: upAccelStatusActive,
 		Reason: "continuous batched decode active on in-kernel planner",
+	}
+
+	if sota := resolveUpCUDASOTADefaults(native.Backend, os.LookupEnv); sota.Enabled {
+		pagedStatus := upAccelStatusDisabled
+		pagedReason := "paged FP8 prefill not admitted on this CUDA architecture"
+		if sota.PagedFP8Prefill {
+			pagedStatus = upAccelStatusActive
+			pagedReason = fmt.Sprintf("paged FP8 prefill admitted on sm_%d", sota.SM)
+		}
+		features["paged_fp8_prefill"] = upAccelerationFeature{
+			Status: pagedStatus,
+			Reason: pagedReason,
+		}
+		features["cuda_sota_defaults"] = upAccelerationFeature{
+			Status: upAccelStatusActive,
+			Reason: sota.Summary,
+			Detail: fmt.Sprintf("sm_%d", sota.SM),
+		}
 	}
 
 	mode := topo.Mode

@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
 // ServeProfile names the high-level serving intent a user wants the reconciler
@@ -48,6 +50,22 @@ type HardwareEnvelope struct {
 	HasFP8         bool
 	HasFP16        bool
 	HasDSparkDraft bool
+}
+
+// HardwareEnvelopeForCUDA constructs a HardwareEnvelope from CUDA compute capability and cuBLAS version.
+func HardwareEnvelopeForCUDA(major, minor int, freeVRAMBytes int64, cublasVersion int, hasDraft bool) HardwareEnvelope {
+	sm := 0
+	if major > 0 && minor >= 0 {
+		sm = major*10 + minor
+	}
+	return HardwareEnvelope{
+		FreeVRAMBytes:  freeVRAMBytes,
+		SMArch:         sm,
+		HasNVFP4:       sm > 0 && compute.NVFP4CUBLASLtEligible(sm, cublasVersion),
+		HasFP8:         major > 8 || (major == 8 && minor >= 9),
+		HasFP16:        major >= 8,
+		HasDSparkDraft: hasDraft,
+	}
 }
 
 // ResolvedPlan is the reconciled execution plan produced by ResolveServeIntent.

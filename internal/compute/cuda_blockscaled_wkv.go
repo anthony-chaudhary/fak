@@ -4,7 +4,7 @@ package compute
 
 /*
 #include "cuda_backend.h"
-extern int fcuda_blockscaled_wkv_support_configured(int enabled, int rows, int *runtime_version, size_t *blas_version);
+extern int fcuda_blockscaled_wkv_support_configured(int enabled, int rows, int *runtime_version, size_t *blas_version, int *major_out, int *minor_out);
 extern int fcuda_blockscaled_wkv_upload_configured(int enabled, void *dst, const void *src, size_t bytes);
 extern int fcuda_blockscaled_wkv_release(void *ptr, size_t bytes);
 extern int fcuda_blockscaled_wkv_run_configured(int enabled, const float *x, const uint8_t *w, const uint8_t *ws,
@@ -94,7 +94,7 @@ func (c *cudaBackend) blockScaledWKVStatus(site string, rc C.int) error {
 	switch rc {
 	case -72001, -72002, -72004:
 		cause = ErrBlockScaledGEMMUnsupported
-		msg = "require opted-in SM120, CUDA 12.9/cuBLAS 12.9.1+, exact shape, uncaptured stream and vendor heuristic"
+		msg = "require opted-in Blackwell (sm_100/sm_103/sm_120), CUDA 12.9/cuBLAS 12.9.1+, exact shape, uncaptured stream and vendor heuristic"
 	case -72003:
 		msg = "require disjoint owned device-0 allocations with sufficient extent and alignment"
 	case -72005:
@@ -128,12 +128,12 @@ func (c *cudaBackend) blockScaledWKVSupport(rows int) (BlockScaledWKVCapability,
 	if cudaQ4KAsyncReleaseBlockedLocked() {
 		return zero, c.blockScaledWKVStatus("peer-owner", C.int(-72006))
 	}
-	var rt C.int
+	var rt, major, minor C.int
 	var lt C.size_t
-	if err := c.blockScaledWKVStatus("support", C.fcuda_blockscaled_wkv_support_configured(c.blockScaledWKVConsent(), C.int(rows), &rt, &lt)); err != nil {
+	if err := c.blockScaledWKVStatus("support", C.fcuda_blockscaled_wkv_support_configured(c.blockScaledWKVConsent(), C.int(rows), &rt, &lt, &major, &minor)); err != nil {
 		return zero, err
 	}
-	return BlockScaledWKVCapability{Rows: rows, ComputeMajor: 12, ComputeMinor: 0,
+	return BlockScaledWKVCapability{Rows: rows, ComputeMajor: int(major), ComputeMinor: int(minor),
 		CUDARuntimeVersion: int(rt), CUBLASVersion: uint64(lt), Qualified: false}, nil
 }
 

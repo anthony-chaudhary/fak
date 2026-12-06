@@ -146,8 +146,12 @@ type sparseIndexScorerRequest struct {
 	KeysPerPool int
 }
 
+func isBlackwellSparseIndexSM(sm int) bool {
+	return sm == 100 || sm == 103 || sm == 120
+}
+
 func selectSparseIndexScorer(req sparseIndexScorerRequest) sparseIndexScorerPath {
-	if req.SMVersion != 100 ||
+	if !isBlackwellSparseIndexSM(req.SMVersion) ||
 		req.QueryDType != sparseIndexDTypeFP8E4M3FN ||
 		req.KeyDType != sparseIndexDTypeFP8E4M3FN ||
 		req.Depth != 128 ||

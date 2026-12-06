@@ -60,3 +60,33 @@ func TestCUDACapabilitiesAdmitsSM120OnlyBehindCUBLASPolicy(t *testing.T) {
 		t.Fatalf("duplicate sm100 entry: %v", caps.Hardware)
 	}
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestCUDACapabilitiesAdmitsSM103OnlyBehindCUBLASPolicy(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("testdata", "nvfp4.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw = bytes.Replace(raw, []byte(`"architecture": "sm100"`), []byte(`"architecture": "sm103"`), 1)
+	cases := []struct {
+		name       string
+		caps       Capabilities
+		unverified bool
+	}{
+		{"defaults", DefaultCapabilities(), true},
+		{"sm103 cuBLAS 12.8.99 below floor", CUDACapabilities(103, 120899), true},
+		{"sm103 cuBLAS 12.9.0 admitted", CUDACapabilities(103, 120900), false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			_, res, _ := Parse(raw, tc.caps)
+			got := res.Outcome == OutcomeAbstain && res.Reason == ReasonHardwareUnverified
+			if got != tc.unverified {
+				t.Fatalf("result = %+v, want hardware_unverified=%v", res, tc.unverified)
+			}
+		})
+	}
+	if caps := CUDACapabilities(103, 120900); len(caps.Hardware) != len(DefaultCapabilities().Hardware)+1 {
+		t.Fatalf("hardware = %v", caps.Hardware)
+	}
+}

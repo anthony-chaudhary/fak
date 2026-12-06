@@ -448,3 +448,31 @@ func BenchmarkCUDABaMStorageTransfer(b *testing.B) {
 		}
 	}
 }
+
+// fak-test:runtime fast est=1ms
+func TestBlackwellArchStringHelpers(t *testing.T) {
+	if CUDABlackwellArch != "sm_120" || CUDABlackwellDatacenterArch != "sm_100" || CUDABlackwellUltraArch != "sm_103" {
+		t.Fatalf("unexpected Blackwell arch constants: %q %q %q", CUDABlackwellArch, CUDABlackwellDatacenterArch, CUDABlackwellUltraArch)
+	}
+	for _, tc := range []struct {
+		in   string
+		norm string
+		ok   bool
+	}{
+		{"sm_100", "sm_100", true},
+		{"sm100", "sm_100", true},
+		{"SM_103", "sm_103", true},
+		{"sm103a", "sm_103", true},
+		{"sm_120", "sm_120", true},
+		{"sm120", "sm_120", true},
+		{"sm_90", "", false},
+		{"", "", false},
+	} {
+		if got := NormalizeBlackwellArch(tc.in); got != tc.norm {
+			t.Errorf("NormalizeBlackwellArch(%q) = %q, want %q", tc.in, got, tc.norm)
+		}
+		if got := IsBlackwellArchString(tc.in); got != tc.ok {
+			t.Errorf("IsBlackwellArchString(%q) = %v, want %v", tc.in, got, tc.ok)
+		}
+	}
+}

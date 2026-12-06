@@ -59,7 +59,11 @@ static int state() {
     return device == 0 ? 0 : BSW_UNSUPPORTED;
 }
 
-static int capability(int enabled, int *runtime_version, size_t *blas_version) {
+static bool is_blackwell_sm(int major, int minor) {
+    return (major == 10 && (minor == 0 || minor == 3 || minor >= 0)) || (major == 12 && minor >= 0);
+}
+
+static int capability(int enabled, int *runtime_version, size_t *blas_version, int *major_out, int *minor_out) {
     if (enabled != 1) return BSW_UNSUPPORTED;
     int rc = state();
     if (rc) return rc;
@@ -70,10 +74,12 @@ static int capability(int enabled, int *runtime_version, size_t *blas_version) {
     e = cudaGetDeviceProperties(&p, 0);
     if (e != cudaSuccess) return (int)e;
     const size_t version = cublasLtGetVersion();
-    if (runtime < 12090 || version < 120901 || p.major != 12 || p.minor != 0)
+    if (runtime < 12090 || version < 120901 || !is_blackwell_sm(p.major, p.minor))
         return BSW_UNSUPPORTED;
     if (runtime_version) *runtime_version = runtime;
     if (blas_version) *blas_version = version;
+    if (major_out) *major_out = p.major;
+    if (minor_out) *minor_out = p.minor;
     return 0;
 }
 
@@ -185,10 +191,10 @@ static int read_status(const uint32_t *status) {
 
 // Distinct configured symbols intentionally reject linkage to an old archive
 // whose ambient-consent entry points have a different C ABI.
-extern "C" int fcuda_blockscaled_wkv_support_configured(int enabled, int rows, int *runtime_version, size_t *blas_version) {
+extern "C" int fcuda_blockscaled_wkv_support_configured(int enabled, int rows, int *runtime_version, size_t *blas_version, int *major_out, int *minor_out) {
     using namespace fak_blockscaled_wkv;
     if (!shape(rows)) return BSW_SHAPE;
-    int rc = capability(enabled, runtime_version, blas_version);
+    int rc = capability(enabled, runtime_version, blas_version, major_out, minor_out);
     if (rc) return rc;
     Operation op;
     // Heuristic query only: these aligned dummy scale pointers are never read
@@ -199,7 +205,7 @@ extern "C" int fcuda_blockscaled_wkv_support_configured(int enabled, int rows, i
 
 extern "C" int fcuda_blockscaled_wkv_upload_configured(int enabled, void *dst, const void *src, size_t bytes) {
     using namespace fak_blockscaled_wkv;
-    int rc = capability(enabled, nullptr, nullptr);
+    int rc = capability(enabled, nullptr, nullptr, nullptr, nullptr);
     if (rc) return rc;
     if (!src || (bytes != 512 * 5120 && bytes != 512 * 160)) return BSW_BUFFER;
     rc = extent(dst, bytes, 16);
@@ -235,7 +241,7 @@ extern "C" int fcuda_blockscaled_wkv_run_configured(int enabled, const float *x,
     uint8_t *a, uint32_t *recipe, uint8_t *tiled, uint32_t *status, float *y, int rows) {
     using namespace fak_blockscaled_wkv;
     if (!shape(rows)) return BSW_SHAPE;
-    int rc = capability(enabled, nullptr, nullptr);
+    int rc = capability(enabled, nullptr, nullptr, nullptr, nullptr);
     if (rc) return rc;
     const void *ptr[8] = {x, w, ws, a, recipe, tiled, status, y};
     const size_t sizes[8] = {(size_t)rows * 5120 * 4, 512 * 5120, 512 * 160,
@@ -282,7 +288,7 @@ extern "C" int fcuda_blockscaled_wkv_run_configured(int enabled, const float *x,
 #else
 // Keep ordinary cuda && cgo builds linkable with older toolkits. These stubs
 // reference no FP8 scale enum, new library type, or SM120 device instruction.
-extern "C" int fcuda_blockscaled_wkv_support_configured(int, int, int *, size_t *) { return BSW_UNSUPPORTED; }
+extern "C" int fcuda_blockscaled_wkv_support_configured(int, int, int *, size_t *, int *, int *) { return BSW_UNSUPPORTED; }
 extern "C" int fcuda_blockscaled_wkv_upload_configured(int, void *, const void *, size_t) { return BSW_UNSUPPORTED; }
 extern "C" int fcuda_blockscaled_wkv_release(void *, size_t) { return BSW_UNSUPPORTED; }
 extern "C" int fcuda_blockscaled_wkv_run_configured(int, const float *, const uint8_t *, const uint8_t *,

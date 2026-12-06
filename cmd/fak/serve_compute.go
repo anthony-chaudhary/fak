@@ -141,7 +141,7 @@ func (rt *serveRuntime) resolveComputeWithEnv(sf *serveFlags, getenv func(string
 	}
 	// graphEnabled is consulted per token at GraphBegin, so this post-init flip
 	// activates the wired HAL capture/replay path. No-op on a non-cuda build.
-	if *sf.cudaGraph {
+	if _, autoGraph := serveCUDABlackwellAutoGraph(getenv, chatBackend); *sf.cudaGraph || autoGraph {
 		compute.EnableCUDAGraph()
 	}
 	rt.chatBackend, rt.useMetal, rt.ep = chatBackend, useMetal, ep

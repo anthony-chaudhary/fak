@@ -219,13 +219,17 @@ func NewQwen38CUDADirectSwapper(arch string, hmm *compute.HierarchicalMemoryMana
 	if arch == "" {
 		arch = ModelArchQwen38_27B
 	}
+	cudaArch := compute.CUDABlackwellArch
+	if norm := compute.NormalizeBlackwellArch(arch); norm != "" {
+		cudaArch = norm
+	}
 	if slab == nil {
 		slabCfg := compute.CUDADirectStorageConfig{
 			NodeID:          0,
 			BlockSize:       64 * 1024,
 			TotalBlocks:     4096,
 			BaseAddress:     0x200000000,
-			Arch:            compute.CUDABlackwellArch,
+			Arch:            cudaArch,
 			DeviceName:      compute.CUDARTX5090DeviceName,
 			QueueCapacity:   8192,
 			DoorbellAddress: 0xD0000000,
@@ -654,6 +658,7 @@ func (e *Qwen38CUDADirectSwapper) Stats() Qwen38CUDADirectStats {
 
 type BlackwellModelCoordinator struct {
 	arch              string
+	cudaArch          string
 	swapper           *Qwen38CUDADirectSwapper
 	hmm               *compute.HierarchicalMemoryManager
 	slab              *compute.CUDADirectStorageMemorySlab
@@ -668,8 +673,15 @@ type BlackwellModelCoordinator struct {
 }
 
 func NewBlackwellModelCoordinator(arch string, hmm *compute.HierarchicalMemoryManager, slab *compute.CUDADirectStorageMemorySlab) (*BlackwellModelCoordinator, error) {
-	if arch != ModelArchQwen38_27B && arch != ModelArchQwen38FlashNext {
+	normCUDA := compute.NormalizeBlackwellArch(arch)
+	isCUDAArch := normCUDA != ""
+	if !isCUDAArch && arch != ModelArchQwen38_27B && arch != ModelArchQwen38FlashNext {
 		return nil, fmt.Errorf("qwen38 coordinator: unsupported model arch %q", arch)
+	}
+	cudaArch := compute.CUDABlackwellArch
+	if isCUDAArch {
+		arch = normCUDA
+		cudaArch = normCUDA
 	}
 
 	if slab == nil {
@@ -678,7 +690,7 @@ func NewBlackwellModelCoordinator(arch string, hmm *compute.HierarchicalMemoryMa
 			BlockSize:       64 * 1024,
 			TotalBlocks:     4096,
 			BaseAddress:     0x200000000,
-			Arch:            compute.CUDABlackwellArch,
+			Arch:            cudaArch,
 			DeviceName:      compute.CUDARTX5090DeviceName,
 			QueueCapacity:   8192,
 			DoorbellAddress: 0xD0000000,
@@ -708,14 +720,15 @@ func NewBlackwellModelCoordinator(arch string, hmm *compute.HierarchicalMemoryMa
 	}
 
 	coord := &BlackwellModelCoordinator{
-		arch:    arch,
-		swapper: swapper,
-		hmm:     hmm,
-		slab:    slab,
+		arch:     arch,
+		cudaArch: cudaArch,
+		swapper:  swapper,
+		hmm:      hmm,
+		slab:     slab,
 	}
 
 	switch arch {
-	case ModelArchQwen38_27B:
+	case ModelArchQwen38_27B, "sm_100", "sm_103", "sm_120":
 		// Quantized weights (~15 GB NVFP4 / Q4_K_M) pinned in Tier 0 VRAM
 		coord.quantWeightsBytes = 15 * 1024 * 1024 * 1024
 
@@ -738,9 +751,12 @@ func NewBlackwellModelCoordinator(arch string, hmm *compute.HierarchicalMemoryMa
 	return coord, nil
 }
 
-// Arch returns the model architecture string.
 func (c *BlackwellModelCoordinator) Arch() string {
 	return c.arch
+}
+
+func (c *BlackwellModelCoordinator) CUDAArch() string {
+	return c.cudaArch
 }
 
 // Swapper returns the underlying CUDA Direct swapper.

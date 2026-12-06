@@ -7,17 +7,33 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-// serveCUDAGraphKV sizes graph-replay KV for every enable path (--cuda-graph or
-// FAK_CUDA_GRAPH=1). It returns the fixed capacity for compute.SetCUDAGraphKVCapacity (at
-// least the resolved context) and the startup message: the prealloc bytes per session, or
-// why sessions run uncaptured. cfg is nil when no GGUF geometry was read at startup.
+func serveCUDABlackwellAutoGraph(getenv func(string) string, be compute.Backend) (string, bool) {
+	if be == nil || upBackendLabel(be) != "cuda" {
+		return "", false
+	}
+	if getenv != nil {
+		if getenv("FAK_CUDA_GRAPH") == "0" || getenv("FAK_CUDA_SOTA_DEFAULTS") == "0" {
+			return "", false
+		}
+	}
+	_, sm, ok := upCUDAArchitectureSM(be)
+	if !ok || (sm != 100 && sm != 103 && sm != 120) {
+		return "", false
+	}
+	return fmt.Sprintf("sm_%d SOTA default", sm), true
+}
+
+// serveCUDAGraphKV sizes graph-replay KV for every enable path and returns the capacity and status message.
 func serveCUDAGraphKV(flag bool, getenv func(string) string, be compute.Backend, cfg *model.Config, resolved int) (capacity int, msg string, requested bool) {
 	envOn := getenv("FAK_CUDA_GRAPH") == "1"
-	if !flag && !envOn {
+	autoSource, autoOn := serveCUDABlackwellAutoGraph(getenv, be)
+	if !flag && !envOn && !autoOn {
 		return 0, "", false
 	}
-	source := "--cuda-graph"
-	if !flag {
+	source := autoSource
+	if flag {
+		source = "--cuda-graph"
+	} else if envOn {
 		source = "FAK_CUDA_GRAPH=1"
 	}
 	capacity = max(resolved, compute.GraphKVDefaultPositions)

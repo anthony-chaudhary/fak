@@ -374,6 +374,29 @@ func TestQwen38CUDADirectErrors(t *testing.T) {
 	}
 }
 
+func TestBlackwellModelCoordinatorArchPreservation(t *testing.T) {
+	for _, tc := range []struct {
+		in       string
+		wantArch string
+		wantCUDA string
+	}{
+		{"sm_103", "sm_103", "sm_103"},
+		{"sm103", "sm_103", "sm_103"},
+		{"sm_100", "sm_100", "sm_100"},
+		{"sm_120", "sm_120", "sm_120"},
+		{ModelArchQwen38_27B, ModelArchQwen38_27B, compute.CUDABlackwellArch},
+	} {
+		coord, err := NewBlackwellModelCoordinator(tc.in, nil, nil)
+		if err != nil {
+			t.Fatalf("NewBlackwellModelCoordinator(%q) failed: %v", tc.in, err)
+		}
+		if coord.Arch() != tc.wantArch || coord.CUDAArch() != tc.wantCUDA {
+			t.Fatalf("NewBlackwellModelCoordinator(%q): Arch=%q CUDAArch=%q, want (%q, %q)",
+				tc.in, coord.Arch(), coord.CUDAArch(), tc.wantArch, tc.wantCUDA)
+		}
+	}
+}
+
 func TestQwen38CUDAContextRestoration32K(t *testing.T) {
 	TestQwen38ContextRestoration32K(t)
 }
