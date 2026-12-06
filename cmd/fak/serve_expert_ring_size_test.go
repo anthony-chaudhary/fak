@@ -780,3 +780,74 @@ func TestServeExpertRingSize96GiBV41FlashDiscreteReserve(t *testing.T) {
 		t.Fatalf("UMA auto ring=%s, want %s without discrete reserve", bytesText(uint64(umaAuto.RingBytes)), bytesText(uint64(want)))
 	}
 }
+
+// fak-test:runtime fast est=1ms lane=default
+func TestServeExpertRingSize16GiBRTX5080V41Flash16384Ctx(t *testing.T) {
+	f := ringSizingFit()
+	const token = 3 * ringGiB
+	deviceAvail := 13220 * ringGiB / 1000
+	nonRing := compute.MemoryPlan{
+		{Class: compute.MemoryWeights, Bytes: 4*ringGiB + 700*ringGiB/1000, Detail: serveActivatedRingBaseDetail, Scope: compute.MemoryScopeDevice},
+		{Class: compute.MemoryKVCache, Bytes: 4*ringGiB + 800*ringGiB/1000, Detail: "kv", Scope: compute.MemoryScopeDevice},
+		{Class: compute.MemoryScratchpad, Bytes: 4*ringGiB + 400*ringGiB/1000, Detail: serveV41TransientDetail, Scope: compute.MemoryScopeHost},
+	}
+	if d, ok := f.HostGatheredDemand(); ok {
+		nonRing = append(nonRing, d)
+	}
+	host := serveExpertRingHost{Total: 64 * ringGiB, Avail: 52 * ringGiB, Known: true, RSSAnonPeak: 2 * ringGiB, SharedPool: false}
+
+	t.Run("auto_fits_without_fit_too_big", func(t *testing.T) {
+		auto, err := sizeServeExpertRing(serveExpertRingSize{Mode: serveExpertRingAuto}, f, token, nonRing, deviceAvail, host)
+		if err != nil {
+			t.Fatalf("16 GiB auto sizing failed: %v", err)
+		}
+		if auto.Binding != serveExpertRingBindingDevice {
+			t.Fatalf("auto binding=%s, want %s", auto.Binding, serveExpertRingBindingDevice)
+		}
+		rawRoom := deviceAvail - nonRing.DeviceTotal()
+		wantReserve := int64(float64(deviceAvail) * serveExpertRingDiscreteV41PoolReserveFraction)
+		wantRing := rawRoom - wantReserve
+		if auto.RingBytes != wantRing {
+			t.Fatalf("auto ring=%s, want %s (raw_room=%s reserve=%s)",
+				bytesText(uint64(auto.RingBytes)), bytesText(uint64(wantRing)),
+				bytesText(uint64(rawRoom)), bytesText(uint64(wantReserve)))
+		}
+	})
+
+	t.Run("auto_clamps_to_floor_when_room_below_reserve", func(t *testing.T) {
+		tight := compute.MemoryPlan{
+			{Class: compute.MemoryWeights, Bytes: 4*ringGiB + 700*ringGiB/1000, Detail: serveActivatedRingBaseDetail, Scope: compute.MemoryScopeDevice},
+			{Class: compute.MemoryKVCache, Bytes: 6*ringGiB + 800*ringGiB/1000, Detail: "kv", Scope: compute.MemoryScopeDevice},
+			{Class: compute.MemoryScratchpad, Bytes: 4*ringGiB + 400*ringGiB/1000, Detail: serveV41TransientDetail, Scope: compute.MemoryScopeHost},
+		}
+		auto, err := sizeServeExpertRing(serveExpertRingSize{Mode: serveExpertRingAuto}, f, token, tight, deviceAvail, host)
+		if err != nil {
+			t.Fatalf("tight 16 GiB auto sizing failed: %v", err)
+		}
+		if auto.RingBytes != f.ActivatedLayerBytes {
+			t.Fatalf("tight auto ring=%s, want floor %s", bytesText(uint64(auto.RingBytes)), bytesText(uint64(f.ActivatedLayerBytes)))
+		}
+	})
+
+	t.Run("explicit_6gib_refuses_fit_too_big", func(t *testing.T) {
+		_, err := sizeServeExpertRing(serveExpertRingSize{Mode: serveExpertRingExplicit, Bytes: 6 * ringGiB}, f, token, nonRing, deviceAvail, host)
+		var fe *compute.FitError
+		if !errors.Is(err, ErrServeExpertRingTooBig) || !errors.As(err, &fe) || fe.Scope != compute.MemoryScopeDevice {
+			t.Fatalf("explicit 6 GiB err=%v, want device FitTooBig + ErrServeExpertRingTooBig", err)
+		}
+		if want := nonRing.DeviceTotal() + 6*ringGiB; fe.Want != want || fe.Avail != deviceAvail {
+			t.Fatalf("explicit 6 GiB fit want=%d avail=%d, want %d/%d", fe.Want, fe.Avail, want, deviceAvail)
+		}
+	})
+
+	t.Run("truly_oversized_device_still_refuses", func(t *testing.T) {
+		_, err := sizeServeExpertRing(serveExpertRingSize{Mode: serveExpertRingAuto}, f, token, nonRing, 8*ringGiB, host)
+		var fe *compute.FitError
+		if !errors.Is(err, ErrServeExpertRingTooBig) || !errors.As(err, &fe) || fe.Scope != compute.MemoryScopeDevice {
+			t.Fatalf("oversized device err=%v, want device FitTooBig + ErrServeExpertRingTooBig", err)
+		}
+		if want := nonRing.DeviceTotal() + f.ActivatedLayerBytes; fe.Want != want {
+			t.Fatalf("oversized device want=%d, want truthful %d without reserve inflation", fe.Want, want)
+		}
+	})
+}

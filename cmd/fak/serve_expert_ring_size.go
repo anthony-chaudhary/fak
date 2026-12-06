@@ -78,6 +78,7 @@ const (
 	// serveExpertRingDiscreteV41PoolReserveFloor and Fraction reserve uncounted CUDA runtime,
 	// allocator-pool slack, and staging memory for V4.1-Flash auto rings on discrete GPUs (#14541).
 	serveExpertRingDiscreteV41PoolReserveFloor    int64   = 16 << 30
+	serveExpertRingDiscreteV41PoolReserveFloorMin int64   = 64 << 30
 	serveExpertRingDiscreteV41PoolReserveFraction float64 = 0.22
 )
 
@@ -232,8 +233,11 @@ func serveExpertRingDiscreteV41Reserve(nonRing compute.MemoryPlan, deviceAvail i
 	if scratchBytes == 0 {
 		return 0
 	}
-	poolReserve := max(serveExpertRingDiscreteV41PoolReserveFloor, int64(float64(deviceAvail)*serveExpertRingDiscreteV41PoolReserveFraction))
-	return scratchBytes + poolReserve
+	poolReserve := int64(float64(deviceAvail) * serveExpertRingDiscreteV41PoolReserveFraction)
+	if deviceAvail >= serveExpertRingDiscreteV41PoolReserveFloorMin {
+		return scratchBytes + max(serveExpertRingDiscreteV41PoolReserveFloor, poolReserve)
+	}
+	return poolReserve
 }
 
 // serveExpertRingBinding names the bound that set an auto ring, so a startup log shows which
@@ -309,8 +313,11 @@ func sizeServeExpertRing(size serveExpertRingSize, f ggufload.ActivatedExpertFit
 	if s.Mode == serveExpertRingToken {
 		return s, nil
 	}
-	if s.Mode == serveExpertRingAuto && !host.SharedPool {
-		s.NonRingDevice += serveExpertRingDiscreteV41Reserve(nonRing, deviceAvail)
+	if s.Mode == serveExpertRingAuto && !host.SharedPool && deviceAvail > 0 {
+		if rawRoom := deviceAvail - s.NonRingDevice; rawRoom >= s.Floor {
+			reserve := serveExpertRingDiscreteV41Reserve(nonRing, deviceAvail)
+			s.NonRingDevice += min(reserve, rawRoom-s.Floor)
+		}
 	}
 	if deviceAvail > 0 {
 		s.DeviceBound, s.DeviceBoundKnown = deviceAvail-s.NonRingDevice, true
