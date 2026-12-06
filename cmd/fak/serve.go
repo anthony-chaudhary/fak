@@ -159,6 +159,7 @@ type serveFlags struct {
 	sessionID                    *string
 	sessionStatePath             *string
 	sessionRegistry              *string
+	outcomeStorePath             *string
 	contextBudgetTokens          *int
 	nativeContextTokens          *int
 	nativeCompactHistoryBudget   *int
@@ -395,6 +396,7 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 	sf.sessionID = fs.String("session-id", "", "default trace/session id for callers that omit X-Trace-Id or MCP trace_id (empty = mint a replica-unique gw-<id>-N trace per request unless --context-budget-tokens is set)")
 	sf.sessionStatePath = fs.String("session-state", "", "COLD-RESUME the per-session DRIVE state across a process restart (#629): a fleet-snapshot file this `fak serve` RESTORES at boot — re-attaching every session at the budget/priority/run-state/pace it held, not its defaults (a STOPPED session reloads STOPPED with its reason, never silently RUNNING) — and REWRITES on a clean shutdown. Empty (default) = off, byte-for-byte today's path. Distinct from the live Paused→Running resume the /v1/fak/session control verbs already do.")
 	sf.sessionRegistry = fs.String("session-registry", "", "SCOPE THE SESSIONS THIS SERVE CAN REACH (#5825). The session table is hydrated from this registry, and that table is what a fanned lifecycle op writes through — so this path, not --fleet-bus-dir, is what decides whose sessions `fak fleet control send --op pause --all` touches. --fleet-bus-dir scopes only the BUS; a serve pointed at a private bus directory still adopts every session in this registry, which is how a rehearsal once paused 12 sessions belonging to other workers. Empty keeps today's behaviour: the shared per-user default (FAK_SESSION_REGISTRY, else <UserConfigDir>/fak/session-registry.json), the correct reach for a real fleet. Name a path to adopt and persist only your own sessions — the safe way to rehearse on a shared host. Use 'off' for a pure in-memory table that adopts nothing and persists nothing.")
+	sf.outcomeStorePath = fs.String("outcome-store", "", "durable JSONL path for bounded terminal request outcomes across restarts (#13719)")
 	sf.contextBudgetTokens = fs.Int("context-budget-tokens", 0, "seed the default session with this prompt/context-token budget; exhaustion returns a reset directive with continuation_id (0 = off)")
 	fs.IntVar(sf.contextBudgetTokens, "ctx", 0, "alias for --context-budget-tokens: managed-session lifetime prompt/context-token budget")
 	sf.nativeContextTokens = fs.Int("native-context-tokens", 0, "with --gguf: native model context window in prompt plus reserved output tokens (0 = auto-size from model metadata and memory headroom)")

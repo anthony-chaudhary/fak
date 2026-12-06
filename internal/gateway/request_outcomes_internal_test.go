@@ -180,3 +180,62 @@ func TestRequestOutcomePanicAndHeaderDisagreement(t *testing.T) {
 		t.Fatal("header disagreement was retained or fallback offered twice")
 	}
 }
+
+func TestRequestOutcomeDurableRestartAndBounds(t *testing.T) {
+	t.Parallel()
+	now := time.Unix(1700000000, 0)
+	path := t.TempDir() + "/outcomes.jsonl"
+
+	var store requestOutcomeStore
+	if err := store.openDurable(path, now); err != nil {
+		t.Fatal(err)
+	}
+	rec1 := outcomeTestRecord(1, now)
+	rec1.outcome = "failed"
+	rec1.source = "native_generate_error"
+	rec1.errorClass = "planner_error"
+	rec1.backend = "inkernel"
+	rec1.model = "auth-model"
+	rec1.revision = "rev-1"
+	store.offer(rec1, now)
+
+	stale := outcomeTestRecord(2, now.Add(-requestOutcomeMaxAge-time.Minute))
+	store.offer(stale, now)
+
+	for n := uint64(3); n <= requestOutcomeLimit+5; n++ {
+		row := outcomeTestRecord(n, now.Add(time.Duration(n)*time.Nanosecond))
+		store.offer(row, row.finished)
+	}
+	store.close()
+
+	var reopened requestOutcomeStore
+	if err := reopened.openDurable(path, now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.close()
+
+	if _, ok, _ := reopened.lookup(rec1.key, now.Add(time.Minute)); ok {
+		t.Fatal("evicted oldest record survived cap")
+	}
+	last := outcomeTestRecord(requestOutcomeLimit+5, now)
+	got, ok, _ := reopened.lookup(last.key, now.Add(time.Minute))
+	if !ok || got.outcome != "succeeded" {
+		t.Fatalf("newest record lost across restart: ok=%v got=%+v", ok, got)
+	}
+}
+
+func TestRequestOutcomeIdentityProjection(t *testing.T) {
+	t.Parallel()
+	b, m, r, status := outcomeIdentityProjection("inkernel", "m1", "v1")
+	if status != "complete" || *b != "inkernel" || *m != "m1" || *r != "v1" {
+		t.Fatalf("complete projection failed: %v %v %v %s", b, m, r, status)
+	}
+	b, m, r, status = outcomeIdentityProjection("inkernel", "", "")
+	if status != "incomplete" || b == nil || m != nil || r != nil {
+		t.Fatalf("incomplete projection failed: %v %v %v %s", b, m, r, status)
+	}
+	b, m, r, status = outcomeIdentityProjection("", "", "")
+	if status != "unknown" || b != nil || m != nil || r != nil {
+		t.Fatalf("unknown projection failed: %v %v %v %s", b, m, r, status)
+	}
+}

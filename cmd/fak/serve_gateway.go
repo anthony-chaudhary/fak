@@ -229,6 +229,7 @@ func (rt *serveRuntime) buildGatewayConfig(
 		LlamaSlotAffinity:            *sf.llamaSlotAffinity,
 		LlamaSoftSlot:                *sf.llamaSoftSlot,
 		LlamaSoftSlotPolicy:          *sf.llamaSoftSlotPolicy,
+		OutcomeStorePath:             *sf.outcomeStorePath,
 		RichDashboards: gateway.RichDashboardConfig{
 			ApplianceProfile: *sf.applianceObservability || rt.strixPreflight.Detected,
 		},

@@ -276,6 +276,11 @@ func initServerRuntime(cfg Config, vc *validatedServerConfig, startup *startupPr
 	s.otlp = otlp
 	s.orgAudit = orgAudit
 	s.nativeCodeCatalog = nativeCodeCatalog
+	if strings.TrimSpace(cfg.OutcomeStorePath) != "" {
+		if err := s.metrics.requestOutcomes.openDurable(strings.TrimSpace(cfg.OutcomeStorePath), time.Now()); err != nil {
+			return nil, fmt.Errorf("outcome store: %w", err)
+		}
+	}
 	return s, nil
 }
 

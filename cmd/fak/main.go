@@ -317,6 +317,8 @@ func dispatchCoreVerbB(name string, args []string) bool {
 		cmdCron(args)
 	case "logvault":
 		cmdLogvault(args)
+	case "request-outcome":
+		os.Exit(runRequestOutcome(os.Stdout, os.Stderr, args))
 	case "guard-audit":
 		cmdGuardAudit(args)
 	case "snapshot":

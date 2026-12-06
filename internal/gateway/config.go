@@ -174,6 +174,7 @@ type Config struct {
 	Invalidation string
 	// Version is surfaced in the MCP serverInfo handshake (default "dev").
 	Version           string
+	OutcomeStorePath  string
 	HTTPDrainTimeout  time.Duration
 	ReloadPolicy      PolicyReloadFunc
 	PolicyRuntime     *policy.Runtime

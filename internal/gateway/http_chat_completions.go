@@ -156,8 +156,16 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	outcomeOwner := principalFromContext(r.Context())
 	ctx, reqTrace, messages, sessionTurn, admitted := s.admitServedRequest(w, r, req.Messages)
+	var finishOutcome func(*agent.Completion, error)
+	if admitted {
+		finishOutcome = s.beginRequestOutcome(ctx, outcomeOwner, reqTrace, w.Header())
+	}
 	defer func() {
+		if finishOutcome != nil {
+			finishOutcome(nil, nil)
+		}
 		sessionTurn.complete()
 		if admitted {
 			s.finishTurnCost(sessionTurn, reqTrace, reqModel, turnCostBegan)
@@ -202,6 +210,9 @@ func (s *Server) handleChatCompletions(w http.ResponseWriter, r *http.Request) {
 		agent.WithNativeDecodeTokenIDs(decodeTokenIDsRequested),
 	)
 	comp, err := s.completeServed(ctx, sessionTurn, req.Messages, req.Tools, serviceTier.appendSampleOpt(chatOpts)...)
+	if finishOutcome != nil {
+		finishOutcome(comp, err)
+	}
 	if err != nil {
 		if comp != nil {
 			applyVulkanMTPExecutionHeaders(w, comp.VulkanMTP)

@@ -366,11 +366,14 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		_ = s.responsesContinuationState().PutResponse(resp.ID, setup.owner, stored, snapshot, time.Now())
 	}
 
+	outcomeOwner := principalFromContext(r.Context())
 	ctx, reqTrace, messages, sessionTurn, admitted := s.admitServedRequest(w, r, setup.messages)
 	defer sessionTurn.complete()
 	if !admitted {
 		return
 	}
+	finishOutcome := s.beginRequestOutcome(ctx, outcomeOwner, reqTrace, w.Header())
+	defer finishOutcome(nil, nil)
 	ctx = s.withToolCallParseObserver(ctx)
 	ctx = context.WithValue(ctx, responsesRestoreContextKey{}, setup.restoreContinuation)
 	admissionMessages, admissionCurrentOffset := responsesContinuationAdmissionProjection(setup.priorMessages, setup.currentMessages)
@@ -498,6 +501,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	comp, err := s.completeServed(ctx, sessionTurn, messages, setup.tools, sampleOpts...)
+	finishOutcome(comp, err)
 	if err != nil {
 		s.renderTurnDebugError(reqTrace, "openai_responses", err, time.Since(began))
 		s.logf("gateway: upstream model error: %v", err)

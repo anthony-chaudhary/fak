@@ -3,11 +3,13 @@ package gateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -338,5 +340,104 @@ func TestRequestOutcomeReusedTraceInflightAndProxyCancelHTTP(t *testing.T) {
 	case <-upstreamDone:
 	case <-time.After(5 * time.Second):
 		t.Fatal("upstream failed to drain")
+	}
+}
+
+type outcomeNativeErrPlanner struct {
+	*agent.InKernelPlanner
+	err error
+}
+
+func (p outcomeNativeErrPlanner) Complete(ctx context.Context, msgs []agent.Message, tools []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, error) {
+	return nil, p.err
+}
+
+func TestRequestOutcomeAllOutcomesDurableRestartAndChatRoute(t *testing.T) {
+	t.Parallel()
+	storePath := filepath.Join(t.TempDir(), "durable-outcomes.jsonl")
+	s, err := New(Config{
+		EngineID:         "mock",
+		Model:            "auth-server-model",
+		Version:          "rev-durable-1",
+		RequireKey:       "outcome-test-key",
+		OutcomeStorePath: storePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(s.Handler())
+	client := &http.Client{Timeout: 10 * time.Second}
+
+	chatReq, _ := http.NewRequest(http.MethodPost, ts.URL+"/v1/chat/completions",
+		strings.NewReader(`{"model":"caller-spoofed-model","messages":[{"role":"user","content":"hi"}]}`))
+	chatReq.Header.Set("Authorization", "Bearer outcome-test-key")
+	chatReq.Header.Set("Content-Type", "application/json")
+	chatReq.Header.Set("X-Trace-Id", "durable-chat-1")
+	chatResp, err := client.Do(chatReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	chatResp.Body.Close()
+	if chatResp.StatusCode != http.StatusOK {
+		t.Fatalf("chat status=%d", chatResp.StatusCode)
+	}
+	chatTrace := chatResp.Header.Get("X-Trace-Id")
+	chatParent := chatResp.Header.Get("traceparent")
+	ts.Close()
+	s.Close()
+
+	s2, err := New(Config{
+		EngineID:         "mock",
+		Model:            "auth-server-model",
+		Version:          "rev-durable-1",
+		RequireKey:       "outcome-test-key",
+		OutcomeStorePath: storePath,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s2.Close()
+	ts2 := httptest.NewServer(s2.Handler())
+	defer ts2.Close()
+
+	code, body := requestOutcomeGet(t, client, ts2.URL, chatTrace, chatParent, "outcome-test-key")
+	if code != 200 || body.Persistence != "durable" || body.Record == nil ||
+		body.Record.Outcome != "completion_unknown" {
+		t.Fatalf("restarted lookup failed: code=%d body=%+v", code, body)
+	}
+
+	baseNative := requestOutcomeNativePlanner(t)
+	for _, tc := range []struct {
+		name      string
+		err       error
+		wantOut   string
+		wantClass string
+	}{
+		{name: "failed", err: errors.New("decode failure"), wantOut: "failed", wantClass: "planner_error"},
+		{name: "cancelled", err: context.Canceled, wantOut: "cancelled", wantClass: "context_canceled"},
+	} {
+		srv := requestOutcomeTestServer(t, outcomeNativeErrPlanner{InKernelPlanner: baseNative, err: tc.err})
+		srv.planner = baseNative
+		h := srv.Handler()
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, "/v1/completions",
+			strings.NewReader(`{"prompt":"hi","max_tokens":1}`))
+		req.Header.Set("Authorization", "Bearer outcome-test-key")
+		req.Header.Set("X-Trace-Id", "native-"+tc.name)
+		req = req.WithContext(context.Background())
+		_ = h
+		finish := srv.beginRequestOutcome(withInflightID(context.Background(), 42), "", "native-"+tc.name, http.Header{
+			"X-Trace-Id":  {"native-" + tc.name},
+			"Traceparent": {"00-11111111111111111111111111111111-2222222222222222-00"},
+		})
+		finish(nil, tc.err)
+		row, ok, _ := srv.metrics.requestOutcomes.lookup(requestOutcomeKey{
+			traceID:     "native-" + tc.name,
+			traceparent: "00-11111111111111111111111111111111-2222222222222222-00",
+		}, time.Now())
+		if !ok || row.outcome != tc.wantOut || row.errorClass != tc.wantClass {
+			t.Fatalf("%s outcome = %+v (ok=%v), want %s/%s", tc.name, row, ok, tc.wantOut, tc.wantClass)
+		}
+		_ = rec
 	}
 }

@@ -121,11 +121,15 @@ func (s *Server) handleAnthropicMessages(w http.ResponseWriter, r *http.Request)
 	if !releaseEPFanout(r) {
 		return
 	}
+	outcomeOwner := principalFromContext(r.Context())
 	ctx, reqTrace, messages, sessionTurn, admitted := s.admitServedRequest(w, r, req.Messages)
 	defer sessionTurn.complete()
 	if !admitted {
 		return
 	}
+	finishOutcome := s.beginRequestOutcome(ctx, outcomeOwner, reqTrace, w.Header())
+	defer finishOutcome(nil, nil)
+	ctx = withRequestOutcomeFinisher(ctx, finishOutcome)
 	r = r.WithContext(ctx)
 	req.Messages = messages
 	applySessionPaceToAnthropicRequest(req, sessionTurn)
@@ -526,6 +530,7 @@ func (s *Server) completeAnthropicTurn(ctx context.Context, req *agent.Anthropic
 		ctx = withDecodedCtxViewSuppressed(ctx)
 	}
 	comp, err := s.completeServed(ctx, sessionTurn, req.Messages, req.Tools, opts...)
+	finishRequestOutcomeFromContext(ctx, comp, err)
 	if err != nil {
 		return nil, err
 	}

@@ -124,6 +124,9 @@ func (s *Server) Close() {
 		vdso.Default.SetCacheEventSink(nil)
 	}
 	s.closeWatcherEventBus()
+	if s.metrics != nil {
+		s.metrics.requestOutcomes.close()
+	}
 	s.kvEvictorMu.Lock()
 	ev := s.kvEvictor
 	s.kvEvictor = nil
