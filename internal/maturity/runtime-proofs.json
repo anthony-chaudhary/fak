@@ -3269,7 +3269,9 @@
         {
             "command": "fak stopfailure plan",
             "output_contains": "stopfailure",
-            "lane": "stopfailure"
+            "lane": "stopfailure",
+            "default_on": true,
+            "default_reason": "fak stopfailure plan runs without opt-in flags and internal/dogfoodscore folds stopfailure.BuildPlan by default"
         },
         {
             "command": "fak version modules",
