@@ -10,7 +10,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/anthony-chaudhary/fak/internal/devindex"
-	"github.com/anthony-chaudhary/fak/internal/gateway"
+	"github.com/anthony-chaudhary/fak/internal/gateway/mcpdesc"
 	"github.com/anthony-chaudhary/fak/internal/selfquery"
 )
 
@@ -155,7 +155,7 @@ func loadSelfQueryCatalog(root string) (*selfquery.Catalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	return selfquery.Load(root, selfquery.Options{Dev: dev, DevLoader: loadSelfQueryDevCatalog, Tools: selfquery.ToolDescriptorsFromMaps(gateway.ToolDescriptorsForResolver())})
+	return selfquery.Load(root, selfquery.Options{Dev: dev, DevLoader: loadSelfQueryDevCatalog, Tools: selfquery.ToolDescriptorsFromMaps(mcpdesc.StaticToolDescriptors())})
 }
 
 func writeFeatureUsage(w io.Writer) {
