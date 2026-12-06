@@ -1272,6 +1272,8 @@ int fcuda_hotreload_active(int slot);
 int fcuda_nvrtc_init(void);
 int fcuda_nvrtc_compile(const char *src, const char *arch_opt, char **out_ptx, size_t *out_ptx_len, char **out_log);
 void fcuda_nvrtc_free(void *p);
+int fcuda_ink2_stage_h2d_async(void *dst, const void *src, size_t nbytes);
+void fcuda_ink2_stage_stats(uint64_t *copies, uint64_t *handoffs);
 
 #ifdef __cplusplus
 }

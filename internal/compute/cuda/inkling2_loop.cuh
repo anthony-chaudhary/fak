@@ -2361,6 +2361,7 @@ extern "C" int fcuda_ink2_ptr_table_write(void *devPtrs, const void *const *host
   if (!devPtrs || !hostPtrs || nExperts <= 0) return (int)cudaErrorInvalidValue;
   cudaError_t e = cudaSuccess;
   // CUDA 13 rejects cudaMemcpyHostToDevice on UVA mapped-host pointers; cudaMemcpyDefault handles host and UVA sources.
+  if (!g_capture_open && fcuda_ink2_stage_h2d_async(devPtrs, hostPtrs, (size_t)nExperts * sizeof(void *)) == 0) return 0;
   fcuda_ts_untimed_transfer();
   e = cudaMemcpyAsync(devPtrs, hostPtrs, (size_t)nExperts * sizeof(void *), cudaMemcpyDefault, g_stream);
   return (int)e;
@@ -2370,13 +2371,14 @@ extern "C" int fcuda_ink2_copy_expert_async(void *dstSlotDevPtr, const void *src
   if (!dstSlotDevPtr || !srcHostPtr || nbytes == 0) return (int)cudaErrorInvalidValue;
   cudaError_t e = cudaSuccess;
   // CUDA 13 rejects cudaMemcpyHostToDevice on UVA mapped-host pointers; cudaMemcpyDefault also enables P2P/D2D reuse.
+  if (!g_capture_open && fcuda_ink2_stage_h2d_async(dstSlotDevPtr, srcHostPtr, nbytes) == 0) return 0;
   fcuda_ts_untimed_transfer();
   e = cudaMemcpyAsync(dstSlotDevPtr, srcHostPtr, nbytes, cudaMemcpyDefault, g_stream);
   return (int)e;
 }
 
 extern "C" int fcuda_ink2_stream_sync(void) {
-  return (int)cudaStreamSynchronize(g_stream);
+  return (int)fcuda_ink2_stage_fence_stream(g_stream);
 }
 
 // Capture-once per-token graph for the resident forward. Begin opens a capture on

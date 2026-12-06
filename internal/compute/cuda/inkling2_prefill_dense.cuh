@@ -25,7 +25,7 @@ static size_t g_ws_qcap = 0, g_ws_scap = 0;
 static int workspace(size_t qbytes, size_t sbytes) {
   if (qbytes > g_ws_qcap) {
     if (g_ws_q) {
-      cudaStreamSynchronize(g_stream);
+      fcuda_ink2_stage_fence_stream(g_stream);
       cudaFree(g_ws_q);
       g_ws_q = nullptr;
       g_ws_qcap = 0;
@@ -36,7 +36,7 @@ static int workspace(size_t qbytes, size_t sbytes) {
   }
   if (sbytes > g_ws_scap) {
     if (g_ws_s) {
-      cudaStreamSynchronize(g_stream);
+      fcuda_ink2_stage_fence_stream(g_stream);
       cudaFree(g_ws_s);
       g_ws_s = nullptr;
       g_ws_scap = 0;

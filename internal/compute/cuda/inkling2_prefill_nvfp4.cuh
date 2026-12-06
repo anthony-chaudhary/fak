@@ -176,7 +176,7 @@ extern "C" int fcuda_ink2p_nvfp4_ensure_slab128(uint8_t *W, uint8_t *scales, int
     FCUDA_TS("d2d_copy", dim3(0, 0), ce = cudaMemcpyAsync(sPtr, tmpS, (size_t)be * sExpBytes, cudaMemcpyDeviceToDevice, g_stream));
     if (ce != cudaSuccess) break;
   }
-  if (ce == cudaSuccess) ce = cudaStreamSynchronize(g_stream);
+  if (ce == cudaSuccess) ce = fcuda_ink2_stage_fence_stream(g_stream);
   cudaFree(tmpS);
   cudaFree(tmpP);
   if (ce != cudaSuccess) return (int)ce;
@@ -851,7 +851,7 @@ static int ink2p_nvf4_available() {
   cudaError_t e = cudaGetLastError();
   if (e == cudaSuccess)
     e = cudaMemcpyFromSymbolAsync(&flag, g_ink2p_nvf4_flag, sizeof(flag), 0, cudaMemcpyDeviceToHost, g_stream);
-  if (e == cudaSuccess) e = cudaStreamSynchronize(g_stream);
+  if (e == cudaSuccess) e = fcuda_ink2_stage_fence_stream(g_stream);
   if (e != cudaSuccess) {
     static bool logged = false;
     if (!logged) {
@@ -939,7 +939,7 @@ extern "C" int fcuda_ink2p_nvfp4_w4a4_read_quant(int nrows, int in, uint8_t *q, 
   if (e == cudaSuccess)
     FCUDA_TS("readback", dim3(0, 0),
              e = cudaMemcpyAsync(rs, drs, (size_t)nrows * sizeof(float), cudaMemcpyDeviceToHost, g_stream));
-  if (e == cudaSuccess) e = cudaStreamSynchronize(g_stream);
+  if (e == cudaSuccess) e = fcuda_ink2_stage_fence_stream(g_stream);
   return (int)e;
 }
 

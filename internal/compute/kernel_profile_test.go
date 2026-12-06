@@ -935,11 +935,12 @@ func TestKernelOpClassSamplingRows(t *testing.T) {
 // cudaUntimedTransferSites lists the async copies that run outside the event
 // ring: a peer device's copy on the multi-GPU path (the profile keeps one device).
 var cudaUntimedTransferSites = map[string]bool{
-	"cuda/runtime_services.cuh:fcuda_d2d_on":              true,
-	"cuda/async_upload.cuh:fcuda_upload_async":            true,
-	"cuda/vmm_slab.cuh:fcuda_slab_h2d_multistream":        true,
-	"cuda/inkling2_loop.cuh:fcuda_ink2_ptr_table_write":   true,
-	"cuda/inkling2_loop.cuh:fcuda_ink2_copy_expert_async": true,
+	"cuda/runtime_services.cuh:fcuda_d2d_on":                   true,
+	"cuda/async_upload.cuh:fcuda_upload_async":                 true,
+	"cuda/vmm_slab.cuh:fcuda_slab_h2d_multistream":             true,
+	"cuda/inkling2_loop.cuh:fcuda_ink2_ptr_table_write":        true,
+	"cuda/inkling2_loop.cuh:fcuda_ink2_copy_expert_async":      true,
+	"cuda/inkling2_async_stage.cuh:fcuda_ink2_stage_h2d_async": true,
 }
 
 // The checked uploader records whether a copy was attempted before draining
