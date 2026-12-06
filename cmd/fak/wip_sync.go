@@ -32,12 +32,26 @@ func runWipSync(stdout, stderr io.Writer, argv []string) int {
 	pushOnly := fs.Bool("push-only", false, "publish this clone's checkpoints only — never download a peer host's captured trees")
 	fetchOnly := fs.Bool("fetch-only", false, "import the remote's checkpoints into the read-only mirror only (skip the push)")
 	asJSON := fs.Bool("json", false, "emit the sync result as JSON")
+	yes := fs.Bool("yes", false, "confirm publishing more than one session's checkpoints (required when the tree holds peers' WIP)")
 	if code, done := parseFlagsRejectArgs(fs, argv, stderr); done {
 		return code
 	}
 	if *pushOnly && *fetchOnly {
 		fmt.Fprintln(stderr, "fak wip sync: --push-only and --fetch-only are mutually exclusive")
 		return 2
+	}
+
+	if !*fetchOnly {
+		local, err := wipListRecords(context.Background(), *repo)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak wip sync: %v\n", err)
+			return 1
+		}
+		if wipref.SyncPrivacyRequired(local) && !*yes {
+			fmt.Fprint(stderr, wipref.FormatPrivacySummary(wipref.SyncPrivacySummary(local, wipref.DefaultMaxDeltaBytes)))
+			fmt.Fprintln(stderr, "fak wip sync: refusing to publish more than one session's checkpoints without --yes")
+			return 2
+		}
 	}
 
 	res, err := wipSync(context.Background(), *repo, *remote, !*fetchOnly, !*pushOnly)
