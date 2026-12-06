@@ -35,6 +35,28 @@ func (e EffortTier) String() string {
 	return string(e)
 }
 
+const AnthropicMinThinkingBudget = 1024
+
+func ClampAnthropicThinkingBudget(budget int) int {
+	if budget <= 0 {
+		return 0
+	}
+	if budget < AnthropicMinThinkingBudget {
+		return AnthropicMinThinkingBudget
+	}
+	return budget
+}
+
+func AdjustAnthropicMaxTokens(maxTokens, budget int) int {
+	if budget <= 0 {
+		return maxTokens
+	}
+	if maxTokens < budget+1 {
+		return budget + 1
+	}
+	return maxTokens
+}
+
 // ThinkingBudget returns the canonical thinking token budget for this tier.
 func (e EffortTier) ThinkingBudget() int {
 	switch e {
@@ -326,6 +348,10 @@ func (r *IntraModelEffortRouter) ThinkingBudget(tier EffortTier) int {
 		return b
 	}
 	return tier.ThinkingBudget()
+}
+
+func (r *IntraModelEffortRouter) AnthropicThinkingBudget(tier EffortTier) int {
+	return ClampAnthropicThinkingBudget(r.ThinkingBudget(tier))
 }
 
 // ClassifyTurn evaluates a turn context and returns its EffortTier.
