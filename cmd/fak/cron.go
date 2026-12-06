@@ -248,12 +248,27 @@ func runCronEmitRunner(stdout, stderr io.Writer, schedTarget, bin, job, ledger, 
 	if strings.TrimSpace(label) == "" {
 		label = "fak-cron-" + cronSanitizeLabel(job)
 	}
+	maxCeiling, err := cronRunMaxInterruptCeilingFromEnv()
+	if rawOverride, ok := envMap[cronRunMaxInterruptCeilingEnv]; ok {
+		maxCeiling, err = cronRunEffectiveMaxInterruptCeiling(rawOverride)
+	}
+	if err != nil {
+		fmt.Fprintf(stderr, "fak cron emit: %v\n", err)
+		return 2
+	}
 	runArgs := []string{
 		bin, "cron", "run",
 		"--job", job,
 		"--ledger", ledger,
 		"--interval", interval.String(),
 		"--timeout", timeout.String(),
+	}
+	if timeout > cronRunMaxInterruptCeiling {
+		ceiling := timeout
+		if ceiling > maxCeiling {
+			ceiling = maxCeiling
+		}
+		runArgs = append(runArgs, "--interrupt-ceiling", ceiling.String())
 	}
 	if resolvedUntil := resolveCronEmitUntil(until); resolvedUntil != "" {
 		runArgs = append(runArgs, "--until", resolvedUntil)

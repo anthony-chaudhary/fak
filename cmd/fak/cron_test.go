@@ -725,3 +725,91 @@ func TestOpsSchedulesShareCronExecutionLock(t *testing.T) {
 		t.Fatalf("ops execution lock = %q, want %q", issueLock, want)
 	}
 }
+
+func TestCronRunMaxInterruptCeilingEnvOverride(t *testing.T) {
+	t.Run("override raises max while omitted flag keeps 3m default", func(t *testing.T) {
+		t.Setenv(cronRunMaxInterruptCeilingEnv, "2h")
+		got, err := cronRunEffectiveTimeout(90*time.Minute, 90*time.Minute)
+		if err != nil {
+			t.Fatalf("cronRunEffectiveTimeout() error = %v", err)
+		}
+		if got != 90*time.Minute {
+			t.Fatalf("effective timeout = %v, want 90m", got)
+		}
+
+		ledger := filepath.Join(t.TempDir(), "cron_run_default_3m.jsonl")
+		var stdout, stderr bytes.Buffer
+		code := runCron(&stdout, &stderr, []string{
+			"run",
+			"--job", "job-default-3m",
+			"--ledger", ledger,
+			"--interval", "1h",
+			"--timeout", "45m",
+			"--", "echo", "ok",
+		})
+		if code != 0 {
+			t.Fatalf("exit code = %d, want 0 (stderr=%s)", code, stderr.String())
+		}
+
+		gotDefault, err := cronRunEffectiveTimeout(45*time.Minute, CronHardInterruptCeiling)
+		if err != nil {
+			t.Fatalf("cronRunEffectiveTimeout(default) error = %v", err)
+		}
+		if gotDefault != 3*time.Minute {
+			t.Fatalf("omitted-flag effective timeout = %v, want 3m", gotDefault)
+		}
+	})
+
+	t.Run("invalid env override fails closed with typed error", func(t *testing.T) {
+		for _, bad := range []string{"not-a-duration", "0s", "-10m"} {
+			t.Setenv(cronRunMaxInterruptCeilingEnv, bad)
+			_, err := cronRunEffectiveTimeout(5*time.Minute, 5*time.Minute)
+			if !errors.Is(err, errInvalidCronMaxInterruptCeiling) {
+				t.Fatalf("override=%q: error = %v, want errInvalidCronMaxInterruptCeiling", bad, err)
+			}
+
+			ledger := filepath.Join(t.TempDir(), "cron_run_bad_env.jsonl")
+			var stdout, stderr bytes.Buffer
+			code := runCron(&stdout, &stderr, []string{
+				"run",
+				"--job", "job-bad-env",
+				"--ledger", ledger,
+				"--interval", "1h",
+				"--timeout", "5m",
+				"--", "unused-command",
+			})
+			if code != 2 {
+				t.Fatalf("override=%q: exit code = %d, want 2 (stderr=%s)", bad, code, stderr.String())
+			}
+			if _, statErr := os.Stat(ledger); !os.IsNotExist(statErr) {
+				t.Fatalf("override=%q: invalid override admitted ledger: %v", bad, statErr)
+			}
+		}
+	})
+}
+
+func TestOpsSchedulesInterruptCeilingRespectsMaxOverride(t *testing.T) {
+	root := t.TempDir()
+	ceilingArg := func(args []string) string {
+		t.Helper()
+		for i, arg := range args {
+			if arg == "--interrupt-ceiling" && i+1 < len(args) {
+				return args[i+1]
+			}
+		}
+		t.Fatalf("missing --interrupt-ceiling in %v", args)
+		return ""
+	}
+
+	t.Setenv(cronRunMaxInterruptCeilingEnv, "")
+	defaultArgs := buildOpsCronRunArgs("fak", root, "", "issue-orchestrator", "opencode-issue-orchestrator", time.Hour, 45*time.Minute)
+	if got := ceilingArg(defaultArgs); got != "30m" {
+		t.Fatalf("default clamped --interrupt-ceiling = %q, want 30m", got)
+	}
+
+	t.Setenv(cronRunMaxInterruptCeilingEnv, "2h")
+	overrideArgs := buildOpsCronRunArgs("fak", root, "", "issue-orchestrator", "opencode-issue-orchestrator", time.Hour, 45*time.Minute)
+	if got := ceilingArg(overrideArgs); got != "45m" {
+		t.Fatalf("overridden --interrupt-ceiling = %q, want 45m", got)
+	}
+}

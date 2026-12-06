@@ -238,3 +238,84 @@ func TestCronEmitRunnerMutualExclusivityAndValidation(t *testing.T) {
 		})
 	}
 }
+
+func TestCronEmitRunnerOver30mRoundTripsIntoRunCron(t *testing.T) {
+	runEmitted := func(t *testing.T, timeoutArg string) []string {
+		t.Helper()
+		tmpDir := t.TempDir()
+		ledger := filepath.ToSlash(filepath.Join(tmpDir, "cron_runner_long.jsonl"))
+		var cmdArgs []string
+		if runtime.GOOS == "windows" {
+			cmdArgs = []string{"cmd", "/c", "echo long-runner-ok"}
+		} else {
+			cmdArgs = []string{"echo", "long-runner-ok"}
+		}
+		emitArgs := append([]string{
+			"emit", "--runner",
+			"--target", "systemd",
+			"--job", "long-runner",
+			"--ledger", ledger,
+			"--interval", "2h",
+			"--timeout", timeoutArg,
+			"--",
+		}, cmdArgs...)
+		var emitOut, emitErr bytes.Buffer
+		if code := runCron(&emitOut, &emitErr, emitArgs); code != 0 {
+			t.Fatalf("cron emit failed: code=%d stderr=%s", code, emitErr.String())
+		}
+		var execLine string
+		for _, l := range strings.Split(emitOut.String(), "\n") {
+			if strings.HasPrefix(l, "ExecStart=") {
+				execLine = strings.TrimPrefix(l, "ExecStart=")
+				break
+			}
+		}
+		if execLine == "" {
+			t.Fatalf("ExecStart not found in:\n%s", emitOut.String())
+		}
+		parsedArgs, ok := cronShlexSplit(execLine)
+		if !ok || len(parsedArgs) < 3 {
+			t.Fatalf("bad ExecStart line: %q", execLine)
+		}
+		var runStdout, runStderr bytes.Buffer
+		if code := runCron(&runStdout, &runStderr, parsedArgs[2:]); code != 0 {
+			t.Fatalf("runCron rejected emitted argv %v: code=%d stderr=%s", parsedArgs[2:], code, runStderr.String())
+		}
+		return parsedArgs[2:]
+	}
+
+	t.Run("with max ceiling override", func(t *testing.T) {
+		t.Setenv(cronRunMaxInterruptCeilingEnv, "2h")
+		argv := runEmitted(t, "45m")
+		joined := strings.Join(argv, " ")
+		if !strings.Contains(joined, "--interrupt-ceiling 45m0s") {
+			t.Fatalf("expected --interrupt-ceiling 45m0s in %v", argv)
+		}
+	})
+
+	t.Run("without override still produces accepted argv", func(t *testing.T) {
+		t.Setenv(cronRunMaxInterruptCeilingEnv, "")
+		argv := runEmitted(t, "45m")
+		joined := strings.Join(argv, " ")
+		if !strings.Contains(joined, "--interrupt-ceiling 30m0s") {
+			t.Fatalf("expected --interrupt-ceiling 30m0s in %v", argv)
+		}
+	})
+
+	t.Run("invalid override fails closed", func(t *testing.T) {
+		t.Setenv(cronRunMaxInterruptCeilingEnv, "invalid")
+		var out, errb bytes.Buffer
+		code := runCron(&out, &errb, []string{
+			"emit", "--runner",
+			"--target", "systemd",
+			"--job", "bad-override",
+			"--ledger", "/tmp/l.jsonl",
+			"--interval", "2h",
+			"--timeout", "45m",
+			"--", "echo", "hi",
+		})
+		if code != 2 {
+			t.Fatalf("cron emit exit = %d, want 2 (stderr=%s)", code, errb.String())
+		}
+	})
+}

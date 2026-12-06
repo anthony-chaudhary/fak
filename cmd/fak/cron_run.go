@@ -47,8 +47,11 @@ const (
 
 	// cronRunMaxInterruptCeiling bounds the operator override. The default
 	// remains CronHardInterruptCeiling; longer jobs must opt in explicitly.
-	cronRunMaxInterruptCeiling = 30 * time.Minute
+	cronRunMaxInterruptCeiling    = 30 * time.Minute
+	cronRunMaxInterruptCeilingEnv = "FAK_CRON_MAX_INTERRUPT_CEILING"
 )
+
+var errInvalidCronMaxInterruptCeiling = errors.New("invalid max interrupt ceiling")
 
 // cronRunKillTree is injectable for tests; defaults to procguard.KillPID.
 var cronRunKillTree = procguard.KillPID
@@ -102,12 +105,32 @@ func emitCronRunReceipt(stdout io.Writer, asJSON bool, r cronRunReceipt) {
 	}
 }
 
+func cronRunEffectiveMaxInterruptCeiling(raw string) (time.Duration, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return cronRunMaxInterruptCeiling, nil
+	}
+	d, err := time.ParseDuration(trimmed)
+	if err != nil || d <= 0 {
+		return 0, fmt.Errorf("%w: %s=%q must be a positive duration", errInvalidCronMaxInterruptCeiling, cronRunMaxInterruptCeilingEnv, raw)
+	}
+	return d, nil
+}
+
+func cronRunMaxInterruptCeilingFromEnv() (time.Duration, error) {
+	return cronRunEffectiveMaxInterruptCeiling(os.Getenv(cronRunMaxInterruptCeilingEnv))
+}
+
 func cronRunEffectiveTimeout(requested, interruptCeiling time.Duration) (time.Duration, error) {
 	if interruptCeiling <= 0 {
 		return 0, errors.New("--interrupt-ceiling must be positive")
 	}
-	if interruptCeiling > cronRunMaxInterruptCeiling {
-		return 0, fmt.Errorf("--interrupt-ceiling must not exceed %s", cronRunMaxInterruptCeiling)
+	maxCeiling, err := cronRunMaxInterruptCeilingFromEnv()
+	if err != nil {
+		return 0, err
+	}
+	if interruptCeiling > maxCeiling {
+		return 0, fmt.Errorf("--interrupt-ceiling must not exceed %s", maxCeiling)
 	}
 	if requested <= 0 {
 		return 0, errors.New("--timeout must be positive")
@@ -151,7 +174,7 @@ func runCronRun(stdout, stderr io.Writer, argv []string) int {
 	ledger := fs.String("ledger", "", "witness ledger path, JSONL (required)")
 	interval := fs.Duration("interval", 0, "firing cadence; tick is quantized to this slot")
 	timeout := fs.Duration("timeout", 0, "command execution timeout (required, must be positive)")
-	interruptCeiling := fs.Duration("interrupt-ceiling", CronHardInterruptCeiling, "hard execution ceiling; explicit values may not exceed 30m")
+	interruptCeiling := fs.Duration("interrupt-ceiling", CronHardInterruptCeiling, "hard execution ceiling; default max 30m (override via FAK_CRON_MAX_INTERRUPT_CEILING)")
 	at := fs.String("at", "", "wall-clock tick time (RFC3339); default now — injectable for tests")
 	slot := fs.String("slot", "", "override computed slot key directly")
 	asJSON := fs.Bool("json", false, "emit outcome receipt as JSON instead of human key-value")

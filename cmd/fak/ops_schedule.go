@@ -89,6 +89,10 @@ Flags:
 		fmt.Fprintln(stderr, "ops schedule: --timeout-issue, --timeout-debt, and --timeout-sync must be positive durations")
 		return 2
 	}
+	if _, err := cronRunMaxInterruptCeilingFromEnv(); err != nil {
+		fmt.Fprintf(stderr, "ops schedule: %v\n", err)
+		return 2
+	}
 	if *runHours <= 0 || *runHours > 168 {
 		fmt.Fprintln(stderr, "ops schedule: --run-hours must be between 1 and 168 (up to 7 days)")
 		return 2
@@ -312,6 +316,15 @@ func buildOpsCronRunArgs(fakBin, repoRoot, companionRoot, workload, jobName stri
 	executionLockPath := filepath.Join(filepath.Dir(ledgerPath), "opencode-ops-workspace.run.lock")
 	intervalStr := formatOpsDuration(interval)
 	timeoutStr := formatOpsDuration(timeout)
+	maxCeiling, err := cronRunMaxInterruptCeilingFromEnv()
+	if err != nil {
+		maxCeiling = cronRunMaxInterruptCeiling
+	}
+	ceiling := timeout
+	if ceiling > maxCeiling {
+		ceiling = maxCeiling
+	}
+	ceilingStr := formatOpsDuration(ceiling)
 
 	var childCmd []string
 	if runtime.GOOS == "windows" {
@@ -373,7 +386,7 @@ func buildOpsCronRunArgs(fakBin, repoRoot, companionRoot, workload, jobName stri
 		"--ledger", ledgerPath,
 		"--interval", intervalStr,
 		"--timeout", timeoutStr,
-		"--interrupt-ceiling", timeoutStr,
+		"--interrupt-ceiling", ceilingStr,
 		"--workdir", repoRoot,
 		"--execution-lock", executionLockPath,
 		"--",
