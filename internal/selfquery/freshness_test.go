@@ -157,7 +157,7 @@ func TestFreshnessDoesNotChangeRanking(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	resp, err := cat.Query(Request{Query: "widget rollout", Plane: PlaneDev})
+	resp, err := cat.Query(Request{Query: "widget rollout", Plane: PlaneDev, All: true})
 	if err != nil {
 		t.Fatal(err)
 	}

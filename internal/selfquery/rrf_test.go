@@ -142,3 +142,25 @@ func TestClassifyQueryAndAdaptK(t *testing.T) {
 		t.Errorf("semantic k = (%v,%v), want (20,20)", fts, vec)
 	}
 }
+
+func TestRankCardsUsesHybridRRF(t *testing.T) {
+	corpus := []FeatureCard{
+		rrfCard("authentication", "verify identity and issue tokens", "identity"),
+		rrfCard("logvault", "rotate compress and store logs", "logging"),
+		rrfCard("dispatch", "route waves to accounts", "routing"),
+	}
+	if bm25 := rankHybrid(corpus, "auth"); len(bm25) != 0 {
+		t.Fatalf("expected BM25 alone to return 0 hits for auth, got %d", len(bm25))
+	}
+	got := rankCards(corpus, "auth")
+	found := false
+	for _, c := range got {
+		if c.Name == "authentication" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("rankCards(auth) = %v, want authentication recovered via HybridRRF", got)
+	}
+}

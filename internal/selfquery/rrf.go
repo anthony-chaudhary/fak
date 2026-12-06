@@ -100,9 +100,10 @@ func fuseKey(c FeatureCard) string { return c.Root + "\x00" + cardKey(c) }
 // and the best (lowest) rank it achieved in any arm. Exposed to tests so the exact
 // 1/(k+rank+1) weighting is checkable, not just the final order.
 type scoredCard struct {
-	Card     FeatureCard
-	Score    float64
-	BestRank int
+	Card        FeatureCard
+	Score       float64
+	BestRank    int
+	PrimaryRank int
 }
 
 // fuseRanked is the scoring core of RRF: it accumulates each card's reciprocal-rank
@@ -120,9 +121,12 @@ func fuseRanked(lists [][]FeatureCard, ks []float64) []scoredCard {
 			key := fuseKey(c)
 			a := scores[key]
 			if a == nil {
-				a = &scoredCard{Card: c, BestRank: rank}
+				a = &scoredCard{Card: c, BestRank: rank, PrimaryRank: len(lists[0]) + 1}
 				scores[key] = a
 				order = append(order, key)
+			}
+			if li == 0 && rank < a.PrimaryRank {
+				a.PrimaryRank = rank
 			}
 			a.Score += 1.0 / (k + float64(rank) + 1.0)
 			if rank < a.BestRank {
@@ -140,6 +144,9 @@ func fuseRanked(lists [][]FeatureCard, ks []float64) []scoredCard {
 		}
 		if fused[i].BestRank != fused[j].BestRank {
 			return fused[i].BestRank < fused[j].BestRank
+		}
+		if fused[i].PrimaryRank != fused[j].PrimaryRank {
+			return fused[i].PrimaryRank < fused[j].PrimaryRank
 		}
 		return cardLess(fused[i].Card, fused[j].Card)
 	})

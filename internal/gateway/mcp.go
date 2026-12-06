@@ -1099,8 +1099,8 @@ func toolDescriptors() []map[string]any {
 		}.toMap(),
 		mcpToolDescriptor{
 			Name:        "fak_tools_search",
-			Description: "Search and retrieve tool schemas with progressive disclosure. Filter tools by query, or look up an exact tool schema by tool/name; detail_level selects 'name', 'description', or 'full' schemas.",
-			InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"optional filter string; matches tools whose name or description contains this substring (case-insensitive)"},"tool":{"type":"string","description":"optional exact tool name for single-tool schema lookup"},"name":{"type":"string","description":"optional alias for tool name"},"detail_level":{"type":"string","enum":["name","description","full"],"description":"level of detail to return: 'name' = just tool names, 'description' = names + descriptions, 'full' = complete schemas including inputSchema"},"limit":{"type":"integer","description":"maximum number of tool descriptors to return (0 or omitted means no limit)"}},"additionalProperties":false}`),
+			Description: "Search and retrieve tool schemas with progressive disclosure. Filter tools by query, or look up an exact tool schema by tool/name; detail_level selects 'name', 'description', 'compact', or 'full' schemas.",
+			InputSchema: json.RawMessage(`{"type":"object","properties":{"query":{"type":"string","description":"optional filter string; matches tools whose name or description contains this substring (case-insensitive)"},"tool":{"type":"string","description":"optional exact tool name for single-tool schema lookup"},"name":{"type":"string","description":"optional alias for tool name"},"detail_level":{"type":"string","enum":["name","description","compact","full"],"description":"level of detail to return: 'name' = just tool names, 'description' = names + descriptions, 'compact' = concise description + condensed inputSchema, 'full' = complete schemas including inputSchema"},"limit":{"type":"integer","description":"maximum number of tool descriptors to return (0 or omitted means no limit)"}},"additionalProperties":false}`),
 			Annotations: readOnlyToolAnnotations(),
 		}.toMap(),
 		mcpToolDescriptor{
@@ -1236,7 +1236,7 @@ type ToolsSearchRequest struct {
 	Query       string `json:"query,omitempty"`        // optional filter string
 	Tool        string `json:"tool,omitempty"`         // optional exact tool name lookup
 	Name        string `json:"name,omitempty"`         // optional alias for tool
-	DetailLevel string `json:"detail_level,omitempty"` // "name" | "description" | "full"
+	DetailLevel string `json:"detail_level,omitempty"` // "name" | "description" | "compact" | "full"
 	Limit       int    `json:"limit,omitempty"`        // optional limit on returned tools
 }
 
@@ -1257,8 +1257,8 @@ func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSea
 	if level == "" {
 		level = "description" // default to middle ground
 	}
-	if level != "name" && level != "description" && level != "full" {
-		return ToolsSearchResponse{}, fmt.Errorf("invalid detail_level: %s (must be name, description, or full)", level)
+	if level != "name" && level != "description" && level != "compact" && level != "full" {
+		return ToolsSearchResponse{}, fmt.Errorf("invalid detail_level: %s (must be name, description, compact, or full)", level)
 	}
 	if req.Limit < 0 {
 		return ToolsSearchResponse{}, fmt.Errorf("limit must be non-negative")
@@ -1298,24 +1298,7 @@ func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSea
 				QueryPath:        compactPath,
 			}, nil
 		}
-		tool := map[string]any{"name": selected}
-		if selected == CompactDiscoveryToolName {
-			tool["compact_query_path"] = CompactDiscoveryToolName
-			tool["query_path"] = CompactDiscoveryToolName
-		}
-		if level == "description" || level == "full" {
-			if desc, ok := t["description"].(string); ok {
-				tool["description"] = desc
-			}
-		}
-		if level == "full" {
-			if schema, ok := t["inputSchema"]; ok {
-				tool["inputSchema"] = stripAnyInputSchema(schema)
-			}
-			if ann, ok := t["annotations"]; ok {
-				tool["annotations"] = ann
-			}
-		}
+		tool := formatSearchToolEntry(selected, t, level, true)
 		return ToolsSearchResponse{
 			Tools:            []map[string]any{tool},
 			CompactQueryPath: compactPath,
@@ -1334,24 +1317,7 @@ func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSea
 		}
 		if target != "" {
 			t := byName[target]
-			tool := map[string]any{"name": target}
-			if target == CompactDiscoveryToolName {
-				tool["compact_query_path"] = CompactDiscoveryToolName
-				tool["query_path"] = CompactDiscoveryToolName
-			}
-			if level == "description" || level == "full" {
-				if desc, ok := t["description"].(string); ok {
-					tool["description"] = desc
-				}
-			}
-			if level == "full" {
-				if schema, ok := t["inputSchema"]; ok {
-					tool["inputSchema"] = schema
-				}
-				if ann, ok := t["annotations"]; ok {
-					tool["annotations"] = ann
-				}
-			}
+			tool := formatSearchToolEntry(target, t, level, false)
 			return ToolsSearchResponse{
 				Tools:            []map[string]any{tool},
 				CompactQueryPath: compactPath,
@@ -1367,23 +1333,7 @@ func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSea
 		if !ok {
 			continue
 		}
-		desc, _ := t["description"].(string)
-		tool := map[string]any{"name": name}
-		if name == CompactDiscoveryToolName {
-			tool["compact_query_path"] = CompactDiscoveryToolName
-			tool["query_path"] = CompactDiscoveryToolName
-		}
-		if level == "description" || level == "full" {
-			tool["description"] = desc
-		}
-		if level == "full" {
-			if schema, ok := t["inputSchema"]; ok {
-				tool["inputSchema"] = stripAnyInputSchema(schema)
-			}
-			if ann, ok := t["annotations"]; ok {
-				tool["annotations"] = ann
-			}
-		}
+		tool := formatSearchToolEntry(name, t, level, true)
 		result = append(result, tool)
 		if req.Limit > 0 && len(result) >= req.Limit {
 			break
@@ -1395,4 +1345,102 @@ func SearchTools(descriptors []map[string]any, req ToolsSearchRequest) (ToolsSea
 		CompactQueryPath: compactPath,
 		QueryPath:        compactPath,
 	}, nil
+}
+
+func formatSearchToolEntry(name string, t map[string]any, level string, stripFull bool) map[string]any {
+	tool := map[string]any{"name": name}
+	if name == CompactDiscoveryToolName {
+		tool["compact_query_path"] = CompactDiscoveryToolName
+		tool["query_path"] = CompactDiscoveryToolName
+	}
+	if level == "description" || level == "full" {
+		if desc, ok := t["description"].(string); ok {
+			tool["description"] = desc
+		}
+	} else if level == "compact" {
+		if desc, ok := t["description"].(string); ok {
+			tool["description"] = compactSchemaText(desc, 80)
+		}
+	}
+	switch level {
+	case "full":
+		if schema, ok := t["inputSchema"]; ok {
+			if stripFull {
+				tool["inputSchema"] = stripAnyInputSchema(schema)
+			} else {
+				tool["inputSchema"] = schema
+			}
+		}
+		if ann, ok := t["annotations"]; ok {
+			tool["annotations"] = ann
+		}
+	case "compact":
+		if schema, ok := t["inputSchema"]; ok {
+			tool["inputSchema"] = compactInputSchema(schema)
+		}
+	}
+	return tool
+}
+
+func compactSchemaText(s string, maxLen int) string {
+	s = strings.TrimSpace(s)
+	if idx := strings.Index(s, ". "); idx > 0 && idx+1 <= maxLen {
+		return s[:idx+1]
+	}
+	if len(s) <= maxLen {
+		return s
+	}
+	if maxLen <= 3 {
+		return s[:maxLen]
+	}
+	return strings.TrimSpace(s[:maxLen-3]) + "..."
+}
+
+func compactInputSchema(schema any) map[string]any {
+	var raw map[string]any
+	switch v := schema.(type) {
+	case map[string]any:
+		raw = v
+	case json.RawMessage:
+		_ = json.Unmarshal(v, &raw)
+	case []byte:
+		_ = json.Unmarshal(v, &raw)
+	}
+	if len(raw) == 0 {
+		return map[string]any{"type": "object"}
+	}
+	out := map[string]any{}
+	if typ, ok := raw["type"]; ok {
+		out["type"] = typ
+	}
+	if req, ok := raw["required"]; ok {
+		out["required"] = req
+	}
+	if props, ok := raw["properties"].(map[string]any); ok {
+		compactProps := make(map[string]any, len(props))
+		for k, pv := range props {
+			pm, ok := pv.(map[string]any)
+			if !ok {
+				continue
+			}
+			cp := map[string]any{}
+			if pt, ok := pm["type"]; ok {
+				cp["type"] = pt
+			}
+			if en, ok := pm["enum"]; ok {
+				cp["enum"] = en
+			}
+			if items, ok := pm["items"].(map[string]any); ok {
+				if it, ok := items["type"]; ok {
+					cp["items"] = map[string]any{"type": it}
+				}
+			}
+			if pd, ok := pm["description"].(string); ok && pd != "" {
+				cp["description"] = compactSchemaText(pd, 48)
+			}
+			compactProps[k] = cp
+		}
+		out["properties"] = compactProps
+	}
+	return out
 }

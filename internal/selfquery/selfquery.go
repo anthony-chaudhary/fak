@@ -692,7 +692,7 @@ func toolTags(name string) []string {
 // The signature and the deterministic cardLess tiebreak are unchanged, so every
 // caller (Query, Capabilities, the freshness ordering check) is byte-compatible.
 func rankCards(cards []FeatureCard, q string) []FeatureCard {
-	return rankHybrid(cards, q)
+	return HybridRRF(cards, q)
 }
 
 // score is the pre-#3235 flat lexical scorer: fixed per-field token-overlap

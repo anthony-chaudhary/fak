@@ -218,3 +218,56 @@ func TestFakReadDiscoverySchemaDocumentsReceipt(t *testing.T) {
 		t.Fatal("fak_read must remain in bootstrap discovery")
 	}
 }
+
+func TestToolsSearchCompactDetailLevel(t *testing.T) {
+	srv := newDeferServer(t, true)
+	if _, err := srv.toolsSearch(ToolsSearchRequest{DetailLevel: "bogus"}); err == nil {
+		t.Fatal("expected error for invalid detail_level")
+	}
+
+	callSearch := func(level string) []byte {
+		params, _ := json.Marshal(map[string]any{
+			"name":      "fak_tools_search",
+			"arguments": map[string]any{"detail_level": level},
+		})
+		res, rerr := srv.handleMethod(context.Background(), "tools/call", params)
+		if rerr != nil {
+			t.Fatalf("tools/call %s: %v", level, rerr.Message)
+		}
+		b, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	fullBytes := callSearch("full")
+	compactBytes := callSearch("compact")
+	if len(compactBytes)*100 >= len(fullBytes)*60 {
+		t.Fatalf("compact bytes=%d not >40%% smaller than full bytes=%d", len(compactBytes), len(fullBytes))
+	}
+
+	resp, err := srv.toolsSearch(ToolsSearchRequest{Tool: "fak_context_restore", DetailLevel: "compact"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Tools) != 1 {
+		t.Fatalf("compact lookup returned %d tools, want 1", len(resp.Tools))
+	}
+	schema, ok := resp.Tools[0]["inputSchema"].(map[string]any)
+	if !ok {
+		t.Fatalf("compact inputSchema missing or wrong type: %T", resp.Tools[0]["inputSchema"])
+	}
+	if _, hasAnn := resp.Tools[0]["annotations"]; hasAnn {
+		t.Fatal("compact descriptor should omit annotations")
+	}
+	if _, hasAddl := schema["additionalProperties"]; hasAddl {
+		t.Fatal("compact schema should omit additionalProperties")
+	}
+	if _, hasProps := schema["properties"]; !hasProps {
+		t.Fatalf("compact schema missing properties: %v", schema)
+	}
+	if _, hasReq := schema["required"]; !hasReq {
+		t.Fatalf("compact schema missing required: %v", schema)
+	}
+}
