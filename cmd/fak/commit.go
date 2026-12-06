@@ -127,6 +127,9 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 	noBuildCheck := fs.Bool("no-build-check", false, "skip the COMMITTED_RED prospective-tree compile gate before the commit (default: gate ON — refuses a commit that would red the committed trunk)")
 	buildCheckTimeout := fs.Duration("build-check-timeout", defaultValidateTimeout, "maximum duration for prospective validation (default 4m); controls prospective validation, not advisory-lock waiting or earlier build/materialization phases")
 	allowBuildCheckTimeout := fs.Bool("allow-build-check-timeout", os.Getenv("FAK_COMMIT_BUILD_CHECK") == "allow-timeout", "land the commit even when the build gate TIMES OUT instead of refusing BUILD_CHECK_TIMEOUT (exit 3): an explicit opt-in to fail open on an unchecked tree, reported as build_check.failed_open in --json and docked in the score (#6006)")
+	var allowRecentDeletion bool
+	fs.BoolVar(&allowRecentDeletion, "allow-recent-deletion", false, "override PHANTOM_DELETION_RISK when intentionally deleting paths added or modified in a recent disjoint integrate merge")
+	fs.BoolVar(&allowRecentDeletion, "force-deletion", false, "alias for --allow-recent-deletion")
 	reviewModel := fs.String("review-model", envOrDefault("FAK_REVIEW_MODEL", ""), "optional scout model id, or comma-separated model ids, that must pass/refute this diff before commit; a multi-model quorum blocks on any refute")
 	reviewMinModels := fs.Int("review-min-models", envIntOrDefault("FAK_REVIEW_MIN_MODELS", 0), "minimum usable review verdicts required when --review-model names multiple models (default: 2, or 1 for a single model)")
 	reviewObjective := fs.String("review-objective", envOrDefault("FAK_REVIEW_OBJECTIVE", ""), "objective given to --review-model (default: FAK_GOAL_OBJECTIVE, then first commit-message line)")
@@ -229,7 +232,9 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 	// If a deleted path was added or modified in the immediate parent merge commit
 	// (specifically a disjoint integrate merge) within recent turns, refuse the commit
 	// with a typed structured error and instruct the operator to run recovery.
-	if riskDetail, fired, _ := patchcommit.CheckPhantomDeletionRisk(context.Background(), root, paths, nil); fired {
+	if allowRecentDeletion {
+		fmt.Fprintln(stderr, "fak commit: advisory: --allow-recent-deletion specified; bypassing PHANTOM_DELETION_RISK guard for intentional deletion")
+	} else if riskDetail, fired, _ := patchcommit.CheckPhantomDeletionRisk(context.Background(), root, paths, nil); fired {
 		res := safecommit.ScoreResult(safecommit.Result{
 			Paths:  append([]string(nil), paths...),
 			Reason: ReasonPhantomDeletionRisk,
@@ -283,6 +288,9 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 		return 1
 	}
 	res = finalizeCommitEvidence(stderr, root, res, buildCheck, buildCheckOutcome, *push, *requireIssue)
+	if allowRecentDeletion {
+		res.ScoreNotes = append(res.ScoreNotes, "phantom deletion guard bypassed via --allow-recent-deletion")
+	}
 	waiverErr := recordCommitWaiver(stderr, "fak commit", root, res, waiver)
 
 	if code := emitJSONOrRenderPrefixed(stdout, stderr, "fak commit", *asJSON, res, func(w io.Writer) {
@@ -624,6 +632,9 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 	fs.BoolVar(&signoff, "signoff", false, "add the DCO sign-off (default: true; git-compatible flag)")
 	noBuildCheck := fs.Bool("no-build-check", false, "record the rollup without prospective compile/test verification; recorded work is not eligible to mark intents done")
 	allowBuildCheckTimeout := fs.Bool("allow-build-check-timeout", os.Getenv("FAK_COMMIT_BUILD_CHECK") == "allow-timeout", "record the rollup when prospective validation times out; the unchecked receipt cannot mark intents done")
+	var allowRecentDeletion bool
+	fs.BoolVar(&allowRecentDeletion, "allow-recent-deletion", false, "override PHANTOM_DELETION_RISK when intentionally deleting paths added or modified in a recent disjoint integrate merge")
+	fs.BoolVar(&allowRecentDeletion, "force-deletion", false, "alias for --allow-recent-deletion")
 	buildCheckTimeout := fs.Duration("build-check-timeout", defaultValidateTimeout, "maximum duration for prospective validation (default 4m); controls prospective validation, not advisory-lock waiting or earlier build/materialization phases")
 	noRollup := fs.Bool("no-rollup", false, "disable batching and drain at most one compatible intent")
 	dryRun := fs.Bool("dry-run", false, "plan only; do not commit or update queue state")
@@ -681,7 +692,9 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 		return safecommit.ExitRefused
 	}
 
-	if riskDetail, fired, _ := patchcommit.CheckPhantomDeletionRisk(context.Background(), root, plan.UnionPaths, nil); fired {
+	if allowRecentDeletion {
+		fmt.Fprintln(stderr, "fak commit drain: advisory: --allow-recent-deletion specified; bypassing PHANTOM_DELETION_RISK guard for intentional deletion")
+	} else if riskDetail, fired, _ := patchcommit.CheckPhantomDeletionRisk(context.Background(), root, plan.UnionPaths, nil); fired {
 		commitRes := safecommit.Result{
 			Paths:  plan.UnionPaths,
 			Reason: ReasonPhantomDeletionRisk,
@@ -761,6 +774,9 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 		ClosureBound:    pathset.OK,
 	})
 	commitRes = safecommit.ScoreResult(commitRes)
+	if allowRecentDeletion {
+		commitRes.ScoreNotes = append(commitRes.ScoreNotes, "phantom deletion guard bypassed via --allow-recent-deletion")
+	}
 	res.Commit = &commitRes
 	res.Pathset = &pathset
 	waiverErr := recordCommitWaiver(stderr, "fak commit drain", root, commitRes, waiver)

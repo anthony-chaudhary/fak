@@ -278,3 +278,65 @@ func TestCommitPhantomDeletionGuard(t *testing.T) {
 		}
 	})
 }
+
+func TestCommitAllowRecentDeletionFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		flag string
+	}{
+		{name: "AllowRecentDeletion", flag: "--allow-recent-deletion"},
+		{name: "ForceDeletionAlias", flag: "--force-deletion"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo, peerFile, _ := setupDisjointMergeRepo(t, true)
+
+			called := false
+			withCommitFn(t, func(_ context.Context, o safecommit.Options) (safecommit.Result, error) {
+				called = true
+				return safecommit.Result{
+					SHA:       "abcdef123456",
+					Paths:     o.Paths,
+					Committed: true,
+					Verified:  true,
+				}, nil
+			})
+
+			var stdout, stderr bytes.Buffer
+			code := runCommit(&stdout, &stderr, []string{
+				"--dir", repo,
+				"--path", peerFile,
+				"-m", "chore: intentionally delete peer file (fak commit)",
+				"--no-build-check",
+				tc.flag,
+				"--json",
+			})
+			if code != 0 {
+				t.Fatalf("exit code = %d, want 0; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
+			}
+			if !called {
+				t.Fatalf("expected commitFn to be called when %s is set", tc.flag)
+			}
+			if !strings.Contains(stderr.String(), "advisory") || !strings.Contains(stderr.String(), "--allow-recent-deletion") {
+				t.Fatalf("expected advisory on stderr, got: %s", stderr.String())
+			}
+
+			var res safecommit.Result
+			if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+				t.Fatalf("json decode failed: %v; stdout=%q", err, stdout.String())
+			}
+			if !res.Committed {
+				t.Fatalf("expected Committed=true in JSON result: %+v", res)
+			}
+			recorded := false
+			for _, note := range res.ScoreNotes {
+				if strings.Contains(note, "--allow-recent-deletion") {
+					recorded = true
+					break
+				}
+			}
+			if !recorded {
+				t.Fatalf("expected JSON score_notes to record bypass, got %v", res.ScoreNotes)
+			}
+		})
+	}
+}
