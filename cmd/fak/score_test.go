@@ -31,6 +31,7 @@ func TestScoreRoutesCoverTheMetaVerbs(t *testing.T) {
 		"focus",
 		"generalization",
 		"guard-accuracy",
+		"guard-codex-startup",
 		"guard-rsi",
 		"guard-verdict-rsi",
 		"issue-hygiene",

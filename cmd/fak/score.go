@@ -45,6 +45,7 @@ var scoreRoutes = map[string]func(argv []string){
 	"focus":               cmdFocusScore,
 	"generalization":      cmdGeneralizationScorecard,
 	"guard-accuracy":      cmdGuardAccuracy,
+	"guard-codex-startup": cmdGuardCodexStartupScore,
 	"guard-rsi":           cmdGuardRSIScorecard,
 	"guard-verdict-rsi":   cmdGuardVerdictRSI,
 	"issue-hygiene":       cmdIssueHygieneScorecard,
