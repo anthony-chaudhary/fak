@@ -50,7 +50,9 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
@@ -155,10 +157,20 @@ type CachedVerdict struct {
 	Verdict string `json:"verdict"`
 }
 
+const (
+	defaultWitnessCacheMaxEntries = 512
+	defaultWitnessCacheMaxBytes   = 16 << 20
+	defaultWitnessCacheTempGrace  = time.Hour
+)
+
 // VerdictCache is the fleet-shared on-disk verdict cache rooted at
 // <git-common-dir>/fak/witness-cache.
 type VerdictCache struct {
-	dir string
+	dir        string
+	maxEntries int
+	maxBytes   int64
+	tempGrace  time.Duration
+	now        func() time.Time
 }
 
 // WitnessCacheDir maps a git common dir to the shared witness-cache directory.
@@ -168,7 +180,13 @@ func WitnessCacheDir(gitCommonDir string) string {
 
 // NewVerdictCache constructs a deterministic file-backed verdict cache.
 func NewVerdictCache(dir string) *VerdictCache {
-	return &VerdictCache{dir: dir}
+	return &VerdictCache{
+		dir:        dir,
+		maxEntries: defaultWitnessCacheMaxEntries,
+		maxBytes:   defaultWitnessCacheMaxBytes,
+		tempGrace:  defaultWitnessCacheTempGrace,
+		now:        time.Now,
+	}
 }
 
 // Get returns the memoized verdict for key, if a valid entry exists. Unreadable,
@@ -217,6 +235,7 @@ func (c *VerdictCache) Put(e CachedVerdict) bool {
 	}
 	p := c.path(e.Key)
 	if err := os.Rename(name, p); err == nil {
+		c.Prune(c.clock())
 		return true
 	}
 	// Windows refuses Rename over an existing destination. Heal corrupt stale
@@ -227,7 +246,94 @@ func (c *VerdictCache) Put(e CachedVerdict) bool {
 		os.Remove(name)
 		return false
 	}
+	c.Prune(c.clock())
 	return true
+}
+
+func (c *VerdictCache) clock() time.Time {
+	if c != nil && c.now != nil {
+		return c.now()
+	}
+	return time.Now()
+}
+
+func (c *VerdictCache) Prune(now time.Time) int {
+	if c == nil || strings.TrimSpace(c.dir) == "" {
+		return 0
+	}
+	maxEntries := c.maxEntries
+	if maxEntries <= 0 {
+		maxEntries = defaultWitnessCacheMaxEntries
+	}
+	maxBytes := c.maxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultWitnessCacheMaxBytes
+	}
+	tempGrace := c.tempGrace
+	if tempGrace <= 0 {
+		tempGrace = defaultWitnessCacheTempGrace
+	}
+	entries, err := os.ReadDir(c.dir)
+	if err != nil {
+		return 0
+	}
+	type cacheFile struct {
+		path    string
+		name    string
+		size    int64
+		modTime time.Time
+	}
+	var jsonFiles []cacheFile
+	var totalBytes int64
+	removed := 0
+	for _, ent := range entries {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		full := filepath.Join(c.dir, name)
+		fi, err := ent.Info()
+		if err != nil || !fi.Mode().IsRegular() {
+			continue
+		}
+		if strings.HasPrefix(name, ".entry-") && strings.HasSuffix(name, ".tmp") {
+			if now.Sub(fi.ModTime()) >= tempGrace && os.Remove(full) == nil {
+				removed++
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		jsonFiles = append(jsonFiles, cacheFile{
+			path:    full,
+			name:    name,
+			size:    fi.Size(),
+			modTime: fi.ModTime(),
+		})
+		totalBytes += fi.Size()
+	}
+	if len(jsonFiles) <= maxEntries && totalBytes <= maxBytes {
+		return removed
+	}
+	sort.Slice(jsonFiles, func(i, j int) bool {
+		if !jsonFiles[i].modTime.Equal(jsonFiles[j].modTime) {
+			return jsonFiles[i].modTime.Before(jsonFiles[j].modTime)
+		}
+		return jsonFiles[i].name < jsonFiles[j].name
+	})
+	remaining := len(jsonFiles)
+	for _, f := range jsonFiles {
+		if remaining <= maxEntries && totalBytes <= maxBytes {
+			break
+		}
+		if os.Remove(f.path) == nil {
+			removed++
+			remaining--
+			totalBytes -= f.size
+		}
+	}
+	return removed
 }
 
 func (c *VerdictCache) path(key string) string {

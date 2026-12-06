@@ -33,6 +33,8 @@ import (
 // this window, while one that stopped polling is gone within it.
 const DefaultTTLSeconds int64 = 1800
 
+const defaultLapsedPruneGrace = time.Hour
+
 // TicketID is the waiter's STABLE identity: a digest of (actor, lane, resolved tree). Stability is
 // the entire mechanism — the same caller re-asking the same question refreshes ONE ticket instead
 // of minting a new one, so its enqueue clock survives the retry and the order it earns is by
@@ -156,6 +158,7 @@ func (s *Store) Mint(t Ticket, now time.Time) (Ticket, error) {
 	if err := writeFileAtomic(p, blob); err != nil {
 		return Ticket{}, err
 	}
+	_ = s.PruneLapsed(now)
 	return t, nil
 }
 
@@ -184,19 +187,70 @@ func (s *Store) Live(now time.Time) ([]Ticket, error) {
 		return nil, err
 	}
 	nowUnix := now.Unix()
+	pruneCutoffUnix := now.Add(-defaultLapsedPruneGrace).Unix()
 	out := make([]Ticket, 0, len(ents))
 	for _, ent := range ents {
-		if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".json") {
+		if ent.IsDir() {
 			continue
 		}
-		t, err := readTicket(filepath.Join(s.dir, ent.Name()))
-		if err != nil || t.ID == "" || t.Lapsed(nowUnix) {
+		name := ent.Name()
+		full := filepath.Join(s.dir, name)
+		if strings.Contains(name, ".tmp") {
+			if fi, err := ent.Info(); err == nil && now.Sub(fi.ModTime()) >= defaultLapsedPruneGrace {
+				_ = os.Remove(full)
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		t, err := readTicket(full)
+		if err != nil || t.ID == "" {
+			continue
+		}
+		if t.Lapsed(nowUnix) {
+			if t.Lapsed(pruneCutoffUnix) {
+				_ = os.Remove(full)
+			}
 			continue
 		}
 		out = append(out, t)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
+}
+
+func (s *Store) PruneLapsed(now time.Time) int {
+	ents, err := os.ReadDir(s.dir)
+	if err != nil {
+		return 0
+	}
+	pruneCutoffUnix := now.Add(-defaultLapsedPruneGrace).Unix()
+	removed := 0
+	for _, ent := range ents {
+		if ent.IsDir() {
+			continue
+		}
+		name := ent.Name()
+		full := filepath.Join(s.dir, name)
+		if strings.Contains(name, ".tmp") {
+			if fi, err := ent.Info(); err == nil && now.Sub(fi.ModTime()) >= defaultLapsedPruneGrace && os.Remove(full) == nil {
+				removed++
+			}
+			continue
+		}
+		if !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		t, err := readTicket(full)
+		if err != nil || t.ID == "" {
+			continue
+		}
+		if t.Lapsed(pruneCutoffUnix) && os.Remove(full) == nil {
+			removed++
+		}
+	}
+	return removed
 }
 
 func readTicket(path string) (Ticket, error) {
