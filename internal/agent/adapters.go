@@ -1048,6 +1048,9 @@ func (openAIResponsesAdapter) MarshalRequest(r adapterRequest) ([]byte, error) {
 	if r.Seed != nil {
 		return nil, fmt.Errorf("provider %s: %w", ProviderOpenAIResponses, ErrSeedUnsupported)
 	}
+	if err := validateModelSamplingParams(r.Model, !r.OmitTemperature, r.TopP, r.ExtraBody); err != nil {
+		return nil, fmt.Errorf("provider %s: %w", ProviderOpenAIResponses, err)
+	}
 	toolChoice := ""
 	if len(r.Tools) > 0 {
 		toolChoice = "auto"

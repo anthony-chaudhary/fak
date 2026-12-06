@@ -14,12 +14,14 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
+	capmatrix "github.com/anthony-chaudhary/fak/internal/capabilitymatrix"
 	"github.com/anthony-chaudhary/fak/internal/httptrust"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
@@ -1018,6 +1020,34 @@ func mergeGuidedDecodeExtraBody(extra json.RawMessage, guided map[string]json.Ra
 		return nil, err
 	}
 	return normalized, nil
+}
+
+var ErrUnsupportedSamplingParam = errors.New("sampling parameter unsupported for model")
+
+func validateModelSamplingParams(modelID string, explicitTemp bool, topP *float64, extraBody json.RawMessage) error {
+	caps := capmatrix.Lookup(modelID)
+	if explicitTemp && !caps.SupportsSamplingParam("temperature") {
+		return fmt.Errorf("provider request for model %q: %w: %q is not supported", modelID, ErrUnsupportedSamplingParam, "temperature")
+	}
+	if topP != nil && !caps.SupportsSamplingParam("top_p") {
+		return fmt.Errorf("provider request for model %q: %w: %q is not supported", modelID, ErrUnsupportedSamplingParam, "top_p")
+	}
+	if len(extraBody) > 0 {
+		var obj map[string]json.RawMessage
+		if err := json.Unmarshal(extraBody, &obj); err == nil && len(obj) > 0 {
+			keys := make([]string, 0, len(obj))
+			for k := range obj {
+				keys = append(keys, k)
+			}
+			sort.Strings(keys)
+			for _, k := range keys {
+				if !caps.SupportsSamplingParam(k) {
+					return fmt.Errorf("provider request for model %q: %w: %q is not supported", modelID, ErrUnsupportedSamplingParam, k)
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func reservedExtraBodyKey(k string) bool {

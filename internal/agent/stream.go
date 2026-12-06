@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	capmatrix "github.com/anthony-chaudhary/fak/internal/capabilitymatrix"
 	"github.com/anthony-chaudhary/fak/internal/httptrust"
 )
 
@@ -616,6 +617,11 @@ func (p *HTTPPlanner) prepareUpstreamContext(ctx context.Context, messages []Mes
 	var reqBody []byte
 	redactedN := 0
 	var redactions []TranscriptRedaction
+	caps := capmatrix.Lookup(modelID)
+	explicitTemp := sp.Temperature != nil || (!sp.InheritUpstreamTemperature && p.Temperature != 0)
+	if err := validateModelSamplingParams(modelID, explicitTemp, sp.TopP, p.ExtraBody); err != nil {
+		return nil, err
+	}
 	cacheHint, err := negotiateCacheIntent(adapter.Provider(), modelID, p.CacheIntent)
 	if err != nil {
 		return nil, err
@@ -643,6 +649,9 @@ func (p *HTTPPlanner) prepareUpstreamContext(ctx context.Context, messages []Mes
 		if slotLease != nil {
 			slotRelease = slotLease.release
 		}
+		if err := validateModelSamplingParams(modelID, explicitTemp, sp.TopP, extraBody); err != nil {
+			return nil, err
+		}
 		reqBody, err = adapter.MarshalRequest(adapterRequest{
 			Model:                    modelID,
 			ServiceTier:              sp.ServiceTier,
@@ -650,7 +659,7 @@ func (p *HTTPPlanner) prepareUpstreamContext(ctx context.Context, messages []Mes
 			Tools:                    tools,
 			Temperature:              temperature,
 			Seed:                     sp.Seed,
-			OmitTemperature:          forceResponsesStream || (sp.Temperature == nil && sp.InheritUpstreamTemperature),
+			OmitTemperature:          forceResponsesStream || (sp.Temperature == nil && sp.InheritUpstreamTemperature) || (sp.Temperature == nil && !caps.SupportsSamplingParam("temperature")),
 			OmitMaxOutputTokens:      forceResponsesStream,
 			MaxTokens:                maxTokens,
 			CompletionTokenField:     p.CompletionTokenField,

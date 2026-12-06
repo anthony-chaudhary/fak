@@ -3330,3 +3330,75 @@ func TestGeminiNestedArraySchemaSanitization(t *testing.T) {
 		}
 	})
 }
+func TestHTTPPlannerAstraResponsesSamplingContract(t *testing.T) {
+	var captured []map[string]any
+	var paths []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatalf("decode request: %v", err)
+		}
+		captured = append(captured, body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"status":"completed","output":[{"id":"msg_1","type":"message","status":"completed","role":"assistant","content":[{"type":"output_text","text":"ok"}]}],"usage":{"input_tokens":5,"output_tokens":2,"total_tokens":7}}`)
+	}))
+	defer ts.Close()
+
+	defaultPlanner, err := NewProviderHTTPPlanner(string(ProviderOpenAIResponses), ts.URL, "gpt-6-astra", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := defaultPlanner.Complete(context.Background(), []Message{{Role: RoleUser, Content: "hi"}}, nil); err != nil {
+		t.Fatalf("default Complete on gpt-6-astra failed: %v", err)
+	}
+	if len(captured) != 1 || paths[0] != "/responses" {
+		t.Fatalf("captured=%d paths=%v, want 1 /responses", len(captured), paths)
+	}
+	for _, forbidden := range []string{"temperature", "top_p", "top_logprobs"} {
+		if _, present := captured[0][forbidden]; present {
+			t.Fatalf("default gpt-6-astra payload emitted unsupported %q: %v", forbidden, captured[0])
+		}
+	}
+
+	zero := 0.0
+	pt9 := 0.9
+	if _, err := defaultPlanner.Complete(context.Background(), []Message{{Role: RoleUser, Content: "hi"}}, nil, WithTemperature(&zero)); !errors.Is(err, ErrUnsupportedSamplingParam) || !strings.Contains(err.Error(), "temperature") {
+		t.Fatalf("explicit temperature err = %v, want ErrUnsupportedSamplingParam naming temperature", err)
+	}
+	if _, err := defaultPlanner.Complete(context.Background(), []Message{{Role: RoleUser, Content: "hi"}}, nil, WithTopP(&pt9)); !errors.Is(err, ErrUnsupportedSamplingParam) || !strings.Contains(err.Error(), "top_p") {
+		t.Fatalf("explicit top_p err = %v, want ErrUnsupportedSamplingParam naming top_p", err)
+	}
+	logprobsPlanner, err := NewProviderHTTPPlanner(string(ProviderOpenAIResponses), ts.URL, "gpt-6-astra", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := logprobsPlanner.SetExtraBodyJSON(`{"top_logprobs":5}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := logprobsPlanner.Complete(context.Background(), []Message{{Role: RoleUser, Content: "hi"}}, nil); !errors.Is(err, ErrUnsupportedSamplingParam) || !strings.Contains(err.Error(), "top_logprobs") {
+		t.Fatalf("explicit top_logprobs err = %v, want ErrUnsupportedSamplingParam naming top_logprobs", err)
+	}
+	if len(captured) != 1 {
+		t.Fatalf("unsupported explicit sampling reached network: captured=%d", len(captured))
+	}
+
+	supportedPlanner, err := NewProviderHTTPPlanner(string(ProviderOpenAIResponses), ts.URL, "gpt-4o", "key")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := supportedPlanner.SetExtraBodyJSON(`{"top_logprobs":3}`); err != nil {
+		t.Fatal(err)
+	}
+	pt7 := 0.7
+	if _, err := supportedPlanner.Complete(context.Background(), []Message{{Role: RoleUser, Content: "hi"}}, nil, WithTemperature(&pt7), WithTopP(&pt9)); err != nil {
+		t.Fatalf("supported gpt-4o Complete failed: %v", err)
+	}
+	if len(captured) != 2 || paths[1] != "/responses" {
+		t.Fatalf("captured=%d paths=%v, want 2 /responses", len(captured), paths)
+	}
+	body := captured[1]
+	if body["temperature"] != 0.7 || body["top_p"] != 0.9 || body["top_logprobs"] != float64(3) {
+		t.Fatalf("supported gpt-4o payload stripped sampling params: %v", body)
+	}
+}

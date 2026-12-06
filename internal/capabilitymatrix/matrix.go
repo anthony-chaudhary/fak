@@ -26,7 +26,21 @@ type Capabilities struct {
 	// TrainedLoops is the recurrent pass count a looped checkpoint was trained
 	// at (GGUF loop.count). It is the floor effort and policy must not lower
 	// below for irreversible work; 0 means unknown.
-	TrainedLoops int `json:"trained_loops,omitempty"`
+	TrainedLoops              int      `json:"trained_loops,omitempty"`
+	UnsupportedSamplingParams []string `json:"unsupported_sampling_params,omitempty"`
+}
+
+func (c Capabilities) SupportsSamplingParam(name string) bool {
+	target := strings.ToLower(strings.TrimSpace(name))
+	if target == "" {
+		return true
+	}
+	for _, p := range c.UnsupportedSamplingParams {
+		if strings.ToLower(strings.TrimSpace(p)) == target {
+			return false
+		}
+	}
+	return true
 }
 
 // MarshalJSON preserves backward and forward wire compatibility for both direct nouns
@@ -58,6 +72,9 @@ func (c Capabilities) MarshalJSON() ([]byte, error) {
 	}
 	if c.TrainedLoops > 0 {
 		m["trained_loops"] = c.TrainedLoops
+	}
+	if len(c.UnsupportedSamplingParams) > 0 {
+		m["unsupported_sampling_params"] = append([]string(nil), c.UnsupportedSamplingParams...)
 	}
 	return json.Marshal(m)
 }
@@ -101,6 +118,13 @@ func (c *Capabilities) UnmarshalJSON(data []byte) error {
 	c.MaxOutputTokens = getInt("max_output_tokens")
 	c.MaxLoops = getInt("max_loops")
 	c.TrainedLoops = getInt("trained_loops")
+	if rawList, ok := raw["unsupported_sampling_params"].([]any); ok {
+		for _, item := range rawList {
+			if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+				c.UnsupportedSamplingParams = append(c.UnsupportedSamplingParams, strings.TrimSpace(s))
+			}
+		}
+	}
 	return nil
 }
 
@@ -175,57 +199,62 @@ var knownProfiles = map[string]ModelProfile{
 		Slug:      "gpt-6-astra",
 		Canonical: GPT6AstraModel,
 		Capabilities: Capabilities{
-			Thinking:          true,
-			ExtendedRetention: true,
-			StrictSchema:      true,
-			ResponsesAPI:      true,
-			ContextWindow:     1000000,
-			MaxOutputTokens:   131072,
+			Thinking:                  true,
+			ExtendedRetention:         true,
+			StrictSchema:              true,
+			ResponsesAPI:              true,
+			ContextWindow:             1000000,
+			MaxOutputTokens:           131072,
+			UnsupportedSamplingParams: []string{"temperature", "top_p", "top_logprobs"},
 		},
 	},
 	"astra": {
 		Slug:      "astra",
 		Canonical: GPT6AstraModel,
 		Capabilities: Capabilities{
-			Thinking:          true,
-			ExtendedRetention: true,
-			StrictSchema:      true,
-			ResponsesAPI:      true,
-			ContextWindow:     1000000,
-			MaxOutputTokens:   131072,
+			Thinking:                  true,
+			ExtendedRetention:         true,
+			StrictSchema:              true,
+			ResponsesAPI:              true,
+			ContextWindow:             1000000,
+			MaxOutputTokens:           131072,
+			UnsupportedSamplingParams: []string{"temperature", "top_p", "top_logprobs"},
 		},
 	},
 	"gpt-6": {
 		Slug:      "gpt-6",
 		Canonical: GPT6AstraModel,
 		Capabilities: Capabilities{
-			Thinking:          true,
-			ExtendedRetention: true,
-			StrictSchema:      true,
-			ResponsesAPI:      true,
-			ContextWindow:     1000000,
-			MaxOutputTokens:   131072,
+			Thinking:                  true,
+			ExtendedRetention:         true,
+			StrictSchema:              true,
+			ResponsesAPI:              true,
+			ContextWindow:             1000000,
+			MaxOutputTokens:           131072,
+			UnsupportedSamplingParams: []string{"temperature", "top_p", "top_logprobs"},
 		},
 	},
 	"astra-gpt-6": {
 		Slug:      "astra-gpt-6",
 		Canonical: GPT6AstraModel,
 		Capabilities: Capabilities{
-			Thinking:          true,
-			ExtendedRetention: true,
-			StrictSchema:      true,
-			ResponsesAPI:      true,
-			ContextWindow:     1000000,
-			MaxOutputTokens:   131072,
+			Thinking:                  true,
+			ExtendedRetention:         true,
+			StrictSchema:              true,
+			ResponsesAPI:              true,
+			ContextWindow:             1000000,
+			MaxOutputTokens:           131072,
+			UnsupportedSamplingParams: []string{"temperature", "top_p", "top_logprobs"},
 		},
 	},
 	"astra-2": {
 		Slug: "astra-2",
 		Capabilities: Capabilities{
-			Thinking:          true,
-			ExtendedRetention: true,
-			StrictSchema:      true,
-			ResponsesAPI:      true,
+			Thinking:                  true,
+			ExtendedRetention:         true,
+			StrictSchema:              true,
+			ResponsesAPI:              true,
+			UnsupportedSamplingParams: []string{"temperature", "top_p", "top_logprobs"},
 		},
 	},
 	"o1": {
@@ -501,6 +530,7 @@ func inferCapabilities(model string) Capabilities {
 		caps.ExtendedRetention = true
 		caps.ResponsesAPI = true
 		caps.StrictSchema = true
+		caps.UnsupportedSamplingParams = []string{"temperature", "top_p", "top_logprobs"}
 	}
 
 	// 1. OpenAI o-series: o1, o3, o4, o5, o6, o10, ...
@@ -764,6 +794,16 @@ func applyEnvOverrides(model string, caps *Capabilities) {
 		case "trainedloops":
 			if num, ok := val.(float64); ok {
 				caps.TrainedLoops = int(num)
+			}
+		case "unsupportedsamplingparams":
+			if arr, ok := val.([]any); ok {
+				var out []string
+				for _, item := range arr {
+					if s, ok := item.(string); ok && strings.TrimSpace(s) != "" {
+						out = append(out, strings.TrimSpace(s))
+					}
+				}
+				caps.UnsupportedSamplingParams = out
 			}
 		}
 	}

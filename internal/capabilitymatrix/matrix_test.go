@@ -1,6 +1,8 @@
 package capabilitymatrix
 
 import (
+	"encoding/json"
+	"reflect"
 	"testing"
 )
 
@@ -337,4 +339,43 @@ func TestCapabilityMatrix_LookupProfile_Astra(t *testing.T) {
 			t.Errorf("NormalizeCodexModelSlug('astra-2') = %q, should not be %q", got, GPT6AstraModel)
 		}
 	})
+}
+func TestCapabilityMatrix_UnsupportedSamplingParams(t *testing.T) {
+	ResetRegistry()
+	defer ResetRegistry()
+
+	for _, model := range []string{"gpt-6-astra", "astra", "gpt-6", "openai/gpt-6-astra"} {
+		caps := Lookup(model)
+		for _, param := range []string{"temperature", "top_p", "top_logprobs"} {
+			if caps.SupportsSamplingParam(param) {
+				t.Fatalf("Lookup(%q).SupportsSamplingParam(%q) = true, want false", model, param)
+			}
+		}
+	}
+	for _, model := range []string{"gpt-4o", "gpt-4.1", "custom-model"} {
+		caps := Lookup(model)
+		for _, param := range []string{"temperature", "top_p", "top_logprobs"} {
+			if !caps.SupportsSamplingParam(param) {
+				t.Fatalf("Lookup(%q).SupportsSamplingParam(%q) = false, want true", model, param)
+			}
+		}
+	}
+
+	raw, err := json.Marshal(Lookup("gpt-6-astra"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded Capabilities
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(decoded.UnsupportedSamplingParams, []string{"temperature", "top_p", "top_logprobs"}) {
+		t.Fatalf("round-trip UnsupportedSamplingParams = %v", decoded.UnsupportedSamplingParams)
+	}
+
+	t.Setenv("FAK_MODEL_CAPABILITIES", `{"custom-strict":{"unsupported_sampling_params":["temperature","top_p"]}}`)
+	overridden := Lookup("custom-strict")
+	if overridden.SupportsSamplingParam("temperature") || overridden.SupportsSamplingParam("top_p") || !overridden.SupportsSamplingParam("top_logprobs") {
+		t.Fatalf("unexpected override sampling support: %+v", overridden.UnsupportedSamplingParams)
+	}
 }
