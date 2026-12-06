@@ -236,7 +236,7 @@ func (k *kimiKDAChunkScratch) readoutChunk(p *KimiK31KDAParams, out []float32, s
 	}
 }
 
-func ForwardKimiK31KDAChunkedPrefill(st *GLM5NextKDALayerState, p *KimiK31KDAParams, xSeq []float32, T int, chunkSize int) []float32 {
+func validateKimiK31KDAChunkedPrefill(st *GLM5NextKDALayerState, p *KimiK31KDAParams, xSeq []float32, T, chunkSize int) {
 	if st == nil || p == nil {
 		panic("model: kimik31 kda chunked prefill: nil state or params")
 	}
@@ -250,6 +250,25 @@ func ForwardKimiK31KDAChunkedPrefill(st *GLM5NextKDALayerState, p *KimiK31KDAPar
 		panic(fmt.Sprintf("model: kimik31 kda chunked prefill: state geometry (%d,%d,%d) != params (%d,%d,%d)",
 			st.NumHeads, st.HeadDim, st.ConvWindow, p.NumHeads, p.HeadDim, p.ConvKernel))
 	}
+}
+
+func runKimiK31KDAChunkedPrefill(st *GLM5NextKDALayerState, p *KimiK31KDAParams, xSeq []float32, T, chunkSize int, out []float32) {
+	k := newKimiKDAChunkScratch(chunkSize, p.NumHeads, p.HeadDim)
+	for start := 0; start < T; start += chunkSize {
+		cl := chunkSize
+		if start+cl > T {
+			cl = T - start
+		}
+		k.projectAndConvChunk(st, p, xSeq, start, cl)
+		for h := 0; h < k.nh; h++ {
+			k.solveHeadChunk(st, p, h, cl)
+		}
+		k.readoutChunk(p, out, start, cl)
+	}
+}
+
+func ForwardKimiK31KDAChunkedPrefill(st *GLM5NextKDALayerState, p *KimiK31KDAParams, xSeq []float32, T int, chunkSize int) []float32 {
+	validateKimiK31KDAChunkedPrefill(st, p, xSeq, T, chunkSize)
 
 	hid := p.HiddenSize
 	out := make([]float32, T*hid)
@@ -263,17 +282,6 @@ func ForwardKimiK31KDAChunkedPrefill(st *GLM5NextKDALayerState, p *KimiK31KDAPar
 		return out
 	}
 
-	k := newKimiKDAChunkScratch(chunkSize, p.NumHeads, p.HeadDim)
-	for start := 0; start < T; start += chunkSize {
-		cl := chunkSize
-		if start+cl > T {
-			cl = T - start
-		}
-		k.projectAndConvChunk(st, p, xSeq, start, cl)
-		for h := 0; h < k.nh; h++ {
-			k.solveHeadChunk(st, p, h, cl)
-		}
-		k.readoutChunk(p, out, start, cl)
-	}
+	runKimiK31KDAChunkedPrefill(st, p, xSeq, T, chunkSize, out)
 	return out
 }
