@@ -175,6 +175,7 @@ func (p *CacheAwarePolicy) DecodeFootprintActiveByWorker() map[string]int {
 
 type decodeFootprintRouteRequest struct {
 	ExpectedOutputTokens int
+	Model                string
 }
 
 type decodeFootprintPickPolicy interface {

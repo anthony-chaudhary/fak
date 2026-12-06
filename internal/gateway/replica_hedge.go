@@ -210,7 +210,7 @@ func (r *ReplicaDispatch) completeHedged(ctx context.Context, primary reservedPl
 				primary.prefix,
 				map[string]struct{}{primary.replica.Name: {}},
 				"",
-				decodeFootprintRouteRequest{ExpectedOutputTokens: primary.decodeDecision.RequestedOutputTokens},
+				decodeFootprintRouteRequest{ExpectedOutputTokens: primary.decodeDecision.RequestedOutputTokens, Model: primary.model},
 			)
 			if err != nil {
 				return awaitPrimary("no_distinct_admissible_replica")

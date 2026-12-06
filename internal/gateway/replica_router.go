@@ -54,6 +54,7 @@ type reservedPlannerReplica struct {
 	replica        PlannerReplica
 	reservation    *fleetReservation
 	prefix         []string
+	model          string
 	decode         *decodeFootprintReservation
 	decodeDecision DecodeFootprintRouteDecision
 	runnerUp       PlannerReplica
@@ -396,7 +397,7 @@ func (r *ReplicaDispatch) completeReserved(ctx context.Context, route reservedPl
 func (r *ReplicaDispatch) hasUntriedReplica(route reservedPlannerReplica, tried map[string]struct{}) bool {
 	var admissible map[string]struct{}
 	if membership := r.liveMembership(); membership != nil {
-		candidates, err := membership.CandidatesForModel(r.model)
+		candidates, err := membership.CandidatesForModel(r.effectiveModel(route.model))
 		if err != nil {
 			return false
 		}
@@ -431,14 +432,14 @@ func (r *ReplicaDispatch) retargetRoute(route *reservedPlannerReplica, tried map
 				for _, repl := range r.replicas {
 					if repl.Name == route.runnerUp.Name {
 						route.Release()
-						*route = reservedPlannerReplica{replica: repl, prefix: route.prefix}
+						*route = reservedPlannerReplica{replica: repl, prefix: route.prefix, model: route.model}
 						return nil
 					}
 				}
 			}
 		}
 		route.Release()
-		next, err := r.reserveWithDecode(route.prefix, tried, decodeFootprintRouteRequest{ExpectedOutputTokens: sampleMaxTokens(opts)})
+		next, err := r.reserveWithDecode(route.prefix, tried, decodeFootprintRouteRequest{ExpectedOutputTokens: sampleMaxTokens(opts), Model: r.effectiveModel(route.model)})
 		if err == nil {
 			*route = next
 		}
@@ -451,7 +452,7 @@ func (r *ReplicaDispatch) retargetRoute(route *reservedPlannerReplica, tried map
 	route.runnerUp = PlannerReplica{}
 	route.hasRunnerUp = false
 	var nextRunnerUp runnerUpCapture
-	next, err := r.retargetReserved(route.reservation, route.decode, route.prefix, tried, cause, preferred, &nextRunnerUp)
+	next, err := r.retargetReserved(route.reservation, route.decode, route.prefix, r.effectiveModel(route.model), tried, cause, preferred, &nextRunnerUp)
 	if err == nil {
 		route.replica = next
 		route.runnerUp = nextRunnerUp.replica
@@ -562,7 +563,30 @@ func (r *ReplicaDispatch) reserveForMessages(messages []agent.Message, opts []ag
 	if r != nil {
 		prefix = prefixSegments(messages)
 	}
-	return r.reserveWithDecode(prefix, nil, decodeFootprintRouteRequest{ExpectedOutputTokens: sampleMaxTokens(opts)})
+	return r.reserveWithDecode(prefix, nil, decodeFootprintRouteRequest{ExpectedOutputTokens: sampleMaxTokens(opts), Model: sampleModel(opts)})
+}
+
+func (r *ReplicaDispatch) effectiveModel(reqModel string) string {
+	if m := strings.TrimSpace(reqModel); m != "" {
+		return m
+	}
+	if r == nil {
+		return ""
+	}
+	return r.model
+}
+
+func sampleModel(opts []agent.SampleOpt) string {
+	if len(opts) == 0 {
+		return ""
+	}
+	var sp agent.SampleParams
+	for _, o := range opts {
+		if o != nil {
+			o(&sp)
+		}
+	}
+	return strings.TrimSpace(sp.Model)
 }
 
 func (r *ReplicaDispatch) reserve(prefix []string, skip map[string]struct{}) (reservedPlannerReplica, error) {
@@ -577,6 +601,7 @@ func (r *ReplicaDispatch) reserveOnEngineWithDecode(prefix []string, skip map[st
 	if r == nil || len(r.replicas) == 0 {
 		return reservedPlannerReplica{}, ErrReplicaDispatchEmpty
 	}
+	targetModel := r.effectiveModel(req.Model)
 	membership := r.liveMembership()
 	if membership == nil {
 		candidates := r.replicas
@@ -593,9 +618,9 @@ func (r *ReplicaDispatch) reserveOnEngineWithDecode(prefix []string, skip map[st
 		}
 		if policy, ok := r.policy.(decodeFootprintPickPolicy); ok {
 			if repl, booking, picked := policy.reserveDecodeFootprint(candidates, prefix, nil, nil, req); picked {
-				booking.setIdentity(engine, r.model)
+				booking.setIdentity(engine, targetModel)
 				decision, _ := booking.decisionSnapshot()
-				return reservedPlannerReplica{replica: repl, prefix: prefix, decode: booking, decodeDecision: decision}, nil
+				return reservedPlannerReplica{replica: repl, prefix: prefix, model: targetModel, decode: booking, decodeDecision: decision}, nil
 			}
 		}
 		if len(skip) > 0 {
@@ -603,7 +628,7 @@ func (r *ReplicaDispatch) reserveOnEngineWithDecode(prefix []string, skip map[st
 				if primary, runnerUp, hasRunnerUp, picked := rp.pickWithRunnerUp(candidates, prefix, nil); picked {
 					for _, candidate := range candidates {
 						if candidate.Name == primary.Name {
-							return reservedPlannerReplica{replica: candidate, prefix: prefix, runnerUp: runnerUp, hasRunnerUp: hasRunnerUp}, nil
+							return reservedPlannerReplica{replica: candidate, prefix: prefix, model: targetModel, runnerUp: runnerUp, hasRunnerUp: hasRunnerUp}, nil
 						}
 					}
 				}
@@ -612,7 +637,7 @@ func (r *ReplicaDispatch) reserveOnEngineWithDecode(prefix []string, skip map[st
 				if chosen, ok := r.policy.Pick(candidates, prefix, nil); ok {
 					for _, candidate := range candidates {
 						if candidate.Name == chosen.Name {
-							return reservedPlannerReplica{replica: candidate, prefix: prefix}, nil
+							return reservedPlannerReplica{replica: candidate, prefix: prefix, model: targetModel}, nil
 						}
 					}
 				}
@@ -624,18 +649,18 @@ func (r *ReplicaDispatch) reserveOnEngineWithDecode(prefix []string, skip map[st
 			winner, _ := r.keyedCandidate(eligible, prefix)
 			for _, candidate := range candidates {
 				if candidate.Name == winner {
-					return reservedPlannerReplica{replica: candidate, prefix: prefix}, nil
+					return reservedPlannerReplica{replica: candidate, prefix: prefix, model: targetModel}, nil
 				}
 			}
 			return reservedPlannerReplica{}, ErrReplicaDispatchEmpty
 		}
 		if rp, ok := r.policy.(runnerUpPickPolicy); ok {
 			if primary, runnerUp, hasRunnerUp, picked := rp.pickWithRunnerUp(candidates, prefix, nil); picked {
-				return reservedPlannerReplica{replica: primary, prefix: prefix, runnerUp: runnerUp, hasRunnerUp: hasRunnerUp}, nil
+				return reservedPlannerReplica{replica: primary, prefix: prefix, model: targetModel, runnerUp: runnerUp, hasRunnerUp: hasRunnerUp}, nil
 			}
 		}
 		repl, err := r.pick(prefix)
-		return reservedPlannerReplica{replica: repl, prefix: prefix}, err
+		return reservedPlannerReplica{replica: repl, prefix: prefix, model: targetModel}, err
 	}
 	byName := make(map[string]PlannerReplica, len(r.replicas))
 	allowed := make(map[string]struct{}, len(r.replicas))
@@ -645,7 +670,7 @@ func (r *ReplicaDispatch) reserveOnEngineWithDecode(prefix []string, skip map[st
 	}
 	var booking *decodeFootprintReservation
 	var runnerUp runnerUpCapture
-	reservation, err := membership.reserveForModel(r.model, engine, allowed, skip, r.reservationPicker(prefix, byName, req, nil, &booking, "", &runnerUp))
+	reservation, err := membership.reserveForModel(targetModel, engine, allowed, skip, r.reservationPicker(prefix, byName, req, nil, &booking, "", &runnerUp))
 	if err != nil {
 		if booking != nil {
 			booking.releaseOnce("booking_failure")
@@ -662,13 +687,14 @@ func (r *ReplicaDispatch) reserveOnEngineWithDecode(prefix []string, skip map[st
 		return reservedPlannerReplica{}, ErrNoHealthyWorker
 	}
 	if booking != nil {
-		booking.setIdentity(reservation.Engine(), r.model)
+		booking.setIdentity(reservation.Engine(), targetModel)
 	}
 	decision, _ := booking.decisionSnapshot()
 	return reservedPlannerReplica{
 		replica:        repl,
 		reservation:    reservation,
 		prefix:         prefix,
+		model:          targetModel,
 		decode:         booking,
 		decodeDecision: decision,
 		runnerUp:       runnerUp.replica,
@@ -676,14 +702,15 @@ func (r *ReplicaDispatch) reserveOnEngineWithDecode(prefix []string, skip map[st
 	}, nil
 }
 
-func (r *ReplicaDispatch) retargetReserved(reservation *fleetReservation, booking *decodeFootprintReservation, prefix []string, skip map[string]struct{}, cause error, preferred string, runnerUpOut *runnerUpCapture) (PlannerReplica, error) {
+func (r *ReplicaDispatch) retargetReserved(reservation *fleetReservation, booking *decodeFootprintReservation, prefix []string, targetModel string, skip map[string]struct{}, cause error, preferred string, runnerUpOut *runnerUpCapture) (PlannerReplica, error) {
 	byName := make(map[string]PlannerReplica, len(r.replicas))
 	allowed := make(map[string]struct{}, len(r.replicas))
 	for _, repl := range r.replicas {
 		byName[repl.Name] = repl
 		allowed[repl.Name] = struct{}{}
 	}
-	workerID, err := reservation.Retarget(r.model, allowed, skip, r.reservationPicker(prefix, byName, decodeFootprintRouteRequest{}, booking, nil, preferred, runnerUpOut), cause)
+	targetModel = r.effectiveModel(targetModel)
+	workerID, err := reservation.Retarget(targetModel, allowed, skip, r.reservationPicker(prefix, byName, decodeFootprintRouteRequest{Model: targetModel}, booking, nil, preferred, runnerUpOut), cause)
 	if err != nil {
 		return PlannerReplica{}, err
 	}
@@ -693,7 +720,7 @@ func (r *ReplicaDispatch) retargetReserved(reservation *fleetReservation, bookin
 		return PlannerReplica{}, ErrNoHealthyWorker
 	}
 	if booking != nil {
-		booking.setIdentity(reservation.Engine(), r.model)
+		booking.setIdentity(reservation.Engine(), targetModel)
 	}
 	return repl, nil
 }
