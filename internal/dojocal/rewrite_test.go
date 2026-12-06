@@ -1,6 +1,8 @@
 package dojocal
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -145,5 +147,29 @@ func TestFormatClaim(t *testing.T) {
 		if got := formatClaim(in); got != want {
 			t.Errorf("formatClaim(%v) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+func TestRewriteAndResolveAdditiveOpencodeClaim(t *testing.T) {
+	dir := t.TempDir()
+	dojoDir := filepath.Join(dir, "internal", "dojo")
+	if err := os.MkdirAll(dojoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	src := []byte("package dojo\nvar _ = RegisterClaim(\"opencode-session\", \"compaction_shed_ratio\", claim(0.40, \"seed\"))\n")
+	if err := os.WriteFile(filepath.Join(dojoDir, "opencode_session.go"), src, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	rel, err := ResolveClaimRelPath(dir, "opencode-session", "compaction_shed_ratio")
+	if err != nil || rel != "internal/dojo/opencode_session.go" {
+		t.Fatalf("ResolveClaimRelPath = (%q, %v)", rel, err)
+	}
+	rewritten, oldVal, err := RewriteClaim(src, "opencode-session", "compaction_shed_ratio", 0.55)
+	if err != nil || oldVal != 0.40 {
+		t.Fatalf("RewriteClaim = (%v, %v)", oldVal, err)
+	}
+	gotVal, err := ReadClaim(rewritten, "opencode-session", "compaction_shed_ratio")
+	if err != nil || gotVal != 0.55 {
+		t.Fatalf("ReadClaim = (%v, %v), want 0.55", gotVal, err)
 	}
 }

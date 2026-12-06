@@ -28,7 +28,10 @@ package dojocal
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 )
@@ -52,9 +55,17 @@ const claimArgRe = `(-?\d+(?:\.\d+)?)`
 // survives any gofmt reflow of the key/constructor, though the registry keeps them
 // on one line today. Group 1 is the anchor up to and including the open paren; group
 // 2 is the float to rewrite.
-func cellClaimRe(lever, metric string) *regexp.Regexp {
-	anchor := `\{\s*"` + regexp.QuoteMeta(lever) + `"\s*,\s*"` + regexp.QuoteMeta(metric) + `"\s*\}\s*:\s*(?:claim|floor)\(\s*`
-	return regexp.MustCompile(`(` + anchor + `)` + claimArgRe)
+func cellClaimRes(lever, metric string) []*regexp.Regexp {
+	l := regexp.QuoteMeta(lever)
+	m := regexp.QuoteMeta(metric)
+	mapAnchor := `\{\s*"` + l + `"\s*,\s*"` + m + `"\s*\}\s*:\s*(?:claim|floor)\(\s*`
+	regCallAnchor := `RegisterClaim\(\s*"` + l + `"\s*,\s*"` + m + `"\s*,\s*(?:claim|floor)\(\s*`
+	regStructAnchor := `RegisterClaim\(\s*"` + l + `"\s*,\s*"` + m + `"\s*,\s*Claim\s*\{[^}]*?Claimed\s*:\s*`
+	return []*regexp.Regexp{
+		regexp.MustCompile(`(` + mapAnchor + `)` + claimArgRe),
+		regexp.MustCompile(`(` + regCallAnchor + `)` + claimArgRe),
+		regexp.MustCompile(`(` + regStructAnchor + `)` + claimArgRe),
+	}
 }
 
 // locateClaim runs the anchored (lever, metric) regex against src and returns
@@ -67,8 +78,10 @@ func cellClaimRe(lever, metric string) *regexp.Regexp {
 // read just reports the failure) without duplicating the anchor-and-locate
 // logic itself.
 func locateClaim(src []byte, lever, metric, notFoundDetail, ambiguousDetail string) ([]int, error) {
-	re := cellClaimRe(lever, metric)
-	locs := re.FindAllSubmatchIndex(src, -1)
+	var locs [][]int
+	for _, re := range cellClaimRes(lever, metric) {
+		locs = append(locs, re.FindAllSubmatchIndex(src, -1)...)
+	}
 	switch {
 	case len(locs) == 0:
 		return nil, fmt.Errorf("dojocal: no claim/floor literal for cell %s/%s in %s%s", lever, metric, ClaimsRelPath, notFoundDetail)
@@ -76,6 +89,47 @@ func locateClaim(src []byte, lever, metric, notFoundDetail, ambiguousDetail stri
 		return nil, fmt.Errorf("dojocal: claim literal for cell %s/%s is ambiguous (%d matches)%s", lever, metric, len(locs), ambiguousDetail)
 	}
 	return locs[0], nil
+}
+
+func ResolveClaimRelPath(moduleDir, lever, metric string) (string, error) {
+	centralPath := filepath.Join(moduleDir, filepath.FromSlash(ClaimsRelPath))
+	if src, err := os.ReadFile(centralPath); err == nil {
+		if _, lerr := locateClaim(src, lever, metric, "", ""); lerr == nil {
+			return ClaimsRelPath, nil
+		}
+	}
+	dojoDir := filepath.Join(moduleDir, "internal", "dojo")
+	entries, err := os.ReadDir(dojoDir)
+	if err != nil {
+		return "", fmt.Errorf("dojocal: scan %s: %w", dojoDir, err)
+	}
+	var matches []string
+	for _, e := range entries {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		rel := filepath.ToSlash(filepath.Join("internal", "dojo", name))
+		if rel == ClaimsRelPath {
+			continue
+		}
+		src, rerr := os.ReadFile(filepath.Join(dojoDir, name))
+		if rerr != nil {
+			continue
+		}
+		if _, lerr := locateClaim(src, lever, metric, "", ""); lerr == nil {
+			matches = append(matches, rel)
+		}
+	}
+	sort.Strings(matches)
+	switch len(matches) {
+	case 0:
+		return "", fmt.Errorf("dojocal: no claim/floor literal for cell %s/%s under internal/dojo", lever, metric)
+	case 1:
+		return matches[0], nil
+	default:
+		return "", fmt.Errorf("dojocal: cell %s/%s matched multiple files: %v", lever, metric, matches)
+	}
 }
 
 // RewriteClaim re-points the single registered claim literal for (lever, metric) in

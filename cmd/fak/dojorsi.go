@@ -196,9 +196,13 @@ func runDojoRSIRewrite(stdout, stderr io.Writer, argv []string) int {
 		return 1
 	}
 
+	relClaims := dojocal.ClaimsRelPath
 	path := *claimsPath
 	if path == "" {
-		path = filepath.Join(root, filepath.FromSlash(dojocal.ClaimsRelPath))
+		if resolved, rerr := dojocal.ResolveClaimRelPath(root, cand.Lever, cand.Metric); rerr == nil {
+			relClaims = resolved
+		}
+		path = filepath.Join(root, filepath.FromSlash(relClaims))
 	}
 	src, err := os.ReadFile(path)
 	if err != nil {
@@ -222,7 +226,7 @@ func runDojoRSIRewrite(stdout, stderr io.Writer, argv []string) int {
 		Sample:       cand.Sample,
 		Verdict:      cand.Verdict,
 		CalibErr:     cand.CalibErr,
-		ClaimsPath:   filepath.ToSlash(dojocal.ClaimsRelPath),
+		ClaimsPath:   filepath.ToSlash(relClaims),
 		LineNo:       lineNo,
 		Before:       strings.TrimSpace(before),
 		After:        strings.TrimSpace(after),

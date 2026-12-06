@@ -214,3 +214,46 @@ func TestParseDojoRSITime(t *testing.T) {
 		t.Fatalf("date parse = %s ok=%v err=%s", tm.Format(time.RFC3339), ok, errb.String())
 	}
 }
+
+func TestRunDojoRSIOpencodeCompactionRecalibrate(t *testing.T) {
+	eps := []dojo.Episode{
+		dojoRSITestEpisode(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.40, 10, false, false),
+		dojoRSITestEpisode(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.42, 10, false, false),
+		dojoRSITestEpisode(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.38, 10, false, false),
+		dojoRSITestEpisode(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.40, 10, false, false),
+	}
+	rep := dojo.Fold(eps, dojo.FoldOpts{Workspace: ".", Commit: "abc123", GeneratedAt: "2026-09-06T00:00:00Z", Date: "2026-09-06"})
+	reportPath := writeDojoRSIReport(t, rep)
+	journal := filepath.Join(t.TempDir(), "rsi-journal.jsonl")
+
+	var out, errb bytes.Buffer
+	code := runDojoRSI(&out, &errb, []string{
+		"run",
+		"--report", reportPath,
+		"--journal", journal,
+		"--witness", `{"ok":true,"command":"go test ./internal/dojocal","exit_code":0}`,
+		"--now", "2026-09-06T00:00:00Z",
+		"--json",
+	})
+	if code != 0 {
+		t.Fatalf("run failed code=%d stderr=%s stdout=%s", code, errb.String(), out.String())
+	}
+	rows := readDojoRSIJournal(journal)
+	if len(rows) != 1 || !rows[0].Kept || rows[0].Lever != "opencode-session" || rows[0].Metric != "compaction_shed_ratio" {
+		t.Fatalf("expected KEPT opencode-session/compaction_shed_ratio row, got %+v", rows)
+	}
+
+	root := repoRoot()
+	var rwOut, rwErr bytes.Buffer
+	rwCode := runDojoRSI(&rwOut, &rwErr, []string{"rewrite", "--report", reportPath, "--workspace", root, "--json"})
+	if rwCode != 0 {
+		t.Fatalf("rewrite failed code=%d stderr=%s", rwCode, rwErr.String())
+	}
+	var prev dojoRSIRewritePreview
+	if err := json.Unmarshal(rwOut.Bytes(), &prev); err != nil {
+		t.Fatal(err)
+	}
+	if prev.ClaimsPath != "internal/dojo/opencode_session.go" || prev.Lever != "opencode-session" {
+		t.Fatalf("unexpected rewrite preview: %+v", prev)
+	}
+}

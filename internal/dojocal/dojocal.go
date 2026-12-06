@@ -475,7 +475,8 @@ func RunIteration(r dojo.Report, candidate Recal, minSample int, witness map[str
 	haveWitness := witnessOK(witness)
 	strictGain := delta > 0
 	sampleOK := candidate.Sample >= minSample
-	it.Kept = rf.Measured > 0 && strictGain && sampleOK && haveWitness
+	shardOK, shardDetail := twoShardReplayOK(r.Episodes, replayed, candidate)
+	it.Kept = rf.Measured > 0 && strictGain && sampleOK && shardOK && haveWitness
 
 	switch {
 	case rf.Measured == 0:
@@ -484,6 +485,8 @@ func RunIteration(r dojo.Report, candidate Recal, minSample int, witness map[str
 		it.Reason = fmt.Sprintf("REVERT: no strict gain (calibrable %.4g -> %.4g, delta %.4g); swapping %s/%s to %.3g does not lower the fold (a floor breach RAISES it, an already-calibrated estimate has no gap to close)", base.Value, rf.Value, delta, candidate.Lever, candidate.Metric, candidate.NewClaimed)
 	case !sampleOK:
 		it.Reason = fmt.Sprintf("REVERT: estimate gained (delta +%.4g) but only %d sample(s) < min %d — a recalibration fitted to too few boundaries is noise, not a corpus central tendency", delta, candidate.Sample, minSample)
+	case !shardOK:
+		it.Reason = fmt.Sprintf("REVERT: two-shard gate failed (%s)", shardDetail)
 	case !haveWitness:
 		it.Reason = fmt.Sprintf("REVERT: calibrable improved (delta +%.4g) but no external witness supplied; supply a green `go test ./...` / `fak dojo --check` witness to KEEP", delta)
 	default:
@@ -660,3 +663,40 @@ const epsilon = 1e-9
 // Round3 is re-exported for callers that fold dojocal numbers without importing
 // mathx directly. It rounds to three decimals, matching the dojo's reporting.
 func Round3(v float64) float64 { return mathx.Round3(v) }
+
+func twoShardReplayOK(baseEps, replayedEps []dojo.Episode, candidate Recal) (bool, string) {
+	var baseA, baseB, candA, candB []dojo.Episode
+	cellIdx := 0
+	for i := range baseEps {
+		e := baseEps[i]
+		if e.Lever == candidate.Lever && e.Metric == candidate.Metric && e.Verdict != dojo.VerdictUnmeasured && !e.IntentionalFloor {
+			if cellIdx%2 == 0 {
+				baseA = append(baseA, e)
+				candA = append(candA, replayedEps[i])
+			} else {
+				baseB = append(baseB, e)
+				candB = append(candB, replayedEps[i])
+			}
+			cellIdx++
+			continue
+		}
+		if i%2 == 0 {
+			baseA = append(baseA, e)
+			candA = append(candA, replayedEps[i])
+		} else {
+			baseB = append(baseB, e)
+			candB = append(candB, replayedEps[i])
+		}
+	}
+	if cellIdx < 2 {
+		return true, ""
+	}
+	fBaseA := dojo.FoldCalibrable(baseA).Value
+	fCandA := dojo.FoldCalibrable(candA).Value
+	fBaseB := dojo.FoldCalibrable(baseB).Value
+	fCandB := dojo.FoldCalibrable(candB).Value
+	if !(fCandA < fBaseA && fCandB < fBaseB) {
+		return false, fmt.Sprintf("shardA %.4g->%.4g, shardB %.4g->%.4g", fBaseA, fCandA, fBaseB, fCandB)
+	}
+	return true, ""
+}

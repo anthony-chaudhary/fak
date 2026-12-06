@@ -25,6 +25,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -32,6 +33,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/internal/dojo"
 	"unicode"
 
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
@@ -590,21 +593,47 @@ func opencodeModelProvider(command []string) string {
 // opencodeCompactionOverlay builds the OpenCode-native 96K shed-line config overlay,
 // or nil when the provider's real limits are unknown (fail OPEN). Mirrors
 // tools/dispatch_worker.py:opencode_compaction_overlay.
+func opencodeCompactionShedLineForClaim(shedRatio float64) int {
+	const seedRatio = 0.40
+	const minShed = 64000
+	const maxShed = 128000
+	if shedRatio <= 0 || math.Abs(shedRatio-seedRatio) < 1e-9 {
+		return opencodeCompactShedLineTokens
+	}
+	scaled := int(math.Round(float64(opencodeCompactShedLineTokens) * (seedRatio / shedRatio)))
+	if scaled < minShed {
+		return minShed
+	}
+	if scaled > maxShed {
+		return maxShed
+	}
+	return scaled
+}
+
+func opencodeCompactionShedLineTokens() int {
+	c, ok := dojo.Registry.Lookup(dojo.OpencodeSessionLeverName, "compaction_shed_ratio")
+	if !ok {
+		return opencodeCompactShedLineTokens
+	}
+	return opencodeCompactionShedLineForClaim(c.Claimed)
+}
+
 func opencodeCompactionOverlay(command []string) map[string]any {
 	provider := opencodeModelProvider(command)
 	catalog, ok := opencodeModelLimits[provider]
 	if !ok || len(catalog) == 0 {
 		return nil
 	}
+	shedLine := opencodeCompactionShedLineTokens()
 	models := map[string]any{}
 	for model, lim := range catalog {
-		if lim.Context <= opencodeCompactShedLineTokens {
+		if lim.Context <= shedLine {
 			continue
 		}
 		models[model] = map[string]any{
 			"limit": map[string]any{
 				"context": lim.Context,
-				"input":   opencodeCompactShedLineTokens,
+				"input":   shedLine,
 				"output":  lim.Output,
 			},
 		}

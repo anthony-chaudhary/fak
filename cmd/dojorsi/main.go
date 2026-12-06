@@ -287,7 +287,11 @@ func doApply(kept rsiloop.Row, repo, subject string) int {
 		return 1
 	}
 	root, _ := filepath.Abs(repo)
-	claimsPath := filepath.Join(root, filepath.FromSlash(dojocal.ClaimsRelPath))
+	relPath := dojocal.ClaimsRelPath
+	if resolved, rerr := dojocal.ResolveClaimRelPath(root, wc.Lever, wc.Metric); rerr == nil {
+		relPath = resolved
+	}
+	claimsPath := filepath.Join(root, filepath.FromSlash(relPath))
 	src, err := os.ReadFile(claimsPath)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "dojorsi -apply: read claims registry: %v\n", err)
@@ -305,11 +309,11 @@ func doApply(kept rsiloop.Row, repo, subject string) int {
 	if subject == "" {
 		subject = fmt.Sprintf("fix(dojo): recalibrate %s/%s claim %.3g -> %.3g (#1024) (fak dojo)", wc.Lever, wc.Metric, oldVal, wc.NewClaimed)
 	}
-	if err := commitByPath(root, dojocal.ClaimsRelPath, subject); err != nil {
+	if err := commitByPath(root, relPath, subject); err != nil {
 		fmt.Fprintf(os.Stderr, "dojorsi -apply: commit by-path failed (the literal IS written to %s but NOT committed; resolve manually): %v\n", dojocal.ClaimsRelPath, err)
 		return 1
 	}
-	fmt.Printf("dojorsi -apply: LANDED %s/%s %.3g -> %.3g on %s\n", wc.Lever, wc.Metric, oldVal, wc.NewClaimed, dojocal.ClaimsRelPath)
+	fmt.Printf("dojorsi -apply: LANDED %s/%s %.3g -> %.3g on %s\n", wc.Lever, wc.Metric, oldVal, wc.NewClaimed, relPath)
 	return 0
 }
 

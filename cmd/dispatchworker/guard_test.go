@@ -880,3 +880,18 @@ func TestClaudeGuardBudgetWorkerModelAware(t *testing.T) {
 		t.Fatalf("unknown budget=%d, want generic fallback %d", got["unknown-model"], wantOpus)
 	}
 }
+
+func TestOpencodeCompactionShedLineForClaim(t *testing.T) {
+	if got := opencodeCompactionShedLineForClaim(0.40); got != opencodeCompactShedLineTokens {
+		t.Fatalf("seed 0.40 shed line = %d, want %d", got, opencodeCompactShedLineTokens)
+	}
+	if got := opencodeCompactionShedLineForClaim(0.50); got != 76800 {
+		t.Fatalf("calibrated 0.50 shed line = %d, want 76800", got)
+	}
+	if got := opencodeCompactionShedLineForClaim(0.10); got != 128000 {
+		t.Fatalf("clamped low ratio shed line = %d, want 128000", got)
+	}
+	if got := opencodeCompactionShedLineTokens(); got != opencodeCompactShedLineTokens {
+		t.Fatalf("default registry shed line = %d, want %d", got, opencodeCompactShedLineTokens)
+	}
+}

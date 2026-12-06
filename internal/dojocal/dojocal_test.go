@@ -363,3 +363,28 @@ func TestCheckRejectsFabricatedKeptIteration(t *testing.T) {
 		t.Fatalf("violations = %v, want kind/rows/delta/sample/witness failures", v)
 	}
 }
+
+func TestRunIterationRejectsSingleShardOverfit(t *testing.T) {
+	eps := []dojo.Episode{
+		scoreEp(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.20, 10, false, false),
+		scoreEp(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.50, 10, false, false),
+		scoreEp(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.20, 10, false, false),
+		scoreEp(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.50, 10, false, false),
+		scoreEp(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.20, 10, false, false),
+		scoreEp(t, "opencode-session", "compaction_shed_ratio", 0.80, 0.50, 10, false, false),
+	}
+	r := report(eps)
+	cand := Recal{
+		Lever:      "opencode-session",
+		Metric:     "compaction_shed_ratio",
+		Kind:       RecalibrateKind,
+		OldClaimed: 0.80,
+		NewClaimed: 0.30,
+		Sample:     60,
+		MinSample:  DefaultMinSample,
+	}
+	it := RunIteration(r, cand, DefaultMinSample, map[string]any{"ok": true, "command": "go test ./internal/dojocal", "exit_code": 0})
+	if it.Kept || !strings.Contains(it.Reason, "two-shard gate failed") {
+		t.Fatalf("expected two-shard gate revert on overfit split, got kept=%v reason=%q", it.Kept, it.Reason)
+	}
+}
