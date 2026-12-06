@@ -117,40 +117,12 @@ func ApplyDFly2AttentiveCorrection(
 	blockSize int,
 	w *DFly2AttentiveCorrectionWeights,
 ) ([]float32, []bool, error) {
-	if err := w.Validate(); err != nil {
+	slots, err := validateDFly2AttentiveCorrectionInputs(hiddenNorm, embedNorm, positionIDs, contextLatent, ctxLen, indices, blockSize, w)
+	if err != nil {
 		return nil, nil, err
 	}
 	h := w.HiddenSize
-	if len(hiddenNorm) == 0 || len(hiddenNorm)%h != 0 {
-		return nil, nil, fmt.Errorf("dfly2 attentive correction: invalid hiddenNorm length %d", len(hiddenNorm))
-	}
-	slots := len(hiddenNorm) / h
-	if len(embedNorm) != slots*h {
-		return nil, nil, fmt.Errorf("dfly2 attentive correction: embedNorm length %d, want %d", len(embedNorm), slots*h)
-	}
-	if len(indices) != slots {
-		return nil, nil, fmt.Errorf("dfly2 attentive correction: indices rows %d, want %d", len(indices), slots)
-	}
-	if positionIDs != nil && len(positionIDs) != slots {
-		return nil, nil, fmt.Errorf("dfly2 attentive correction: positionIDs length %d, want %d", len(positionIDs), slots)
-	}
 	latentWidth := w.KVLoraRank + w.QKRopeHeadDim
-	if ctxLen < 0 || len(contextLatent) != ctxLen*latentWidth {
-		return nil, nil, fmt.Errorf("dfly2 attentive correction: contextLatent length %d, want %d", len(contextLatent), ctxLen*latentWidth)
-	}
-	if w.BlockKeys {
-		if blockSize < 1 || slots%blockSize != 0 {
-			return nil, nil, fmt.Errorf("dfly2 attentive correction: slots %d must be divisible by blockSize %d", slots, blockSize)
-		}
-		if w.BlockGated {
-			if blockSize > dfly2AttentiveMaxBlockSlots {
-				return nil, nil, fmt.Errorf("dfly2 attentive correction: gated blockSize %d exceeds max %d", blockSize, dfly2AttentiveMaxBlockSlots)
-			}
-			if len(w.BlockRelBias)/w.NumHeads < blockSize || len(w.BlockGateBias)/w.NumHeads < blockSize {
-				return nil, nil, errors.New("dfly2 attentive correction: block bias table narrower than blockSize")
-			}
-		}
-	}
 
 	eps := float32(w.RMSNormEps)
 	if eps <= 0 {
@@ -199,35 +171,10 @@ func ApplyDFly2AttentiveCorrection(
 
 	var blockLatent []float32
 	if w.BlockKeys {
-		kvCols := h
-		kvInput := hiddenNorm
-		if w.BlockKVInEmbed {
-			kvCols = 2 * h
-			kvInput = inputs
-		}
-		kvRaw, err := dfly2Linear(kvInput, w.KVIn, slots, kvCols, latentWidth)
+		var err error
+		blockLatent, err = dfly2AttentiveCorrectionBlockLatent(hiddenNorm, inputs, positionIDs, slots, h, latentWidth, eps, theta, w)
 		if err != nil {
 			return nil, nil, err
-		}
-		latentRaw := make([]float32, slots*w.KVLoraRank)
-		kPE := make([]float32, slots*w.QKRopeHeadDim)
-		for s := 0; s < slots; s++ {
-			src := s * latentWidth
-			copy(latentRaw[s*w.KVLoraRank:(s+1)*w.KVLoraRank], kvRaw[src:src+w.KVLoraRank])
-			copy(kPE[s*w.QKRopeHeadDim:(s+1)*w.QKRopeHeadDim], kvRaw[src+w.KVLoraRank:src+latentWidth])
-		}
-		if w.QKRopeHeadDim >= 2 {
-			applyRoPEAtPositions(kPE, slots, 1, w.QKRopeHeadDim, positionIDs, theta)
-		}
-		latentNorm, err := dfly2RMSNorm(latentRaw, w.KVALayerNorm, slots, w.KVLoraRank, eps)
-		if err != nil {
-			return nil, nil, err
-		}
-		blockLatent = make([]float32, slots*latentWidth)
-		for s := 0; s < slots; s++ {
-			dst := s * latentWidth
-			copy(blockLatent[dst:dst+w.KVLoraRank], latentNorm[s*w.KVLoraRank:(s+1)*w.KVLoraRank])
-			copy(blockLatent[dst+w.KVLoraRank:dst+latentWidth], kPE[s*w.QKRopeHeadDim:(s+1)*w.QKRopeHeadDim])
 		}
 	}
 
@@ -311,6 +258,93 @@ func ApplyDFly2AttentiveCorrection(
 		return nil, nil, err
 	}
 	return finalOut, alive, nil
+}
+
+func validateDFly2AttentiveCorrectionInputs(
+	hiddenNorm, embedNorm []float32,
+	positionIDs []int,
+	contextLatent []float32,
+	ctxLen int,
+	indices [][]int32,
+	blockSize int,
+	w *DFly2AttentiveCorrectionWeights,
+) (int, error) {
+	if err := w.Validate(); err != nil {
+		return 0, err
+	}
+	h := w.HiddenSize
+	if len(hiddenNorm) == 0 || len(hiddenNorm)%h != 0 {
+		return 0, fmt.Errorf("dfly2 attentive correction: invalid hiddenNorm length %d", len(hiddenNorm))
+	}
+	slots := len(hiddenNorm) / h
+	if len(embedNorm) != slots*h {
+		return 0, fmt.Errorf("dfly2 attentive correction: embedNorm length %d, want %d", len(embedNorm), slots*h)
+	}
+	if len(indices) != slots {
+		return 0, fmt.Errorf("dfly2 attentive correction: indices rows %d, want %d", len(indices), slots)
+	}
+	if positionIDs != nil && len(positionIDs) != slots {
+		return 0, fmt.Errorf("dfly2 attentive correction: positionIDs length %d, want %d", len(positionIDs), slots)
+	}
+	latentWidth := w.KVLoraRank + w.QKRopeHeadDim
+	if ctxLen < 0 || len(contextLatent) != ctxLen*latentWidth {
+		return 0, fmt.Errorf("dfly2 attentive correction: contextLatent length %d, want %d", len(contextLatent), ctxLen*latentWidth)
+	}
+	if w.BlockKeys {
+		if blockSize < 1 || slots%blockSize != 0 {
+			return 0, fmt.Errorf("dfly2 attentive correction: slots %d must be divisible by blockSize %d", slots, blockSize)
+		}
+		if w.BlockGated {
+			if blockSize > dfly2AttentiveMaxBlockSlots {
+				return 0, fmt.Errorf("dfly2 attentive correction: gated blockSize %d exceeds max %d", blockSize, dfly2AttentiveMaxBlockSlots)
+			}
+			if len(w.BlockRelBias)/w.NumHeads < blockSize || len(w.BlockGateBias)/w.NumHeads < blockSize {
+				return 0, errors.New("dfly2 attentive correction: block bias table narrower than blockSize")
+			}
+		}
+	}
+	return slots, nil
+}
+
+func dfly2AttentiveCorrectionBlockLatent(
+	hiddenNorm, inputs []float32,
+	positionIDs []int,
+	slots, h, latentWidth int,
+	eps float32,
+	theta float64,
+	w *DFly2AttentiveCorrectionWeights,
+) ([]float32, error) {
+	kvCols := h
+	kvInput := hiddenNorm
+	if w.BlockKVInEmbed {
+		kvCols = 2 * h
+		kvInput = inputs
+	}
+	kvRaw, err := dfly2Linear(kvInput, w.KVIn, slots, kvCols, latentWidth)
+	if err != nil {
+		return nil, err
+	}
+	latentRaw := make([]float32, slots*w.KVLoraRank)
+	kPE := make([]float32, slots*w.QKRopeHeadDim)
+	for s := 0; s < slots; s++ {
+		src := s * latentWidth
+		copy(latentRaw[s*w.KVLoraRank:(s+1)*w.KVLoraRank], kvRaw[src:src+w.KVLoraRank])
+		copy(kPE[s*w.QKRopeHeadDim:(s+1)*w.QKRopeHeadDim], kvRaw[src+w.KVLoraRank:src+latentWidth])
+	}
+	if w.QKRopeHeadDim >= 2 {
+		applyRoPEAtPositions(kPE, slots, 1, w.QKRopeHeadDim, positionIDs, theta)
+	}
+	latentNorm, err := dfly2RMSNorm(latentRaw, w.KVALayerNorm, slots, w.KVLoraRank, eps)
+	if err != nil {
+		return nil, err
+	}
+	blockLatent := make([]float32, slots*latentWidth)
+	for s := 0; s < slots; s++ {
+		dst := s * latentWidth
+		copy(blockLatent[dst:dst+w.KVLoraRank], latentNorm[s*w.KVLoraRank:(s+1)*w.KVLoraRank])
+		copy(blockLatent[dst+w.KVLoraRank:dst+latentWidth], kPE[s*w.QKRopeHeadDim:(s+1)*w.QKRopeHeadDim])
+	}
+	return blockLatent, nil
 }
 
 func applyRoPEAtPositions(x []float32, rows, heads, dim int, positionIDs []int, theta float64) {

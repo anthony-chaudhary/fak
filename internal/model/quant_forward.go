@@ -685,47 +685,7 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 			continue
 		}
 
-		ql := m.q8Layer(l)
-		Xn2 := normPanel
-		parFor(P, dispatchWorkers, func(lo, hi int) {
-			wPost := m.tensor(lp("post_attention_layernorm.weight"))
-			bPost := m.tensorOptional(lp("post_attention_layernorm.bias"))
-			for t := lo; t < hi; t++ {
-				if cfg.NormGain1p || cfg.LayerNorm {
-					copy(Xn2[t*H:(t+1)*H], normCfg(X[t*H:(t+1)*H], wPost, bPost, eps, cfg))
-				} else {
-					rmsnormInto(Xn2[t*H:(t+1)*H], X[t*H:(t+1)*H], wPost, eps)
-				}
-			}
-		})
-		Xn2q := qz(Xn2, P, H)
-		tGroup = tic()
-		qGemm8IntoMany(Xn2q, qgemm8Target{qt: ql.gateProj, Y: G}, qgemm8Target{qt: ql.upProj, Y: U})
-		toc(&tGemm, tGroup)
-		for t := 0; t < P; t++ {
-			m.addBiasIfPresent(G[t*I:(t+1)*I], lp("mlp.gate_proj.bias"))
-			m.addBiasIfPresent(U[t*I:(t+1)*I], lp("mlp.up_proj.bias"))
-		}
-		if legacy {
-			for i := range G {
-				G[i] = act(G[i], cfg) * U[i]
-			}
-		} else {
-			parFor(len(G), dispatchWorkers, func(lo, hi int) {
-				for i := lo; i < hi; i++ {
-					G[i] = act(G[i], cfg) * U[i]
-				}
-			})
-		}
-		gemmInto(ql.downProj, qz(G, P, I), Down)
-		for t := 0; t < P; t++ {
-			m.addBiasIfPresent(Down[t*H:(t+1)*H], lp("mlp.down_proj.bias"))
-		}
-		parFor(len(X), dispatchWorkers, func(lo, hi int) {
-			for i := lo; i < hi; i++ {
-				X[i] += Down[i]
-			}
-		})
+		prefillBatchedQLayerFFN(m, l, P, H, I, dispatchWorkers, eps, cfg, legacy, X, normPanel, G, U, Down, qz, gemmInto, tic, toc, &tGemm)
 	}
 
 	for t := 0; t < P; t++ {
@@ -740,6 +700,63 @@ func (s *Session) prefillBatchedQ(ids []int) []float32 {
 	}
 	last := X[(P-1)*H : P*H]
 	return m.finalNorm(last)
+}
+
+func prefillBatchedQLayerFFN(
+	m *Model,
+	l, P, H, I, dispatchWorkers int,
+	eps float32,
+	cfg Config,
+	legacy bool,
+	X, normPanel, G, U, Down []float32,
+	qz func([]float32, int, int) *q8Panel,
+	gemmInto func(*q8Tensor, *q8Panel, []float32),
+	tic func() time.Time,
+	toc func(*time.Duration, time.Time),
+	tGemm *time.Duration,
+) {
+	lp := func(str string) string { return layerName(l, str) }
+	ql := m.q8Layer(l)
+	Xn2 := normPanel
+	parFor(P, dispatchWorkers, func(lo, hi int) {
+		wPost := m.tensor(lp("post_attention_layernorm.weight"))
+		bPost := m.tensorOptional(lp("post_attention_layernorm.bias"))
+		for t := lo; t < hi; t++ {
+			if cfg.NormGain1p || cfg.LayerNorm {
+				copy(Xn2[t*H:(t+1)*H], normCfg(X[t*H:(t+1)*H], wPost, bPost, eps, cfg))
+			} else {
+				rmsnormInto(Xn2[t*H:(t+1)*H], X[t*H:(t+1)*H], wPost, eps)
+			}
+		}
+	})
+	Xn2q := qz(Xn2, P, H)
+	tGroup := tic()
+	qGemm8IntoMany(Xn2q, qgemm8Target{qt: ql.gateProj, Y: G}, qgemm8Target{qt: ql.upProj, Y: U})
+	toc(tGemm, tGroup)
+	for t := 0; t < P; t++ {
+		m.addBiasIfPresent(G[t*I:(t+1)*I], lp("mlp.gate_proj.bias"))
+		m.addBiasIfPresent(U[t*I:(t+1)*I], lp("mlp.up_proj.bias"))
+	}
+	if legacy {
+		for i := range G {
+			G[i] = act(G[i], cfg) * U[i]
+		}
+	} else {
+		parFor(len(G), dispatchWorkers, func(lo, hi int) {
+			for i := lo; i < hi; i++ {
+				G[i] = act(G[i], cfg) * U[i]
+			}
+		})
+	}
+	gemmInto(ql.downProj, qz(G, P, I), Down)
+	for t := 0; t < P; t++ {
+		m.addBiasIfPresent(Down[t*H:(t+1)*H], lp("mlp.down_proj.bias"))
+	}
+	parFor(len(X), dispatchWorkers, func(lo, hi int) {
+		for i := lo; i < hi; i++ {
+			X[i] += Down[i]
+		}
+	})
 }
 
 const (

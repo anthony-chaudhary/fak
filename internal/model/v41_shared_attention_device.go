@@ -501,117 +501,7 @@ func (s *Session) v41BindSharedAttention() *v41SharedAttentionBinding {
 		if len(p.sourceRows) == 0 {
 			return make([]float32, p.heads*p.headDim), nil
 		}
-		run := func() (result []float32, cause error) {
-			var owned []compute.Tensor
-			defer func() {
-				primaryPanic := recover()
-				var cleanupPanic any
-				for i := len(owned) - 1; i >= 0; i-- {
-					func() {
-						defer func() {
-							if r := recover(); r != nil && cleanupPanic == nil {
-								cleanupPanic = r
-							}
-						}()
-						s.Backend.Free(owned[i])
-					}()
-				}
-				if primaryPanic != nil {
-					panic(primaryPanic)
-				}
-				if cause == nil && cleanupPanic != nil {
-					panic(cleanupPanic)
-				}
-			}()
-			fresh := func(x compute.Tensor) bool {
-				if x.Buf() == nil || x.Backend() != s.Backend {
-					return false
-				}
-				for _, previous := range owned {
-					if previous.Buf() == x.Buf() {
-						return false
-					}
-				}
-				owned = append(owned, x)
-				return true
-			}
-			shapeOK := func(x compute.Tensor, shape []int) bool {
-				if x.Dtype != compute.F32 || x.Layout != compute.RowMajor || x.Quant != nil || len(x.Shape) != len(shape) {
-					return false
-				}
-				for i, d := range shape {
-					if x.Shape[i] != d {
-						return false
-					}
-				}
-				return true
-			}
-			upload := func(name string, shape []int, values []float32) (compute.Tensor, error) {
-				stage = name + " upload"
-				x := s.uploadHostF32(shape, values, compute.MemoryActivation, "V4.1 shared attention "+name)
-				if !fresh(x) || !shapeOK(x, shape) {
-					return compute.Tensor{}, errV41SharedAttentionResult
-				}
-				return x, nil
-			}
-			qt, err := upload("query", []int{p.heads, p.headDim}, p.q)
-			if err != nil {
-				return nil, err
-			}
-			var kt compute.Tensor
-			if request.resident != nil {
-				stage = "resident KV"
-				kt, err = resident.panel(layer, request.resident, request.kv, request.rowKV, p.headDim, p.sourceRows)
-				if err != nil {
-					return nil, err
-				}
-				if !fresh(kt) || !shapeOK(kt, []int{len(p.sourceRows), p.headDim}) {
-					return nil, errV41SharedAttentionResult
-				}
-			} else if kt, err = upload("KV", []int{len(p.sourceRows), p.headDim}, p.kv); err != nil {
-				return nil, err
-			}
-			var st compute.Tensor
-			if request.sinkKey != "" && p.sink != nil {
-				stage = "resident sink"
-				st = resident.sink(request.sinkKey, p.sink)
-				if st.Backend() != s.Backend || !shapeOK(st, []int{len(p.sink)}) {
-					return nil, errV41SharedAttentionResult
-				}
-			} else {
-				sink := p.sink
-				if sink == nil {
-					sink = []float32{0}
-				}
-				if st, err = upload("sink", []int{len(sink)}, sink); err != nil {
-					return nil, err
-				}
-			}
-			stage = "shared attention"
-			out, err := operation.V41SharedAttention(qt, kt, st, len(p.sourceRows), p.heads, p.headDim, p.scale, p.mode, p.sink != nil)
-			ownedOutput := fresh(out) // also retain any fresh partial output on error
-			if err != nil {
-				return nil, v41SharedAttentionCause(layer, p, err)
-			}
-			stage = "output validation"
-			if !ownedOutput || !shapeOK(out, []int{p.heads, p.headDim}) {
-				return nil, errV41SharedAttentionResult
-			}
-			stage = "readback"
-			values := s.Backend.Read(out)
-			if len(values) != p.heads*p.headDim {
-				return nil, errV41SharedAttentionResult
-			}
-			for i, value := range values {
-				if !finite32(value) {
-					return nil, v41SharedAttentionCause(layer, p, &compute.V41SharedAttentionArithmeticError{
-						Stage: compute.V41SharedAttentionStageOutput, Head: i / p.headDim, SelectedSlot: -1, Element: i % p.headDim, ValueBits: math.Float32bits(value),
-					})
-				}
-			}
-			return append([]float32(nil), values...), nil
-		}
-		result, cause = run()
+		result, cause = s.v41RunSharedAttention(operation, resident, layer, request, p, &stage)
 		if cause != nil {
 			return nil, closeFailure(cause)
 		}
@@ -636,4 +526,122 @@ func (s *Session) v41BindSharedAttention() *v41SharedAttentionBinding {
 		return core.run(layer, request)
 	}
 	return &v41SharedAttentionBinding{ordinary: ordinary, native: v41BoundSharedAttention{core: core, owner: s, model: model, backend: backend}}
+}
+
+func (s *Session) v41RunSharedAttention(
+	operation compute.V41SharedAttentionBackend,
+	resident *v41ResidentKV,
+	layer int,
+	request v41SharedAttentionRequest,
+	p v41SharedAttentionPayload,
+	stage *string,
+) (result []float32, cause error) {
+	var owned []compute.Tensor
+	defer func() {
+		primaryPanic := recover()
+		var cleanupPanic any
+		for i := len(owned) - 1; i >= 0; i-- {
+			func() {
+				defer func() {
+					if r := recover(); r != nil && cleanupPanic == nil {
+						cleanupPanic = r
+					}
+				}()
+				s.Backend.Free(owned[i])
+			}()
+		}
+		if primaryPanic != nil {
+			panic(primaryPanic)
+		}
+		if cause == nil && cleanupPanic != nil {
+			panic(cleanupPanic)
+		}
+	}()
+	fresh := func(x compute.Tensor) bool {
+		if x.Buf() == nil || x.Backend() != s.Backend {
+			return false
+		}
+		for _, previous := range owned {
+			if previous.Buf() == x.Buf() {
+				return false
+			}
+		}
+		owned = append(owned, x)
+		return true
+	}
+	shapeOK := func(x compute.Tensor, shape []int) bool {
+		if x.Dtype != compute.F32 || x.Layout != compute.RowMajor || x.Quant != nil || len(x.Shape) != len(shape) {
+			return false
+		}
+		for i, d := range shape {
+			if x.Shape[i] != d {
+				return false
+			}
+		}
+		return true
+	}
+	upload := func(name string, shape []int, values []float32) (compute.Tensor, error) {
+		*stage = name + " upload"
+		x := s.uploadHostF32(shape, values, compute.MemoryActivation, "V4.1 shared attention "+name)
+		if !fresh(x) || !shapeOK(x, shape) {
+			return compute.Tensor{}, errV41SharedAttentionResult
+		}
+		return x, nil
+	}
+	qt, err := upload("query", []int{p.heads, p.headDim}, p.q)
+	if err != nil {
+		return nil, err
+	}
+	var kt compute.Tensor
+	if request.resident != nil {
+		*stage = "resident KV"
+		kt, err = resident.panel(layer, request.resident, request.kv, request.rowKV, p.headDim, p.sourceRows)
+		if err != nil {
+			return nil, err
+		}
+		if !fresh(kt) || !shapeOK(kt, []int{len(p.sourceRows), p.headDim}) {
+			return nil, errV41SharedAttentionResult
+		}
+	} else if kt, err = upload("KV", []int{len(p.sourceRows), p.headDim}, p.kv); err != nil {
+		return nil, err
+	}
+	var st compute.Tensor
+	if request.sinkKey != "" && p.sink != nil {
+		*stage = "resident sink"
+		st = resident.sink(request.sinkKey, p.sink)
+		if st.Backend() != s.Backend || !shapeOK(st, []int{len(p.sink)}) {
+			return nil, errV41SharedAttentionResult
+		}
+	} else {
+		sink := p.sink
+		if sink == nil {
+			sink = []float32{0}
+		}
+		if st, err = upload("sink", []int{len(sink)}, sink); err != nil {
+			return nil, err
+		}
+	}
+	*stage = "shared attention"
+	out, err := operation.V41SharedAttention(qt, kt, st, len(p.sourceRows), p.heads, p.headDim, p.scale, p.mode, p.sink != nil)
+	ownedOutput := fresh(out)
+	if err != nil {
+		return nil, v41SharedAttentionCause(layer, p, err)
+	}
+	*stage = "output validation"
+	if !ownedOutput || !shapeOK(out, []int{p.heads, p.headDim}) {
+		return nil, errV41SharedAttentionResult
+	}
+	*stage = "readback"
+	values := s.Backend.Read(out)
+	if len(values) != p.heads*p.headDim {
+		return nil, errV41SharedAttentionResult
+	}
+	for i, value := range values {
+		if !finite32(value) {
+			return nil, v41SharedAttentionCause(layer, p, &compute.V41SharedAttentionArithmeticError{
+				Stage: compute.V41SharedAttentionStageOutput, Head: i / p.headDim, SelectedSlot: -1, Element: i % p.headDim, ValueBits: math.Float32bits(value),
+			})
+		}
+	}
+	return append([]float32(nil), values...), nil
 }

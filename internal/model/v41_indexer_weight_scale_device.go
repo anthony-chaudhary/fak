@@ -107,141 +107,7 @@ func (s *Session) v41IndexWeightScaleFunc() v41IndexWeightScaleFunc {
 				if len(weights) != heads || !finite32(scale) || !v41BF16Widened(weights) {
 					return nil, closeFailure(errV41IndexWeightScaleResult)
 				}
-				run := func() (result []float32, cause error) {
-					var owned []compute.Tensor
-					bodyComplete := false
-					defer func() {
-						failed := !bodyComplete || cause != nil
-						var cleanupPanic any
-						cleanupPresent := false
-						for i := len(owned) - 1; i >= 0; i-- {
-							func() {
-								returned := false
-								defer func() {
-									value := recover()
-									if !returned && !cleanupPresent {
-										cleanupPanic, cleanupPresent = value, true
-									}
-								}()
-								backend.Free(owned[i])
-								returned = true
-							}()
-						}
-						if cleanupPresent && !failed {
-							panic(cleanupPanic)
-						}
-					}()
-					result, cause = func() (result []float32, cause error) {
-						stage = "input upload"
-						input := uploadHostF32Class(backend, []int{heads}, weights, compute.MemoryActivation, "V4.1 index weight scale input")
-						if input.Buf() == nil || input.Backend() != backend {
-							return nil, errV41IndexWeightScaleResult
-						}
-						owned = append(owned, input)
-						if input.Dtype != compute.F32 || input.Layout != compute.RowMajor || input.Quant != nil ||
-							len(input.Shape) != 1 || input.Shape[0] != heads {
-							return nil, errV41IndexWeightScaleResult
-						}
-						if fused, ok := backend.(compute.V41IndexScaleBF16Backend); ok {
-							if deferred, admitted := v41DeferredBF16Publisher(backend, heads); admitted && fused.SupportsV41IndexScaleBF16(input, scale) {
-								stage = "exact multiply and scaled weight publication"
-								published, status, err := fused.V41IndexScaleBF16Deferred(input, scale)
-								freshOutput := published.Buf() != nil && published.Backend() == backend && published.Buf() != input.Buf()
-								if freshOutput {
-									owned = append(owned, published)
-								}
-								freshStatus := status.Record.Buf() != nil && status.Record.Backend() == backend && status.Record.Buf() != input.Buf() && status.Record.Buf() != published.Buf()
-								if freshStatus {
-									owned = append(owned, status.Record)
-								}
-								if err != nil {
-									return nil, err
-								}
-								if !freshOutput || published.Dtype != compute.F32 || published.Layout != compute.RowMajor || published.Quant != nil ||
-									len(published.Shape) != 1 || published.Shape[0] != heads || !freshStatus ||
-									status.Kind != compute.V41DeferredBF16Publish || status.Count != heads || status.Site != compute.V41BF16PublishIndexerScaledWeight ||
-									(status.Records != 0 && status.Records != 1) || status.Record.Dtype != compute.F32 || status.Record.Layout != compute.RowMajor || status.Record.Quant != nil ||
-									len(status.Record.Shape) != 1 || status.Record.Shape[0] != 4 {
-									return nil, errV41IndexWeightScaleResult
-								}
-								if v41HostBF16Witness.Load() {
-									v41BF16ResidentCalls.Add(1)
-									v41BF16DeferredCalls.Add(1)
-								}
-								owned = owned[:len(owned)-1]
-								stage = "scaled weight readback"
-								read, verdict, err := v41ReadDeferredBF16(deferred, published, status)
-								if err != nil {
-									return nil, err
-								}
-								if verdict != nil {
-									stage = "scaled weight publication"
-									return nil, verdict
-								}
-								if len(read) != heads || !v41BF16Widened(read) {
-									return nil, errV41IndexWeightScaleResult
-								}
-								if v41HostBF16Witness.Load() {
-									v41IndexWeightScaleCalls.Add(1)
-								}
-								return read, nil
-							}
-						}
-						stage = "exact multiply"
-						product, err := multiply.V41ScaleExact(input, scale)
-						fresh := product.Buf() != nil && product.Backend() == backend && product.Buf() != input.Buf()
-						if fresh {
-							owned = append(owned, product)
-						}
-						if err != nil {
-							return nil, err
-						}
-						if !fresh || product.Dtype != compute.F32 || product.Layout != compute.RowMajor || product.Quant != nil ||
-							len(product.Shape) != 1 || product.Shape[0] != heads {
-							return nil, errV41IndexWeightScaleResult
-						}
-						stage = "scaled weight publication"
-						published, status, deferred, err := s.v41PublishResidentBF16Deferred(product, compute.V41BF16PublishIndexerScaledWeight)
-						if err != nil {
-							return nil, err
-						}
-						var read []float32
-						if deferred {
-							owned = append(owned, published)
-							stage = "scaled weight readback"
-							row, verdict, err := s.v41ReadResidentBF16(published, status)
-							if err != nil {
-								return nil, err
-							}
-							if verdict != nil {
-								stage = "scaled weight publication"
-								return nil, verdict
-							}
-							read = row
-						} else {
-							published, selected, err := s.v41PublishResidentBF16(product, compute.V41BF16PublishIndexerScaledWeight)
-							if err != nil {
-								return nil, err
-							}
-							if !selected {
-								return nil, errV41IndexWeightScaleResult
-							}
-							owned = append(owned, published)
-							stage = "scaled weight readback"
-							read = append([]float32(nil), backend.Read(published)...)
-						}
-						if len(read) != heads || !v41BF16Widened(read) {
-							return nil, errV41IndexWeightScaleResult
-						}
-						if v41HostBF16Witness.Load() {
-							v41IndexWeightScaleCalls.Add(1)
-						}
-						return read, nil
-					}()
-					bodyComplete = true
-					return result, cause
-				}
-				result, cause = run()
+				result, cause = s.v41IndexWeightScaleRun(backend, multiply, weights, scale, heads, &stage)
 				if cause != nil {
 					return nil, closeFailure(cause)
 				}
@@ -254,4 +120,146 @@ func (s *Session) v41IndexWeightScaleFunc() v41IndexWeightScaleFunc {
 		}
 		return result, cause
 	}
+}
+
+func (s *Session) v41IndexWeightScaleRun(
+	backend compute.Backend,
+	multiply compute.V41ScaleExactBackend,
+	weights []float32,
+	scale float32,
+	heads int,
+	stage *string,
+) (result []float32, cause error) {
+	var owned []compute.Tensor
+	bodyComplete := false
+	defer func() {
+		failed := !bodyComplete || cause != nil
+		var cleanupPanic any
+		cleanupPresent := false
+		for i := len(owned) - 1; i >= 0; i-- {
+			func() {
+				returned := false
+				defer func() {
+					value := recover()
+					if !returned && !cleanupPresent {
+						cleanupPanic, cleanupPresent = value, true
+					}
+				}()
+				backend.Free(owned[i])
+				returned = true
+			}()
+		}
+		if cleanupPresent && !failed {
+			panic(cleanupPanic)
+		}
+	}()
+	result, cause = func() (result []float32, cause error) {
+		*stage = "input upload"
+		input := uploadHostF32Class(backend, []int{heads}, weights, compute.MemoryActivation, "V4.1 index weight scale input")
+		if input.Buf() == nil || input.Backend() != backend {
+			return nil, errV41IndexWeightScaleResult
+		}
+		owned = append(owned, input)
+		if input.Dtype != compute.F32 || input.Layout != compute.RowMajor || input.Quant != nil ||
+			len(input.Shape) != 1 || input.Shape[0] != heads {
+			return nil, errV41IndexWeightScaleResult
+		}
+		if fused, ok := backend.(compute.V41IndexScaleBF16Backend); ok {
+			if deferred, admitted := v41DeferredBF16Publisher(backend, heads); admitted && fused.SupportsV41IndexScaleBF16(input, scale) {
+				*stage = "exact multiply and scaled weight publication"
+				published, status, err := fused.V41IndexScaleBF16Deferred(input, scale)
+				freshOutput := published.Buf() != nil && published.Backend() == backend && published.Buf() != input.Buf()
+				if freshOutput {
+					owned = append(owned, published)
+				}
+				freshStatus := status.Record.Buf() != nil && status.Record.Backend() == backend && status.Record.Buf() != input.Buf() && status.Record.Buf() != published.Buf()
+				if freshStatus {
+					owned = append(owned, status.Record)
+				}
+				if err != nil {
+					return nil, err
+				}
+				if !freshOutput || published.Dtype != compute.F32 || published.Layout != compute.RowMajor || published.Quant != nil ||
+					len(published.Shape) != 1 || published.Shape[0] != heads || !freshStatus ||
+					status.Kind != compute.V41DeferredBF16Publish || status.Count != heads || status.Site != compute.V41BF16PublishIndexerScaledWeight ||
+					(status.Records != 0 && status.Records != 1) || status.Record.Dtype != compute.F32 || status.Record.Layout != compute.RowMajor || status.Record.Quant != nil ||
+					len(status.Record.Shape) != 1 || status.Record.Shape[0] != 4 {
+					return nil, errV41IndexWeightScaleResult
+				}
+				if v41HostBF16Witness.Load() {
+					v41BF16ResidentCalls.Add(1)
+					v41BF16DeferredCalls.Add(1)
+				}
+				owned = owned[:len(owned)-1]
+				*stage = "scaled weight readback"
+				read, verdict, err := v41ReadDeferredBF16(deferred, published, status)
+				if err != nil {
+					return nil, err
+				}
+				if verdict != nil {
+					*stage = "scaled weight publication"
+					return nil, verdict
+				}
+				if len(read) != heads || !v41BF16Widened(read) {
+					return nil, errV41IndexWeightScaleResult
+				}
+				if v41HostBF16Witness.Load() {
+					v41IndexWeightScaleCalls.Add(1)
+				}
+				return read, nil
+			}
+		}
+		*stage = "exact multiply"
+		product, err := multiply.V41ScaleExact(input, scale)
+		fresh := product.Buf() != nil && product.Backend() == backend && product.Buf() != input.Buf()
+		if fresh {
+			owned = append(owned, product)
+		}
+		if err != nil {
+			return nil, err
+		}
+		if !fresh || product.Dtype != compute.F32 || product.Layout != compute.RowMajor || product.Quant != nil ||
+			len(product.Shape) != 1 || product.Shape[0] != heads {
+			return nil, errV41IndexWeightScaleResult
+		}
+		*stage = "scaled weight publication"
+		published, status, deferred, err := s.v41PublishResidentBF16Deferred(product, compute.V41BF16PublishIndexerScaledWeight)
+		if err != nil {
+			return nil, err
+		}
+		var read []float32
+		if deferred {
+			owned = append(owned, published)
+			*stage = "scaled weight readback"
+			row, verdict, err := s.v41ReadResidentBF16(published, status)
+			if err != nil {
+				return nil, err
+			}
+			if verdict != nil {
+				*stage = "scaled weight publication"
+				return nil, verdict
+			}
+			read = row
+		} else {
+			published, selected, err := s.v41PublishResidentBF16(product, compute.V41BF16PublishIndexerScaledWeight)
+			if err != nil {
+				return nil, err
+			}
+			if !selected {
+				return nil, errV41IndexWeightScaleResult
+			}
+			owned = append(owned, published)
+			*stage = "scaled weight readback"
+			read = append([]float32(nil), backend.Read(published)...)
+		}
+		if len(read) != heads || !v41BF16Widened(read) {
+			return nil, errV41IndexWeightScaleResult
+		}
+		if v41HostBF16Witness.Load() {
+			v41IndexWeightScaleCalls.Add(1)
+		}
+		return read, nil
+	}()
+	bodyComplete = true
+	return result, cause
 }

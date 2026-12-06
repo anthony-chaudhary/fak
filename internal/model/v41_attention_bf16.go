@@ -114,106 +114,114 @@ func (s *Session) v41AttentionBF16WithProvenance() (v41BF16BoundaryFunc, *Model,
 				return nil, closeFailure(errV41BF16BoundaryResult)
 			}
 		}
-		run := func() (result []float32, cause error) {
-			var owned []compute.Tensor
-			defer func() {
-				primaryPanic := recover()
-				if ownedReadStarted && !ownedReadCompleted {
-					ownedReadPrimary = cause
-					if ownedReadPrimary == nil && primaryPanic != nil {
-						if err, ok := primaryPanic.(error); ok {
-							ownedReadPrimary = err
-						} else {
-							ownedReadPrimary = fmt.Errorf("unclassified backend panic: %v", primaryPanic)
-						}
-					}
-					if ownedReadPrimary == nil && !ownedReadReturned {
-						ownedReadPrimary = errV41BF16BoundaryResult
-						cause = ownedReadPrimary
-					}
-				}
-				var cleanupPanic any
-				cleanupInterrupted := false
-				for i := len(owned) - 1; i >= 0; i-- {
-					func() {
-						released := false
-						defer func() {
-							r := recover()
-							if !released && !cleanupInterrupted {
-								cleanupPanic, cleanupInterrupted = r, true
-							}
-						}()
-						backend.Free(owned[i])
-						released = true
-					}()
-				}
-				if primaryPanic != nil {
-					panic(primaryPanic)
-				}
-				if cause == nil && cleanupInterrupted {
-					if cleanupPanic != nil {
-						panic(cleanupPanic)
-					}
-					cause = errV41BF16BoundaryResult
-				}
-			}()
-			stage = "input upload"
-			input := uploadHostF32Class(backend, []int{len(values)}, values, compute.MemoryActivation, "V4.1 attention BF16 input")
-			if input.Buf() == nil || input.Backend() != backend {
-				return nil, errV41BF16BoundaryResult
-			}
-			owned = append(owned, input)
-			if input.Dtype != compute.F32 || input.Layout != compute.RowMajor || input.Quant != nil ||
-				len(input.Shape) != 1 || input.Shape[0] != len(values) {
-				return nil, errV41BF16BoundaryResult
-			}
-			stage = "checked publication"
-			ownedReadStarted = true
-			read, selected, readErr := compute.TryV41AttentionBF16ReadOwned(backend, input, siteID)
-			ownedReadReturned = true
-			if selected || readErr != nil {
-				err := readErr
-				if err != nil {
-					return nil, err
-				}
-				stage = "checked publication readback"
-				if len(read) != len(values) || !v41BF16Widened(read) {
-					return nil, errV41BF16BoundaryResult
-				}
-				return read, nil
-			}
-			ownedReadCompleted = true // Genuine decline preserves the ordinary fallback.
-			out, err := operation.V41AttentionBF16(input, siteID)
-			fresh := out.Buf() != nil && out.Backend() == backend && out.Buf() != input.Buf()
-			if fresh {
-				owned = append(owned, out)
-			}
-			if err != nil {
-				return nil, err
-			}
-			if !fresh || out.Dtype != compute.F32 || out.Layout != compute.RowMajor || out.Quant != nil ||
-				len(out.Shape) != 1 || out.Shape[0] != len(values) {
-				return nil, errV41BF16BoundaryResult
-			}
-			stage = "checked publication readback"
-			read = backend.Read(out)
-			if len(read) != len(values) {
-				return nil, errV41BF16BoundaryResult
-			}
-			for _, value := range read {
-				if !finite32(value) || math.Float32bits(value)&0xffff != 0 {
-					return nil, errV41BF16BoundaryResult
-				}
-			}
-			return append([]float32(nil), read...), nil
-		}
-		result, cause = run()
+		result, cause = s.v41AttentionBF16Run(backend, operation, values, siteID, &stage, &ownedReadStarted, &ownedReadReturned, &ownedReadCompleted, &ownedReadPrimary)
 		if ownedReadReturned {
 			ownedReadCompleted = true
-		} // Includes deferred input cleanup.
+		}
 		if cause != nil {
 			return nil, closeFailure(cause)
 		}
 		return result, nil
 	}, model, backend
+}
+
+func (s *Session) v41AttentionBF16Run(
+	backend compute.Backend,
+	operation compute.V41AttentionBF16Backend,
+	values []float32,
+	siteID uint32,
+	stage *string,
+	ownedReadStarted, ownedReadReturned, ownedReadCompleted *bool,
+	ownedReadPrimary *error,
+) (result []float32, cause error) {
+	var owned []compute.Tensor
+	defer func() {
+		primaryPanic := recover()
+		if *ownedReadStarted && !*ownedReadCompleted {
+			*ownedReadPrimary = cause
+			if *ownedReadPrimary == nil && primaryPanic != nil {
+				if err, ok := primaryPanic.(error); ok {
+					*ownedReadPrimary = err
+				} else {
+					*ownedReadPrimary = fmt.Errorf("unclassified backend panic: %v", primaryPanic)
+				}
+			}
+			if *ownedReadPrimary == nil && !*ownedReadReturned {
+				*ownedReadPrimary = errV41BF16BoundaryResult
+				cause = *ownedReadPrimary
+			}
+		}
+		var cleanupPanic any
+		cleanupInterrupted := false
+		for i := len(owned) - 1; i >= 0; i-- {
+			func() {
+				released := false
+				defer func() {
+					r := recover()
+					if !released && !cleanupInterrupted {
+						cleanupPanic, cleanupInterrupted = r, true
+					}
+				}()
+				backend.Free(owned[i])
+				released = true
+			}()
+		}
+		if primaryPanic != nil {
+			panic(primaryPanic)
+		}
+		if cause == nil && cleanupInterrupted {
+			if cleanupPanic != nil {
+				panic(cleanupPanic)
+			}
+			cause = errV41BF16BoundaryResult
+		}
+	}()
+	*stage = "input upload"
+	input := uploadHostF32Class(backend, []int{len(values)}, values, compute.MemoryActivation, "V4.1 attention BF16 input")
+	if input.Buf() == nil || input.Backend() != backend {
+		return nil, errV41BF16BoundaryResult
+	}
+	owned = append(owned, input)
+	if input.Dtype != compute.F32 || input.Layout != compute.RowMajor || input.Quant != nil ||
+		len(input.Shape) != 1 || input.Shape[0] != len(values) {
+		return nil, errV41BF16BoundaryResult
+	}
+	*stage = "checked publication"
+	*ownedReadStarted = true
+	read, selected, readErr := compute.TryV41AttentionBF16ReadOwned(backend, input, siteID)
+	*ownedReadReturned = true
+	if selected || readErr != nil {
+		if readErr != nil {
+			return nil, readErr
+		}
+		*stage = "checked publication readback"
+		if len(read) != len(values) || !v41BF16Widened(read) {
+			return nil, errV41BF16BoundaryResult
+		}
+		return read, nil
+	}
+	*ownedReadCompleted = true
+	out, err := operation.V41AttentionBF16(input, siteID)
+	fresh := out.Buf() != nil && out.Backend() == backend && out.Buf() != input.Buf()
+	if fresh {
+		owned = append(owned, out)
+	}
+	if err != nil {
+		return nil, err
+	}
+	if !fresh || out.Dtype != compute.F32 || out.Layout != compute.RowMajor || out.Quant != nil ||
+		len(out.Shape) != 1 || out.Shape[0] != len(values) {
+		return nil, errV41BF16BoundaryResult
+	}
+	*stage = "checked publication readback"
+	read = backend.Read(out)
+	if len(read) != len(values) {
+		return nil, errV41BF16BoundaryResult
+	}
+	for _, value := range read {
+		if !finite32(value) || math.Float32bits(value)&0xffff != 0 {
+			return nil, errV41BF16BoundaryResult
+		}
+	}
+	return append([]float32(nil), read...), nil
 }

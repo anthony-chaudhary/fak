@@ -367,169 +367,41 @@ func (s *Session) v41BindDenseProjection() v41BoundDenseProjection {
 		func() {
 			defer func() { recovered = recover() }()
 			result, outcome, cause = func() ([]float32, v41DenseProjectionOutcome, error) {
-				run := func() (values []float32, err error) {
-					bodyReturned := false
-					var owned []compute.Tensor
-					var loan *v41ProjectionLoan
-					if continuation != nil {
-						loan = &v41ProjectionLoan{backend: s.Backend}
-						defer func() {
-							if continuation.indexQuery || continuation.headScale {
-								continuation.projectionCause = err
-								if continuation.headScale {
-									defer func() {
-										if continuation.cleanup.present {
-											successfulRows = 0
-										}
-									}()
-								}
-								loan.releaseIndexCleanup(&continuation.cleanup)
-								return
+				afterReadback := func(values []float32, y compute.Tensor, loan *v41ProjectionLoan) error {
+					head, guarded, name := spec.head, spec.guarded, spec.name
+					if head || guarded {
+						for _, v := range values {
+							if !finite32(v) {
+								return errV41ProjectionResult
 							}
-							if !bodyReturned || continuation.panicPresent {
-								defer func() { _ = recover() }()
-								loan.release()
-								return
-							}
-							primary := recover()
-							cleanup := loan.release()
-							if primary != nil {
-								panic(primary)
-							}
-							if err == nil && continuation.cause == nil && continuation.panicValue == nil && cleanup != nil {
-								panic(cleanup)
-							}
-						}()
+						}
 					}
-					values, err = func() (values []float32, err error) {
-						if spec.head {
-							defer v41ReleaseHeadTensors(s.Backend, &owned, &err)
-						}
-						weight := spec.stage()
-						if loan != nil {
-							loan.protected = weight.Buf()
-						}
-						if spec.guarded && spec.dtype == compute.Q4_K {
-							q := s.M.q4kw[spec.name]
-							if q4kHostCopyReleasable(s, spec.name, q, weight.Ready()) {
-								q.raw = nil
+					opStage = "lora"
+					if s.M.lora != nil {
+						applied := false
+						for row := 0; row < rows; row++ {
+							if s.M.loraApply(name, panel[row*in:(row+1)*in], values[row*out:(row+1)*out]) {
+								applied = true
 							}
 						}
-						input := panel
-						if s.M.prism != nil && s.M.prism.weightWidth[spec.name] != 0 {
-							input = make([]float32, len(panel))
-							for row := 0; row < rows; row++ {
-								copy(input[row*in:(row+1)*in], s.M.prismProjectInput(spec.name, panel[row*in:(row+1)*in]))
-							}
-						}
-						if spec.head || spec.guarded {
-							for _, v := range input {
-								if !finite32(v) {
-									opStage = "payload"
-									return nil, errV41ProjectionResult
-								}
-							}
-						}
-						var parityTile compute.V41Q2KTokenPanelBackend
-						parityRows := false
-						if !spec.head && continuation == nil {
-							parityTile, parityRows = v41Q2KTokenParityRoute(s.Backend, weight, leaf, rows)
-						}
-						shape := []int{in}
-						if parityTile != nil {
-							shape = []int{rows * in}
-						} else if rows > 1 {
-							shape = []int{rows, in}
-						}
-						opStage = "activation upload"
-						var x compute.Tensor
-						switch {
-						case loan == nil && !spec.head && rows == 1 && parityTile == nil:
-							var release func()
-							x, release = s.v41UploadActivation(shape, input, "V4.1 dense projection activation")
-							defer release()
-						case loan != nil:
-							x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
-							if !loan.own(x) {
-								return nil, errV41ProjectionResult
-							}
-						case spec.head:
-							x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
-							owned = append(owned, x)
-						default:
-							x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
-							defer s.Backend.Free(x)
-						}
-						uploaded = int64(len(input)) * 4
-						opStage = "matmul"
-						y, matErr := s.v41RunDenseMatMul(fp4, spec, weight, x, input, parityTile, parityRows)
-						if matErr != nil {
-							return nil, matErr
-						}
-						if loan != nil {
-							if !loan.own(y) {
-								return nil, errV41ProjectionResult
-							}
-						} else if spec.head {
-							owned = append(owned, y)
-						} else {
-							defer s.Backend.Free(y)
-						}
-						if continuation != nil && !continuation.headScale {
-							allowedLeaf := leaf == "ffn.gate.weight" && !continuation.indexQuery || leaf == "indexer.wq_b.weight" && continuation.indexQuery && out == 8192 && s.M.lora == nil && s.M.prism == nil
-							if rows != 1 || !allowedLeaf || y.Dtype != compute.F32 || y.Layout != compute.RowMajor || y.Quant != nil || len(y.Shape) != 1 || y.Shape[0] != out {
-								return nil, errV41ProjectionResult
-							}
-							continuation.invoke(y, loan)
-							if !continuation.indexQuery || continuation.panicPresent || continuation.cause != nil {
-								return nil, nil
-							}
-						}
-						values, readback, err = s.v41FinishDenseReadback(spec, y, loan, continuation, &opStage, &opened, &successfulRows)
-						if err != nil {
-							return nil, err
-						}
-						head, guarded, name := spec.head, spec.guarded, spec.name
-						if head || guarded {
+						if applied && (head || guarded) {
 							for _, v := range values {
 								if !finite32(v) {
-									return nil, errV41ProjectionResult
+									return errV41ProjectionResult
 								}
 							}
 						}
-						opStage = "lora"
-						if s.M.lora != nil {
-							applied := false
-							for row := 0; row < rows; row++ {
-								if s.M.loraApply(name, panel[row*in:(row+1)*in], values[row*out:(row+1)*out]) {
-									applied = true
-								}
-							}
-							if applied && (head || guarded) {
-								for _, v := range values {
-									if !finite32(v) {
-										return nil, errV41ProjectionResult
-									}
-								}
-							}
-						}
-						if err := s.v41FinishDenseContinuation(spec, values, y, loan, continuation, &opened, &successfulRows); err != nil {
-							return nil, err
-						}
-						return values, nil
-					}()
-					bodyReturned = true
-					return
+					}
+					return s.v41FinishDenseContinuation(spec, values, y, loan, continuation, &opened, &successfulRows)
 				}
-				var err error
-				result, err = run()
+				values, err := s.v41ExecuteDenseProjection(fp4, spec, leaf, panel, out, in, rows, continuation, &opStage, &opened, &successfulRows, &uploaded, &readback, afterReadback)
 				if err != nil {
 					return nil, v41ProjectionError, s.v41CloseProjectionFailure(spec, opStage, err)
 				}
 				if continuation == nil || (continuation.completed && !continuation.headScale) || (continuation.headScale && continuation.rawValidated && !continuation.cleanup.present) || (continuation.indexQuery && continuation.cause == nil && !continuation.panicPresent && !continuation.cleanup.present) {
 					successfulRows = rows
 				}
-				return result, v41ProjectionHandled, nil
+				return values, v41ProjectionHandled, nil
 			}()
 			complete = true
 		}()
@@ -542,4 +414,147 @@ func (s *Session) v41BindDenseProjection() v41BoundDenseProjection {
 		return core(l, leaf, panel, out, in, rows, nil)
 	}
 	return v41BoundDenseProjection{ordinary: ordinary, core: core, owner: s, model: s.M, backend: s.Backend}
+}
+
+func (s *Session) v41ExecuteDenseProjection(
+	fp4 *v41FP4Twins,
+	spec v41DenseProjSpec,
+	leaf string,
+	panel []float32,
+	out, in, rows int,
+	continuation *v41ProjectionContinuation,
+	opStage *string,
+	opened *int64,
+	successfulRows *int,
+	uploaded, readback *int64,
+	afterReadback func(values []float32, y compute.Tensor, loan *v41ProjectionLoan) error,
+) (values []float32, err error) {
+	bodyReturned := false
+	var owned []compute.Tensor
+	var loan *v41ProjectionLoan
+	if continuation != nil {
+		loan = &v41ProjectionLoan{backend: s.Backend}
+		defer func() {
+			if continuation.indexQuery || continuation.headScale {
+				continuation.projectionCause = err
+				if continuation.headScale {
+					defer func() {
+						if continuation.cleanup.present {
+							*successfulRows = 0
+						}
+					}()
+				}
+				loan.releaseIndexCleanup(&continuation.cleanup)
+				return
+			}
+			if !bodyReturned || continuation.panicPresent {
+				defer func() { _ = recover() }()
+				loan.release()
+				return
+			}
+			primary := recover()
+			cleanup := loan.release()
+			if primary != nil {
+				panic(primary)
+			}
+			if err == nil && continuation.cause == nil && continuation.panicValue == nil && cleanup != nil {
+				panic(cleanup)
+			}
+		}()
+	}
+	values, err = func() (values []float32, err error) {
+		if spec.head {
+			defer v41ReleaseHeadTensors(s.Backend, &owned, &err)
+		}
+		weight := spec.stage()
+		if loan != nil {
+			loan.protected = weight.Buf()
+		}
+		if spec.guarded && spec.dtype == compute.Q4_K {
+			q := s.M.q4kw[spec.name]
+			if q4kHostCopyReleasable(s, spec.name, q, weight.Ready()) {
+				q.raw = nil
+			}
+		}
+		input := panel
+		if s.M.prism != nil && s.M.prism.weightWidth[spec.name] != 0 {
+			input = make([]float32, len(panel))
+			for row := 0; row < rows; row++ {
+				copy(input[row*in:(row+1)*in], s.M.prismProjectInput(spec.name, panel[row*in:(row+1)*in]))
+			}
+		}
+		if spec.head || spec.guarded {
+			for _, v := range input {
+				if !finite32(v) {
+					*opStage = "payload"
+					return nil, errV41ProjectionResult
+				}
+			}
+		}
+		var parityTile compute.V41Q2KTokenPanelBackend
+		parityRows := false
+		if !spec.head && continuation == nil {
+			parityTile, parityRows = v41Q2KTokenParityRoute(s.Backend, weight, leaf, rows)
+		}
+		shape := []int{in}
+		if parityTile != nil {
+			shape = []int{rows * in}
+		} else if rows > 1 {
+			shape = []int{rows, in}
+		}
+		*opStage = "activation upload"
+		var x compute.Tensor
+		switch {
+		case loan == nil && !spec.head && rows == 1 && parityTile == nil:
+			var release func()
+			x, release = s.v41UploadActivation(shape, input, "V4.1 dense projection activation")
+			defer release()
+		case loan != nil:
+			x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
+			if !loan.own(x) {
+				return nil, errV41ProjectionResult
+			}
+		case spec.head:
+			x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
+			owned = append(owned, x)
+		default:
+			x = s.uploadHostF32(shape, input, compute.MemoryActivation, "V4.1 dense projection activation")
+			defer s.Backend.Free(x)
+		}
+		*uploaded = int64(len(input)) * 4
+		*opStage = "matmul"
+		y, matErr := s.v41RunDenseMatMul(fp4, spec, weight, x, input, parityTile, parityRows)
+		if matErr != nil {
+			return nil, matErr
+		}
+		if loan != nil {
+			if !loan.own(y) {
+				return nil, errV41ProjectionResult
+			}
+		} else if spec.head {
+			owned = append(owned, y)
+		} else {
+			defer s.Backend.Free(y)
+		}
+		if continuation != nil && !continuation.headScale {
+			allowedLeaf := leaf == "ffn.gate.weight" && !continuation.indexQuery || leaf == "indexer.wq_b.weight" && continuation.indexQuery && out == 8192 && s.M.lora == nil && s.M.prism == nil
+			if rows != 1 || !allowedLeaf || y.Dtype != compute.F32 || y.Layout != compute.RowMajor || y.Quant != nil || len(y.Shape) != 1 || y.Shape[0] != out {
+				return nil, errV41ProjectionResult
+			}
+			continuation.invoke(y, loan)
+			if !continuation.indexQuery || continuation.panicPresent || continuation.cause != nil {
+				return nil, nil
+			}
+		}
+		values, *readback, err = s.v41FinishDenseReadback(spec, y, loan, continuation, opStage, opened, successfulRows)
+		if err != nil {
+			return nil, err
+		}
+		if err := afterReadback(values, y, loan); err != nil {
+			return nil, err
+		}
+		return values, nil
+	}()
+	bodyReturned = true
+	return
 }

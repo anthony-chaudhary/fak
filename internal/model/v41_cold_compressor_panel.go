@@ -325,94 +325,112 @@ func (p *v41ColdCompressorPair) project(inputs [][]float32) (result [2][]float32
 	}
 	drain := drainRows()
 	if len(drain) > 0 {
-		func() {
-			completed := false
-			defer func() {
-				value := recover()
-				if !completed {
-					transportFailed = true
-					fault, leaf, stage, cause, primary = 0, 0, "paired readback", nil, value
-					if value == nil {
-						cause = errV41ProjectionResult
-					}
-				}
-			}()
-			readAttempted = true
-			verdicts, values, readErr := p.read.V41ReadDeferred(nil, drain)
-			completed = true
-			if readErr != nil {
-				transportFailed = true
-				fault, leaf, stage, cause, primary = 0, 0, "paired readback", readErr, nil
-				return
-			}
-			if len(verdicts) != 0 || len(values) != len(drain) || !p.valid() {
-				setFailure(0, "paired readback", errV41ProjectionResult, nil)
-				return
-			}
-			for _, values := range values {
-				readback += int64(len(values)) * 4
-			}
-			for row := 0; row < 2; row++ {
-				for which := range outputs {
-					order := row*2 + which
-					if order >= fault {
-						continue
-					}
-					if len(values[which]) != 2*width {
-						setFailure(order, "readback", errV41ProjectionResult, nil)
-						continue
-					}
-					for _, value := range values[which][row*width : (row+1)*width] {
-						if !finite32(value) {
-							setFailure(order, "readback", errV41ProjectionResult, nil)
-							break
-						}
-					}
-				}
-			}
-			if fault == 4 {
-				for which := range outputs {
-					result[which] = append([]float32(nil), values[which]...)
-				}
-			}
-		}()
+		p.projectReadback(drain, outputs, width, &result, &readAttempted, &transportFailed, &fault, &leaf, &stage, &cause, &primary, &readback, setFailure)
 	}
 	release()
 	if fault == 4 && !p.valid() {
 		setFailure(0, "cleanup", errV41ProjectionResult, nil)
 	}
 	if fault != 4 {
-		if primary != nil {
-			if payload, ok := primary.(v41HeadPayloadError); ok {
-				cause, primary = payload.cause, nil
-			} else if value, ok := primary.(error); ok {
-				var typed *compute.BackendError
-				if errors.As(value, &typed) {
-					cause, primary = value, nil
-				}
-			}
-		}
-		if primary != nil {
-			if converted, ok := compute.ConvertCUDAPanic(primary, "", ""); ok {
-				cause, primary = converted, nil
-			}
-		}
-		if primary != nil {
-			value, ok := primary.(error)
-			if !ok {
-				value = fmt.Errorf("unclassified backend panic: %v", primary)
-			}
-			p.failure(leaf, stage, value)
-			completed = true
-			panic(primary)
-		}
-		err = p.failure(leaf, stage, cause)
-		completed = true
+		err = p.resolveProjectFailure(leaf, stage, cause, primary, &completed)
 		return [2][]float32{}, err
 	}
 	successful = 4
 	completed = true
 	return result, nil
+}
+
+func (p *v41ColdCompressorPair) projectReadback(
+	drain, outputs []compute.Tensor,
+	width int,
+	result *[2][]float32,
+	readAttempted, transportFailed *bool,
+	fault, leaf *int,
+	stage *string,
+	cause *error,
+	primary *any,
+	readback *int64,
+	setFailure func(int, string, error, any),
+) {
+	completed := false
+	defer func() {
+		value := recover()
+		if !completed {
+			*transportFailed = true
+			*fault, *leaf, *stage, *cause, *primary = 0, 0, "paired readback", nil, value
+			if value == nil {
+				*cause = errV41ProjectionResult
+			}
+		}
+	}()
+	*readAttempted = true
+	verdicts, values, readErr := p.read.V41ReadDeferred(nil, drain)
+	completed = true
+	if readErr != nil {
+		*transportFailed = true
+		*fault, *leaf, *stage, *cause, *primary = 0, 0, "paired readback", readErr, nil
+		return
+	}
+	if len(verdicts) != 0 || len(values) != len(drain) || !p.valid() {
+		setFailure(0, "paired readback", errV41ProjectionResult, nil)
+		return
+	}
+	for _, vals := range values {
+		*readback += int64(len(vals)) * 4
+	}
+	for row := 0; row < 2; row++ {
+		for which := range outputs {
+			order := row*2 + which
+			if order >= *fault {
+				continue
+			}
+			if len(values[which]) != 2*width {
+				setFailure(order, "readback", errV41ProjectionResult, nil)
+				continue
+			}
+			for _, value := range values[which][row*width : (row+1)*width] {
+				if !finite32(value) {
+					setFailure(order, "readback", errV41ProjectionResult, nil)
+					break
+				}
+			}
+		}
+	}
+	if *fault == 4 {
+		for which := range outputs {
+			result[which] = append([]float32(nil), values[which]...)
+		}
+	}
+}
+
+func (p *v41ColdCompressorPair) resolveProjectFailure(leaf int, stage string, cause error, primary any, completed *bool) error {
+	if primary != nil {
+		if payload, ok := primary.(v41HeadPayloadError); ok {
+			cause, primary = payload.cause, nil
+		} else if value, ok := primary.(error); ok {
+			var typed *compute.BackendError
+			if errors.As(value, &typed) {
+				cause, primary = value, nil
+			}
+		}
+	}
+	if primary != nil {
+		if converted, ok := compute.ConvertCUDAPanic(primary, "", ""); ok {
+			cause, primary = converted, nil
+		}
+	}
+	if primary != nil {
+		value, ok := primary.(error)
+		if !ok {
+			value = fmt.Errorf("unclassified backend panic: %v", primary)
+		}
+		p.failure(leaf, stage, value)
+		*completed = true
+		panic(primary)
+	}
+	err := p.failure(leaf, stage, cause)
+	*completed = true
+	return err
 }
 
 // A completion bit also detects legacy GODEBUG=panicnil=1 panics.

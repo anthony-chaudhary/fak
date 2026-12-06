@@ -139,66 +139,10 @@ func (s *V41AttentionState) stepRatioOne(registry *V41AttentionState, request v4
 	}
 	var updates []V41AttentionStateUpdate
 	if ownsKV {
-		if request.ProjectKV == nil || request.Finalize == nil || (ownsKeys && request.ProjectIndex == nil) {
-			return fail("producer callbacks or publication cursors disagree")
-		}
-		if len(request.Input) == 0 || len(request.NormWeight) != s.headDim || !finite32(request.Epsilon) || request.Epsilon <= 0 {
-			return fail("producer input or normalization geometry is invalid")
-		}
-		if err := finiteRow32(request.Input, "ratio-one producer input"); err != nil {
-			return nil, v41StageErr(v41StageCompress, request.Layer, err)
-		}
-		projected, err := request.ProjectKV(append([]float32(nil), request.Input...))
+		var err error
+		compressed, keys, updates, err = s.produceRatioOneKV(registry, request, ownsKeys, compressed, keys, fail)
 		if err != nil {
 			return nil, err
-		}
-		pool, err := NewV41CompressorPool(1, s.headDim)
-		if err != nil {
-			return nil, err
-		}
-		latent, emitted, err := pool.PushNormalized(0, projected, nil, request.NormWeight, request.Epsilon)
-		if err != nil || !emitted {
-			if err == nil {
-				err = fmt.Errorf("%w: ratio-one producer emitted no latent", ErrV41ForwardStage)
-			}
-			return nil, v41StageErr(v41StageCompress, request.Layer, err)
-		}
-		if len(latent) != s.headDim {
-			return fail("normalized latent has invalid width")
-		}
-		if err := finiteRow32(latent, "ratio-one normalized latent"); err != nil {
-			return nil, v41StageErr(v41StageCompress, request.Layer, err)
-		}
-		var key []float32
-		if ownsKeys {
-			key, err = request.ProjectIndex(append([]float32(nil), latent...))
-			if err != nil {
-				return nil, err
-			}
-			if len(key) != s.indexWidth() {
-				return fail("projected index key has invalid width")
-			}
-			if err := finiteRow32(key, "ratio-one projected index key"); err != nil {
-				return nil, v41StageErr(v41StageAttention, request.Layer, err)
-			}
-			key = append([]float32(nil), key...)
-		}
-		if err := request.Finalize(request.Pos, latent, key); err != nil {
-			return nil, err
-		}
-		updates = []V41AttentionStateUpdate{{
-			Ref:    V41AttentionStateRef{LayerID: request.Layer, Ratio: 1, IsKVSource: true, IsIndexSource: ownsKeys},
-			Latent: append([]float32(nil), latent...), IndexKey: append([]float32(nil), key...),
-		}}
-		if err := s.validateUpdates(updates); err != nil {
-			return nil, err
-		}
-		if err := registry.validateUpdates(updates); err != nil {
-			return nil, err
-		}
-		compressed = append(compressed, append([]float32(nil), latent...))
-		if ownsKeys {
-			keys = append(keys, append([]float32(nil), key...))
 		}
 	}
 	result, err := request.Consume(window, compressed, keys)
@@ -221,4 +165,79 @@ func (s *V41AttentionState) stepRatioOne(registry *V41AttentionState, request v4
 	s.retainedCopies += retained - s.retainedWindowRows
 	s.retainedWindowRows = retained
 	return result, nil
+}
+
+func (s *V41AttentionState) produceRatioOneKV(
+	registry *V41AttentionState,
+	request v41RatioOneStep,
+	ownsKeys bool,
+	compressed, keys [][]float32,
+	fail func(string) ([]float32, error),
+) ([][]float32, [][]float32, []V41AttentionStateUpdate, error) {
+	if request.ProjectKV == nil || request.Finalize == nil || (ownsKeys && request.ProjectIndex == nil) {
+		_, err := fail("producer callbacks or publication cursors disagree")
+		return nil, nil, nil, err
+	}
+	if len(request.Input) == 0 || len(request.NormWeight) != s.headDim || !finite32(request.Epsilon) || request.Epsilon <= 0 {
+		_, err := fail("producer input or normalization geometry is invalid")
+		return nil, nil, nil, err
+	}
+	if err := finiteRow32(request.Input, "ratio-one producer input"); err != nil {
+		return nil, nil, nil, v41StageErr(v41StageCompress, request.Layer, err)
+	}
+	projected, err := request.ProjectKV(append([]float32(nil), request.Input...))
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	pool, err := NewV41CompressorPool(1, s.headDim)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	latent, emitted, err := pool.PushNormalized(0, projected, nil, request.NormWeight, request.Epsilon)
+	if err != nil || !emitted {
+		if err == nil {
+			err = fmt.Errorf("%w: ratio-one producer emitted no latent", ErrV41ForwardStage)
+		}
+		return nil, nil, nil, v41StageErr(v41StageCompress, request.Layer, err)
+	}
+	if len(latent) != s.headDim {
+		_, err := fail("normalized latent has invalid width")
+		return nil, nil, nil, err
+	}
+	if err := finiteRow32(latent, "ratio-one normalized latent"); err != nil {
+		return nil, nil, nil, v41StageErr(v41StageCompress, request.Layer, err)
+	}
+	var key []float32
+	if ownsKeys {
+		key, err = request.ProjectIndex(append([]float32(nil), latent...))
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		if len(key) != s.indexWidth() {
+			_, err := fail("projected index key has invalid width")
+			return nil, nil, nil, err
+		}
+		if err := finiteRow32(key, "ratio-one projected index key"); err != nil {
+			return nil, nil, nil, v41StageErr(v41StageAttention, request.Layer, err)
+		}
+		key = append([]float32(nil), key...)
+	}
+	if err := request.Finalize(request.Pos, latent, key); err != nil {
+		return nil, nil, nil, err
+	}
+	updates := []V41AttentionStateUpdate{{
+		Ref:    V41AttentionStateRef{LayerID: request.Layer, Ratio: 1, IsKVSource: true, IsIndexSource: ownsKeys},
+		Latent: append([]float32(nil), latent...), IndexKey: append([]float32(nil), key...),
+	}}
+	if err := s.validateUpdates(updates); err != nil {
+		return nil, nil, nil, err
+	}
+	if err := registry.validateUpdates(updates); err != nil {
+		return nil, nil, nil, err
+	}
+	compressed = append(compressed, append([]float32(nil), latent...))
+	if ownsKeys {
+		keys = append(keys, append([]float32(nil), key...))
+	}
+	return compressed, keys, updates, nil
 }

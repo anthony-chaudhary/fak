@@ -305,64 +305,7 @@ func (s *Session) v41GroupedOutputTile(owner *v41GroupedOutputCohort, rows compu
 	var primary any
 	var primaryPresent, bodyReturned bool
 	defer func() {
-		p := primary
-		present := bodyReturned && primaryPresent
-		if owner != nil {
-			var cleanup any
-			var cleanupPresent bool
-			attempt := func(f func()) {
-				completed := false
-				defer func() {
-					if !completed {
-						value := recover()
-						if !cleanupPresent {
-							cleanup, cleanupPresent = value, true
-						}
-					}
-				}()
-				f()
-				completed = true
-			}
-			if len(pending) != 0 {
-				attempt(func() {
-					_, drain := read(nil)
-					if drain != nil {
-						err = errors.Join(drain, err)
-						if pe, ok := p.(error); ok {
-							err = errors.Join(err, pe)
-							present = false
-						}
-					}
-				})
-			}
-			for i := len(owned) - 1; i >= 0; i-- {
-				index := i
-				attempt(func() { s.Backend.Free(owned[index]) })
-			}
-			if present {
-				panic(p)
-			}
-			if err == nil && cleanupPresent {
-				panic(cleanup)
-			}
-			return
-		}
-		if len(pending) != 0 {
-			_, drain := read(nil)
-			if drain != nil {
-				err = errors.Join(drain, err)
-				if pe, ok := p.(error); ok {
-					err = errors.Join(err, pe)
-					present = false
-				}
-			}
-		}
-		for i := len(owned) - 1; i >= 0; i-- {
-			s.Backend.Free(owned[i])
-		}
-		if present {
-			panic(p)
-		}
+		v41GroupedOutputTileRelease(s, owner, owned, &pending, read, primary, primaryPresent, bodyReturned, &err)
 	}()
 	func() {
 		complete := false
@@ -472,6 +415,76 @@ func (s *Session) v41GroupedOutputTile(owner *v41GroupedOutputCohort, rows compu
 	}()
 	bodyReturned = true
 	return
+}
+
+func v41GroupedOutputTileRelease(
+	s *Session,
+	owner *v41GroupedOutputCohort,
+	owned []compute.Tensor,
+	pending *[]v41GroupedPanelStatus,
+	read func([]compute.Tensor) ([][]float32, error),
+	primary any,
+	primaryPresent, bodyReturned bool,
+	err *error,
+) {
+	p := primary
+	present := bodyReturned && primaryPresent
+	if owner != nil {
+		var cleanup any
+		var cleanupPresent bool
+		attempt := func(f func()) {
+			completed := false
+			defer func() {
+				if !completed {
+					value := recover()
+					if !cleanupPresent {
+						cleanup, cleanupPresent = value, true
+					}
+				}
+			}()
+			f()
+			completed = true
+		}
+		if len(*pending) != 0 {
+			attempt(func() {
+				_, drain := read(nil)
+				if drain != nil {
+					*err = errors.Join(drain, *err)
+					if pe, ok := p.(error); ok {
+						*err = errors.Join(*err, pe)
+						present = false
+					}
+				}
+			})
+		}
+		for i := len(owned) - 1; i >= 0; i-- {
+			index := i
+			attempt(func() { s.Backend.Free(owned[index]) })
+		}
+		if present {
+			panic(p)
+		}
+		if *err == nil && cleanupPresent {
+			panic(cleanup)
+		}
+		return
+	}
+	if len(*pending) != 0 {
+		_, drain := read(nil)
+		if drain != nil {
+			*err = errors.Join(drain, *err)
+			if pe, ok := p.(error); ok {
+				*err = errors.Join(*err, pe)
+				present = false
+			}
+		}
+	}
+	for i := len(owned) - 1; i >= 0; i-- {
+		s.Backend.Free(owned[i])
+	}
+	if present {
+		panic(p)
+	}
 }
 
 func v41GroupedPanelFirstFault(verdicts []error, meta []v41GroupedPanelStatus, rows, groups int) error {

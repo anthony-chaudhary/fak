@@ -552,6 +552,20 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 		}
 		flatInput = append(flatInput, row...)
 	}
+	return s.v41RoutedExpertPanelExecute(layer, H, picks, limit, gateW, upW, downW, flatInput, routeWeights, idBackend, deferred, &stage, &cancelPending, closeFailure)
+}
+
+func (s *Session) v41RoutedExpertPanelExecute(
+	layer, H, picks int,
+	limit float32,
+	gateW, upW, downW compute.Tensor,
+	flatInput, routeWeights []float32,
+	idBackend compute.V41RoutedIDBackend,
+	deferred compute.V41DeferredStatusBackend,
+	stage *string,
+	cancelPending *func(error),
+	closeFailure func(error) error,
+) (result [][]float32, outcome v41RoutedExpertOutcome, cause error) {
 	var owned []compute.Tensor
 	retainOwned := false
 	defer func() {
@@ -565,7 +579,7 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 	var statuses []compute.V41DeferredStatus
 	consumed := false
 	if canceler, ok := deferred.(compute.V41DeferredStatusCanceler); ok {
-		cancelPending = func(primary error) {
+		*cancelPending = func(primary error) {
 			if consumed || (len(statuses) == 0 && len(owned) == 0) {
 				return
 			}
@@ -574,7 +588,7 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 		}
 	}
 	defer func() {
-		cancelPending(cause)
+		(*cancelPending)(cause)
 		if !consumed {
 			for _, status := range statuses {
 				s.Backend.Free(status.Record)
@@ -602,14 +616,14 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 		return nil, v41RoutedExpertError, closeFailure(err)
 	}
 	owned = append(owned, u)
-	stage = "activation"
+	*stage = "activation"
 	opened := s.M.v41NowNanos()
 	activation, activationStatus, err := idBackend.V41RoutedSwiGLUIDDeferred(g, u, ids, picks, limit)
 	if err != nil {
 		return nil, v41RoutedExpertError, closeFailure(err)
 	}
 	owned, statuses = append(owned, activation), append(statuses, activationStatus)
-	stage = "down"
+	*stage = "down"
 	down, err := idBackend.V41MatVecID([]compute.Tensor{downW}, ids, picks, activation)
 	if err != nil {
 		return nil, v41RoutedExpertError, closeFailure(err)
@@ -623,7 +637,7 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 	if published.Buf() == nil || published.Buf() == down.Buf() || published.Dtype != compute.F32 || len(published.Shape) != 1 || published.Shape[0] != picks*H {
 		return nil, v41RoutedExpertError, closeFailure(errV41BF16BoundaryResult)
 	}
-	stage = "readback"
+	*stage = "readback"
 	consumed = true
 	verdicts, rows, err := deferred.V41ReadDeferred(statuses, []compute.Tensor{published})
 	if err != nil {
@@ -645,7 +659,7 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 	}
 	result = make([][]float32, picks)
 	for p := 0; p < picks; p++ {
-		stage = "activation"
+		*stage = "activation"
 		if err := verdicts[p]; err != nil {
 			var fault *compute.V41RoutedSwiGLUFault
 			if errors.As(err, &fault) {
@@ -658,11 +672,11 @@ func (s *Session) v41RoutedExpertPanel(layer int, stem string, inputs [][]float3
 			return nil, v41RoutedExpertError, closeFailure(err)
 		}
 		s.M.v41NoteExpertActivation(1, 0, 16, v41FirstOpened(p, opened))
-		stage = "down"
+		*stage = "down"
 		if publishFaultRow == p {
 			var numeric *compute.V41BF16CheckedArithmeticError
 			if errors.As(verdicts[picks], &numeric) {
-				return nil, v41RoutedExpertError, v41ExpertOperationErr(layer, stage, errV41ExpertResult)
+				return nil, v41RoutedExpertError, v41ExpertOperationErr(layer, *stage, errV41ExpertResult)
 			}
 			return nil, v41RoutedExpertError, closeFailure(verdicts[picks])
 		}

@@ -521,85 +521,7 @@ func (d *Qwen35ResidentMetalDecoder) DecodeToken(id, pos int) ([]float32, Qwen35
 
 			x = outputs[0]
 		} else {
-			// Periodic Full Attention Layer
-			fl := d.fullLayers[l]
-			mat := sessionQ4KKernel{s: d.s}
-			eps := float32(d.cfg.RMSNormEps)
-			nH, nKV, hd := d.cfg.NumHeads, d.cfg.NumKVHeads, d.cfg.HeadDim
-			w := nKV * hd
-			qWidth := nH * hd
-			scale := d.cfg.attnScale()
-			p := func(str string) string { return layerName(l, str) }
-
-			xn := normCfg(x, fl.attnNorm.pre, fl.attnNorm.preBias, eps, d.cfg)
-			xp := mat.prep(xn)
-
-			var q, gate, kk, vv []float32
-			if d.cfg.AttnOutputGate {
-				qf := mat.mul(p("self_attn.q_proj.weight"), xp, 2*qWidth, H)
-				q, gate = splitPackedQueryGate(qf, nH, hd)
-			} else {
-				q = mat.mul(p("self_attn.q_proj.weight"), xp, qWidth, H)
-			}
-			kk = mat.mul(p("self_attn.k_proj.weight"), xp, w, H)
-			vv = mat.mul(p("self_attn.v_proj.weight"), xp, w, H)
-
-			d.m.applyProjBias(l, q, kk, vv)
-			d.m.applyLayerQKNorm(l, q, kk)
-
-			cos, sin := ropeRowForLayer(d.cfg, l, pos)
-			if d.cfg.Alibi {
-				d.s.Cache.Kraw[l] = append(d.s.Cache.Kraw[l], kk...)
-			} else {
-				d.s.ropeRowQK(l, q, kk, cos, sin)
-			}
-
-			d.s.Cache.K[l] = append(d.s.Cache.K[l], kk...)
-			d.s.Cache.V[l] = append(d.s.Cache.V[l], vv...)
-
-			nPos := len(d.s.Cache.K[l]) / w
-			lo := windowLoStep(d.s.Cache.pos, nPos, pos, d.cfg.windowForLayer(l))
-			attnOut := make([]float32, nH*hd)
-			scores := make([]float32, nPos-lo)
-
-			grp := d.cfg.GroupSize()
-			attnCap := float32(d.cfg.AttnSoftcap)
-
-			for h := 0; h < nH; h++ {
-				kvh := h / grp
-				qh := q[h*hd : (h+1)*hd]
-				for j := lo; j < nPos; j++ {
-					kh := d.s.Cache.K[l][j*w+kvh*hd : j*w+(kvh+1)*hd]
-					scores[j-lo] = dot(qh, kh)*scale + d.cfg.alibiScoreBias(h, j, nPos)
-				}
-				softcapInPlace(scores, attnCap)
-				d.m.softmaxAttentionScores(l, h, scores)
-				outHead := attnOut[h*hd : (h+1)*hd]
-				for j := lo; j < nPos; j++ {
-					vh := d.s.Cache.V[l][j*w+kvh*hd : j*w+(kvh+1)*hd]
-					saxpy(outHead, vh, scores[j-lo])
-				}
-			}
-
-			if d.cfg.AttnOutputGate {
-				for i := 0; i < qWidth; i++ {
-					attnOut[i] *= sigmoidf(gate[i])
-				}
-			}
-
-			ao := mat.prep(attnOut)
-			outProj := mat.mul(p("self_attn.o_proj.weight"), ao, H, nH*hd)
-			d.m.addBiasIfPresent(outProj, p("self_attn.o_proj.bias"))
-			for i := 0; i < H; i++ {
-				x[i] += outProj[i]
-			}
-
-			xn2 := normCfg(x, fl.mlpNorm.pre, fl.mlpNorm.preBias, eps, d.cfg)
-			mlpOut := d.m.ffnForLayer(l).apply(d.m, l, mat.prep(xn2), mat)
-			for i := 0; i < H; i++ {
-				x[i] += mlpOut[i]
-			}
-
+			d.decodeFullAttentionLayer(x, l, pos, H)
 			l++
 		}
 	}
@@ -641,6 +563,86 @@ func (d *Qwen35ResidentMetalDecoder) DecodeToken(id, pos int) ([]float32, Qwen35
 	d.lastProfile = profile
 
 	return logits, profile, nil
+}
+
+func (d *Qwen35ResidentMetalDecoder) decodeFullAttentionLayer(x []float32, l, pos, H int) {
+	fl := d.fullLayers[l]
+	mat := sessionQ4KKernel{s: d.s}
+	eps := float32(d.cfg.RMSNormEps)
+	nH, nKV, hd := d.cfg.NumHeads, d.cfg.NumKVHeads, d.cfg.HeadDim
+	w := nKV * hd
+	qWidth := nH * hd
+	scale := d.cfg.attnScale()
+	p := func(str string) string { return layerName(l, str) }
+
+	xn := normCfg(x, fl.attnNorm.pre, fl.attnNorm.preBias, eps, d.cfg)
+	xp := mat.prep(xn)
+
+	var q, gate, kk, vv []float32
+	if d.cfg.AttnOutputGate {
+		qf := mat.mul(p("self_attn.q_proj.weight"), xp, 2*qWidth, H)
+		q, gate = splitPackedQueryGate(qf, nH, hd)
+	} else {
+		q = mat.mul(p("self_attn.q_proj.weight"), xp, qWidth, H)
+	}
+	kk = mat.mul(p("self_attn.k_proj.weight"), xp, w, H)
+	vv = mat.mul(p("self_attn.v_proj.weight"), xp, w, H)
+
+	d.m.applyProjBias(l, q, kk, vv)
+	d.m.applyLayerQKNorm(l, q, kk)
+
+	cos, sin := ropeRowForLayer(d.cfg, l, pos)
+	if d.cfg.Alibi {
+		d.s.Cache.Kraw[l] = append(d.s.Cache.Kraw[l], kk...)
+	} else {
+		d.s.ropeRowQK(l, q, kk, cos, sin)
+	}
+
+	d.s.Cache.K[l] = append(d.s.Cache.K[l], kk...)
+	d.s.Cache.V[l] = append(d.s.Cache.V[l], vv...)
+
+	nPos := len(d.s.Cache.K[l]) / w
+	lo := windowLoStep(d.s.Cache.pos, nPos, pos, d.cfg.windowForLayer(l))
+	attnOut := make([]float32, nH*hd)
+	scores := make([]float32, nPos-lo)
+
+	grp := d.cfg.GroupSize()
+	attnCap := float32(d.cfg.AttnSoftcap)
+
+	for h := 0; h < nH; h++ {
+		kvh := h / grp
+		qh := q[h*hd : (h+1)*hd]
+		for j := lo; j < nPos; j++ {
+			kh := d.s.Cache.K[l][j*w+kvh*hd : j*w+(kvh+1)*hd]
+			scores[j-lo] = dot(qh, kh)*scale + d.cfg.alibiScoreBias(h, j, nPos)
+		}
+		softcapInPlace(scores, attnCap)
+		d.m.softmaxAttentionScores(l, h, scores)
+		outHead := attnOut[h*hd : (h+1)*hd]
+		for j := lo; j < nPos; j++ {
+			vh := d.s.Cache.V[l][j*w+kvh*hd : j*w+(kvh+1)*hd]
+			saxpy(outHead, vh, scores[j-lo])
+		}
+	}
+
+	if d.cfg.AttnOutputGate {
+		for i := 0; i < qWidth; i++ {
+			attnOut[i] *= sigmoidf(gate[i])
+		}
+	}
+
+	ao := mat.prep(attnOut)
+	outProj := mat.mul(p("self_attn.o_proj.weight"), ao, H, nH*hd)
+	d.m.addBiasIfPresent(outProj, p("self_attn.o_proj.bias"))
+	for i := 0; i < H; i++ {
+		x[i] += outProj[i]
+	}
+
+	xn2 := normCfg(x, fl.mlpNorm.pre, fl.mlpNorm.preBias, eps, d.cfg)
+	mlpOut := d.m.ffnForLayer(l).apply(d.m, l, mat.prep(xn2), mat)
+	for i := 0; i < H; i++ {
+		x[i] += mlpOut[i]
+	}
 }
 
 func (d *Qwen35ResidentMetalDecoder) executeFallback(id, pos int, reason string) ([]float32, Qwen35ResidentStageProfile, error) {

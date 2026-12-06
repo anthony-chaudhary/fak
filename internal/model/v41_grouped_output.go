@@ -335,41 +335,14 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 		if geometryErr != nil {
 			return nil, v41ProjectionError, geometryErr
 		}
-		totalIn, inOK := checkedMulInt(heads, headDim)
-		joinedWidth, joinOK := checkedMulInt(groups, rank)
-		if heads <= 0 || headDim <= 0 || groups <= 0 || rank <= 0 || dim <= 0 || heads%groups != 0 || !inOK || !joinOK || len(o) != totalIn {
+		_, groupIn, groupElems, joinedWidth, aName, bName, a, b, ok, o2, pubErr := s.v41GroupedOutputValidate(l, full, publish, o, heads, headDim, groups, rank, dim)
+		if pubErr != nil {
+			return nil, v41ProjectionError, pubErr
+		}
+		if !ok {
 			return nil, v41ProjectionDeclined, nil
 		}
-		groupIn := totalIn / groups
-		groupElems, groupOK := checkedMulInt(rank, groupIn)
-		aElems, aOK := checkedMulInt(groups, groupElems)
-		bElems, bOK := checkedMulInt(dim, joinedWidth)
-		if !groupOK || !aOK || !bOK {
-			return nil, v41ProjectionDeclined, nil
-		}
-		for _, v := range o {
-			if !finite32(v) {
-				return nil, v41ProjectionDeclined, nil
-			}
-		}
-		if full {
-			var err error
-			o, err = v41LatentNormBF16Publish(l, "attn.wo_a.weight", "input", o, publish)
-			if err != nil {
-				return nil, v41ProjectionError, err
-			}
-		}
-		aName, bName := layerName(l, "attn.wo_a.weight"), layerName(l, "attn.wo_b.weight")
-		ar, ac, ap := s.M.residentShape(aName)
-		br, bc, bp := s.M.residentShape(bName)
-		if !ap || !bp || !((ar == joinedWidth && ac == groupIn) || (ar == rank && ac == totalIn)) || br != dim || bc != joinedWidth {
-			return nil, v41ProjectionDeclined, nil
-		}
-		a, aSupported, _ := s.v41GroupedWeight(aName, groupIn)
-		b, bSupported, _ := s.v41GroupedWeight(bName, joinedWidth)
-		if !aSupported || !bSupported || a.elems != aElems || b.elems != bElems {
-			return nil, v41ProjectionDeclined, nil
-		}
+		o = o2
 		s.ensureOpenBackendSession()
 		opened := s.M.v41NowNanos()
 		completed, calls := 0, 0
@@ -468,83 +441,12 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 					return result, v41ProjectionHandled, nil
 				}
 
-				run := func(weight compute.Tensor, input []float32, out int) ([]float32, error) {
-					stage = "activation upload"
-					x := s.uploadHostF32([]int{len(input)}, input, compute.MemoryActivation, "V4.1 grouped output activation")
-					defer s.Backend.Free(x)
-					upload += int64(len(input)) * 4
-					stage = "matmul"
-					calls++
-					y := s.Backend.MatMul(weight, x)
-					defer s.Backend.Free(y)
-					published, fenced := false, false
-					var values []float32
-					if full {
-						stage = "BF16 publication"
-						p, status, deferred, err := s.v41PublishResidentBF16Deferred(y, compute.V41BF16PublishGroupedOutputProjection)
-						if err != nil {
-							return nil, err
-						}
-						if deferred {
-							// The publication's status shares this projection's one fence.
-							defer s.Backend.Free(p)
-							stage = "readback"
-							row, verdict, err := s.v41ReadResidentBF16(p, status)
-							if err != nil {
-								return nil, err
-							}
-							if verdict != nil {
-								stage = "BF16 publication"
-								return nil, verdict
-							}
-							values, published, fenced = row, true, true
-						} else {
-							p, ok, err := s.v41PublishResidentBF16(y, compute.V41BF16PublishGroupedOutputProjection)
-							if err != nil {
-								return nil, err
-							}
-							if ok {
-								defer s.Backend.Free(p)
-								y, published = p, true
-							} else if s.v41DeviceOnlyPolicy() {
-								return nil, s.v41DeviceOnlyMissingOp(l, "bf16-boundary")
-							}
-						}
-					}
-					if !fenced {
-						stage = "readback"
-						values = s.Backend.Read(y)
-					}
-					readback += int64(len(values)) * 4
-					if len(values) != out {
-						return nil, errV41ProjectionResult
-					}
-					for _, v := range values {
-						if !finite32(v) {
-							return nil, errV41ProjectionResult
-						}
-					}
-					if full && !published {
-						owned := make([]float32, len(values))
-						for i, v := range values {
-							owned[i] = v41RoundBF16(v)
-							if !finite32(owned[i]) {
-								return nil, errV41ProjectionResult
-							}
-						}
-						return owned, nil
-					}
-					if fenced {
-						return values, nil
-					}
-					return append([]float32(nil), values...), nil
-				}
 				joined := make([]float32, joinedWidth)
 				for g := 0; g < groups; g++ {
 					stage = "weight upload"
 					key := aKeys[g]
 					weight := s.cachedImmutableWeight(key, key, func() compute.Tensor { return s.Backend.Upload(sourceA[g], a.dtype) })
-					values, err := run(weight, o[g*groupIn:(g+1)*groupIn], rank)
+					values, err := s.v41GroupedOutputRun(l, full, weight, o[g*groupIn:(g+1)*groupIn], rank, &stage, &calls, &upload, &readback)
 					if err != nil {
 						return nil, v41ProjectionError, closeFailure(err)
 					}
@@ -554,7 +456,7 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 				key := bKey
 				weight := s.cachedImmutableWeight(key, key, func() compute.Tensor { return s.Backend.Upload(sourceB, b.dtype) })
 				var err error
-				result, err = run(weight, joined, dim)
+				result, err = s.v41GroupedOutputRun(l, full, weight, joined, dim, &stage, &calls, &upload, &readback)
 				if err != nil {
 					return nil, v41ProjectionError, closeFailure(err)
 				}
@@ -568,6 +470,133 @@ func (s *Session) v41GroupedOutputFunc() v41GroupedOutputFunc {
 		}
 		return result, outcome, cause
 	}
+}
+
+func (s *Session) v41GroupedOutputValidate(
+	l int,
+	full bool,
+	publish v41BF16BoundaryFunc,
+	o []float32,
+	heads, headDim, groups, rank, dim int,
+) (totalIn, groupIn, groupElems, joinedWidth int, aName, bName string, a, b v41GroupedWeight, ok bool, out []float32, err error) {
+	totalIn, inOK := checkedMulInt(heads, headDim)
+	joinedWidth, joinOK := checkedMulInt(groups, rank)
+	if heads <= 0 || headDim <= 0 || groups <= 0 || rank <= 0 || dim <= 0 || heads%groups != 0 || !inOK || !joinOK || len(o) != totalIn {
+		return 0, 0, 0, 0, "", "", v41GroupedWeight{}, v41GroupedWeight{}, false, nil, nil
+	}
+	groupIn = totalIn / groups
+	var groupOK, aOK, bOK bool
+	var aElems, bElems int
+	groupElems, groupOK = checkedMulInt(rank, groupIn)
+	aElems, aOK = checkedMulInt(groups, groupElems)
+	bElems, bOK = checkedMulInt(dim, joinedWidth)
+	if !groupOK || !aOK || !bOK {
+		return 0, 0, 0, 0, "", "", v41GroupedWeight{}, v41GroupedWeight{}, false, nil, nil
+	}
+	for _, v := range o {
+		if !finite32(v) {
+			return 0, 0, 0, 0, "", "", v41GroupedWeight{}, v41GroupedWeight{}, false, nil, nil
+		}
+	}
+	if full {
+		o, err = v41LatentNormBF16Publish(l, "attn.wo_a.weight", "input", o, publish)
+		if err != nil {
+			return 0, 0, 0, 0, "", "", v41GroupedWeight{}, v41GroupedWeight{}, false, nil, err
+		}
+	}
+	aName, bName = layerName(l, "attn.wo_a.weight"), layerName(l, "attn.wo_b.weight")
+	ar, ac, ap := s.M.residentShape(aName)
+	br, bc, bp := s.M.residentShape(bName)
+	if !ap || !bp || !((ar == joinedWidth && ac == groupIn) || (ar == rank && ac == totalIn)) || br != dim || bc != joinedWidth {
+		return 0, 0, 0, 0, "", "", v41GroupedWeight{}, v41GroupedWeight{}, false, nil, nil
+	}
+	var aSupported, bSupported bool
+	a, aSupported, _ = s.v41GroupedWeight(aName, groupIn)
+	b, bSupported, _ = s.v41GroupedWeight(bName, joinedWidth)
+	if !aSupported || !bSupported || a.elems != aElems || b.elems != bElems {
+		return 0, 0, 0, 0, "", "", v41GroupedWeight{}, v41GroupedWeight{}, false, nil, nil
+	}
+	return totalIn, groupIn, groupElems, joinedWidth, aName, bName, a, b, true, o, nil
+}
+
+func (s *Session) v41GroupedOutputRun(
+	l int,
+	full bool,
+	weight compute.Tensor,
+	input []float32,
+	out int,
+	stage *string,
+	calls *int,
+	upload, readback *int64,
+) ([]float32, error) {
+	*stage = "activation upload"
+	x := s.uploadHostF32([]int{len(input)}, input, compute.MemoryActivation, "V4.1 grouped output activation")
+	defer s.Backend.Free(x)
+	*upload += int64(len(input)) * 4
+	*stage = "matmul"
+	*calls++
+	y := s.Backend.MatMul(weight, x)
+	defer s.Backend.Free(y)
+	published, fenced := false, false
+	var values []float32
+	if full {
+		*stage = "BF16 publication"
+		p, status, deferred, err := s.v41PublishResidentBF16Deferred(y, compute.V41BF16PublishGroupedOutputProjection)
+		if err != nil {
+			return nil, err
+		}
+		if deferred {
+			defer s.Backend.Free(p)
+			*stage = "readback"
+			row, verdict, err := s.v41ReadResidentBF16(p, status)
+			if err != nil {
+				return nil, err
+			}
+			if verdict != nil {
+				*stage = "BF16 publication"
+				return nil, verdict
+			}
+			values, published, fenced = row, true, true
+		} else {
+			p, ok, err := s.v41PublishResidentBF16(y, compute.V41BF16PublishGroupedOutputProjection)
+			if err != nil {
+				return nil, err
+			}
+			if ok {
+				defer s.Backend.Free(p)
+				y, published = p, true
+			} else if s.v41DeviceOnlyPolicy() {
+				return nil, s.v41DeviceOnlyMissingOp(l, "bf16-boundary")
+			}
+		}
+	}
+	if !fenced {
+		*stage = "readback"
+		values = s.Backend.Read(y)
+	}
+	*readback += int64(len(values)) * 4
+	if len(values) != out {
+		return nil, errV41ProjectionResult
+	}
+	for _, v := range values {
+		if !finite32(v) {
+			return nil, errV41ProjectionResult
+		}
+	}
+	if full && !published {
+		owned := make([]float32, len(values))
+		for i, v := range values {
+			owned[i] = v41RoundBF16(v)
+			if !finite32(owned[i]) {
+				return nil, errV41ProjectionResult
+			}
+		}
+		return owned, nil
+	}
+	if fenced {
+		return values, nil
+	}
+	return append([]float32(nil), values...), nil
 }
 
 func v41FullGroupedOutput(layer int, o, a, b []float32, heads, headDim, groups, rank, dim int) ([]float32, error) {

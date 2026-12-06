@@ -240,6 +240,22 @@ func (m *Model) advanceV41LayerCohort(scope *backendExecutionScope, lanes []v41S
 		v41CohortExpertUnionStats.declinedOverlap.Add(1)
 		return fallback()
 	}
+	return m.runV41LayerExpertUnion(scope, lanes, txs, active, experts, slots, first, results, receipt, cancelled, fallback)
+}
+
+func (m *Model) runV41LayerExpertUnion(
+	scope *backendExecutionScope,
+	lanes []v41StepCohortLane,
+	txs []*v41StepTransaction,
+	active []int,
+	experts []int,
+	slots []map[int]int,
+	first *v41LayerStepWork,
+	results []v41StepCohortResult,
+	receipt *v41StepCohortReceipt,
+	cancelled func(int) bool,
+	fallback func() error,
+) (err error) {
 	var groups []v41LayerExpertGroup
 	complete := false
 	defer func() { finishV41LayerExpertGroups(&groups, &err, receipt, complete) }()
@@ -271,7 +287,6 @@ func (m *Model) advanceV41LayerCohort(scope *backendExecutionScope, lanes []v41S
 				return cause
 			}
 			if outcome == v41RoutedExpertDeclined {
-				// Failed preselection cleanup is a failure, never fallback consent.
 				owned := groups
 				groups = nil
 				receipt.atLane(-1)

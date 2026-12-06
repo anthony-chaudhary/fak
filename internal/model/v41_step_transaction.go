@@ -366,6 +366,28 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 		tx.engramLookAhead.issueAfter(-1)
 	}
 
+	m.bindV41StepCallbacks(tx, st, scratch, cfg, id, pos, full, roleSession, x, streams, resident, engram, registry, journal, rollback, stats, entry)
+	ready = true
+	return tx, nil
+}
+
+func (m *Model) bindV41StepCallbacks(
+	tx *v41StepTransaction,
+	st *v41ForwardState,
+	scratch *v41ProjScratch,
+	cfg Config,
+	id, pos int,
+	full, roleSession bool,
+	x []float32,
+	streams [][]float32,
+	resident *v41MHCResident,
+	engram v41StepEngram,
+	registry *V41AttentionState,
+	journal *v41StepJournal,
+	rollback func(),
+	stats *v41StepStats,
+	entry *v41StepRoundEntry,
+) {
 	tx.layer = func(l int) (*v41LayerStepWork, error) {
 		state := st.layerState(l)
 		journal.stage(l, state)
@@ -398,7 +420,6 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 		return work, nil
 	}
 	tx.headInput = func() ([]float32, error) {
-		// A head fault rolls back exactly like a layer fault.
 		headInput := x
 		if full {
 			var err error
@@ -479,8 +500,6 @@ func (m *Model) beginV41StepCore(id int, st *v41ForwardState, scratch *v41ProjSc
 			entry.finalCoverage = st.forwardCoverage
 		}
 	}
-	ready = true
-	return tx, nil
 }
 
 func (tx *v41StepTransaction) advanceLayer() error {
