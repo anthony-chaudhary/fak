@@ -1368,3 +1368,111 @@ func TestMCPToolsSelfQuery(t *testing.T) {
 		t.Fatalf("expected at least 1 card for fak_read self-query, got 0")
 	}
 }
+
+func TestMCPSyscallDeniedWriteLeavesNoFile(t *testing.T) {
+	ws := t.TempDir()
+	SetConfiguredPosture(adjudicator.PostureDefaultOpen)
+	if _, err := ArmCodeTools(ws); err != nil {
+		t.Fatalf("ArmCodeTools failed: %v", err)
+	}
+	defer DisarmCodeTools()
+	if _, err := ArmMCPTools(); err != nil {
+		t.Fatalf("ArmMCPTools failed: %v", err)
+	}
+	defer DisarmMCPTools()
+	Configure()
+
+	ctx := context.Background()
+	eng := abi.Engine("inprocess_mcp")
+	if eng == nil {
+		t.Fatal("inprocess_mcp engine is nil")
+	}
+
+	callSyscall := func(t *testing.T, tool string, args any) map[string]any {
+		t.Helper()
+		payload, err := json.Marshal(map[string]any{
+			"tool":      tool,
+			"arguments": args,
+		})
+		if err != nil {
+			t.Fatalf("marshal syscall args: %v", err)
+		}
+		res, err := eng.Complete(ctx, &abi.ToolCall{
+			Tool: "fak_syscall",
+			Args: putBytes(ctx, payload),
+		})
+		if err != nil {
+			t.Fatalf("fak_syscall Complete error: %v", err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(refutil.Bytes(ctx, res.Payload), &out); err != nil {
+			t.Fatalf("unmarshal fak_syscall response: %v", err)
+		}
+		return out
+	}
+
+	t.Run("self_modify_denied_leaves_no_file", func(t *testing.T) {
+		rel := "internal/adjudicator/command_writes_rules.go"
+		resp := callSyscall(t, "Write", map[string]any{
+			"file_path": rel,
+			"mode":      "create",
+			"content":   "package adjudicator\n",
+		})
+		if resp["verdict"] != "deny" {
+			t.Fatalf("verdict = %v, want deny: %+v", resp["verdict"], resp)
+		}
+		if _, err := os.Stat(filepath.Join(ws, filepath.FromSlash(rel))); !os.IsNotExist(err) {
+			t.Fatalf("denied SELF_MODIFY Write created file on disk: err=%v", err)
+		}
+	})
+
+	t.Run("missing_content_denied_leaves_no_zero_byte_file", func(t *testing.T) {
+		rel := "stray_zero_byte.go"
+		resp := callSyscall(t, "Write", map[string]any{
+			"file_path": rel,
+			"mode":      "create",
+		})
+		if resp["verdict"] != "deny" {
+			t.Fatalf("verdict = %v, want deny: %+v", resp["verdict"], resp)
+		}
+		if _, err := os.Stat(filepath.Join(ws, rel)); !os.IsNotExist(err) {
+			t.Fatalf("Write without content created file on disk: err=%v", err)
+		}
+	})
+
+	t.Run("codetools_validation_deny_not_masked_as_unknown_tool", func(t *testing.T) {
+		rel := "overwrite_no_version.go"
+		resp := callSyscall(t, "Write", map[string]any{
+			"file_path": rel,
+			"mode":      "overwrite",
+			"content":   "package foo\n",
+		})
+		if resp["verdict"] != "deny" {
+			t.Fatalf("verdict = %v, want deny: %+v", resp["verdict"], resp)
+		}
+		resultMap, _ := resp["result"].(map[string]any)
+		if resultMap["by"] != "codetools" {
+			t.Fatalf("by = %v, want codetools: %+v", resultMap["by"], resp)
+		}
+		if _, err := os.Stat(filepath.Join(ws, rel)); !os.IsNotExist(err) {
+			t.Fatalf("malformed overwrite created file on disk: err=%v", err)
+		}
+	})
+
+	t.Run("disarmed_unknown_write_leaves_no_file", func(t *testing.T) {
+		DisarmCodeTools()
+		rel := "unknown_write_target.go"
+		resp := callSyscall(t, "Write", map[string]any{
+			"file_path": rel,
+			"mode":      "create",
+			"content":   "package foo\n",
+		})
+		resultMap, _ := resp["result"].(map[string]any)
+		if resultMap["error"] == nil {
+			t.Fatalf("expected error for disarmed Write, got %+v", resp)
+		}
+		if _, err := os.Stat(filepath.Join(ws, rel)); !os.IsNotExist(err) {
+			t.Fatalf("unknown Write created file on disk: err=%v", err)
+		}
+	})
+}

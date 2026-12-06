@@ -739,7 +739,7 @@ func (r *armRunner) evaluateModelStopGate(ctx context.Context, turn int, asst Me
 	r.metrics.FinalAnswer = asst.Content
 	r.metrics.FinalFinishReason = comp.FinishReason
 	r.metrics.FinalAnswerTruncated = comp.FinishReason == "length"
-	if !r.hasTool(toolBook) && comp.FinishReason != "length" && !stopgate.IsSurrenderNote(asst.Content) && strings.TrimSpace(asst.Content) != "" {
+	if !r.hasTool(toolBook) && comp.FinishReason != "length" && !stopgate.IsSurrenderNote(asst.Content) && !stopgate.IsAbstentionNote(asst.Content) && strings.TrimSpace(asst.Content) != "" {
 		r.metrics.TaskCompleted = true
 	}
 	r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1})

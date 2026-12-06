@@ -121,6 +121,64 @@ func IsSurrenderNote(text string) bool {
 	return false
 }
 
+func IsAbstentionNote(text string) bool {
+	s := strings.ToLower(strings.TrimSpace(text))
+	if s == "" {
+		return false
+	}
+	phrases := []string{
+		"no edit was made",
+		"no edits were made",
+		"no edits made",
+		"no change was made",
+		"no changes were made",
+		"no changes made",
+		"premise doesn't match",
+		"premise does not match",
+		"premise mismatch",
+		"honest abstention",
+		"i abstain",
+		"we abstain",
+		"am abstaining",
+		"abstain from",
+		"abstaining from",
+		"abstaining:",
+		"abstaining —",
+		"abstaining -",
+	}
+	for _, p := range phrases {
+		if strings.Contains(s, p) {
+			return true
+		}
+	}
+	for _, rawLine := range strings.Split(s, "\n") {
+		line := strings.TrimSpace(rawLine)
+		line = strings.TrimLeft(line, "*#>-[]() \t")
+		for _, prefix := range []string{"verdict:", "status:", "outcome:", "result:"} {
+			if strings.HasPrefix(line, prefix) {
+				line = strings.TrimSpace(strings.TrimPrefix(line, prefix))
+				line = strings.TrimLeft(line, "*[]() \t")
+				break
+			}
+		}
+		if hasWordPrefix(line, "abstain") || hasWordPrefix(line, "abstaining") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasWordPrefix(s, word string) bool {
+	if !strings.HasPrefix(s, word) {
+		return false
+	}
+	if len(s) == len(word) {
+		return true
+	}
+	next := s[len(word)]
+	return !((next >= 'a' && next <= 'z') || (next >= '0' && next <= '9') || next == '_')
+}
+
 func getReceipt(in BoundaryInput) *BoundaryRefusalReceipt {
 	if in.RefusalReceipt != nil {
 		return in.RefusalReceipt

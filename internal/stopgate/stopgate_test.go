@@ -885,3 +885,34 @@ func TestCircuitBreakerMD5ToolSignatureTracking(t *testing.T) {
 		}
 	})
 }
+
+func TestIsAbstentionNote(t *testing.T) {
+	positives := []string{
+		"No edit was made — the premise doesn't match the file.",
+		"ABSTAIN",
+		"ABSTAIN: premise mismatch in platform/gateway/coldstart.go",
+		"Abstaining — no hardcoded cohere model strings exist in either file.",
+		"Verdict: ABSTAIN\nNo edits made.",
+		"No edits were made because the target already satisfies the requirement.",
+		"No changes made; premise does not match the file.",
+		"Honest abstention: file contains zero hardcoded model strings.",
+	}
+	for _, pos := range positives {
+		if !IsAbstentionNote(pos) {
+			t.Errorf("IsAbstentionNote(%q) = false, want true", pos)
+		}
+	}
+
+	negatives := []string{
+		"",
+		"All tests pass.",
+		"Completed successfully.",
+		"Split Generate into resolveInputs and runCells; go test passed.",
+		"Implemented ABSTAIN handling in stopgate.go and verified go test passes.",
+	}
+	for _, neg := range negatives {
+		if IsAbstentionNote(neg) {
+			t.Errorf("IsAbstentionNote(%q) = true, want false", neg)
+		}
+	}
+}

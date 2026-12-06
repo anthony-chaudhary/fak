@@ -69,6 +69,35 @@ func TestLoopTurnCodingTaskCompleted(t *testing.T) {
 		}
 	})
 
+	t.Run("honest abstention premise mismatch leaves TaskCompleted false", func(t *testing.T) {
+		p := &loopTurnScriptedPlanner{replies: []*Completion{
+			{Message: Message{Role: RoleAssistant, Content: "No edit was made — the premise doesn't match the file."}, FinishReason: "stop"},
+		}}
+		m, err := RunArm(t.Context(), p, "replace hardcoded llama checks", false, 4, nil, WithToolCatalog(codingTools))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.TaskCompleted {
+			t.Fatalf("TaskCompleted = true, want false for honest abstention")
+		}
+		if m.Turns != 1 {
+			t.Fatalf("Turns = %d, want 1 (honest abstention should not trigger surrender retries)", m.Turns)
+		}
+	})
+
+	t.Run("structured ABSTAIN leaves TaskCompleted false", func(t *testing.T) {
+		p := &loopTurnScriptedPlanner{replies: []*Completion{
+			{Message: Message{Role: RoleAssistant, Content: "ABSTAIN: no hardcoded cohere strings exist in target files."}, FinishReason: "stop"},
+		}}
+		m, err := RunArm(t.Context(), p, "check cohere strings", false, 4, nil, WithToolCatalog(codingTools))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.TaskCompleted {
+			t.Fatalf("TaskCompleted = true, want false for ABSTAIN")
+		}
+	})
+
 	t.Run("booking catalog still requires book_flight confirmation", func(t *testing.T) {
 		p := &loopTurnScriptedPlanner{replies: []*Completion{
 			{Message: Message{Role: RoleAssistant, Content: "I looked at the flights."}, FinishReason: "stop"},
