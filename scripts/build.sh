@@ -23,6 +23,7 @@
 #
 # Inputs are environment variables; each caller sets only what it varies:
 #   OUT      output binary path              (default: fak)
+#   PKG      Go package to build             (default: ./cmd/fak)
 #   VERSION  version stamped into the binary (default: ./VERSION, else empty)
 #   TAGS     go build tags, space-separated  (default: none; e.g. TAGS=cuda, TAGS=dev)
 #   PROFILE  build profile                   (default: release; dev|race for #3710)
@@ -36,6 +37,7 @@
 set -eu
 
 OUT="${OUT:-fak}"
+PKG="${PKG:-./cmd/fak}"
 : "${VERSION:=$(cat VERSION 2>/dev/null || true)}"
 TAGS="${TAGS:-}"
 PROFILE="${PROFILE:-release}"
@@ -116,6 +118,6 @@ case "$PROFILE" in
 esac
 
 [ -n "$TAGS" ] && set -- "$@" -tags "$TAGS"
-set -- "$@" -o "$OUT" ./cmd/fak
+set -- "$@" -o "$OUT" "$PKG"
 
 exec go build "$@"
