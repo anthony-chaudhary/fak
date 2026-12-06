@@ -356,10 +356,11 @@ func (c *Corpus) Validate() []ValidationIssue {
 			add("manifest.missing_file", entry.File)
 			continue
 		}
-		if len(raw) != entry.Bytes {
-			add("manifest.byte_mismatch", fmt.Sprintf("%s: got %d, want %d", baseName, len(raw), entry.Bytes))
+		norm := bytes.ReplaceAll(raw, []byte("\r\n"), []byte("\n"))
+		if len(norm) != entry.Bytes {
+			add("manifest.byte_mismatch", fmt.Sprintf("%s: got %d, want %d", baseName, len(norm), entry.Bytes))
 		}
-		sum := sha256.Sum256(raw)
+		sum := sha256.Sum256(norm)
 		if got := hex.EncodeToString(sum[:]); got != entry.SHA256 {
 			add("manifest.sha256_mismatch", fmt.Sprintf("%s: got %s, want %s", baseName, got, entry.SHA256))
 		}
