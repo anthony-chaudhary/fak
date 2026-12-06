@@ -65,6 +65,8 @@ override evidence without changing the dispatch loop's shared-trunk rules.
 Use the [dispatch SLO glossary](dispatch-slo-glossary.md) for report and status
 terms shared by the loop, close arm, and operator summaries.
 
+For migrating existing loops, `fak-dev goal-fleet`, or DOS supervisors onto bounded desired-state pools, see the [agent-queue migration map](agent-queue-migration.md).
+
 ## Capacity equation for 400 issues/hour
 
 Use this equation before raising worker count or claiming the fleet can hit the
