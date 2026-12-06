@@ -1,6 +1,6 @@
-I have everything I need to synthesize this. The three takes converge sharply, the landscape research gives per-platform constraints, and the ground truth ledger marks what's verified versus projected.
-
 # POSITIONING BRIEF — fak organic discovery
+
+_Last reviewed 2026-12-05 for the v0.63 line: the hook, fences and avoid-list still match shipped, witnessed claims; the per-capability claim-status authority still wins over this brief._
 
 **Category lead:** fak is an agent runtime: the operator-controlled boundary for
 cache and context, model routing, tool authority, memory, observability, and

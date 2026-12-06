@@ -208,7 +208,3 @@ func q8BatchDecodeMetrics(batched, decoded []float32, out int) q8BatchDecodeDiag
 	}
 	return m
 }
-
-func isFiniteF32(value float32) bool {
-	return !math.IsNaN(float64(value)) && !math.IsInf(float64(value), 0)
-}

@@ -732,7 +732,7 @@ func (b *metalQwen35GDNSequenceBackend) qwen35ForwardSequenceLayer(
 	eps float32,
 	x *metalgemm.GraphResult,
 	quantized map[*metalgemm.GraphResult]*metalgemm.QuantizedGraphResult,
-	deviceKV *metalgemm.Qwen35DeviceKV,
+	deviceKV *metalgemm.DeviceKV,
 	deviceAttnOrdinal *int,
 ) (*qwen35KVGraphResult, error) {
 	m, cfg := s.M, s.M.Cfg
@@ -840,7 +840,7 @@ type qwen35KVGraphResult struct {
 	kraw, kpost, v *metalgemm.GraphResult
 }
 
-func (b *metalQwen35GDNSequenceBackend) qwen35DecodeLayer(g *metalgemm.ProjectionGraph, s *Session, l, base int, eps float32, x *metalgemm.GraphResult, quantized map[*metalgemm.GraphResult]*metalgemm.QuantizedGraphResult, deviceKV *metalgemm.Qwen35DeviceKV, deviceAttnOrdinal *int) (*qwen35KVGraphResult, error) {
+func (b *metalQwen35GDNSequenceBackend) qwen35DecodeLayer(g *metalgemm.ProjectionGraph, s *Session, l, base int, eps float32, x *metalgemm.GraphResult, quantized map[*metalgemm.GraphResult]*metalgemm.QuantizedGraphResult, deviceKV *metalgemm.DeviceKV, deviceAttnOrdinal *int) (*qwen35KVGraphResult, error) {
 	m, cfg := s.M, s.M.Cfg
 	p := func(suffix string) string { return layerName(l, suffix) }
 	xn, err := g.RMSNorm(x, m.tensor(p("input_layernorm.weight")), eps, cfg.NormGain1p)

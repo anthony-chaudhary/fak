@@ -157,7 +157,7 @@ func (v *vulkanBackend) validateQwen35VulkanSequenceGeometry(req Qwen35SequenceP
 	}
 	convDim = 2*keyDim + valueDim
 	qWidth, qOK := qwen35VulkanSequenceSize(req.NumHeads, req.HeadDim)
-	kvWidth, kvOK = qwen35VulkanSequenceSize(req.NumKVHeads, req.HeadDim)
+	kvWidth, kvOK := qwen35VulkanSequenceSize(req.NumKVHeads, req.HeadDim)
 	if !qOK || !kvOK || qWidth > math.MaxInt32/2 {
 		return 0, 0, 0, 0, fail("geometry", "attention projection width overflows shader indexing")
 	}
