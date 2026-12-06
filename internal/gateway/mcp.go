@@ -534,6 +534,14 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 		return mcpDecodeCall[ResumeHistoryRequest](p.Arguments, "fak_resume_history", func(req ResumeHistoryRequest) (any, error) {
 			return s.ResumeHistoryFor(req), nil
 		})
+	case "fak_lease_view":
+		return s.callLeaseViewTool(ctx, p.Arguments)
+	case "fak_lease_acquire":
+		return s.callLeaseWriteTool(ctx, leaseOpAcquire, p.Arguments)
+	case "fak_lease_renew":
+		return s.callLeaseWriteTool(ctx, leaseOpRenew, p.Arguments)
+	case "fak_lease_release":
+		return s.callLeaseWriteTool(ctx, leaseOpRelease, p.Arguments)
 	case "view_image", "functions.view_image":
 		if !s.supportsVision() {
 			return nil, &rpcError{Code: rpcInvalidParams, Message: "view_image is not allowed because active model does not support image inputs"}
@@ -872,13 +880,16 @@ func mcpToolResultSpan(v any, cacheResident bool) map[string]any {
 
 // mcpToolAnnotations defines standard MCP tool annotations (e.g. MCP 2024-11-05+).
 type mcpToolAnnotations struct {
-	ReadOnly            *bool `json:"readOnly,omitempty"`
-	Idempotent          *bool `json:"idempotent,omitempty"`
-	Consequential       *bool `json:"consequential,omitempty"`
-	ReadOnlyHint        bool  `json:"readOnlyHint,omitempty"`
-	ReadOnlyHintSnake   bool  `json:"read_only_hint,omitempty"`
-	IdempotentHint      bool  `json:"idempotentHint,omitempty"`
-	IdempotentHintSnake bool  `json:"idempotent_hint,omitempty"`
+	ReadOnly             *bool `json:"readOnly,omitempty"`
+	Idempotent           *bool `json:"idempotent,omitempty"`
+	Consequential        *bool `json:"consequential,omitempty"`
+	Destructive          *bool `json:"destructive,omitempty"`
+	ReadOnlyHint         bool  `json:"readOnlyHint,omitempty"`
+	ReadOnlyHintSnake    bool  `json:"read_only_hint,omitempty"`
+	IdempotentHint       bool  `json:"idempotentHint,omitempty"`
+	IdempotentHintSnake  bool  `json:"idempotent_hint,omitempty"`
+	DestructiveHint      bool  `json:"destructiveHint,omitempty"`
+	DestructiveHintSnake bool  `json:"destructive_hint,omitempty"`
 }
 
 func (a *mcpToolAnnotations) toMap() map[string]any {
@@ -907,6 +918,15 @@ func (a *mcpToolAnnotations) toMap() map[string]any {
 	if a.IdempotentHintSnake {
 		m["idempotent_hint"] = true
 	}
+	if a.Destructive != nil {
+		m["destructive"] = *a.Destructive
+	}
+	if a.DestructiveHint {
+		m["destructiveHint"] = true
+	}
+	if a.DestructiveHintSnake {
+		m["destructive_hint"] = true
+	}
 	return m
 }
 
@@ -930,6 +950,16 @@ func mutatingToolAnnotations() *mcpToolAnnotations {
 	return &mcpToolAnnotations{
 		ReadOnly:      boolPtr(false),
 		Consequential: boolPtr(true),
+	}
+}
+
+func destructiveToolAnnotations() *mcpToolAnnotations {
+	return &mcpToolAnnotations{
+		ReadOnly:             boolPtr(false),
+		Consequential:        boolPtr(true),
+		Destructive:          boolPtr(true),
+		DestructiveHint:      true,
+		DestructiveHintSnake: true,
 	}
 }
 
@@ -1123,7 +1153,7 @@ func toolDescriptors() []map[string]any {
 }
 
 func contextIntrospectionToolDescriptors() []map[string]any {
-	return []map[string]any{
+	tools := []map[string]any{
 		mcpToolDescriptor{
 			Name:        "fak_context_value",
 			Description: "Inspect managed-context pressure for a session. Returns observed token headroom and growth, a turn/compaction forecast, lifecycle volumes, and step_advice (any | bounded | checkpoint | rebuild | unknown). Read-only; optional trace_id defaults to the current guarded session.",
@@ -1181,6 +1211,7 @@ func contextIntrospectionToolDescriptors() []map[string]any {
 			Annotations: readOnlyToolAnnotations(),
 		}.toMap(),
 	}
+	return append(tools, leaseToolDescriptors()...)
 }
 
 var memoryInputSchema = json.RawMessage(`{

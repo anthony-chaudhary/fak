@@ -48,54 +48,67 @@ type LeaseSessionsResponse struct {
 	ClassifiedLeases json.RawMessage `json:"classified_leases"`
 }
 
-// handleLeases serves GET /v1/leases — the read half of the dev-server lease plane.
+func (s *Server) readLeasePlane(ctx context.Context) (LeasesResponse, int, string) {
+	provider := leasePlaneLeases
+	if provider == nil {
+		return LeasesResponse{}, http.StatusNotFound, "lease read plane is not configured for this deployment"
+	}
+	callCtx, cancel := context.WithTimeout(ctx, leasePlaneTimeout)
+	defer cancel()
+	v, err := provider(callCtx)
+	if err != nil {
+		s.logf("gateway: lease read plane: %v", err)
+		return LeasesResponse{}, http.StatusInternalServerError, "lease read plane failed to observe the local ref store"
+	}
+	return LeasesResponse{
+		ObservedUnix: v.ObservedUnix,
+		Source:       leasePlaneSource,
+		LiveLeases:   orEmptyJSONArray(v.LiveLeases),
+	}, http.StatusOK, ""
+}
+
+func (s *Server) readLeaseSessionsPlane(ctx context.Context) (LeaseSessionsResponse, int, string) {
+	provider := leasePlanePresence
+	if provider == nil {
+		return LeaseSessionsResponse{}, http.StatusNotFound, "presence read plane is not configured for this deployment"
+	}
+	callCtx, cancel := context.WithTimeout(ctx, leasePlaneTimeout)
+	defer cancel()
+	v, err := provider(callCtx)
+	if err != nil {
+		s.logf("gateway: presence read plane: %v", err)
+		return LeaseSessionsResponse{}, http.StatusInternalServerError, "presence read plane failed to observe the local ref store"
+	}
+	return LeaseSessionsResponse{
+		ObservedUnix:     v.ObservedUnix,
+		Source:           leasePlaneSource,
+		Sessions:         orEmptyJSONArray(v.Sessions),
+		ClassifiedLeases: orEmptyJSONArray(v.ClassifiedLeases),
+	}, http.StatusOK, ""
+}
+
 func (s *Server) handleLeases(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	provider := leasePlaneLeases
-	if provider == nil {
-		writeErr(w, http.StatusNotFound, "lease read plane is not configured for this deployment")
+	resp, status, errMsg := s.readLeasePlane(r.Context())
+	if status != http.StatusOK {
+		writeErr(w, status, errMsg)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), leasePlaneTimeout)
-	defer cancel()
-	v, err := provider(ctx)
-	if err != nil {
-		s.logf("gateway: lease read plane: %v", err)
-		writeErr(w, http.StatusInternalServerError, "lease read plane failed to observe the local ref store")
-		return
-	}
-	writeJSON(w, http.StatusOK, LeasesResponse{
-		ObservedUnix: v.ObservedUnix,
-		Source:       leasePlaneSource,
-		LiveLeases:   orEmptyJSONArray(v.LiveLeases),
-	})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handleLeaseSessions(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	provider := leasePlanePresence
-	if provider == nil {
-		writeErr(w, http.StatusNotFound, "presence read plane is not configured for this deployment")
+	resp, status, errMsg := s.readLeaseSessionsPlane(r.Context())
+	if status != http.StatusOK {
+		writeErr(w, status, errMsg)
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), leasePlaneTimeout)
-	defer cancel()
-	v, err := provider(ctx)
-	if err != nil {
-		s.logf("gateway: presence read plane: %v", err)
-		writeErr(w, http.StatusInternalServerError, "presence read plane failed to observe the local ref store")
-		return
-	}
-	writeJSON(w, http.StatusOK, LeaseSessionsResponse{
-		ObservedUnix:     v.ObservedUnix,
-		Source:           leasePlaneSource,
-		Sessions:         orEmptyJSONArray(v.Sessions),
-		ClassifiedLeases: orEmptyJSONArray(v.ClassifiedLeases),
-	})
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func orEmptyJSONArray(m json.RawMessage) json.RawMessage {

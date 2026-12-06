@@ -49,12 +49,45 @@ var leaseWriteMu sync.Mutex
 
 func SetLeaseWriteFunc(fn LeaseWriteFunc) { leaseWriteFn = fn }
 
+func (s *Server) executeLeaseWrite(ctx context.Context, op string, req LeaseWriteRequest) (LeaseWriteResult, int, string) {
+	fn := leaseWriteFn
+	if fn == nil {
+		return LeaseWriteResult{}, http.StatusNotFound, "lease write plane is not configured for this deployment"
+	}
+	if op == "" || strings.Contains(op, "/") || !knownLeaseOp(op) {
+		return LeaseWriteResult{}, http.StatusNotFound, "unknown lease write verb (use acquire, renew, or release)"
+	}
+	if req.ID == "" {
+		return LeaseWriteResult{}, http.StatusBadRequest, "lease write requires a non-empty id"
+	}
+
+	callCtx, cancel := context.WithTimeout(ctx, leaseWriteTimeout)
+	defer cancel()
+
+	leaseWriteMu.Lock()
+	res, err := fn(callCtx, op, req)
+	leaseWriteMu.Unlock()
+	if err != nil {
+		s.logf("gateway: lease write plane (%s %s): %v", op, req.ID, err)
+		return LeaseWriteResult{}, http.StatusInternalServerError, "lease write plane failed to arbitrate against the local ref store"
+	}
+
+	res.Op = op
+	if res.ID == "" {
+		res.ID = req.ID
+	}
+	if res.ObservedUnix == 0 {
+		res.ObservedUnix = time.Now().Unix()
+	}
+	res.Source = leaseWriteSource
+	return res, http.StatusOK, ""
+}
+
 func (s *Server) handleLeaseWrite(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
-	fn := leaseWriteFn
-	if fn == nil {
+	if leaseWriteFn == nil {
 		writeErr(w, http.StatusNotFound, "lease write plane is not configured for this deployment")
 		return
 	}
@@ -68,31 +101,11 @@ func (s *Server) handleLeaseWrite(w http.ResponseWriter, r *http.Request) {
 	if !decodeRequestBody(w, r, &req) {
 		return
 	}
-	if req.ID == "" {
-		writeErr(w, http.StatusBadRequest, "lease write requires a non-empty id")
+	res, status, errMsg := s.executeLeaseWrite(r.Context(), op, req)
+	if status != http.StatusOK {
+		writeErr(w, status, errMsg)
 		return
 	}
-
-	ctx, cancel := context.WithTimeout(r.Context(), leaseWriteTimeout)
-	defer cancel()
-
-	leaseWriteMu.Lock()
-	res, err := fn(ctx, op, req)
-	leaseWriteMu.Unlock()
-	if err != nil {
-		s.logf("gateway: lease write plane (%s %s): %v", op, req.ID, err)
-		writeErr(w, http.StatusInternalServerError, "lease write plane failed to arbitrate against the local ref store")
-		return
-	}
-
-	res.Op = op
-	if res.ID == "" {
-		res.ID = req.ID
-	}
-	if res.ObservedUnix == 0 {
-		res.ObservedUnix = time.Now().Unix()
-	}
-	res.Source = leaseWriteSource
 	writeJSON(w, http.StatusOK, res)
 }
 
