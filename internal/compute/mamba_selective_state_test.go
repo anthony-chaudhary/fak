@@ -25,7 +25,7 @@ func TestSelectiveStateUpdateDecode(t *testing.T) {
 	b := []float32{1, 0.5, 0, 0}
 	c := []float32{1, 1, 0, 0}
 	d := []float32{0.25, 0.5}
-	z := []float32{1.0, 0.0}
+	z := []float32{1.0, 0.0, 0.0, 0.0}
 
 	out, err := SelectiveStateUpdateDecode(state, indices, x, dt, a, b, c, d, z, batch, dim, dstate)
 	if err != nil {
