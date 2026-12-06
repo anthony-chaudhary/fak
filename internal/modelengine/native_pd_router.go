@@ -19,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"sort"
 	"strconv"
@@ -72,17 +73,57 @@ func DefaultPDPeerLaneFetcher(timeout time.Duration) PDPeerLaneFetcher {
 		if resp.StatusCode != http.StatusOK {
 			return 0, fmt.Errorf("modelengine: P/D peer metrics scrape %s: status %d", controlAddr, resp.StatusCode)
 		}
-		body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+		const maxMetricsBodyBytes = 1 << 20
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxMetricsBodyBytes+1))
 		if err != nil {
 			return 0, err
 		}
-		return ParseActiveLanes(string(body)), nil
+		if len(body) > maxMetricsBodyBytes {
+			return 0, fmt.Errorf("modelengine: P/D peer metrics scrape %s: exposition exceeds %d bytes", controlAddr, maxMetricsBodyBytes)
+		}
+		lanes, err := parseActiveLanesStrict(string(body))
+		if err != nil {
+			return 0, fmt.Errorf("modelengine: P/D peer metrics scrape %s: %w", controlAddr, err)
+		}
+		return lanes, nil
 	}
 }
 
 // pdActiveLanesMetric is the exposition prefix the decode control plane emits
 // per worker; ParseActiveLanes sums its decode-role values.
 const pdActiveLanesMetric = "fak_native_pd_active_lanes{"
+
+func parseActiveLanesStrict(exposition string) (int, error) {
+	total := 0
+	matched := 0
+	for _, line := range strings.Split(exposition, "\n") {
+		line = strings.TrimSpace(line)
+		if !strings.HasPrefix(line, pdActiveLanesMetric) {
+			continue
+		}
+		rest := line[len(pdActiveLanesMetric):]
+		closeIdx := strings.IndexByte(rest, '}')
+		if closeIdx < 0 {
+			return 0, errors.New("malformed active-lane metric line")
+		}
+		if !strings.Contains(rest[:closeIdx], `role="decode"`) {
+			continue
+		}
+		value, err := strconv.Atoi(strings.TrimSpace(rest[closeIdx+1:]))
+		if err != nil || value < 0 {
+			return 0, errors.New("invalid decode-role active-lane value")
+		}
+		if total > math.MaxInt-value {
+			return 0, errors.New("decode-role active-lane sum overflow")
+		}
+		total += value
+		matched++
+	}
+	if matched == 0 {
+		return 0, errors.New("no valid decode-role active-lane observation")
+	}
+	return total, nil
+}
 
 // ParseActiveLanes sums the decode-role active-lane gauges in one Prometheus
 // text exposition. Lines that do not carry a well-formed
