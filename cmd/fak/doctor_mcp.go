@@ -80,6 +80,12 @@ func diagnoseMCP(server, configPath, explicit string, explicitArgs []string, tim
 	add := func(s doctorMCPStage) { rep.Stages = append(rep.Stages, s) }
 	command, args := strings.TrimSpace(explicit), explicitArgs
 	if command == "" {
+		if server == "fak_guard" {
+			if fgCause, fgDetail, fgRem := diagnoseCodexFakGuardMCPTransport(configPath, ""); fgCause != "" && fgCause != "INVALID_EMPTY_URL" {
+				add(doctorMCPStage{Name: "config_parse", Status: "fail", Cause: fgCause, Detail: fgDetail, Remediation: fgRem})
+				return rep
+			}
+		}
 		var err error
 		var source string
 		command, args, source, err = resolveCodexMCPEntry(configPath, server)

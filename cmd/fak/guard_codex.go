@@ -160,9 +160,17 @@ func guardCodexConfigArgs(gwURL, apiKeyEnv, model string, codexHome ...string) [
 		"-c", "model_providers." + id + ".base_url=" + q(base),
 		"-c", "model_providers." + id + ".wire_api=" + q("responses"),
 		"-c", "model_providers." + id + ".env_key=" + q(envKey),
-		"-c", "mcp_servers.fak_guard.url=" + q(guardCodexMCPURL(gwURL)),
 	}
-	if codexConfigHasMCPServerFak(effectiveCodexConfigFile(home)) {
+	cfgPath := effectiveCodexConfigFile(home)
+	if mcpURL := guardCodexMCPURL(gwURL); mcpURL != "" {
+		hasSection, hasCommand, _, _ := codexConfigMCPServerTransport(cfgPath, "fak_guard")
+		if hasSection && hasCommand {
+			args = append(args, "-c", "mcp_servers.fak_guard={url="+q(mcpURL)+"}")
+		} else {
+			args = append(args, "-c", "mcp_servers.fak_guard.url="+q(mcpURL))
+		}
+	}
+	if codexConfigHasMCPServerFak(cfgPath) {
 		args = append(args, "-c", "mcp_servers.fak.enabled=false")
 	}
 	if effort != "" {
@@ -229,6 +237,74 @@ func codexConfigHasMCPServerFak(path string) bool {
 		}
 	}
 	return false
+}
+
+func codexConfigMCPServerTransport(path, server string) (hasSection, hasCommand, hasURL bool, err error) {
+	if strings.TrimSpace(path) == "" || strings.TrimSpace(server) == "" {
+		return false, false, false, nil
+	}
+	b, readErr := os.ReadFile(path)
+	if readErr != nil {
+		return false, false, false, readErr
+	}
+	target := "mcp_servers." + strings.TrimSpace(server)
+	inSection := false
+	for _, raw := range strings.Split(string(b), "\n") {
+		line := strings.TrimSpace(strings.SplitN(raw, "#", 2)[0])
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[") && strings.HasSuffix(line, "]") {
+			inner := strings.TrimSpace(strings.Trim(line, "[]"))
+			inner = strings.ReplaceAll(inner, `"`, "")
+			inner = strings.ReplaceAll(inner, `'`, "")
+			inner = strings.ReplaceAll(inner, ` `, "")
+			inSection = inner == target
+			if inSection {
+				hasSection = true
+			}
+			continue
+		}
+		if !inSection {
+			continue
+		}
+		key, val, ok := strings.Cut(line, "=")
+		if !ok {
+			continue
+		}
+		k := strings.TrimSpace(key)
+		v := strings.TrimSpace(val)
+		if k == "command" && v != "" && v != `""` && v != `''` {
+			hasCommand = true
+		}
+		if k == "url" && v != "" && v != `""` && v != `''` {
+			hasURL = true
+		}
+	}
+	return hasSection, hasCommand, hasURL, nil
+}
+
+func diagnoseCodexFakGuardMCPTransport(configPath, gwURL string) (cause, detail, remediation string) {
+	if strings.TrimSpace(gwURL) != "" && guardCodexMCPURL(gwURL) == "" {
+		return "INVALID_EMPTY_URL", "gateway URL produced an empty mcp_servers.fak_guard.url", "pass a non-empty gateway URL before launching guarded Codex"
+	}
+	hasSection, hasCommand, hasURL, err := codexConfigMCPServerTransport(configPath, "fak_guard")
+	if err != nil {
+		if strings.TrimSpace(gwURL) == "" {
+			return "INVALID_EMPTY_URL", "gateway URL is empty; mcp_servers.fak_guard.url would be empty", "start or pass a non-empty gateway URL before launching guarded Codex"
+		}
+		return "", "ok", ""
+	}
+	if hasSection && hasCommand {
+		return "CONFLICTING_STDIO_TRANSPORT", "config.toml [mcp_servers.fak_guard] defines command (stdio) which collides with -c mcp_servers.fak_guard.url=... (streamable HTTP) and triggers invalid transport in mcp_servers.fak_guard", "remove command from [mcp_servers.fak_guard] in " + configPath + " or let fak guard replace the mcp_servers.fak_guard table"
+	}
+	if hasSection && !hasCommand && !hasURL {
+		return "INCOMPLETE_MCP_TABLE", "config.toml [mcp_servers.fak_guard] has neither command nor url; child startups without -c mcp_servers.fak_guard.url=... fail with invalid transport in mcp_servers.fak_guard", "remove orphan [mcp_servers.fak_guard] from " + configPath + " or set url in config.toml"
+	}
+	if strings.TrimSpace(gwURL) == "" && !hasURL && !hasCommand {
+		return "INVALID_EMPTY_URL", "gateway URL is empty; mcp_servers.fak_guard.url would be empty", "start or pass a non-empty gateway URL before launching guarded Codex"
+	}
+	return "", "ok", ""
 }
 
 func guardCodexConfiguredModel(model string) string {

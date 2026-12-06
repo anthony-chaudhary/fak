@@ -1001,3 +1001,62 @@ func TestGuardCodexSandboxProtectedPathContainment(t *testing.T) {
 		t.Fatalf("SafeSandboxAccess returned error for contained violation: %v", err)
 	}
 }
+
+func TestGuardCodexFakGuardMCPTransportDiagnosisAndOverride(t *testing.T) {
+	t.Setenv(guardCodexReasoningEffortEnv, "")
+
+	t.Run("omits empty url when gateway url is blank", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("CODEX_HOME", dir)
+		got := guardCodexConfigArgs("", "", "", dir)
+		for _, a := range got {
+			if strings.Contains(a, "mcp_servers.fak_guard") {
+				t.Fatalf("unexpected fak_guard arg for empty gateway URL: %v", got)
+			}
+		}
+		cause, _, _ := diagnoseCodexFakGuardMCPTransport(filepath.Join(dir, "config.toml"), "")
+		if cause != "INVALID_EMPTY_URL" {
+			t.Fatalf("cause = %q, want INVALID_EMPTY_URL", cause)
+		}
+	})
+
+	t.Run("replaces conflicting stdio fak_guard table and diagnoses conflict", func(t *testing.T) {
+		dir := t.TempDir()
+		t.Setenv("CODEX_HOME", dir)
+		cfg := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(cfg, []byte("[mcp_servers.fak_guard]\ncommand = \"fak\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		got := guardCodexConfigArgs("http://127.0.0.1:8137", "", "", dir)
+		if !containsArg(got, `mcp_servers.fak_guard={url="http://127.0.0.1:8137/mcp"}`) {
+			t.Fatalf("expected full table override for conflicting stdio config: %v", got)
+		}
+		if containsArg(got, `mcp_servers.fak_guard.url="http://127.0.0.1:8137/mcp"`) {
+			t.Fatalf("dotted url override would merge with command: %v", got)
+		}
+		cause, _, _ := diagnoseCodexFakGuardMCPTransport(cfg, "http://127.0.0.1:8137")
+		if cause != "CONFLICTING_STDIO_TRANSPORT" {
+			t.Fatalf("cause = %q, want CONFLICTING_STDIO_TRANSPORT", cause)
+		}
+		rep := diagnoseMCP("fak_guard", cfg, "", nil, 0)
+		if rep.OK || len(rep.Stages) == 0 || rep.Stages[0].Cause != "CONFLICTING_STDIO_TRANSPORT" {
+			t.Fatalf("unexpected doctor report: %+v", rep)
+		}
+	})
+
+	t.Run("diagnoses incomplete fak_guard table without transport", func(t *testing.T) {
+		dir := t.TempDir()
+		cfg := filepath.Join(dir, "config.toml")
+		if err := os.WriteFile(cfg, []byte("[mcp_servers.fak_guard]\nenabled = true\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		cause, _, _ := diagnoseCodexFakGuardMCPTransport(cfg, "http://127.0.0.1:8137")
+		if cause != "INCOMPLETE_MCP_TABLE" {
+			t.Fatalf("cause = %q, want INCOMPLETE_MCP_TABLE", cause)
+		}
+		rep := diagnoseMCP("fak_guard", cfg, "", nil, 0)
+		if rep.OK || len(rep.Stages) == 0 || rep.Stages[0].Cause != "INCOMPLETE_MCP_TABLE" {
+			t.Fatalf("unexpected doctor report: %+v", rep)
+		}
+	})
+}
