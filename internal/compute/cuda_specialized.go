@@ -101,15 +101,34 @@ func (c *cudaBackend) attentionNaive(q Tensor, kv KVStore, layer int, grp int, s
 // ON-DEVICE (k_argmax over the resident logits) and copies back only the single winning token
 // id — the full logits vector never crosses the bus. Like Read, the int copy drains g_stream,
 // so it bumps the fence generation (the logits it reduced are now Ready).
+const cudaArgmaxInvalidRowSentinel = -2
+
+type CUDAArgmaxNonFiniteError struct {
+	Detail string
+}
+
+func (e *CUDAArgmaxNonFiniteError) Error() string {
+	return "compute: cuda argmax rejected invalid logits: " + e.Detail
+}
+
 func (c *cudaBackend) Argmax(logits Tensor) int {
+	if logits.Numel() <= 0 {
+		panic(&CUDAArgmaxNonFiniteError{Detail: "empty logits"})
+	}
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	if id, ok := c.slotArgmaxLocked(logits); ok {
 		atomic.AddUint64(&c.fenceGen, 1)
+		if id == cudaArgmaxInvalidRowSentinel {
+			panic(&CUDAArgmaxNonFiniteError{Detail: "nonfinite or all-negative-infinity logits"})
+		}
 		return id
 	}
 	id := int(C.fcuda_argmax_f32(c.cf(logits), C.int(logits.Numel())))
 	atomic.AddUint64(&c.fenceGen, 1)
+	if id == cudaArgmaxInvalidRowSentinel {
+		panic(&CUDAArgmaxNonFiniteError{Detail: "nonfinite or all-negative-infinity logits"})
+	}
 	return id
 }
 

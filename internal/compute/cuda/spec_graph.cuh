@@ -742,22 +742,32 @@ extern "C" int fcuda_dsa_index_select_f32(const float *dIndexQ, const float *dIn
 __global__ void k_argmax(const float *L, int n, int *outIdx) {
   __shared__ float vbest[256];
   __shared__ int   ibest[256];
-  float bv = -INFINITY; int bi = 0;
+  __shared__ int   invalid[256];
+  float bv = -INFINITY; int bi = -1; int bad = 0;
   for (int i = threadIdx.x; i < n; i += blockDim.x) {
     float v = L[i];
-    if (v > bv || (v == bv && i < bi)) { bv = v; bi = i; }
+    if (isnan(v) || (isinf(v) && v > 0.0f)) {
+      bad = 1;
+    } else if (isfinite(v)) {
+      if (bi < 0 || v > bv || (v == bv && i < bi)) { bv = v; bi = i; }
+    }
   }
-  vbest[threadIdx.x] = bv; ibest[threadIdx.x] = bi; __syncthreads();
+  vbest[threadIdx.x] = bv; ibest[threadIdx.x] = bi; invalid[threadIdx.x] = bad; __syncthreads();
   for (int s = blockDim.x / 2; s > 0; s >>= 1) {
     if (threadIdx.x < s) {
-      float ov = vbest[threadIdx.x + s]; int oi = ibest[threadIdx.x + s];
-      if (ov > vbest[threadIdx.x] || (ov == vbest[threadIdx.x] && oi < ibest[threadIdx.x])) {
-        vbest[threadIdx.x] = ov; ibest[threadIdx.x] = oi;
+      invalid[threadIdx.x] |= invalid[threadIdx.x + s];
+      int oi = ibest[threadIdx.x + s];
+      if (oi >= 0) {
+        float ov = vbest[threadIdx.x + s];
+        int ci = ibest[threadIdx.x];
+        if (ci < 0 || ov > vbest[threadIdx.x] || (ov == vbest[threadIdx.x] && oi < ci)) {
+          vbest[threadIdx.x] = ov; ibest[threadIdx.x] = oi;
+        }
       }
     }
     __syncthreads();
   }
-  if (threadIdx.x == 0) *outIdx = ibest[0];
+  if (threadIdx.x == 0) *outIdx = (n <= 0 || invalid[0] || ibest[0] < 0) ? -2 : ibest[0];
 }
 // ---- CUDA graph capture/replay (collapse ~600 calls/token -> 1 launch) -----------
 // The decode op-graph has IDENTICAL topology every token (same ops); only kernel/memcpy
@@ -860,7 +870,8 @@ static bool ensure_argmax_idx(void) {
 }
 
 extern "C" int fcuda_argmax_f32(const float *dLogits, int n) {
-  int hIdx = 0;
+  if (!dLogits || n <= 0) return -2;
+  int hIdx = -2;
   if (!ensure_argmax_idx()) return -1; // no-op after the first call; never allocates inside a capture
   if (!fcuda_hotreload_try_argmax(dLogits, n, g_argmax_idx)) {
     FCUDA_TS("k_argmax", 1, k_argmax<<<1, 256, 0, g_stream>>>(dLogits, n, g_argmax_idx));
