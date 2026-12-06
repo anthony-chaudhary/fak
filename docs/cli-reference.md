@@ -1013,3 +1013,38 @@ fak performance-rsi-scorecard compose -snapshot <name> [receipts...]
 - `compose -snapshot string`: snapshot name for the composed evidence. Assembles multiple independent, single-owner section receipts (`cycle`, `improvement`, `provenance`, `learning`, `hardware`) into a consolidated `fak-performance-rsi-evidence/1` payload.
 
 Evaluates evidence across the 16 canonical performance-RSI dimensions, derives the dominant bottleneck via normalized ratio minimization, and reports loop-health grade and performance-RSI debt. For complete architectural specifications and evidence rules, see [Performance-RSI loop doctrine](notes/PERFORMANCE-RSI-LOOP-DOCTRINE.md) and [internal/perfrsiscore](../internal/perfrsiscore/README.md).
+
+## `fak superloop trigger`
+
+Evaluates pure, deterministic, fail-closed loop trigger readiness and emits a `fak-loop-trigger/1` decision receipt without mutating state.
+
+### Usage
+
+```text
+Usage: fak superloop trigger [flags]
+```
+
+### Flags
+
+Matching `fak superloop trigger --help`:
+
+- `-capacity int`: available capacity (default `0`)
+- `-cooldown duration`: minimum interval between runs (default `0s`)
+- `-eligible int`: eligible demand units (default `0`)
+- `-estimated-attention duration`: estimated operator attention cost (default `0s`)
+- `-estimated-wall duration`: estimated wall-clock cost (default `0s`)
+- `-evidence string`: comma-separated stable evidence references
+- `-expected-value float`: expected useful movement (default `0`)
+- `-json`: emit the trigger receipt as JSON
+- `-loop string`: loop identifier (default `"super-loop"`)
+- `-max-source-age duration`: maximum useful evidence age (default `5m0s`)
+- `-observed-at string`: RFC3339 observation time (default now)
+- `-oldest-age duration`: age of oldest eligible demand (default `0s`)
+- `-overlap int`: other owners of the same effect (default `0`)
+- `-required-capacity int`: capacity required (default `1`)
+- `-service-window duration`: maximum useful demand age (default `0s`)
+- `-since-last-run duration`: elapsed time since last completed run (default `0s`)
+- `-source-age duration`: age of trigger evidence (default `0s`)
+- `-value-floor float`: minimum useful movement (default `0`)
+
+Precedence is evaluated fail-closed in order: demand (`NO_DEMAND`), freshness (`INPUT_STALE`), ownership (`ALREADY_OWNED`), capacity (`NO_CAPACITY`), cooldown (`COOLDOWN`), value floor (`BELOW_VALUE_FLOOR`), then deadline/readiness (`DEADLINE` / `DEMAND_READY`). Invalid or negative counts/durations, non-positive `--required-capacity`, blank `--loop` or `--evidence` items, non-RFC3339 `--observed-at`, and unexpected positional arguments exit `2`.

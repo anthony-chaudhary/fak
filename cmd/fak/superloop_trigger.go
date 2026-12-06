@@ -12,7 +12,8 @@ import (
 
 func runSuperloopTrigger(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("superloop trigger", flag.ContinueOnError)
-	fs.SetOutput(stderr)
+	var flagBuf strings.Builder
+	fs.SetOutput(&flagBuf)
 	loop := fs.String("loop", "super-loop", "loop identifier")
 	observed := fs.String("observed-at", "", "RFC3339 observation time (default now)")
 	eligible := fs.Int("eligible", 0, "eligible demand units")
@@ -31,7 +32,18 @@ func runSuperloopTrigger(stdout, stderr io.Writer, argv []string) int {
 	attention := fs.Duration("estimated-attention", 0, "estimated operator attention cost")
 	evidence := fs.String("evidence", "", "comma-separated stable evidence references")
 	asJSON := fs.Bool("json", false, "emit the trigger receipt as JSON")
-	if !parseFlags(fs, argv) {
+	if err := fs.Parse(argv); err != nil {
+		if err == flag.ErrHelp {
+			fmt.Fprintln(stdout, "Usage: fak superloop trigger [flags]")
+			fs.SetOutput(stdout)
+			fs.PrintDefaults()
+			return 0
+		}
+		fmt.Fprint(stderr, flagBuf.String())
+		return 2
+	}
+	if fs.NArg() != 0 {
+		fmt.Fprintf(stderr, "fak superloop trigger: unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
 	now := time.Now().UTC()
@@ -43,13 +55,23 @@ func runSuperloopTrigger(stdout, stderr io.Writer, argv []string) int {
 		}
 		now = parsed
 	}
-	refs := []string{}
-	for _, v := range strings.Split(*evidence, ",") {
-		if v = strings.TrimSpace(v); v != "" {
-			refs = append(refs, v)
+	var refs []string
+	if *evidence != "" {
+		for _, rawRef := range strings.Split(*evidence, ",") {
+			trimmed := strings.TrimSpace(rawRef)
+			if trimmed == "" {
+				fmt.Fprintln(stderr, "fak superloop trigger: invalid --evidence: evidence reference cannot be blank")
+				return 2
+			}
+			refs = append(refs, trimmed)
 		}
 	}
-	r := looptrigger.Evaluate(looptrigger.Input{Loop: *loop, ObservedAt: now, EligibleUnits: *eligible, OldestAge: *oldest, SourceAge: *sourceAge, MaxSourceAge: *maxSourceAge, OverlapCount: *overlap, OfferedCapacity: *offered, RequiredCapacity: *required, SinceLastRun: *since, Cooldown: *cooldown, ServiceWindow: *window, ExpectedValue: *value, ValueFloor: *floor, EstimatedWall: *wall, EstimatedAttention: *attention, EvidenceRefs: refs})
+	in := looptrigger.Input{Loop: *loop, ObservedAt: now, EligibleUnits: *eligible, OldestAge: *oldest, SourceAge: *sourceAge, MaxSourceAge: *maxSourceAge, OverlapCount: *overlap, OfferedCapacity: *offered, RequiredCapacity: *required, SinceLastRun: *since, Cooldown: *cooldown, ServiceWindow: *window, ExpectedValue: *value, ValueFloor: *floor, EstimatedWall: *wall, EstimatedAttention: *attention, EvidenceRefs: refs}
+	if err := looptrigger.Validate(in); err != nil {
+		fmt.Fprintf(stderr, "fak superloop trigger: %v\n", err)
+		return 2
+	}
+	r := looptrigger.Evaluate(in)
 	if *asJSON {
 		return encodeJSONOrFail(stdout, stderr, r, "fak superloop trigger")
 	}

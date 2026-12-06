@@ -355,6 +355,7 @@ fak bench-loop run --apply --loop  # delegate to the local nightrun collection l
 fak superloop list                  the named super loops + their members
 fak superloop explain <name>        the five-property differentiation, super vs normal
 fak superloop walk <name> [--json]  walk the members' status, fold the worst-first plan
+fak superloop trigger [flags]       emit a read-only trigger decision receipt
 fak superloop drive <name> [--lane] walk, ENTER the one worst-first member through the
                                     same admission gate any spawn passes, then re-fold
 fak superloop drive <name> --batch N  ENTER up to N worst-first members whose regions
