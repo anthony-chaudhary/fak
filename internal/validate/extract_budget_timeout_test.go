@@ -17,8 +17,8 @@ import (
 // was not the binding bound, so pointing an operator at it cannot cure the run.
 func TestExtractTipBudgetTimeoutNamesExtractBudgetEnv(t *testing.T) {
 	original := extractCommittedTip
-	extractCommittedTip = func(string, string) (string, error) {
-		return "", &committedtree.BudgetError{Budget: 2 * time.Minute}
+	extractCommittedTip = func(context.Context, string, string) (string, error) {
+		return "", &committedtree.BudgetError{Budget: 2 * time.Minute, ExtractElapsed: 120500 * time.Millisecond, CleanupElapsed: 420 * time.Millisecond}
 	}
 	t.Cleanup(func() { extractCommittedTip = original })
 
@@ -44,7 +44,7 @@ func TestExtractTipBudgetTimeoutNamesExtractBudgetEnv(t *testing.T) {
 		t.Fatalf("failures = %+v, want one extract_tip failure", res.Failures)
 	}
 	detail := res.Failures[0].Detail
-	for _, want := range []string{"FAK_COMMITTEDTREE_EXTRACT_BUDGET", "2m0s", "10m0s"} {
+	for _, want := range []string{"FAK_COMMITTEDTREE_EXTRACT_BUDGET", "2m0s", "10m0s", "extract=2m0.5s", "cleanup=420ms"} {
 		if !strings.Contains(detail, want) {
 			t.Fatalf("extract_tip detail = %q, want it to contain %q", detail, want)
 		}
@@ -68,7 +68,7 @@ func TestExtractTipBudgetTimeoutNamesExtractBudgetEnv(t *testing.T) {
 func TestExtractTipValidationDeadlineKeepsValidationTimeoutDetail(t *testing.T) {
 	original := extractCommittedTip
 	release := make(chan struct{})
-	extractCommittedTip = func(string, string) (string, error) {
+	extractCommittedTip = func(context.Context, string, string) (string, error) {
 		<-release
 		return "", context.Canceled
 	}
@@ -93,5 +93,30 @@ func TestExtractTipValidationDeadlineKeepsValidationTimeoutDetail(t *testing.T) 
 	}
 	if got := res.Failures[0].Detail; got != "validation timeout after 20ms" {
 		t.Fatalf("extract_tip detail = %q, want the validation timeout named", got)
+	}
+}
+
+func TestExtractCommittedTipWithinThreadsCallerContext(t *testing.T) {
+	original := extractCommittedTip
+	seenCtx := make(chan context.Context, 1)
+	extractCommittedTip = func(ctx context.Context, _, _ string) (string, error) {
+		seenCtx <- ctx
+		<-ctx.Done()
+		return "", ctx.Err()
+	}
+	t.Cleanup(func() { extractCommittedTip = original })
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
+	defer cancel()
+	if _, err := extractCommittedTipWithin(ctx, t.TempDir(), "0000000000000000000000000000000000000000"); err == nil {
+		t.Fatal("extractCommittedTipWithin succeeded past deadline")
+	}
+	select {
+	case got := <-seenCtx:
+		if got == nil || got.Err() == nil {
+			t.Fatal("extractCommittedTipWithin did not thread live caller context")
+		}
+	default:
+		t.Fatal("extractCommittedTip was not called")
 	}
 }

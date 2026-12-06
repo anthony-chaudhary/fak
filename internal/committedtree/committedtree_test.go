@@ -688,3 +688,45 @@ func TestSweepStalePreviewReportsUnreadableParent(t *testing.T) {
 		t.Fatalf("missing-parent preview = %+v, %v", got, err)
 	}
 }
+
+func TestExtractContextDistinguishesInnerBudgetFromCallerContext(t *testing.T) {
+	repo := newRepository(t)
+	tree := importFocusedTree(t, repo, []byte("blob\n"))
+
+	t.Setenv(extractionBudgetEnv, "1ns")
+	outerCtx, outerCancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	defer outerCancel()
+
+	dir, err := ExtractContext(outerCtx, repo, tree)
+	if err == nil || dir != "" {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+		t.Fatalf("ExtractContext under 1ns budget = (%q, %v), want error", dir, err)
+	}
+	var budgetErr *BudgetError
+	if !errors.As(err, &budgetErr) {
+		t.Fatalf("ExtractContext error = %T (%v), want *BudgetError", err, err)
+	}
+	if budgetErr.Budget != time.Nanosecond || budgetErr.ExtractElapsed <= 0 {
+		t.Fatalf("BudgetError = %+v, want 1ns budget and positive ExtractElapsed", budgetErr)
+	}
+	if !strings.Contains(err.Error(), "extract=") || !strings.Contains(err.Error(), extractionBudgetEnv) {
+		t.Fatalf("BudgetError string = %q, want extract elapsed and env knob", err.Error())
+	}
+
+	t.Setenv(extractionBudgetEnv, "2m")
+	expiredCtx, expiredCancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer expiredCancel()
+	dir, err = ExtractContext(expiredCtx, repo, tree)
+	if !errors.Is(err, context.DeadlineExceeded) {
+		if dir != "" {
+			_ = os.RemoveAll(dir)
+		}
+		t.Fatalf("ExtractContext with expired caller ctx = (%q, %v), want context.DeadlineExceeded", dir, err)
+	}
+	var expiredBudgetErr *BudgetError
+	if errors.As(err, &expiredBudgetErr) {
+		t.Fatalf("expired caller context misclassified as BudgetError: %v", err)
+	}
+}

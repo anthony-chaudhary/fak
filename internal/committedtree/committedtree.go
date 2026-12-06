@@ -55,10 +55,16 @@ func extractionBudget() time.Duration {
 // is independent of any caller deadline, so the message names the one knob that
 // extends it; it unwraps to context.DeadlineExceeded.
 type BudgetError struct {
-	Budget time.Duration
+	Budget         time.Duration
+	ExtractElapsed time.Duration
+	CleanupElapsed time.Duration
 }
 
 func (e *BudgetError) Error() string {
+	if e.ExtractElapsed > 0 || e.CleanupElapsed > 0 {
+		return fmt.Sprintf("committed tree extraction timed out after %s (extract=%s, cleanup=%s; raise %s to extend this budget): %v",
+			e.Budget, e.ExtractElapsed.Round(time.Millisecond), e.CleanupElapsed.Round(time.Millisecond), extractionBudgetEnv, context.DeadlineExceeded)
+	}
 	return fmt.Sprintf("committed tree extraction timed out after %s (raise %s to extend this budget): %v",
 		e.Budget, extractionBudgetEnv, context.DeadlineExceeded)
 }
@@ -221,7 +227,11 @@ func maybeOpportunisticReap(tempParent string) {
 // Extract resolves no refs: object must already identify a commit or tree. The
 // caller owns the returned temporary directory.
 func Extract(repo, object string) (string, error) {
-	return extractTemp(repo, object, "")
+	return ExtractContext(context.Background(), repo, object)
+}
+
+func ExtractContext(ctx context.Context, repo, object string) (string, error) {
+	return extractTempPathsContext(ctx, repo, object, "", nil)
 }
 
 // ExtractPaths materializes only the given path prefixes of object into a new
@@ -229,11 +239,15 @@ func Extract(repo, object string) (string, error) {
 // behavior as Extract. Each prefix names a file or a directory; a directory
 // prefix selects everything beneath it. At least one prefix is required.
 func ExtractPaths(repo, object string, paths ...string) (string, error) {
+	return ExtractPathsContext(context.Background(), repo, object, paths...)
+}
+
+func ExtractPathsContext(ctx context.Context, repo, object string, paths ...string) (string, error) {
 	cleaned, err := normalizePathPrefixes(paths)
 	if err != nil {
 		return "", err
 	}
-	return extractTempPaths(repo, object, "", cleaned)
+	return extractTempPathsContext(ctx, repo, object, "", cleaned)
 }
 
 // normalizePathPrefixes validates caller prefixes and returns them as clean
@@ -261,19 +275,43 @@ func normalizePathPrefixes(paths []string) ([]string, error) {
 }
 
 func extractTemp(repo, object, tempParent string) (string, error) {
-	return extractTempPaths(repo, object, tempParent, nil)
+	return extractTempPathsContext(context.Background(), repo, object, tempParent, nil)
 }
 
-func extractTempPaths(repo, object, tempParent string, paths []string) (string, error) {
+func extractTempPathsContext(parent context.Context, repo, object, tempParent string, paths []string) (string, error) {
+	if parent == nil {
+		parent = context.Background()
+	}
+	if parent.Err() != nil {
+		return "", fmt.Errorf("committed tree extraction canceled: %w", parent.Err())
+	}
 	maybeOpportunisticReap(tempParent)
 	dir, err := os.MkdirTemp(tempParent, "fak-committed-tree-*")
 	if err != nil {
 		return "", err
 	}
-	ctx, cancel := operationContext(context.Background())
-	defer cancel()
+	budget := extractionBudget()
+	ctx, cancel := context.WithTimeout(context.Background(), budget)
+	ctx = context.WithValue(ctx, budgetKey{}, budget)
+	stopParent := context.AfterFunc(parent, cancel)
+	defer func() {
+		stopParent()
+		cancel()
+	}()
+	start := time.Now()
 	if err := extractPaths(ctx, repo, object, dir, paths); err != nil {
+		extractElapsed := time.Since(start)
+		cleanStart := time.Now()
 		_ = os.RemoveAll(dir)
+		cleanupElapsed := time.Since(cleanStart)
+		if parent.Err() != nil {
+			return "", fmt.Errorf("committed tree extraction canceled: %w", parent.Err())
+		}
+		var budgetErr *BudgetError
+		if errors.As(err, &budgetErr) {
+			budgetErr.ExtractElapsed = extractElapsed
+			budgetErr.CleanupElapsed = cleanupElapsed
+		}
 		return "", err
 	}
 	return dir, nil

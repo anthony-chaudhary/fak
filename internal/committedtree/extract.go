@@ -4,6 +4,8 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
+	"sync"
 )
 
 func extractPaths(ctx context.Context, repo, object, dir string, paths []string) error {
@@ -31,14 +33,88 @@ func extractWithGitPaths(parentCtx context.Context, repo, object, dir string, pa
 		return err
 	}
 	files := make([]archiveEntry, 0, len(entries))
+	targets := make([]string, 0, len(entries))
+	seenDirs := make(map[string]struct{}, len(entries)/4+1)
 	for _, entry := range entries {
-		if entry.gitMode != symlinkMode {
-			files = append(files, entry)
+		if entry.gitMode == symlinkMode {
+			continue
 		}
+		target, err := safeJoin(dir, entry.path)
+		if err != nil {
+			return err
+		}
+		parent := filepath.Dir(target)
+		if parent != dir {
+			if _, ok := seenDirs[parent]; !ok {
+				if parentCtx.Err() != nil {
+					return extractionStopError(parentCtx)
+				}
+				if err := os.MkdirAll(parent, 0o755); err != nil {
+					return err
+				}
+				seenDirs[parent] = struct{}{}
+			}
+		}
+		files = append(files, entry)
+		targets = append(targets, target)
 	}
-	return forEachBlob(parentCtx, repo, files, command, func(i int, data []byte) error {
-		return writeBlobFile(dir, files[i], data)
+	if len(files) < 16 {
+		return forEachBlob(parentCtx, repo, files, command, func(i int, data []byte) error {
+			return writeBlobOnly(targets[i], files[i].gitMode, data)
+		})
+	}
+
+	workers := runtime.GOMAXPROCS(0)
+	if workers > 8 {
+		workers = 8
+	}
+	if workers < 2 {
+		workers = 2
+	}
+	type writeJob struct {
+		idx  int
+		data []byte
+	}
+	writeCtx, cancelWrite := context.WithCancel(parentCtx)
+	defer cancelWrite()
+	jobs := make(chan writeJob, 16)
+	var errOnce sync.Once
+	var firstErr error
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for job := range jobs {
+				if writeCtx.Err() != nil {
+					continue
+				}
+				if err := writeBlobOnly(targets[job.idx], files[job.idx].gitMode, job.data); err != nil {
+					errOnce.Do(func() {
+						firstErr = err
+						cancelWrite()
+					})
+				}
+			}
+		}()
+	}
+	readErr := forEachBlob(writeCtx, repo, files, command, func(i int, data []byte) error {
+		select {
+		case jobs <- writeJob{idx: i, data: data}:
+			return nil
+		case <-writeCtx.Done():
+			return writeCtx.Err()
+		}
 	})
+	close(jobs)
+	wg.Wait()
+	if parentCtx.Err() != nil {
+		return extractionStopError(parentCtx)
+	}
+	if firstErr != nil {
+		return firstErr
+	}
+	return readErr
 }
 
 func writeBlobFile(root string, entry archiveEntry, data []byte) error {
@@ -49,10 +125,12 @@ func writeBlobFile(root string, entry archiveEntry, data []byte) error {
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
 		return err
 	}
-	// Match git archive's regular-file modes while ensuring the owner can
-	// complete the write under the caller's umask.
+	return writeBlobOnly(target, entry.gitMode, data)
+}
+
+func writeBlobOnly(target, gitMode string, data []byte) error {
 	perm := os.FileMode(0o644)
-	if entry.gitMode == executableFileMode {
+	if gitMode == executableFileMode {
 		perm = 0o755
 	}
 	f, err := os.OpenFile(target, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, perm|0o600)

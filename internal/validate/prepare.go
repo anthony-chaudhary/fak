@@ -73,7 +73,7 @@ func prepareValidateWorkspace(req validateWorkspaceRequest) (preparedValidateWor
 		}
 		var budgetErr *committedtree.BudgetError
 		if req.ctx.Err() == nil && errors.As(err, &budgetErr) {
-			detail = extractBudgetTimeoutDetail(budgetErr.Budget, time.Duration(req.result.TimeoutMS)*time.Millisecond)
+			detail = extractBudgetTimeoutDetail(budgetErr, time.Duration(req.result.TimeoutMS)*time.Millisecond)
 			phase.finishAs("timeout", detail)
 			return preparedValidateWorkspace{}, finishValidateTimeoutDetail(req.stdout, req.result, req.recorder, "extract_tip", detail, req.asJSON), true
 		}

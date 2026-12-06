@@ -1092,7 +1092,7 @@ func extractCommittedTipWithin(ctx context.Context, repo, tip string) (string, e
 	// still running, so it must not read the swappable package variable.
 	extract := extractCommittedTip
 	go func() {
-		dir, err := extract(repo, tip)
+		dir, err := extract(ctx, repo, tip)
 		if ctx.Err() != nil && dir != "" {
 			_ = os.RemoveAll(dir)
 			dir = ""
@@ -1335,9 +1335,13 @@ func finishValidateTimeout(stdout io.Writer, res *validateResult, recorder *vali
 // extractBudgetTimeoutDetail explains a tip extraction stopped by the
 // committed-tree budget while the validation deadline was still live: raising
 // the validation timeout cannot cure it, so the detail names the binding knob.
-func extractBudgetTimeoutDetail(budget, validateTimeout time.Duration) string {
+func extractBudgetTimeoutDetail(budgetErr *committedtree.BudgetError, validateTimeout time.Duration) string {
+	if budgetErr.ExtractElapsed > 0 || budgetErr.CleanupElapsed > 0 {
+		return fmt.Sprintf("committed tree extraction timed out after its own %s budget (extract=%s, cleanup=%s), inside the %s validation timeout; raise %s (e.g. %s=10m), a longer validation timeout cannot cure this",
+			budgetErr.Budget, budgetErr.ExtractElapsed.Round(time.Millisecond), budgetErr.CleanupElapsed.Round(time.Millisecond), validateTimeout, committedtree.ExtractionBudgetEnv, committedtree.ExtractionBudgetEnv)
+	}
 	return fmt.Sprintf("committed tree extraction timed out after its own %s budget, inside the %s validation timeout; raise %s (e.g. %s=10m), a longer validation timeout cannot cure this",
-		budget, validateTimeout, committedtree.ExtractionBudgetEnv, committedtree.ExtractionBudgetEnv)
+		budgetErr.Budget, validateTimeout, committedtree.ExtractionBudgetEnv, committedtree.ExtractionBudgetEnv)
 }
 
 func finishValidateTimeoutDetail(stdout io.Writer, res *validateResult, recorder *validateRecorder, phase, detail string, asJSON bool) int {
@@ -1406,6 +1410,11 @@ func renderValidate(w io.Writer, res validateResult) {
 	if res.TimedOut {
 		fmt.Fprintf(w, "PARTIAL: validation timed out after %s during %s\n",
 			time.Duration(res.ElapsedMS)*time.Millisecond, validateTimeoutPhase(res))
+		for _, f := range res.Failures {
+			if f.Detail != "" {
+				fmt.Fprintf(w, "  %s: %s\n", f.Step, f.Detail)
+			}
+		}
 		fmt.Fprintf(w, "  overlays checked: %d; skipped: %d\n", len(res.Overlays.Checked), len(res.Overlays.Skipped))
 		if len(res.SkippedPhases) > 0 {
 			fmt.Fprintf(w, "  phases not run: %s\n", strings.Join(res.SkippedPhases, ", "))

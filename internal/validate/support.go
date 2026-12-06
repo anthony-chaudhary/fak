@@ -53,7 +53,7 @@ func resolveRootWithin(ctx context.Context, explicit string) string {
 	return strings.TrimSpace(string(out))
 }
 
-var extractCommittedTip = committedtree.Extract
+var extractCommittedTip = committedtree.ExtractContext
 
 type goPkg struct {
 	ImportPath string
