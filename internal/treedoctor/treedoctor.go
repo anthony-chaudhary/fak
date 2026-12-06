@@ -306,9 +306,6 @@ func Sweep(ctx context.Context, run Runner, opts Options, apply bool) (Report, [
 	// pressure) can never make the sweep fire a `git worktree prune` it did not earn.
 	prunedWorktree := false
 	for _, w := range rep.Worktrees {
-		if !w.Prunable {
-			continue
-		}
 		kind := "merged worktree"
 		if w.IsWorker {
 			kind = "orphan worker worktree"
@@ -320,7 +317,14 @@ func Sweep(ctx context.Context, run Runner, opts Options, apply bool) (Report, [
 			actions = append(actions, "archive required before pruning "+kind+" "+w.Path)
 			continue
 		}
+		if !w.Prunable {
+			continue
+		}
 		if apply {
+			if porc, code, rerr := run(ctx, w.Path, "status", "--porcelain"); rerr != nil || code != 0 || strings.TrimSpace(porc) != "" {
+				actions = append(actions, "refusing to prune "+kind+" "+w.Path+": became dirty or unreadable at sweep time")
+				continue
+			}
 			_, _ = workerworktree.PreserveWorktreeReceipts(opts.RepoRoot, w.Path)
 			_, _, _ = run(ctx, opts.RepoRoot, "worktree", "unlock", w.Path)
 			if _, _, err := run(ctx, opts.RepoRoot, "worktree", "remove", "--force", w.Path); err == nil {
@@ -513,9 +517,11 @@ func diagnoseWorktrees(ctx context.Context, run Runner, repoRoot, trunk string, 
 		default:
 			s.Prunable = true
 		}
-		// Any candidate can contain its only useful diff, regardless of its name
-		// or merged HEAD. Sweep must preserve that content until it is archived.
-		s.Archive = s.Prunable && s.DirtyN > 0
+		if s.Prunable && s.DirtyN > 0 {
+			s.Prunable = false
+			s.Archive = true
+			s.Keep = "dirty — archive required"
+		}
 		states = append(states, s)
 	}
 	return states

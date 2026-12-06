@@ -110,7 +110,7 @@ func TestSweepRequiresCleanStatusBeforeRemovingMergedWorktree(t *testing.T) {
 		wantArchive  bool
 		wantPrunable bool
 	}{
-		{name: "tracked and untracked changes", status: " M tracked.go\n?? unfinished.go\n", wantDirty: 2, wantArchive: true, wantPrunable: true},
+		{name: "tracked and untracked changes", status: " M tracked.go\n?? unfinished.go\n", wantDirty: 2, wantArchive: true, wantPrunable: false},
 		{name: "status nonzero exit", statusCode: 128, wantDirty: -1},
 		{name: "status runner failure", statusErr: errors.New("status unavailable"), wantDirty: -1},
 		{name: "clean merged tree", wantPrunable: true},
@@ -535,5 +535,103 @@ func TestDiagnoseDefersOldSelfUpdateWorktreeToOwnerAwareGC(t *testing.T) {
 	}
 	if !byPath[ordinaryWT].Prunable {
 		t.Fatalf("ordinary old merged worktree lost generic prune behavior: %+v", byPath[ordinaryWT])
+	}
+}
+
+func TestSweepKeepsDirtyOrdinaryMergedWorktreeWithRealGit(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git unavailable")
+	}
+	main := t.TempDir()
+	gitIn := func(dir string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	gitIn(main, "init", "-b", "main")
+	gitIn(main, "config", "user.email", "treedoctor@test")
+	gitIn(main, "config", "user.name", "treedoctor")
+	if err := os.WriteFile(filepath.Join(main, "tracked.txt"), []byte("ORIGINAL-TRACKED-CONTENT\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(main, "add", ".")
+	gitIn(main, "commit", "-m", "seed")
+
+	wt := filepath.Join(t.TempDir(), "ordinary-merged")
+	gitIn(main, "worktree", "add", "-b", "wt-branch", wt)
+
+	const stagedBytes = "STAGED-INDEX-BYTES-42\n"
+	const unstagedBytes = "UNSTAGED-WORKING-TREE-BYTES-99\n"
+	if err := os.WriteFile(filepath.Join(wt, "staged.txt"), []byte(stagedBytes), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gitIn(wt, "add", "staged.txt")
+	if err := os.WriteFile(filepath.Join(wt, "tracked.txt"), []byte(unstagedBytes), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-time.Hour)
+	for _, p := range []string{wt, filepath.Join(wt, "staged.txt"), filepath.Join(wt, "tracked.txt")} {
+		if err := os.Chtimes(p, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	run := func(ctx context.Context, dir string, args ...string) (string, int, error) {
+		cmd := exec.CommandContext(ctx, "git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		s := string(out)
+		if err == nil {
+			return s, 0, nil
+		}
+		var ee *exec.ExitError
+		if errors.As(err, &ee) {
+			return s, ee.ExitCode(), nil
+		}
+		return s, -1, err
+	}
+
+	rep := Diagnose(context.Background(), run, Options{RepoRoot: main, Trunk: "main", Now: time.Now().Add(time.Hour)})
+	var target *WorktreeState
+	for i := range rep.Worktrees {
+		if rep.Worktrees[i].Path == wt {
+			target = &rep.Worktrees[i]
+		}
+	}
+	if target == nil {
+		t.Fatalf("ordinary merged worktree not classified: %+v", rep.Worktrees)
+	}
+	if !target.Merged || target.IsWorker || target.Prunable || !target.Archive || target.DirtyN <= 0 {
+		t.Fatalf("dirty merged worktree must be non-prunable and archive-required: %+v", *target)
+	}
+
+	rep2, actions := Sweep(context.Background(), run, Options{RepoRoot: main, Trunk: "main", Now: time.Now().Add(time.Hour)}, true)
+	_ = rep2
+	if joined := strings.Join(actions, "\n"); !strings.Contains(joined, "archive required before pruning") {
+		t.Fatalf("missing archive-required action: %v", actions)
+	}
+	if _, err := os.Stat(filepath.Join(wt, "staged.txt")); err != nil {
+		t.Fatalf("worktree removed despite dirty content: %v", err)
+	}
+	headless := exec.Command("git", "show", ":staged.txt")
+	headless.Dir = wt
+	stagedOut, err := headless.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git show :staged.txt: %v\n%s", err, stagedOut)
+	}
+	if string(stagedOut) != stagedBytes {
+		t.Fatalf("staged bytes changed: %q", stagedOut)
+	}
+	raw, err := os.ReadFile(filepath.Join(wt, "tracked.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != unstagedBytes {
+		t.Fatalf("unstaged bytes changed: %q", raw)
 	}
 }
