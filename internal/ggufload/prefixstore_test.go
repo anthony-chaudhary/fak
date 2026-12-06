@@ -251,3 +251,146 @@ func TestKVPageSnapshotStoreEnvAndSpanCopier(t *testing.T) {
 		t.Fatalf("expected 1 adapted Ink2CopySpans call, got %d", a.calls)
 	}
 }
+
+func TestKVPageSnapshotStoreTenantTrieIsolation(t *testing.T) {
+	layout := kvcache.LayoutDesc{
+		Arch:       "qwen3.8",
+		Precision:  kvcache.PrecisionNVFP4,
+		Layers:     2,
+		KVHeads:    4,
+		HeadDim:    32,
+		Layout:     kvcache.LayoutPaged,
+		PageTokens: 16,
+	}
+	dir := t.TempDir()
+	shared := seqTokens(8, 1000)
+	sample := makeTestSnapshot(layout, shared, 1)
+	st, err := NewKVPageSnapshotStore(KVPageSnapshotStoreConfig{
+		CapBytes:     sample.Bytes() * 2,
+		MinTokens:    4,
+		Layout:       layout,
+		DiskDir:      dir,
+		DiskCapBytes: 1 << 20,
+	})
+	if err != nil {
+		t.Fatalf("NewKVPageSnapshotStore: %v", err)
+	}
+	defer st.Close()
+
+	snapA := makeTestSnapshot(layout, shared, 11)
+	snapA.Tenant = "tenant-a"
+	st.Put(snapA)
+
+	query := append(append([]int(nil), shared...), 999)
+	if got := st.LookupForTenant("tenant-a", query); got == nil || len(got.Tokens) != len(shared) || got.Tenant != "tenant-a" {
+		t.Fatalf("tenant-a lookup = %+v, want len %d", got, len(shared))
+	}
+	if got := st.LookupForTenant("tenant-b", query); got != nil {
+		t.Fatalf("tenant-b must not hit tenant-a entry: %+v", got)
+	}
+	if got := st.Lookup(query); got != nil {
+		t.Fatalf("default tenant must not hit tenant-a entry: %+v", got)
+	}
+
+	branchPrompt := append(append([]int(nil), shared[:6]...), 777, 888)
+	if b := st.BranchForTenant("tenant-a", branchPrompt, 0, nil, -1); b != 6 {
+		t.Fatalf("tenant-a Branch = %d, want 6", b)
+	}
+	if b := st.BranchForTenant("tenant-b", branchPrompt, 0, nil, -1); b != 0 {
+		t.Fatalf("tenant-b Branch = %d, want 0", b)
+	}
+
+	snapADup := makeTestSnapshot(layout, shared, 12)
+	snapADup.Tenant = "tenant-a"
+	st.Put(snapADup)
+	if stats := st.Stats(); stats.Entries != 1 {
+		t.Fatalf("dedup entries = %d, want 1", stats.Entries)
+	}
+
+	snapB1 := makeTestSnapshot(layout, seqTokens(8, 2000), 21)
+	snapB1.Tenant = "tenant-b"
+	snapB2 := makeTestSnapshot(layout, seqTokens(8, 3000), 22)
+	snapB2.Tenant = "tenant-b"
+	st.Put(snapB1)
+	st.Put(snapB2)
+
+	if got := st.LookupForTenant("tenant-b", query); got != nil {
+		t.Fatalf("tenant-b must not hit spilled tenant-a disk entry: %+v", got)
+	}
+	if got := st.LookupForTenant("tenant-a", query); got == nil || got.Tenant != "tenant-a" {
+		t.Fatalf("tenant-a disk reload failed: %+v", got)
+	}
+	if stats := st.Stats(); stats.DiskHits != 1 {
+		t.Fatalf("DiskHits = %d, want 1", stats.DiskHits)
+	}
+}
+
+func TestKVPageSnapshotStoreTrieScale2000(t *testing.T) {
+	layout := kvcache.LayoutDesc{
+		Arch:       "qwen3.8",
+		Precision:  kvcache.PrecisionNVFP4,
+		Layers:     2,
+		KVHeads:    4,
+		HeadDim:    32,
+		Layout:     kvcache.LayoutPaged,
+		PageTokens: 16,
+	}
+	const totalEntries = 2400
+	wantEntries := totalEntries + totalEntries/3
+	sample := makeTestSnapshot(layout, seqTokens(12, 1), 1)
+	st, err := NewKVPageSnapshotStore(KVPageSnapshotStoreConfig{
+		CapBytes:  sample.Bytes() * int64(wantEntries+64),
+		MinTokens: 4,
+		Layout:    layout,
+	})
+	if err != nil {
+		t.Fatalf("NewKVPageSnapshotStore: %v", err)
+	}
+
+	tenants := []string{"t0", "t1", "t2", "t3"}
+	for i := 0; i < totalEntries; i++ {
+		toks := []int{1, 2, 3, 4, i / 100, i % 100, 10000 + i, 20000 + i}
+		snap := makeTestSnapshot(layout, toks, byte(i))
+		snap.Tenant = tenants[i%len(tenants)]
+		st.Put(snap)
+		if i%3 == 0 {
+			longToks := append(append([]int(nil), toks...), 30000+i, 40000+i)
+			longSnap := makeTestSnapshot(layout, longToks, byte(i+1))
+			longSnap.Tenant = snap.Tenant
+			st.Put(longSnap)
+		}
+	}
+
+	if got := st.Stats().Entries; got != wantEntries {
+		t.Fatalf("Entries = %d, want %d", got, wantEntries)
+	}
+
+	for i := 0; i < totalEntries; i += 37 {
+		tenant := tenants[i%len(tenants)]
+		otherTenant := tenants[(i+1)%len(tenants)]
+		base := []int{1, 2, 3, 4, i / 100, i % 100, 10000 + i, 20000 + i}
+		query := append(append([]int(nil), base...), 30000+i, 40000+i, 99999)
+		hit := st.LookupForTenant(tenant, query)
+		wantLen := 8
+		if i%3 == 0 {
+			wantLen = 10
+		}
+		if hit == nil || len(hit.Tokens) != wantLen {
+			t.Fatalf("i=%d tenant=%s lookup len=%v, want %d", i, tenant, hit, wantLen)
+		}
+		if cross := st.LookupForTenant(otherTenant, query); cross != nil {
+			t.Fatalf("i=%d cross-tenant hit from %s into %s", i, otherTenant, tenant)
+		}
+		branchQuery := append(append([]int(nil), base[:6]...), 88888, 77777)
+		if b := st.BranchForTenant(tenant, branchQuery, 0, nil, -1); b != 6 {
+			t.Fatalf("i=%d tenant=%s Branch = %d, want 6", i, tenant, b)
+		}
+	}
+
+	st.capBytes = sample.Bytes() * 16
+	st.evictRAMToCap()
+	post := st.Stats()
+	if post.HeldBytes > st.capBytes || post.Entries >= wantEntries {
+		t.Fatalf("post-eviction stats = %+v, cap=%d", post, st.capBytes)
+	}
+}

@@ -30,6 +30,7 @@ var (
 )
 
 type kvPageDiskEntry struct {
+	tenant    string
 	tokens    []int
 	layout    kvcache.LayoutDesc
 	file      string
@@ -61,8 +62,12 @@ func NewKVPageSnapshotDisk(dir string, capBytes int64) *KVPageSnapshotDisk {
 	}
 }
 
-func kvPageDiskFilename(tokens []int) string {
+func kvPageDiskFilename(tenant string, tokens []int) string {
 	h := sha256.New()
+	if tenant != "" {
+		_, _ = h.Write([]byte(tenant))
+		_, _ = h.Write([]byte{0})
+	}
 	var buf [8]byte
 	for _, t := range tokens {
 		binary.LittleEndian.PutUint64(buf[:], uint64(int64(t)))
@@ -129,17 +134,21 @@ func DecodeKVPageSnapshotSlab(data []byte, expected *kvcache.LayoutDesc) (*KVPag
 }
 
 func (d *KVPageSnapshotDisk) RemoveExact(tokens []int) {
+	d.RemoveExactForTenant("", tokens)
+}
+
+func (d *KVPageSnapshotDisk) RemoveExactForTenant(tenant string, tokens []int) {
 	if d == nil {
 		return
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.removeExactLocked(tokens)
+	d.removeExactLocked(tenant, tokens)
 }
 
-func (d *KVPageSnapshotDisk) removeExactLocked(tokens []int) {
+func (d *KVPageSnapshotDisk) removeExactLocked(tenant string, tokens []int) {
 	for i, e := range d.entries {
-		if len(e.tokens) == len(tokens) && hasTokenPrefix(tokens, e.tokens) {
+		if e.tenant == tenant && len(e.tokens) == len(tokens) && hasTokenPrefix(tokens, e.tokens) {
 			_ = os.Remove(e.file)
 			d.heldBytes -= e.fileBytes
 			d.entries = append(d.entries[:i], d.entries[i+1:]...)
@@ -173,13 +182,13 @@ func (d *KVPageSnapshotDisk) Save(snap *KVPageSnapshot, used uint64) (int, bool,
 	if fileBytes > d.capBytes {
 		return 0, false, nil
 	}
-	finalPath := filepath.Join(d.dir, kvPageDiskFilename(snap.Tokens))
+	finalPath := filepath.Join(d.dir, kvPageDiskFilename(snap.Tenant, snap.Tokens))
 	if err := writeFileAtomic(d.dir, finalPath, data); err != nil {
 		return 0, false, err
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.removeExactLocked(snap.Tokens)
+	d.removeExactLocked(snap.Tenant, snap.Tokens)
 	if used == 0 {
 		d.tick++
 		used = d.tick
@@ -187,6 +196,7 @@ func (d *KVPageSnapshotDisk) Save(snap *KVPageSnapshot, used uint64) (int, bool,
 		d.tick = used
 	}
 	d.entries = append(d.entries, &kvPageDiskEntry{
+		tenant:    snap.Tenant,
 		tokens:    append([]int(nil), snap.Tokens...),
 		layout:    snap.Layout,
 		file:      finalPath,
@@ -263,7 +273,7 @@ func (st *KVPageSnapshotStore) spillToDisk(victim *KVPageSnapshotEntry) {
 	}
 }
 
-func (st *KVPageSnapshotStore) lookupDiskLongerThan(prompt []int, minLen int) *KVPageSnapshotEntry {
+func (st *KVPageSnapshotStore) lookupDiskLongerThan(tenant string, prompt []int, minLen int) *KVPageSnapshotEntry {
 	d := st.disk
 	if d == nil {
 		return nil
@@ -278,7 +288,7 @@ func (st *KVPageSnapshotStore) lookupDiskLongerThan(prompt []int, minLen int) *K
 		d.mu.Lock()
 		bestIdx := -1
 		for i, e := range d.entries {
-			if len(e.tokens) < len(prompt) && len(e.tokens) > minLen &&
+			if e.tenant == tenant && len(e.tokens) < len(prompt) && len(e.tokens) > minLen &&
 				(bestIdx < 0 || len(e.tokens) > len(d.entries[bestIdx].tokens)) &&
 				hasTokenPrefix(prompt, e.tokens) {
 				bestIdx = i
@@ -303,12 +313,14 @@ func (st *KVPageSnapshotStore) lookupDiskLongerThan(prompt []int, minLen int) *K
 			st.stats.DiskErrors++
 			continue
 		}
+		snap.Tenant = tenant
 		d.removeAtLocked(bestIdx)
 		d.mu.Unlock()
 
 		ramBytes := snap.Bytes()
 		st.tick++
 		promoted := &KVPageSnapshotEntry{
+			Tenant:   tenant,
 			Layout:   snap.Layout,
 			Tokens:   snap.Tokens,
 			Snapshot: snap,
@@ -316,8 +328,7 @@ func (st *KVPageSnapshotStore) lookupDiskLongerThan(prompt []int, minLen int) *K
 			Used:     st.tick,
 		}
 		if ramBytes <= st.capBytes {
-			st.entries = append(st.entries, promoted)
-			st.held += ramBytes
+			st.putEntry(promoted)
 			st.evictRAMToCap()
 		}
 		st.stats.Hits++
@@ -338,5 +349,5 @@ func (s *KVPageSnapshotStore) String() string {
 	if s == nil {
 		return "<nil>"
 	}
-	return fmt.Sprintf("KVPageSnapshotStore(entries=%d held=%d/%d)", len(s.entries), s.held, s.capBytes)
+	return fmt.Sprintf("KVPageSnapshotStore(entries=%d held=%d/%d)", s.count, s.held, s.capBytes)
 }

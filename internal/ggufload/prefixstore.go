@@ -18,6 +18,7 @@ const (
 )
 
 type KVPageSnapshot struct {
+	Tenant    string
 	Layout    kvcache.LayoutDesc
 	Tokens    []int
 	Positions []int
@@ -104,12 +105,23 @@ type KVPageSnapshotStoreConfig struct {
 	DiskCapBytes int64
 }
 
+type prefixTrieNode struct {
+	parent   *prefixTrieNode
+	token    int
+	children map[int]*prefixTrieNode
+	entry    *KVPageSnapshotEntry
+}
+
 type KVPageSnapshotEntry struct {
+	Tenant   string
 	Layout   kvcache.LayoutDesc
 	Tokens   []int
 	Snapshot *KVPageSnapshot
 	Bytes    int64
 	Used     uint64
+	lruPrev  *KVPageSnapshotEntry
+	lruNext  *KVPageSnapshotEntry
+	trieNode *prefixTrieNode
 }
 
 type KVPageSnapshotStore struct {
@@ -118,7 +130,10 @@ type KVPageSnapshotStore struct {
 	layout      kvcache.LayoutDesc
 	held        int64
 	tick        uint64
-	entries     []*KVPageSnapshotEntry
+	count       int
+	roots       map[string]*prefixTrieNode
+	lruHead     *KVPageSnapshotEntry
+	lruTail     *KVPageSnapshotEntry
 	disk        *KVPageSnapshotDisk
 	ownsDiskDir bool
 	stats       KVPageSnapshotStoreStats
@@ -141,6 +156,7 @@ func NewKVPageSnapshotStore(cfg KVPageSnapshotStoreConfig) (*KVPageSnapshotStore
 		capBytes:  cfg.CapBytes,
 		minTokens: minTok,
 		layout:    cfg.Layout,
+		roots:     make(map[string]*prefixTrieNode),
 	}
 	if cfg.DiskDir != "" {
 		diskCap := cfg.DiskCapBytes
@@ -256,15 +272,115 @@ func layoutCompatible(a, b kvcache.LayoutDesc) bool {
 	return true
 }
 
+func (st *KVPageSnapshotStore) lruPushFront(e *KVPageSnapshotEntry) {
+	e.lruPrev = nil
+	e.lruNext = st.lruHead
+	if st.lruHead != nil {
+		st.lruHead.lruPrev = e
+	} else {
+		st.lruTail = e
+	}
+	st.lruHead = e
+}
+
+func (st *KVPageSnapshotStore) lruRemove(e *KVPageSnapshotEntry) {
+	if e.lruPrev != nil {
+		e.lruPrev.lruNext = e.lruNext
+	} else if st.lruHead == e {
+		st.lruHead = e.lruNext
+	}
+	if e.lruNext != nil {
+		e.lruNext.lruPrev = e.lruPrev
+	} else if st.lruTail == e {
+		st.lruTail = e.lruPrev
+	}
+	e.lruPrev = nil
+	e.lruNext = nil
+}
+
+func (st *KVPageSnapshotStore) touchEntry(e *KVPageSnapshotEntry) {
+	st.tick++
+	e.Used = st.tick
+	if st.lruHead != e {
+		st.lruRemove(e)
+		st.lruPushFront(e)
+	}
+}
+
+func (st *KVPageSnapshotStore) putEntry(e *KVPageSnapshotEntry) {
+	if st.roots == nil {
+		st.roots = make(map[string]*prefixTrieNode)
+	}
+	root := st.roots[e.Tenant]
+	if root == nil {
+		root = &prefixTrieNode{}
+		st.roots[e.Tenant] = root
+	}
+	node := root
+	for _, tok := range e.Tokens {
+		if node.children == nil {
+			node.children = make(map[int]*prefixTrieNode, 1)
+		}
+		child := node.children[tok]
+		if child == nil {
+			child = &prefixTrieNode{parent: node, token: tok}
+			node.children[tok] = child
+		}
+		node = child
+	}
+	if old := node.entry; old != nil {
+		old.trieNode = nil
+		st.lruRemove(old)
+		st.held -= old.Bytes
+		st.count--
+	}
+	node.entry = e
+	e.trieNode = node
+	st.lruPushFront(e)
+	st.held += e.Bytes
+	st.count++
+}
+
+func (st *KVPageSnapshotStore) removeEntry(e *KVPageSnapshotEntry) {
+	st.lruRemove(e)
+	st.held -= e.Bytes
+	st.count--
+	node := e.trieNode
+	e.trieNode = nil
+	if node == nil {
+		return
+	}
+	node.entry = nil
+	for node.parent != nil && node.entry == nil && len(node.children) == 0 {
+		parent := node.parent
+		delete(parent.children, node.token)
+		node.parent = nil
+		node = parent
+	}
+	if node.parent == nil && node.entry == nil && len(node.children) == 0 {
+		delete(st.roots, e.Tenant)
+	}
+}
+
 func (st *KVPageSnapshotStore) Lookup(prompt []int) *KVPageSnapshotEntry {
+	return st.LookupForTenant("", prompt)
+}
+
+func (st *KVPageSnapshotStore) LookupForTenant(tenant string, prompt []int) *KVPageSnapshotEntry {
 	st.stats.Lookups++
 	var best *KVPageSnapshotEntry
-	for _, e := range st.entries {
-		if layoutCompatible(e.Layout, st.layout) &&
-			len(e.Tokens) < len(prompt) &&
-			(best == nil || len(e.Tokens) > len(best.Tokens)) &&
-			hasTokenPrefix(prompt, e.Tokens) {
-			best = e
+	if root := st.roots[tenant]; root != nil && len(prompt) > 1 {
+		node := root
+		limit := len(prompt) - 1
+		for i := 0; i < limit; i++ {
+			child := node.children[prompt[i]]
+			if child == nil {
+				break
+			}
+			node = child
+			if node.entry != nil && layoutCompatible(node.entry.Layout, st.layout) {
+				best = node.entry
+			}
 		}
 	}
 	if st.disk != nil {
@@ -272,13 +388,12 @@ func (st *KVPageSnapshotStore) Lookup(prompt []int) *KVPageSnapshotEntry {
 		if best != nil {
 			minLen = len(best.Tokens)
 		}
-		if reloaded := st.lookupDiskLongerThan(prompt, minLen); reloaded != nil {
+		if reloaded := st.lookupDiskLongerThan(tenant, prompt, minLen); reloaded != nil {
 			return reloaded
 		}
 	}
 	if best != nil {
-		st.tick++
-		best.Used = st.tick
+		st.touchEntry(best)
 		st.stats.Hits++
 		st.stats.HitTokens += uint64(len(best.Tokens))
 	} else {
@@ -288,6 +403,10 @@ func (st *KVPageSnapshotStore) Lookup(prompt []int) *KVPageSnapshotEntry {
 }
 
 func (st *KVPageSnapshotStore) Branch(prompt []int, from int, peers [][]int, self int) int {
+	return st.BranchForTenant("", prompt, from, peers, self)
+}
+
+func (st *KVPageSnapshotStore) BranchForTenant(tenant string, prompt []int, from int, peers [][]int, self int) int {
 	k := max(0, from)
 	common := func(other []int) {
 		n := min(len(other), len(prompt)-1)
@@ -300,15 +419,26 @@ func (st *KVPageSnapshotStore) Branch(prompt []int, from int, peers [][]int, sel
 		}
 		k = max(k, j)
 	}
-	for _, e := range st.entries {
-		if layoutCompatible(e.Layout, st.layout) {
-			common(e.Tokens)
+	if root := st.roots[tenant]; root != nil && len(prompt) > 1 {
+		node := root
+		limit := len(prompt) - 1
+		depth := 0
+		for depth < limit {
+			child := node.children[prompt[depth]]
+			if child == nil {
+				break
+			}
+			node = child
+			depth++
+		}
+		if depth > k {
+			k = depth
 		}
 	}
 	if st.disk != nil {
 		st.disk.mu.Lock()
 		for _, e := range st.disk.entries {
-			if layoutCompatible(e.layout, st.layout) {
+			if e.tenant == tenant && layoutCompatible(e.layout, st.layout) {
 				common(e.tokens)
 			}
 		}
@@ -322,15 +452,25 @@ func (st *KVPageSnapshotStore) Branch(prompt []int, from int, peers [][]int, sel
 	if k < st.minTokens || k <= from {
 		return 0
 	}
-	for _, e := range st.entries {
-		if layoutCompatible(e.Layout, st.layout) && len(e.Tokens) == k && hasTokenPrefix(prompt, e.Tokens) {
+	if root := st.roots[tenant]; root != nil {
+		node := root
+		ok := true
+		for i := 0; i < k; i++ {
+			child := node.children[prompt[i]]
+			if child == nil {
+				ok = false
+				break
+			}
+			node = child
+		}
+		if ok && node.entry != nil && layoutCompatible(node.entry.Layout, st.layout) {
 			return 0
 		}
 	}
 	if st.disk != nil {
 		st.disk.mu.Lock()
 		for _, e := range st.disk.entries {
-			if layoutCompatible(e.layout, st.layout) && len(e.tokens) == k && hasTokenPrefix(prompt, e.tokens) {
+			if e.tenant == tenant && layoutCompatible(e.layout, st.layout) && len(e.tokens) == k && hasTokenPrefix(prompt, e.tokens) {
 				st.disk.mu.Unlock()
 				return 0
 			}
@@ -357,40 +497,26 @@ func (st *KVPageSnapshotStore) Put(snap *KVPageSnapshot) {
 	if nbytes > st.capBytes {
 		return
 	}
-	for i, e := range st.entries {
-		if len(e.Tokens) == len(snap.Tokens) && hasTokenPrefix(snap.Tokens, e.Tokens) {
-			st.held -= e.Bytes
-			st.entries = append(st.entries[:i], st.entries[i+1:]...)
-			break
-		}
-	}
 	if st.disk != nil {
-		st.disk.RemoveExact(snap.Tokens)
+		st.disk.RemoveExactForTenant(snap.Tenant, snap.Tokens)
 	}
 	st.tick++
-	st.entries = append(st.entries, &KVPageSnapshotEntry{
+	st.putEntry(&KVPageSnapshotEntry{
+		Tenant:   snap.Tenant,
 		Layout:   snap.Layout,
 		Tokens:   append([]int(nil), snap.Tokens...),
 		Snapshot: snap,
 		Bytes:    nbytes,
 		Used:     st.tick,
 	})
-	st.held += nbytes
 	st.stats.Saves++
 	st.evictRAMToCap()
 }
 
 func (st *KVPageSnapshotStore) evictRAMToCap() {
-	for st.held > st.capBytes && len(st.entries) > 0 {
-		lru := 0
-		for i, e := range st.entries {
-			if e.Used < st.entries[lru].Used {
-				lru = i
-			}
-		}
-		victim := st.entries[lru]
-		st.held -= victim.Bytes
-		st.entries = append(st.entries[:lru], st.entries[lru+1:]...)
+	for st.held > st.capBytes && st.lruTail != nil {
+		victim := st.lruTail
+		st.removeEntry(victim)
 		st.stats.Evictions++
 		if st.disk != nil {
 			st.spillToDisk(victim)
@@ -400,7 +526,7 @@ func (st *KVPageSnapshotStore) evictRAMToCap() {
 
 func (st *KVPageSnapshotStore) Stats() KVPageSnapshotStoreStats {
 	s := st.stats
-	s.Entries, s.HeldBytes = len(st.entries), st.held
+	s.Entries, s.HeldBytes = st.count, st.held
 	if st.disk != nil {
 		st.disk.mu.Lock()
 		s.DiskEntries, s.DiskHeldBytes = len(st.disk.entries), st.disk.heldBytes
