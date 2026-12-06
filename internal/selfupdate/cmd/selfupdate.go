@@ -293,7 +293,8 @@ func Run(argv []string) {
 		return
 	}
 
-	performSelfUpdate(repoRoot, headRev, target, companionPaths, selectedArtifact, manifestSelection.MetadataGeneration, manifestSelection.TargetVersion, strings.TrimSpace(*handoffSession), *handoffTimeout, fs.Args())
+	allowGreenFallback := !sourceOptions.RefSet && !sourceOptions.RevisionSet && manifestSelection.Disposition != "update"
+	performSelfUpdateWithFallback(repoRoot, headRev, allowGreenFallback, target, companionPaths, selectedArtifact, manifestSelection.MetadataGeneration, manifestSelection.TargetVersion, strings.TrimSpace(*handoffSession), *handoffTimeout, fs.Args())
 }
 
 func handleBuildGC(rootFlag string, buildGC, applyBuildGC, check bool) bool {

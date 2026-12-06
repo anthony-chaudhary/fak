@@ -15,6 +15,10 @@ import (
 )
 
 func performSelfUpdate(repoRoot, headRev string, target *string, companionPaths []string, artifact *selfUpdateArtifactTarget, metadataGeneration uint64, signedVersion string, handoffSession string, handoffTimeout time.Duration, successorArgs []string) {
+	performSelfUpdateWithFallback(repoRoot, headRev, false, target, companionPaths, artifact, metadataGeneration, signedVersion, handoffSession, handoffTimeout, successorArgs)
+}
+
+func performSelfUpdateWithFallback(repoRoot, headRev string, allowGreenFallback bool, target *string, companionPaths []string, artifact *selfUpdateArtifactTarget, metadataGeneration uint64, signedVersion string, handoffSession string, handoffTimeout time.Duration, successorArgs []string) {
 	setSelfUpdateCandidateCacheDisposition(selfUpdateCandidateCacheDisposition{State: selfUpdateCandidateCacheDisabled})
 	reportSelfUpdateProgress(20, "acquiring self-update lock")
 	installTarget := strings.TrimSpace(*target)
@@ -95,36 +99,9 @@ func performSelfUpdate(repoRoot, headRev string, target *string, companionPaths 
 	// inside the git dir) and outside the live tree (so it never shows up as peer churn).
 	// A per-invocation temp dir under the OS temp root satisfies both. BuildDirName encodes
 	// our PID so a future run's reaper can tell a live build from a leaked corpse.
-	buildDir := ""
-	cleanup := func() {}
+	var cleanup = func() {}
 	buildRunner := selfinstall.RealRunner
-	cleanupBuildCache := func() {}
-	if artifact == nil {
-		buildDir = filepath.Join(os.TempDir(), selfinstall.BuildDirName(os.Getpid()))
-		stopHeartbeat := startSelfUpdateHeartbeat(30, "preparing pristine selected-commit worktree")
-		_, preparedCleanup, perr := prepareSelfUpdateAttempt(ctx, selfinstall.RealRunner, repoRoot, headRev, buildDir)
-		stopHeartbeat()
-		if perr != nil {
-			clearSelfUpdateProgressBar()
-			fmt.Fprintln(os.Stderr, "self-update:", perr)
-			emitSelfUpdateOutcome(outcomePrepareFailed, installTarget, perr.Error())
-			os.Exit(1)
-		}
-		cleanup = preparedCleanup
-		defer cleanup()
-
-		var cacheErr error
-		buildRunner, cleanupBuildCache, cacheErr = selfinstall.NewSelfUpdateRunnerWithReporter(reportSelfUpdateGoCacheOutcome)
-		if cacheErr != nil {
-			clearSelfUpdateProgressBar()
-			detail := "prepare update-owned Go build cache: " + cacheErr.Error()
-			fmt.Fprintln(os.Stderr, "self-update:", detail)
-			emitSelfUpdateOutcome(outcomeGateFailed, installTarget, detail)
-			cleanup()
-			os.Exit(1)
-		}
-		defer cleanupBuildCache()
-	}
+	var cleanupBuildCache = func() {}
 	var companionBinary string
 	cleanupAttempt := func() {
 		if companionBinary != "" {
@@ -134,36 +111,18 @@ func performSelfUpdate(repoRoot, headRev string, target *string, companionPaths 
 		cleanup()
 	}
 
-	var companionErr error
-	companionBinary, companionPaths, companionErr = prepareFakDevUpdate(ctx, buildRunner, buildDir, companionPaths, headRev)
-	if companionErr != nil {
-		clearSelfUpdateProgressBar()
-		fmt.Fprintln(os.Stderr, "self-update:", companionErr)
-		emitSelfUpdateOutcome(outcomeGateFailed, installTarget, companionErr.Error())
-		cleanupAttempt() // os.Exit skips deferred functions; owned cache/source cleanup must run first.
-		os.Exit(1)
-	}
-	if companionBinary != "" {
-		defer os.Remove(companionBinary)
-	} else {
-		reportSelfUpdateProgress(46, "no fak-dev companion installed; continuing")
-	}
-
-	// Select every hot-copy target before changing any deployed bytes. The transaction must use
-	// one pre-update census or a successful early swap can hide a stale later target.
 	census := selfinstall.Census(selfUpdateHost(repoRoot), selfUpdateProbe)
 	reportSelfUpdateProgress(48, "selecting installed targets")
 	staleSiblings := []string{}
-	for _, sib := range selfUpdateSiblings(repoRoot, installTarget) {
-		if selfinstall.NeedsConverge(census, sib, headRev) {
-			staleSiblings = append(staleSiblings, sib)
-		}
-	}
-
 	candidate := ""
 	candidateEphemeral := false
 	var res selfinstall.Result
 	if artifact != nil {
+		for _, sib := range selfUpdateSiblings(repoRoot, installTarget) {
+			if selfinstall.NeedsConverge(census, sib, headRev) {
+				staleSiblings = append(staleSiblings, sib)
+			}
+		}
 		if !isInteractiveProgressBar() {
 			fmt.Fprintf(selfUpdateProgress, "self-update: acquiring signed artifact for %d target(s) …\n", 1+len(staleSiblings))
 		}
@@ -198,17 +157,46 @@ func performSelfUpdate(repoRoot, headRev string, target *string, companionPaths 
 			}
 		}
 	} else {
-		if !isInteractiveProgressBar() {
-			fmt.Fprintf(selfUpdateProgress, "self-update: building and gating %s for %d target(s) …\n", headRev, 1+len(staleSiblings)+len(companionPaths))
+		var cacheErr error
+		buildRunner, cleanupBuildCache, cacheErr = selfinstall.NewSelfUpdateRunnerWithReporter(reportSelfUpdateGoCacheOutcome)
+		if cacheErr != nil {
+			clearSelfUpdateProgressBar()
+			detail := "prepare update-owned Go build cache: " + cacheErr.Error()
+			fmt.Fprintln(os.Stderr, "self-update:", detail)
+			emitSelfUpdateOutcome(outcomeGateFailed, installTarget, detail)
+			os.Exit(1)
 		}
-		attemptOptions := selfUpdateAttemptOptions(buildDir, installTarget, headRev)
-		cacheEntryPresent := selfUpdateCandidateCacheEntryPresent(attemptOptions.CacheDir)
-		res = selfinstall.Install(ctx, selfUpdateGateRunner(buildRunner), func(source, _ string) error {
-			candidate = source
-			return nil
-		}, attemptOptions)
-		reportSelfUpdateCandidateCacheOutcome(res, attemptOptions.CacheDir, cacheEntryPresent)
+		defer cleanupBuildCache()
+
+		outcome, bErr := buildSourceWithGreenFallback(ctx, selfinstall.RealRunner, buildRunner, repoRoot, os.TempDir(), installTarget, headRev, companionPaths, allowGreenFallback, selfinstall.Install)
+		cleanup = outcome.cleanup
+		companionBinary = outcome.companionBinary
+		companionPaths = outcome.companionPaths
+		if cleanup != nil {
+			defer cleanup()
+		}
+		if companionBinary != "" {
+			defer os.Remove(companionBinary)
+		} else {
+			reportSelfUpdateProgress(46, "no fak-dev companion installed; continuing")
+		}
+		if bErr != nil {
+			clearSelfUpdateProgressBar()
+			fmt.Fprintln(os.Stderr, "self-update:", bErr)
+			emitSelfUpdateOutcome(outcome.outcome, installTarget, bErr.Error())
+			cleanupAttempt()
+			os.Exit(1)
+		}
+		headRev = outcome.selectedRev
+		selfUpdateReceiptNewRevision = headRev
+		res = outcome.result
+		candidate = outcome.candidate
 		candidateEphemeral = true
+		for _, sib := range selfUpdateSiblings(repoRoot, installTarget) {
+			if selfinstall.NeedsConverge(census, sib, headRev) {
+				staleSiblings = append(staleSiblings, sib)
+			}
+		}
 	}
 	if res.Installed {
 		if metadataGeneration != 0 && strings.TrimSpace(res.AppVersion) != strings.TrimSpace(signedVersion) {
@@ -527,4 +515,130 @@ func selfUpdateAttemptOptions(buildDir, installTarget, expectedCommit string) se
 		CacheDir:       selfinstall.CandidateCacheDir(discoverGitCommonDir(buildDir)),
 		ExpectedCommit: strings.TrimSpace(expectedCommit),
 	}
+}
+
+type selfUpdateInstallFunc func(ctx context.Context, runner selfinstall.Runner, swap selfinstall.Swapper, opts selfinstall.Options) selfinstall.Result
+
+type selfUpdateGreenBuildOutcome struct {
+	selectedRev     string
+	fallbackFrom    string
+	result          selfinstall.Result
+	candidate       string
+	companionBinary string
+	companionPaths  []string
+	cleanup         func()
+	outcome         selfUpdateOutcome
+}
+
+func buildSourceWithGreenFallback(
+	ctx context.Context,
+	gitRunner, buildRunner selfinstall.Runner,
+	repoRoot, tempRoot, installTarget, headRev string,
+	companionPaths []string,
+	allowGreenFallback bool,
+	installFn selfUpdateInstallFunc,
+) (selfUpdateGreenBuildOutcome, error) {
+	if installFn == nil {
+		installFn = selfinstall.Install
+	}
+	selectedRev := headRev
+	fallbackFrom := ""
+	if allowGreenFallback {
+		if verdicts, err := selfupdate.LoadTrunkVerdicts(repoRoot); err == nil {
+			if rec, ok := verdicts[strings.ToLower(strings.TrimSpace(headRev))]; ok && rec.Verdict == selfupdate.TrunkVerdictRed {
+				if greenRev, found, _ := selfupdate.NewestGreenAncestor(ctx, gitRunner, repoRoot, headRev, 64); found {
+					selectedRev = greenRev
+					fallbackFrom = headRev
+				}
+			}
+		}
+	}
+
+	attempt := func(rev, tag string) (selfUpdateGreenBuildOutcome, string, selfUpdateOutcome) {
+		buildDir := filepath.Join(tempRoot, selfinstall.BuildDirName(os.Getpid())+tag)
+		stopHeartbeat := startSelfUpdateHeartbeat(30, "preparing pristine selected-commit worktree")
+		_, preparedCleanup, perr := prepareSelfUpdateAttempt(ctx, gitRunner, repoRoot, rev, buildDir)
+		stopHeartbeat()
+		if perr != nil {
+			return selfUpdateGreenBuildOutcome{selectedRev: rev}, perr.Error(), outcomePrepareFailed
+		}
+
+		compBin, compPaths, compErr := prepareFakDevUpdate(ctx, buildRunner, buildDir, companionPaths, rev)
+		if compErr != nil {
+			preparedCleanup()
+			return selfUpdateGreenBuildOutcome{selectedRev: rev}, compErr.Error(), outcomeGateFailed
+		}
+
+		if !isInteractiveProgressBar() {
+			fmt.Fprintf(selfUpdateProgress, "self-update: building and gating %s for %s …\n", rev, filepath.Base(installTarget))
+		}
+		attemptOptions := selfUpdateAttemptOptions(buildDir, installTarget, rev)
+		cacheEntryPresent := selfUpdateCandidateCacheEntryPresent(attemptOptions.CacheDir)
+		candidate := ""
+		res := installFn(ctx, selfUpdateGateRunner(buildRunner), func(source, _ string) error {
+			candidate = source
+			return nil
+		}, attemptOptions)
+		reportSelfUpdateCandidateCacheOutcome(res, attemptOptions.CacheDir, cacheEntryPresent)
+		if !res.Installed || candidate == "" {
+			if compBin != "" {
+				_ = os.Remove(compBin)
+			}
+			preparedCleanup()
+			detail := string(res.Stage) + ": " + res.Detail
+			if candidate == "" && res.Installed {
+				detail = "swap: gated candidate was not captured"
+			}
+			return selfUpdateGreenBuildOutcome{selectedRev: rev, result: res}, detail, outcomeGateFailed
+		}
+		return selfUpdateGreenBuildOutcome{
+			selectedRev:     rev,
+			result:          res,
+			candidate:       candidate,
+			companionBinary: compBin,
+			companionPaths:  compPaths,
+			cleanup:         preparedCleanup,
+		}, "", outcomeInstalled
+	}
+
+	out, detail, failOutcome := attempt(selectedRev, "")
+	if detail == "" {
+		_ = selfupdate.RecordTrunkVerdict(repoRoot, selectedRev, selfupdate.TrunkVerdictGreen, string(out.result.Stage), out.result.Detail, time.Now())
+		if fallbackFrom != "" {
+			out.fallbackFrom = fallbackFrom
+			out.result.Detail = strings.TrimSpace(out.result.Detail + fmt.Sprintf("; fallback to green ancestor %s from red trunk %s", selectedRev, fallbackFrom))
+		}
+		return out, nil
+	}
+
+	if failOutcome == outcomeGateFailed {
+		stage := string(out.result.Stage)
+		if stage == "" {
+			stage = string(selfinstall.StageBuild)
+		}
+		_ = selfupdate.RecordTrunkVerdict(repoRoot, selectedRev, selfupdate.TrunkVerdictRed, stage, detail, time.Now())
+	}
+	if !allowGreenFallback || fallbackFrom != "" || failOutcome != outcomeGateFailed {
+		out.outcome = failOutcome
+		return out, fmt.Errorf("%s", detail)
+	}
+
+	greenRev, found, _ := selfupdate.NewestGreenAncestor(ctx, gitRunner, repoRoot, selectedRev, 64)
+	if !found {
+		out.outcome = outcomeGateFailed
+		return out, fmt.Errorf("%s (no green ancestor found for red trunk %s)", detail, selectedRev)
+	}
+
+	gOut, gDetail, gFail := attempt(greenRev, "-green")
+	if gDetail != "" {
+		if gFail == outcomeGateFailed {
+			_ = selfupdate.RecordTrunkVerdict(repoRoot, greenRev, selfupdate.TrunkVerdictRed, string(gOut.result.Stage), gDetail, time.Now())
+		}
+		gOut.outcome = gFail
+		return gOut, fmt.Errorf("green ancestor %s failed (%s) after red trunk %s (%s)", greenRev, gDetail, selectedRev, detail)
+	}
+	_ = selfupdate.RecordTrunkVerdict(repoRoot, greenRev, selfupdate.TrunkVerdictGreen, string(gOut.result.Stage), "fallback from red "+selectedRev, time.Now())
+	gOut.fallbackFrom = selectedRev
+	gOut.result.Detail = strings.TrimSpace(gOut.result.Detail + fmt.Sprintf("; fallback to green ancestor %s from red trunk %s", greenRev, selectedRev))
+	return gOut, nil
 }
