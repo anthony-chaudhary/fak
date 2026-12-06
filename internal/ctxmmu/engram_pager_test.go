@@ -725,3 +725,79 @@ func TestEngramPager_WriteRow(t *testing.T) {
 		}
 	}
 }
+
+func TestEngramPager_GatherRowsParityAndRace(t *testing.T) {
+	const totalRows = 256
+	const rowSize = 130
+	const pageSize = 512
+
+	backing := make([]byte, totalRows*rowSize)
+	for i := range backing {
+		backing[i] = byte((i*31 + 7) % 251)
+	}
+
+	pager, err := NewEngramPager(EngramPagerConfig{
+		TotalRows:     totalRows,
+		RowSizeBytes:  rowSize,
+		PageSizeBytes: pageSize,
+		AnonymousData: backing,
+	})
+	if err != nil {
+		t.Fatalf("create pager: %v", err)
+	}
+	defer pager.Close()
+
+	indices := []uint64{0, 3, 4, 7, 15, 31, 63, 127, 255, 3}
+	if err := pager.PrefetchUbatchRows(context.Background(), indices); err != nil {
+		t.Fatalf("prefetch: %v", err)
+	}
+
+	out := make([]byte, len(indices)*rowSize)
+	if err := pager.GatherRows(indices, out); err != nil {
+		t.Fatalf("gather: %v", err)
+	}
+	for i, row := range indices {
+		want := backing[row*rowSize : (row+1)*rowSize]
+		got := out[i*rowSize : (i+1)*rowSize]
+		if !bytes.Equal(got, want) {
+			t.Fatalf("row %d (idx %d) mismatch", i, row)
+		}
+	}
+
+	allocs := testing.AllocsPerRun(20, func() {
+		if err := pager.GatherRows(indices, out); err != nil {
+			t.Fatalf("gather: %v", err)
+		}
+	})
+	if allocs > 0 {
+		t.Fatalf("expected 0 allocs/run on warm GatherRows, got %.1f", allocs)
+	}
+
+	var wg sync.WaitGroup
+	for g := 0; g < 4; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			buf := make([]byte, len(indices)*rowSize)
+			for iter := 0; iter < 10; iter++ {
+				if err := pager.GatherRows(indices, buf); err != nil {
+					t.Errorf("worker %d gather: %v", worker, err)
+					return
+				}
+			}
+		}(g)
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		rowBuf := make([]byte, rowSize)
+		for iter := 0; iter < 5; iter++ {
+			copy(rowBuf, backing[10*rowSize:11*rowSize])
+			if err := pager.WriteRow(10, rowBuf); err != nil {
+				t.Errorf("write: %v", err)
+				return
+			}
+		}
+	}()
+	wg.Wait()
+}

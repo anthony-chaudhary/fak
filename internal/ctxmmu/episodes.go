@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -174,12 +175,16 @@ func countLines(data []byte) int {
 }
 
 func (s *CASStore) Put(data []byte, summary string) (string, error) {
+	stub, _, err := s.putWithDigest(data, summary)
+	return stub, err
+}
+
+func (s *CASStore) putWithDigest(data []byte, summary string) (string, [32]byte, error) {
 	if s == nil {
-		return "", errors.New("ctxmmu: nil CAS store")
+		return "", [32]byte{}, errors.New("ctxmmu: nil CAS store")
 	}
 
 	sum := sha256.Sum256(data)
-	hashHex := hex.EncodeToString(sum[:])
 	lines := countLines(data)
 
 	cleanSummary := strings.TrimSpace(summary)
@@ -192,7 +197,21 @@ func (s *CASStore) Put(data []byte, summary string) (string, error) {
 	cleanSummary = strings.ReplaceAll(cleanSummary, "\n", " ")
 	cleanSummary = strings.ReplaceAll(cleanSummary, "]", ")")
 
-	stub := fmt.Sprintf("[CAS:sha256:%s %d lines paged out; summary: %s]", hashHex, lines, cleanSummary)
+	const prefix = "[CAS:sha256:"
+	const mid = " lines paged out; summary: "
+	var stackBuf [256]byte
+	buf := stackBuf[:0]
+	buf = append(buf, prefix...)
+	var hexBuf [64]byte
+	hex.Encode(hexBuf[:], sum[:])
+	buf = append(buf, hexBuf[:]...)
+	buf = append(buf, ' ')
+	buf = strconv.AppendInt(buf, int64(lines), 10)
+	buf = append(buf, mid...)
+	buf = append(buf, cleanSummary...)
+	buf = append(buf, ']')
+	stub := string(buf)
+	hashHex := stub[len(prefix) : len(prefix)+64]
 
 	s.mu.Lock()
 	if _, exists := s.entries[hashHex]; !exists {
@@ -205,11 +224,11 @@ func (s *CASStore) Put(data []byte, summary string) (string, error) {
 
 	if disk != nil {
 		if _, err := spillToBlobfs(context.Background(), disk, data, true); err != nil {
-			return "", err
+			return "", [32]byte{}, err
 		}
 	}
 
-	return stub, nil
+	return stub, sum, nil
 }
 
 func (s *CASStore) Get(casRef string) ([]byte, bool, error) {
@@ -694,9 +713,8 @@ func (et *EpisodeTracker) CompactPages(pages []TokenPage) ([]TokenPage, Compacti
 				summary = FastSummary(p.Content)
 			}
 
-			stub, err := et.store.Put(p.Content, summary)
+			stub, sum, err := et.store.putWithDigest(p.Content, summary)
 			if err == nil {
-				sum := sha256.Sum256(p.Content)
 				stubBytes := []byte(stub)
 				stubTokens := EstimateTokens(stubBytes)
 

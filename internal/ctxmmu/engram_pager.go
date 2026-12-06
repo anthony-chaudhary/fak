@@ -321,10 +321,11 @@ func (p *EngramPager) GatherRows(rowIndices []uint64, out []byte) error {
 	}
 	for i, row := range rowIndices {
 		start := row * p.cfg.RowSizeBytes
-		pages := p.rowPages([]uint64{row})
+		firstPage := start / p.cfg.PageSizeBytes
+		lastPage := (start + p.cfg.RowSizeBytes - 1) / p.cfg.PageSizeBytes
 		p.mu.Lock()
 		hit := true
-		for _, pg := range pages {
+		for pg := firstPage; pg <= lastPage; pg++ {
 			if p.residentPages[pg] == nil {
 				hit = false
 				break
@@ -337,7 +338,7 @@ func (p *EngramPager) GatherRows(rowIndices []uint64, out []byte) error {
 		}
 		p.mu.Unlock()
 		copied := uint64(0)
-		for _, pg := range pages {
+		for pg := firstPage; pg <= lastPage; pg++ {
 			entry, err := p.acquirePage(pg, false)
 			if err != nil {
 				return err
@@ -369,22 +370,23 @@ func (p *EngramPager) WriteRow(rowIdx uint64, data []byte) error {
 	if uint64(len(data)) < size {
 		return fmt.Errorf("engram_pager: write data slice too short (%d < %d)", len(data), size)
 	}
-	pages := p.rowPages([]uint64{rowIdx})
-	entries := make([]*pageEntry, 0, len(pages))
+	start := rowIdx * size
+	firstPage := start / p.cfg.PageSizeBytes
+	lastPage := (start + size - 1) / p.cfg.PageSizeBytes
+	entries := make([]*pageEntry, 0, lastPage-firstPage+1)
 	defer func() {
 		for _, entry := range entries {
 			entry.mu.Unlock()
 			p.releasePage(entry)
 		}
 	}()
-	for _, pg := range pages {
+	for pg := firstPage; pg <= lastPage; pg++ {
 		entry, err := p.acquirePage(pg, false)
 		if err != nil {
 			return err
 		}
 		entries = append(entries, entry)
 	}
-	start := rowIdx * size
 	if p.fileWriter != nil {
 		if _, err := p.fileWriter(data[:size], int64(start)); err != nil {
 			return fmt.Errorf("engram_pager: write to file: %w", err)

@@ -184,6 +184,10 @@ func (c *ContigKVCache) TransformStridedToBlocked(kStrided, vStrided []byte, num
 	}
 
 	nBlocks := (numTokens + blockSize - 1) / blockSize
+	c.blocks = make([]*ContigKVBlock, nBlocks)
+	blocksBacking := make([]ContigKVBlock, nBlocks)
+	kAll := make([]byte, nBlocks*blockBytes)
+	vAll := make([]byte, nBlocks*blockBytes)
 	for b := 0; b < nBlocks; b++ {
 		startTok := b * blockSize
 		endTok := startTok + blockSize
@@ -192,8 +196,9 @@ func (c *ContigKVCache) TransformStridedToBlocked(kStrided, vStrided []byte, num
 		}
 		tokensInBlock := endTok - startTok
 
-		kBlock := make([]byte, blockBytes)
-		vBlock := make([]byte, blockBytes)
+		blockOff := b * blockBytes
+		kBlock := kAll[blockOff : blockOff+blockBytes : blockOff+blockBytes]
+		vBlock := vAll[blockOff : blockOff+blockBytes : blockOff+blockBytes]
 
 		srcStart := startTok * tokenBytes
 		srcLen := tokensInBlock * tokenBytes
@@ -201,16 +206,15 @@ func (c *ContigKVCache) TransformStridedToBlocked(kStrided, vStrided []byte, num
 		copy(kBlock[:srcLen], kStrided[srcStart:srcStart+srcLen])
 		copy(vBlock[:srcLen], vStrided[srcStart:srcStart+srcLen])
 
-		block := &ContigKVBlock{
-			BlockID:        b,
-			StartToken:     startTok,
-			EndToken:       endTok,
-			KeyData:        kBlock,
-			ValueData:      vBlock,
-			CapacityTokens: blockSize,
-			NumTokens:      tokensInBlock,
-		}
-		c.blocks = append(c.blocks, block)
+		block := &blocksBacking[b]
+		block.BlockID = b
+		block.StartToken = startTok
+		block.EndToken = endTok
+		block.KeyData = kBlock
+		block.ValueData = vBlock
+		block.CapacityTokens = blockSize
+		block.NumTokens = tokensInBlock
+		c.blocks[b] = block
 	}
 
 	c.totalTokens = numTokens
