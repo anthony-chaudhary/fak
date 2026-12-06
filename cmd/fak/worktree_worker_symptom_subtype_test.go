@@ -13,6 +13,7 @@ func TestSymptomSubtypeCandidateBuild(t *testing.T) {
 		{"candidate selected symptom test did not build", "SYMPTOM_CANDIDATE_BUILD"},
 		{"candidate selected symptom test failed", "SYMPTOM_CANDIDATE_FAILED"},
 		{"parent selected symptom test did not build", "SYMPTOM_PARENT_BUILD"},
+		{"SYMPTOM_SELECTED_NEEDS_FIX_SYMBOL: parent selected symptom test did not build: every selected test names fix-introduced Foo", "SYMPTOM_SELECTED_NEEDS_FIX_SYMBOL"},
 		{"no changed test file", "SYMPTOM_NO_TEST"},
 	}
 	for _, tc := range cases {

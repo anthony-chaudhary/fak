@@ -134,7 +134,7 @@ func symptomAbstainToken(detail string) string {
 	switch symptomSubtype(detail) {
 	case "SYMPTOM_TIMEOUT":
 		return symptomVerdictAbstainTimeout
-	case "SYMPTOM_PARENT_BUILD":
+	case "SYMPTOM_PARENT_BUILD", "SYMPTOM_SELECTED_NEEDS_FIX_SYMBOL":
 		return symptomVerdictAbstainParentBuild
 	case "SYMPTOM_SELECTION_AMBIGUOUS":
 		return symptomVerdictAbstainSelection
@@ -162,6 +162,8 @@ func symptomSubtype(detail string) string {
 		return "SYMPTOM_TIMEOUT"
 	case strings.Contains(detail, "matched no"):
 		return "SYMPTOM_NO_MATCH"
+	case strings.Contains(detail, "SYMPTOM_SELECTED_NEEDS_FIX_SYMBOL") || strings.Contains(detail, "names fix-introduced"):
+		return "SYMPTOM_SELECTED_NEEDS_FIX_SYMBOL"
 	case strings.Contains(detail, "parent") && (strings.Contains(detail, "did not build") || strings.Contains(detail, "did not parse")):
 		return "SYMPTOM_PARENT_BUILD"
 	// Must precede "passed at parent": a regression detail names that phrase too.

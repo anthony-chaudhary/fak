@@ -1068,7 +1068,7 @@ func staticParentUnbuildable(ctx context.Context, git Runner, repoDir, commit st
 	if len(names) > 8 {
 		names = append(names[:8], "...")
 	}
-	return "parent selected symptom test did not build: every selected test names fix-introduced " + strings.Join(names, ", ") + "; add a regression that drives the bug through API the parent already has", true
+	return "SYMPTOM_SELECTED_NEEDS_FIX_SYMBOL: parent selected symptom test did not build: every selected test names fix-introduced " + strings.Join(names, ", ") + "; split into a feat/fix pair, place the witness in a sibling witness package, or drive the bug through API the parent already has", true
 }
 
 // compileErrorNamesFile reports whether go build output carries a compiler
