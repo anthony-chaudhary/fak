@@ -9,7 +9,6 @@ import (
 	"log"
 	"net"
 	"net/http"
-	"os"
 	"strconv"
 	"strings"
 	"sync/atomic"
@@ -208,7 +207,10 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 	writeTimeout := durEnv("FAK_HTTP_WRITE_TIMEOUT_S", serveWriteTimeoutDefault(plannerKind(s.planner)))
-	drainTimeout := parseHTTPDrainTimeout(os.Getenv("FAK_HTTP_DRAIN_TIMEOUT_S"), defaultHTTPDrainTimeout(writeTimeout))
+	drainTimeout := s.httpDrainTimeout
+	if drainTimeout <= 0 {
+		drainTimeout = defaultHTTPDrainTimeout(writeTimeout)
+	}
 	if a := ln.Addr(); a != nil {
 		addr := a.String()
 		s.boundAddr.Store(&addr)

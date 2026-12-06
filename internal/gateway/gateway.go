@@ -307,6 +307,7 @@ func buildServerBase(cfg Config, vc *validatedServerConfig, startup *startupProf
 		denialRecoveryOff:            cfg.DenialRecoveryOff,
 		upstreamBadRequestNotify:     cfg.UpstreamBadRequestNotify,
 		upstreamFailureObserver:      cfg.UpstreamFailureObserver,
+		httpDrainTimeout:             cfg.HTTPDrainTimeout,
 		logf:                         logf,
 		debugStatsf:                  cfg.DebugStatsf,
 		reloadPolicy:                 cfg.ReloadPolicy,

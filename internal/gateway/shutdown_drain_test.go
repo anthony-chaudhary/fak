@@ -52,8 +52,8 @@ func TestDefaultHTTPDrainTimeoutCoversWriteTimeout(t *testing.T) {
 }
 
 func TestShutdownReadinessPrecedesLoopJoinAndDrainsRequest(t *testing.T) {
-	t.Setenv("FAK_HTTP_DRAIN_TIMEOUT_S", "2")
 	srv := newTestServer(t)
+	srv.httpDrainTimeout = 2 * time.Second
 	planner := newBlockingAdmissionPlanner()
 	srv.planner = planner
 	loopEntered, releaseLoop := make(chan struct{}), make(chan struct{})
@@ -153,8 +153,8 @@ func TestShutdownReadinessPrecedesLoopJoinAndDrainsRequest(t *testing.T) {
 }
 
 func TestShutdownHTTPDrainHonorsConfiguredBound(t *testing.T) {
-	t.Setenv("FAK_HTTP_DRAIN_TIMEOUT_S", "1")
 	srv := newTestServer(t)
+	srv.httpDrainTimeout = 1 * time.Second
 	planner := newBlockingAdmissionPlanner()
 	srv.planner = planner
 	ln, err := net.Listen("tcp", "127.0.0.1:0")

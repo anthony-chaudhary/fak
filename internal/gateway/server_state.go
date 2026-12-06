@@ -285,6 +285,7 @@ type Server struct {
 	upstreamBadRequestNotify  func(detail string)
 	upstreamFailureObserver   func(UpstreamFailureReceipt)
 	version                   string
+	httpDrainTimeout          time.Duration
 	logf                      func(format string, args ...any)
 	debugStatsf               func(format string, args ...any) // optional per-turn human debug sink (#793); nil = off
 	turnCacheStatsMu          sync.Mutex
