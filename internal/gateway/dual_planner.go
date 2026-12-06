@@ -112,8 +112,31 @@ func (d *DualPlanner) pick(opts []agent.SampleOpt) agent.Planner {
 	return d.proxy
 }
 
+func (d *DualPlanner) hasBuiltinPlanners() bool {
+	proxy, pOK := d.proxy.(*agent.HTTPPlanner)
+	local, lOK := d.local.(*agent.InKernelPlanner)
+	return pOK && proxy != nil && lOK && local != nil
+}
+
+func (d *DualPlanner) resolveSide(opts []agent.SampleOpt) (agent.Planner, []agent.SampleOpt) {
+	if !d.hasBuiltinPlanners() {
+		return d.pick(opts), opts
+	}
+	if len(opts) == 0 {
+		return d.proxy, nil
+	}
+	snapshot := agent.ResolveSampleOptsOnce(opts)
+	routing := snapshot.Clone()
+	picked := d.proxy
+	if d.RoutesLocal(routing.Model) {
+		picked = d.local
+	}
+	return picked, []agent.SampleOpt{agent.WithResolvedSampleParams(snapshot)}
+}
+
 func (d *DualPlanner) Complete(ctx context.Context, messages []agent.Message, tools []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, error) {
-	return d.pick(opts).Complete(ctx, messages, tools, opts...)
+	p, forwardOpts := d.resolveSide(opts)
+	return p.Complete(ctx, messages, tools, forwardOpts...)
 }
 
 func (d *DualPlanner) StreamingSupported() bool {
@@ -126,11 +149,11 @@ func plannerStreams(p agent.Planner) bool {
 }
 
 func (d *DualPlanner) CompleteStream(ctx context.Context, sink agent.StreamSink, messages []agent.Message, tools []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, error) {
-	p := d.pick(opts)
+	p, forwardOpts := d.resolveSide(opts)
 	if sp, ok := p.(agent.StreamingPlanner); ok && sp.StreamingSupported() {
-		return sp.CompleteStream(ctx, sink, messages, tools, opts...)
+		return sp.CompleteStream(ctx, sink, messages, tools, forwardOpts...)
 	}
-	comp, err := p.Complete(ctx, messages, tools, opts...)
+	comp, err := p.Complete(ctx, messages, tools, forwardOpts...)
 	if err != nil {
 		return nil, err
 	}

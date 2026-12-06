@@ -12,6 +12,106 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 )
 
+func cloneIntPtr(p *int) *int {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneInt64Ptr(p *int64) *int64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneFloat64Ptr(p *float64) *float64 {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneBoolPtr(p *bool) *bool {
+	if p == nil {
+		return nil
+	}
+	v := *p
+	return &v
+}
+
+func cloneRawJSON(raw json.RawMessage) json.RawMessage {
+	if raw == nil {
+		return nil
+	}
+	return append(json.RawMessage(nil), raw...)
+}
+
+func (sp SampleParams) Clone() SampleParams {
+	out := sp
+	if sp.NativeBeamSearch != nil {
+		cp := *sp.NativeBeamSearch
+		out.NativeBeamSearch = &cp
+	}
+	out.MaxTokens = cloneIntPtr(sp.MaxTokens)
+	out.Temperature = cloneFloat64Ptr(sp.Temperature)
+	out.TopP = cloneFloat64Ptr(sp.TopP)
+	out.TopK = cloneIntPtr(sp.TopK)
+	out.Seed = cloneInt64Ptr(sp.Seed)
+	if sp.Stop != nil {
+		out.Stop = append([]string(nil), sp.Stop...)
+	}
+	out.ResponseFormat = cloneRawJSON(sp.ResponseFormat)
+	out.ToolChoice = cloneRawJSON(sp.ToolChoice)
+	if sp.LogitBias != nil {
+		out.LogitBias = make(map[int]float64, len(sp.LogitBias))
+		for k, v := range sp.LogitBias {
+			out.LogitBias[k] = v
+		}
+	}
+	out.FrequencyPenalty = cloneFloat64Ptr(sp.FrequencyPenalty)
+	out.PresencePenalty = cloneFloat64Ptr(sp.PresencePenalty)
+	out.MinP = cloneFloat64Ptr(sp.MinP)
+	out.ChatTemplateKwargs = cloneRawJSON(sp.ChatTemplateKwargs)
+	out.SpeculativeNMax = cloneIntPtr(sp.SpeculativeNMax)
+	out.CompactHistoryBudget = cloneIntPtr(sp.CompactHistoryBudget)
+	out.ElideStaleReads = cloneBoolPtr(sp.ElideStaleReads)
+	out.DeferColdTools = cloneBoolPtr(sp.DeferColdTools)
+	out.PerTokenStream = cloneBoolPtr(sp.PerTokenStream)
+	if sp.GuidedDecode != nil {
+		out.GuidedDecode = make(map[string]json.RawMessage, len(sp.GuidedDecode))
+		for k, v := range sp.GuidedDecode {
+			out.GuidedDecode[k] = cloneRawJSON(v)
+		}
+	}
+	if sp.RawRequestBody != nil {
+		out.RawRequestBody = append([]byte(nil), sp.RawRequestBody...)
+	}
+	out.ThinkingBudget = cloneIntPtr(sp.ThinkingBudget)
+	return out
+}
+
+func ResolveSampleOptsOnce(opts []SampleOpt) SampleParams {
+	var sp SampleParams
+	for _, o := range opts {
+		if o != nil {
+			o(&sp)
+		}
+	}
+	return sp.Clone()
+}
+
+func WithResolvedSampleParams(sp SampleParams) SampleOpt {
+	snapshot := sp.Clone()
+	return func(dst *SampleParams) {
+		*dst = snapshot.Clone()
+	}
+}
+
 // SampleOpt is a functional option that mutates a SampleParams. The variadic
 // option shape keeps Complete's signature additive: every existing call site —
 // the A/B loop, the injector decorator, the mock — compiles unchanged, and only
