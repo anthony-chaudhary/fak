@@ -207,6 +207,7 @@ type upstreamCall struct {
 	// upstream request ends; nil when no slot was pinned.
 	slotRelease   func()
 	slotResidency *llamaPreparedSlot
+	sampleParams  SampleParams
 	// authRefreshable marks the pinned/rotating-credential path — no per-request
 	// UpstreamAPIKey (the transparent passthrough hop authenticates with the client's
 	// OWN key, which we must not second-guess) AND a live APIKeyFunc on the planner. On
@@ -712,6 +713,7 @@ func (p *HTTPPlanner) prepareUpstreamContext(ctx context.Context, messages []Mes
 		responsesStreamed: forceResponsesStream,
 		authRefreshable:   authRefreshable,
 		maxAttempts:       sp.MaxAttempts,
+		sampleParams:      sp,
 		slotRelease:       slotRelease,
 	}
 	call.bindSoftResidency(ctx, p, slotLease)

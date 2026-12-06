@@ -1228,7 +1228,7 @@ func (p *HTTPPlanner) completeOnce(ctx context.Context, messages []Message, tool
 				classifyUpstream(resp.StatusCode, raw, resp.Header) == RemedyStreamRequired {
 				triedStreamRequired = true
 				notifyImmediateStatusRetry(p, attempt, resp.StatusCode)
-				return p.CompleteStream(ctx, nil, messages, tools, opts...)
+				return p.CompleteStream(ctx, nil, messages, tools, func(dst *SampleParams) { *dst = call.sampleParams })
 			}
 			transientRetryTried := triedTransientRetry
 			transientTargetTried := triedTransientTarget
