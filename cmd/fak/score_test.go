@@ -35,6 +35,7 @@ func TestScoreRoutesCoverTheMetaVerbs(t *testing.T) {
 		"guard-rsi",
 		"guard-verdict-rsi",
 		"issue-hygiene",
+		"leaseref-announce",
 		"lightgap",
 		"performance-rsi",
 		"loop",

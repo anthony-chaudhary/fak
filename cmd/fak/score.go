@@ -49,6 +49,7 @@ var scoreRoutes = map[string]func(argv []string){
 	"guard-rsi":           cmdGuardRSIScorecard,
 	"guard-verdict-rsi":   cmdGuardVerdictRSI,
 	"issue-hygiene":       cmdIssueHygieneScorecard,
+	"leaseref-announce":   cmdLeaserefAnnounceScorecard,
 	"lightgap":            cmdLightgapScore,
 	"performance-rsi":     cmdPerformanceRSIScorecard,
 	"loop":                cmdLoopScore,
