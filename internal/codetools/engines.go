@@ -35,7 +35,7 @@ func (readEngine) WeightBearing() bool { return false }
 // that hit was not stranded by a Write/Edit to the same path.
 func (e readEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, error) {
 	in := bytesOf(ctx, c.Args)
-	out, isErr := e.t.read(ctx, in)
+	out, isErr := e.t.Read(ctx, in)
 	return result(ctx, c, in, out, isErr, EngineRead), nil
 }
 
@@ -46,7 +46,7 @@ func (applyPatchEngine) Caps() []abi.Capability { return nil }
 func (applyPatchEngine) WeightBearing() bool    { return false }
 func (e applyPatchEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, error) {
 	in := bytesOf(ctx, c.Args)
-	out, bad := e.t.applyPatch(ctx, in)
+	out, bad := e.t.ApplyPatch(ctx, in)
 	return result(ctx, c, in, out, bad, EngineApplyPatch), nil
 }
 

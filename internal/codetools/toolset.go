@@ -146,6 +146,13 @@ type Toolset struct {
 	grepFlight           flightGroup[*grepRecord]
 	globFlight           flightGroup[*globRecord]
 	searchHook           func()
+	lifeMu               sync.Mutex
+	closing              bool
+	closed               bool
+	inFlight             int
+	drainCh              chan struct{}
+	closeOnce            sync.Once
+	opHook               func()
 }
 
 type mutationLock struct {
@@ -223,6 +230,71 @@ func (t *Toolset) withMutationLock(key string, fn func() ([]byte, bool)) ([]byte
 	return fn()
 }
 
+func (t *Toolset) SetOpHook(fn func()) {
+	t.lifeMu.Lock()
+	t.opHook = fn
+	t.lifeMu.Unlock()
+}
+
+func (t *Toolset) beginOp() (func(), bool) {
+	t.lifeMu.Lock()
+	if t.closing || t.closed {
+		t.lifeMu.Unlock()
+		return nil, false
+	}
+	t.inFlight++
+	hook := t.opHook
+	t.lifeMu.Unlock()
+	return hook, true
+}
+
+func (t *Toolset) endOp() {
+	t.lifeMu.Lock()
+	t.inFlight--
+	if t.closing && t.inFlight == 0 && t.drainCh != nil {
+		close(t.drainCh)
+		t.drainCh = nil
+	}
+	t.lifeMu.Unlock()
+}
+
+func (t *Toolset) runOp(fn func() ([]byte, bool)) ([]byte, bool) {
+	hook, ok := t.beginOp()
+	if !ok {
+		return refuse(CodeDefaultDeny, "toolset closed").JSON(), true
+	}
+	defer t.endOp()
+	if hook != nil {
+		hook()
+	}
+	return fn()
+}
+
+func (t *Toolset) Close() {
+	t.closeOnce.Do(func() {
+		t.lifeMu.Lock()
+		t.closing = true
+		var wait chan struct{}
+		if t.inFlight > 0 {
+			wait = make(chan struct{})
+			t.drainCh = wait
+		}
+		t.lifeMu.Unlock()
+		if wait != nil {
+			<-wait
+		}
+		t.lifeMu.Lock()
+		t.closed = true
+		t.lifeMu.Unlock()
+	})
+}
+
+func (t *Toolset) Closed() bool {
+	t.lifeMu.Lock()
+	defer t.lifeMu.Unlock()
+	return t.closing || t.closed
+}
+
 // Root reports the workspace root every path is confined to.
 func (t *Toolset) Root() string { return t.root }
 
@@ -241,12 +313,12 @@ func (t *Toolset) ExactAllowedCommands() []string {
 
 // Read executes a Read operation with JSON body arguments.
 func (t *Toolset) Read(ctx context.Context, body []byte) ([]byte, bool) {
-	return t.read(ctx, body)
+	return t.runOp(func() ([]byte, bool) { return t.read(ctx, body) })
 }
 
 // Grep executes a Grep operation with JSON body arguments.
 func (t *Toolset) Grep(ctx context.Context, body []byte) ([]byte, bool) {
-	return t.grep(ctx, body)
+	return t.runOp(func() ([]byte, bool) { return t.grep(ctx, body) })
 }
 
 // GrepCoalesced reports the number of concurrent Grep calls that joined an in-flight search.
@@ -254,7 +326,7 @@ func (t *Toolset) GrepCoalesced() int64 { return t.grepFlight.Coalesced() }
 
 // Glob executes a Glob operation with JSON body arguments.
 func (t *Toolset) Glob(ctx context.Context, body []byte) ([]byte, bool) {
-	return t.glob(ctx, body)
+	return t.runOp(func() ([]byte, bool) { return t.glob(ctx, body) })
 }
 
 // GlobCoalesced reports the number of concurrent Glob calls that joined an in-flight search.
@@ -262,22 +334,22 @@ func (t *Toolset) GlobCoalesced() int64 { return t.globFlight.Coalesced() }
 
 // Write executes a Write operation with JSON body arguments.
 func (t *Toolset) Write(ctx context.Context, body []byte) ([]byte, bool) {
-	return t.write(ctx, body)
+	return t.runOp(func() ([]byte, bool) { return t.write(ctx, body) })
 }
 
 // Edit executes an Edit operation with JSON body arguments.
 func (t *Toolset) Edit(ctx context.Context, body []byte) ([]byte, bool) {
-	return t.edit(ctx, body)
+	return t.runOp(func() ([]byte, bool) { return t.edit(ctx, body) })
 }
 
 // Bash executes a Bash operation with JSON body arguments.
 func (t *Toolset) Bash(ctx context.Context, body []byte) ([]byte, bool) {
-	return t.bash(ctx, body)
+	return t.runOp(func() ([]byte, bool) { return t.bash(ctx, body) })
 }
 
 // ApplyPatch executes an ApplyPatch operation with JSON body arguments.
 func (t *Toolset) ApplyPatch(ctx context.Context, body []byte) ([]byte, bool) {
-	return t.applyPatch(ctx, body)
+	return t.runOp(func() ([]byte, bool) { return t.applyPatch(ctx, body) })
 }
 
 // RegisterEngines binds the engines into the abi registry under their own ids, so a

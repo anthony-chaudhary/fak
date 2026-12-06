@@ -25,7 +25,7 @@ func (bashEngine) Caps() []abi.Capability { return nil }
 func (bashEngine) WeightBearing() bool    { return false }
 func (e bashEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, error) {
 	in := bytesOf(ctx, c.Args)
-	out, bad := e.t.bash(ctx, in)
+	out, bad := e.t.Bash(ctx, in)
 	return result(ctx, c, in, out, bad, EngineBash), nil
 }
 

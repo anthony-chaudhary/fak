@@ -268,7 +268,9 @@ func armCodeToolsFullWithMaxCommandTime(root string, focused, exactCommandsOnly,
 	}
 	ts.RegisterEngines()
 	RegisterSkillDriver()
-	armedCodeTools.Store(ts)
+	if prev := armedCodeTools.Swap(ts); prev != nil {
+		prev.Close()
+	}
 
 	if enableSkills {
 		reg, err := DiscoverSkills(root, extraDirs...)
@@ -287,7 +289,9 @@ func armCodeToolsFullWithMaxCommandTime(root string, focused, exactCommandsOnly,
 // DisarmCodeTools drops the armed toolset, restoring the historical loop. The gate stays
 // registered but defers, so nothing has to be unregistered from a frozen registry.
 func DisarmCodeTools() {
-	armedCodeTools.Store(nil)
+	if ts := armedCodeTools.Swap(nil); ts != nil {
+		ts.Close()
+	}
 	armedSkills.Store(nil)
 	DisarmContextControl()
 	DisarmQuestionTool()

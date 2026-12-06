@@ -21,7 +21,7 @@ func (writeEngine) Caps() []abi.Capability { return nil }
 func (writeEngine) WeightBearing() bool    { return false }
 func (e writeEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, error) {
 	in := bytesOf(ctx, c.Args)
-	out, bad := e.t.write(ctx, in)
+	out, bad := e.t.Write(ctx, in)
 	return result(ctx, c, in, out, bad, EngineWrite), nil
 }
 
@@ -31,7 +31,7 @@ func (editEngine) Caps() []abi.Capability { return nil }
 func (editEngine) WeightBearing() bool    { return false }
 func (e editEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, error) {
 	in := bytesOf(ctx, c.Args)
-	out, bad := e.t.edit(ctx, in)
+	out, bad := e.t.Edit(ctx, in)
 	return result(ctx, c, in, out, bad, EngineEdit), nil
 }
 

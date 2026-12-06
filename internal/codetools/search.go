@@ -48,7 +48,7 @@ func (grepEngine) WeightBearing() bool { return false }
 // Complete performs the search.
 func (e grepEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, error) {
 	in := bytesOf(ctx, c.Args)
-	out, isErr := e.t.grep(ctx, in)
+	out, isErr := e.t.Grep(ctx, in)
 	return result(ctx, c, in, out, isErr, EngineGrep), nil
 }
 
@@ -416,7 +416,7 @@ func (globEngine) WeightBearing() bool { return false }
 // Complete performs the listing.
 func (e globEngine) Complete(ctx context.Context, c *abi.ToolCall) (*abi.Result, error) {
 	in := bytesOf(ctx, c.Args)
-	out, isErr := e.t.glob(ctx, in)
+	out, isErr := e.t.Glob(ctx, in)
 	return result(ctx, c, in, out, isErr, EngineGlob), nil
 }
 

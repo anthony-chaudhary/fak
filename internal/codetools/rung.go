@@ -40,6 +40,9 @@ func (t *Toolset) Adjudicate(ctx context.Context, c *abi.ToolCall) abi.Verdict {
 	if c == nil {
 		return abi.Verdict{Kind: abi.VerdictDefer, By: RungName}
 	}
+	if t.Closed() {
+		return t.deny(refuse(CodeDefaultDeny, "toolset closed"), c.Tool)
+	}
 	engine, mine := engineFor(c.Tool)
 	if !mine {
 		return abi.Verdict{Kind: abi.VerdictDefer, By: RungName}
