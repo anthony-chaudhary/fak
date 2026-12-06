@@ -1070,7 +1070,13 @@ func runCUDAHotReloadOpBench(slotIdx, iters int) ([]float32, float64, error) {
 			if ptr == nil {
 				return nil, errors.New("fcuda_malloc failed")
 			}
-			C.fcuda_zero(ptr, C.size_t(bytes))
+			if bytes > 0 {
+				zeros := make([]byte, bytes)
+				if rc := C.fcuda_h2d_checked(ptr, unsafe.Pointer(&zeros[0]), C.size_t(bytes)); rc != 0 {
+					C.fcuda_free(ptr)
+					return nil, fmt.Errorf("fcuda_h2d_checked failed: rc=%d", int(rc))
+				}
+			}
 			return ptr, nil
 		}
 		var ptrs []unsafe.Pointer
