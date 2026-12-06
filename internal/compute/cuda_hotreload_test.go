@@ -152,6 +152,7 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"fcuda_hotreload_unload",
 		"fcuda_hotreload_launches",
 		"fcuda_hotreload_active",
+		"fcuda_hotreload_active_mask",
 		"fcuda_hotreload_graph_generation",
 		"fcuda_hotreload_slot_generation",
 		"fcuda_hotreload_try_rmsnorm",
@@ -417,7 +418,7 @@ func TestCUDAHotReloadGraphResetOnLoadAndRestore(t *testing.T) {
 		t.Fatalf("parse cuda_hotreload_cuda.go: %v", err)
 	}
 
-	checkResetBefore := func(funcName, targetCall string) {
+	checkResetAfter := func(funcName, targetCall string) {
 		t.Helper()
 		var fn *ast.FuncDecl
 		for _, decl := range file.Decls {
@@ -458,13 +459,13 @@ func TestCUDAHotReloadGraphResetOnLoadAndRestore(t *testing.T) {
 		if targetPos == token.NoPos {
 			t.Fatalf("%s missing C.%s()", funcName, targetCall)
 		}
-		if resetPos >= targetPos {
-			t.Fatalf("%s must call C.fcuda_graph_reset() before C.%s()", funcName, targetCall)
+		if resetPos <= targetPos {
+			t.Fatalf("%s must call C.fcuda_graph_reset() after C.%s()", funcName, targetCall)
 		}
 	}
 
-	checkResetBefore("loadPTXIntoSlot", "fcuda_hotreload_load_ptx")
-	checkResetBefore("restoreCUDAHotReloadSlotLocked", "fcuda_hotreload_unload")
+	checkResetAfter("loadPTXIntoSlot", "fcuda_hotreload_load_ptx")
+	checkResetAfter("restoreCUDAHotReloadSlotLocked", "fcuda_hotreload_unload")
 }
 
 func TestCUDAHotReloadBatchPrepopulatesDistinctIterBaselines(t *testing.T) {
@@ -910,4 +911,57 @@ func TestCUDAHotReloadDecodeSlotsWiringAndParity(t *testing.T) {
 	if _, ok := compareFloatSlices([]float32{1, 2}, []float32{1, 2, 3}, 1e-4); ok {
 		t.Fatal("expected length mismatch to fail parity")
 	}
+}
+
+func TestCUDAHotReloadSlotActiveMask(t *testing.T) {
+	orig := cudaHRSlotActiveMask.Swap(0)
+	t.Cleanup(func() { cudaHRSlotActiveMask.Store(orig) })
+
+	for _, slot := range []int{-1, 32, 100} {
+		setCUDAHotReloadSlotActive(slot, true)
+		if isCUDAHotReloadSlotActive(slot) {
+			t.Fatalf("expected out-of-bounds slot %d to remain inactive", slot)
+		}
+		if cudaHRSlotActiveMask.Load() != 0 {
+			t.Fatalf("out-of-bounds slot %d modified mask: %#x", slot, cudaHRSlotActiveMask.Load())
+		}
+	}
+
+	for slot := 0; slot < cudaHRSlotCount; slot++ {
+		if isCUDAHotReloadSlotActive(slot) {
+			t.Fatalf("slot %d unexpectedly active initially", slot)
+		}
+		setCUDAHotReloadSlotActive(slot, true)
+		if !isCUDAHotReloadSlotActive(slot) {
+			t.Fatalf("slot %d not active after set(true)", slot)
+		}
+	}
+	for slot := 0; slot < cudaHRSlotCount; slot++ {
+		setCUDAHotReloadSlotActive(slot, false)
+		if isCUDAHotReloadSlotActive(slot) {
+			t.Fatalf("slot %d still active after set(false)", slot)
+		}
+	}
+	if cudaHRSlotActiveMask.Load() != 0 {
+		t.Fatalf("expected mask 0 after clearing all slots, got %#x", cudaHRSlotActiveMask.Load())
+	}
+}
+
+func TestCUDAHotReloadSlotActiveMaskConcurrent(t *testing.T) {
+	orig := cudaHRSlotActiveMask.Swap(0)
+	t.Cleanup(func() { cudaHRSlotActiveMask.Store(orig) })
+
+	var wg sync.WaitGroup
+	for g := 0; g < 16; g++ {
+		slot := g % cudaHRSlotCount
+		wg.Add(1)
+		go func(s int) {
+			defer wg.Done()
+			for i := 0; i < 200; i++ {
+				setCUDAHotReloadSlotActive(s, i%2 == 0)
+				_ = isCUDAHotReloadSlotActive(s)
+			}
+		}(slot)
+	}
+	wg.Wait()
 }

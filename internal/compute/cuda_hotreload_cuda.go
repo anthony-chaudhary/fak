@@ -56,7 +56,6 @@ func loadPTXIntoSlot(slot int, ptx []byte, symbol string, blockDim, sharedMem in
 	for i := 0; i < len(symbol); i++ {
 		symBuf[i] = C.char(symbol[i])
 	}
-	C.fcuda_graph_reset()
 	var errBuf [512]C.char
 	rc := C.fcuda_hotreload_load_ptx(
 		C.int(slot),
@@ -75,6 +74,8 @@ func loadPTXIntoSlot(slot int, ptx []byte, symbol string, blockDim, sharedMem in
 		}
 		return errors.New(msg)
 	}
+	C.fcuda_graph_reset()
+	setCUDAHotReloadSlotActive(slot, true)
 	atomic.AddUint64(&cudaHRGraphGeneration, 1)
 	return nil
 }
@@ -643,10 +644,11 @@ func CUDAHotReloadStatus() (bool, []CUDAHotReloadSlotStatus) {
 
 func restoreCUDAHotReloadSlotLocked(slot int, entry cudaHRSlotEntry) error {
 	if entry.generation == 0 || len(entry.ptx) == 0 {
-		C.fcuda_graph_reset()
 		if rc := C.fcuda_hotreload_unload(C.int(slot)); rc != 0 {
 			return fmt.Errorf("fcuda_hotreload_unload returned %d", int(rc))
 		}
+		C.fcuda_graph_reset()
+		setCUDAHotReloadSlotActive(slot, false)
 		atomic.AddUint64(&cudaHRGraphGeneration, 1)
 		return nil
 	}
@@ -1437,7 +1439,7 @@ func runCUDAHotReloadOpBench(slotIdx, iters int) ([]float32, float64, error) {
 			}
 		}
 		runOne := func() error {
-			if C.fcuda_hotreload_try_ple_hash(
+			if isCUDAHotReloadSlotActive(cudaHRSlotPLEHash) && C.fcuda_hotreload_try_ple_hash(
 				(*C.int64_t)(dInputIDs), (*C.int64_t)(dCtx), (*C.int32_t)(dCu),
 				(*C.int64_t)(dMult), (*C.int64_t)(dVocab), (*C.int64_t)(dOff), (*C.int64_t)(dRows),
 				C.int(tokens), C.int(requests), C.int(contextLen), C.int(ngramSize),

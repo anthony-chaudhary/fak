@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -99,6 +100,34 @@ const (
 	cudaHRSlotPLEHash          = 11
 	cudaHRSlotCount            = 12
 )
+
+var cudaHRSlotActiveMask atomic.Uint32
+
+func isCUDAHotReloadSlotActive(slot int) bool {
+	if slot < 0 || slot >= 32 {
+		return false
+	}
+	return cudaHRSlotActiveMask.Load()&(1<<uint(slot)) != 0
+}
+
+func setCUDAHotReloadSlotActive(slot int, active bool) {
+	if slot < 0 || slot >= 32 {
+		return
+	}
+	bit := uint32(1) << uint(slot)
+	for {
+		old := cudaHRSlotActiveMask.Load()
+		var next uint32
+		if active {
+			next = old | bit
+		} else {
+			next = old &^ bit
+		}
+		if cudaHRSlotActiveMask.CompareAndSwap(old, next) {
+			return
+		}
+	}
+}
 
 var cudaHROpNames = [cudaHRSlotCount]string{
 	"rmsnorm",
