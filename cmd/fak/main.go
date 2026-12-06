@@ -954,6 +954,8 @@ func dispatchPrimaryVerb(name string, args []string, start time.Time, verb *stri
 		cmdWorktreeVerb(args)
 	case "wip":
 		cmdWip(args)
+	case "wavefuel":
+		cmdWaveFuel(args)
 	case "tree-doctor":
 		cmdTreeDoctor(args)
 	case "reap":

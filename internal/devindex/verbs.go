@@ -516,6 +516,7 @@ var verbManifest = []Verb{
 	{Name: "watchdog", Synopsis: "operator surface over fak's default watchdog monitors: status (probe + heal-state) / heal (restart dead)", Lane: "cmd"},
 	{Name: "watchdog-audit-health", Synopsis: "report whether the resume-watchdog audit loop is alive and productive", Lane: "cmd"},
 	{Name: "watchdog-audit-run", Synopsis: "run one bounded resume-watchdog audit pass", Lane: "cmd"},
+	{Name: "wavefuel", Synopsis: "fleet-wave operator receipts: bounded fail-closed token/session/deadline accounting (internal/wavefuel)", Lane: "cmd"},
 	{Name: "webbench", Synopsis: "frontier web/browser-agent benchmarking (describe/eval/compare)", Lane: "cmd"},
 	{Name: "whats-changed", Synopsis: "peer code-diff readout: commits and files under target paths since a session/base ref", Lane: "cmd"},
 	{Name: "wiki", Synopsis: "the witness-verified repo wiki: 'structure' emits the self-index page tree, 'verify' checks a page's cites", Lane: "cmd"},

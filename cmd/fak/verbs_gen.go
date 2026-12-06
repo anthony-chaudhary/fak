@@ -399,6 +399,7 @@ var generatedVerbIndex = []generatedVerb{
 	{Name: "watchdog", Synopsis: "operator surface over fak's default watchdog monitors: status (probe + heal-state) / heal (restart dead)", Tier: "dev"},
 	{Name: "watchdog-audit-health", Synopsis: "report whether the resume-watchdog audit loop is alive and productive", Tier: "dev"},
 	{Name: "watchdog-audit-run", Synopsis: "run one bounded resume-watchdog audit pass", Tier: "dev"},
+	{Name: "wavefuel", Synopsis: "fleet-wave operator receipts: bounded fail-closed token/session/deadline accounting (internal/wavefuel)", Tier: ""},
 	{Name: "webbench", Synopsis: "frontier web/browser-agent benchmarking (describe/eval/compare)", Tier: "dev"},
 	{Name: "windowgate", Synopsis: "the no-desktop-popup ratchet: scan for console-popup-prone automation, non-zero on violations", Tier: "dev"},
 	{Name: "wip", Synopsis: "checkpoint/restore the working-tree delta over refs/fak/wip/*: snapshot gc-safe, list, re-materialize", Tier: "dev"},
