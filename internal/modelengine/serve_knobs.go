@@ -161,9 +161,13 @@ func applyNativeServeKnobs(sched *NativeScheduler, blockTokens int) {
 	if n := nativeEnvPositiveInt(envNativePrefillInterval); n > 1 {
 		sched.SetPrefillInterval(n)
 	}
-	// Unset or 0 keeps historical admission byte-for-byte.
-	if n := nativeEnvPositiveInt(envNativeSpecAdmissionPad); n > 0 {
-		sched.SetSpecAdmissionPad(n)
+	// Unset defaults to 1; explicit 0 (or non-positive) keeps historical admission byte-for-byte.
+	if raw := strings.TrimSpace(os.Getenv(envNativeSpecAdmissionPad)); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n > 0 {
+			sched.SetSpecAdmissionPad(n)
+		}
+	} else {
+		sched.SetSpecAdmissionPad(1)
 	}
 	sched.SetOverlapScheduling(nativeEnvBool(envNativeOverlapScheduling, true))
 	if nativeEnvOn(envNativeDeferredBlockFrees) {

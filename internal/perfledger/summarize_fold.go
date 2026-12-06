@@ -262,6 +262,15 @@ func perfledgerGateEnabled(name string) bool {
 	return strings.TrimSpace(os.Getenv(name)) == "1"
 }
 
+func perfledgerGateDefaultOn(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "0", "off", "false", "no", "disable", "disabled":
+		return false
+	default:
+		return true
+	}
+}
+
 func foldDiagnostics(s *Summary, f *summaryFold, recs []Record) *FoldDiagnostics {
 	var d FoldDiagnostics
 	hasAny := false
@@ -300,7 +309,7 @@ func foldDiagnostics(s *Summary, f *summaryFold, recs []Record) *FoldDiagnostics
 		}
 	}
 
-	if perfledgerGateEnabled("FAK_PERFLEDGER_CLOCK_OFFSET") {
+	if perfledgerGateDefaultOn("FAK_PERFLEDGER_CLOCK_OFFSET") {
 		tr := NewClockOffsetTracker(0, 0)
 		for _, r := range recs {
 			if r.UnixMS > 0 && r.E2EMS > 0 {

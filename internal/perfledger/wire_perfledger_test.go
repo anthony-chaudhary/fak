@@ -45,9 +45,18 @@ func TestWiredPerfledgerDefaultOnAndGated(t *testing.T) {
 		},
 	}
 
+	defaultRep := BuildReport(recs, 10, false, 0)
+	if defaultRep.Summary.Diagnostics == nil || defaultRep.Summary.Diagnostics.ClockOffsetMS == nil {
+		t.Fatalf("expected ClockOffsetMS populated by default when FAK_PERFLEDGER_CLOCK_OFFSET is unset, got %+v", defaultRep.Summary.Diagnostics)
+	}
+	if defaultRep.Summary.Diagnostics.Interactivity != nil {
+		t.Fatalf("expected gated Interactivity nil when other gates are off, got %+v", defaultRep.Summary.Diagnostics.Interactivity)
+	}
+
+	t.Setenv("FAK_PERFLEDGER_CLOCK_OFFSET", "0")
 	rep := BuildReport(recs, 10, false, 0)
 	if rep.Summary.Diagnostics != nil {
-		t.Fatalf("expected nil Diagnostics when gates are off, got %+v", rep.Summary.Diagnostics)
+		t.Fatalf("expected nil Diagnostics when gates are off and FAK_PERFLEDGER_CLOCK_OFFSET=0, got %+v", rep.Summary.Diagnostics)
 	}
 
 	gates := []string{

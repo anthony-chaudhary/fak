@@ -195,6 +195,7 @@ func TestRecordJSONByteIdenticalWithoutKernels(t *testing.T) {
 
 // fak-test:runtime fast est=10ms lane=default
 func TestRenderCompactGoldenWithoutKernels(t *testing.T) {
+	t.Setenv("FAK_PERFLEDGER_CLOCK_OFFSET", "0")
 	rep := BuildReport(goldenPerfRecords(), 2, false, 0)
 	if got := RenderCompact(rep); got != goldenCompactWithoutKernels {
 		t.Fatalf("compact line changed:\n got %s\nwant %s", got, goldenCompactWithoutKernels)

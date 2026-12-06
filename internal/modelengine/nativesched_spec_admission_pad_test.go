@@ -166,6 +166,30 @@ func TestNativeSchedulerSpecAdmissionPad(t *testing.T) {
 		}
 	})
 
+	t.Run("serve_env_knob_defaults_to_1", func(t *testing.T) {
+		t.Setenv(envNativeSpecAdmissionPad, "")
+		scheduler := &NativeScheduler{}
+		applyNativeServeKnobs(scheduler, 128)
+		scheduler.mu.Lock()
+		got := scheduler.specPadK
+		scheduler.mu.Unlock()
+		if got != 1 {
+			t.Fatalf("specPadK default after applyNativeServeKnobs = %d, want 1", got)
+		}
+	})
+
+	t.Run("serve_env_knob_explicit_zero_disables", func(t *testing.T) {
+		t.Setenv(envNativeSpecAdmissionPad, "0")
+		scheduler := &NativeScheduler{}
+		applyNativeServeKnobs(scheduler, 128)
+		scheduler.mu.Lock()
+		got := scheduler.specPadK
+		scheduler.mu.Unlock()
+		if got != 0 {
+			t.Fatalf("specPadK with %s=0 = %d, want 0", envNativeSpecAdmissionPad, got)
+		}
+	})
+
 	t.Run("serve_env_knob_arms_the_pad", func(t *testing.T) {
 		t.Setenv(envNativeSpecAdmissionPad, "3")
 		scheduler := &NativeScheduler{}
@@ -196,9 +220,7 @@ func newSpecAdmissionPadFixture(t *testing.T, maxTokensPerStep, specPad int) (*E
 	if maxTokensPerStep > 0 {
 		scheduler.SetMaxTokensPerStep(maxTokensPerStep)
 	}
-	if specPad > 0 {
-		scheduler.SetSpecAdmissionPad(specPad)
-	}
+	scheduler.SetSpecAdmissionPad(specPad)
 	nativeSchedulerBeginManualDrain(t, scheduler)
 	t.Cleanup(func() {
 		nativeSchedulerEndManualDrain(scheduler)
