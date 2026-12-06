@@ -3973,7 +3973,9 @@
         {
             "command": "fak dev devindex leaf zaitask",
             "output_contains": "zaitask",
-            "lane": "zaitask"
+            "lane": "zaitask",
+            "default_on": true,
+            "default_reason": "cmd/zaitask uses zaitask.DefaultModel, zaitask.DefaultBaseURL, and automatic zaitask.Classify routing without opt-in flags"
         },
         {
             "command": "fak dev devindex leaf harnesssidecar",
