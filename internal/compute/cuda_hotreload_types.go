@@ -195,6 +195,13 @@ func (r CUDAHotReloadRequest) regressionTolerancePct() float64 {
 	return 2.0
 }
 
+func batchWinnerLaunches(evalLaunches, reloadedLaunches uint64) uint64 {
+	if reloadedLaunches > evalLaunches {
+		return reloadedLaunches
+	}
+	return evalLaunches
+}
+
 func decodeCUDAHotReloadPTX(b64 string) ([]byte, error) {
 	raw, err := base64.StdEncoding.DecodeString(strings.TrimSpace(b64))
 	if err != nil {

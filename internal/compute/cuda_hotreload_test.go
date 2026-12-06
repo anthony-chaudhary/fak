@@ -763,3 +763,62 @@ func TestCUDAHotReloadHybridSlotsWiring(t *testing.T) {
 		}
 	}
 }
+
+func TestCUDAHotReloadBatchPreservesWinnerLaunches(t *testing.T) {
+	if got := batchWinnerLaunches(51, 0); got != 51 {
+		t.Fatalf("batchWinnerLaunches(51, 0) = %d, want 51", got)
+	}
+	if got := batchWinnerLaunches(10, 25); got != 25 {
+		t.Fatalf("batchWinnerLaunches(10, 25) = %d, want 25", got)
+	}
+	if got := batchWinnerLaunches(0, 0); got != 0 {
+		t.Fatalf("batchWinnerLaunches(0, 0) = %d, want 0", got)
+	}
+
+	src, err := os.ReadFile("cuda_hotreload_cuda.go")
+	if err != nil {
+		t.Fatalf("read cuda_hotreload_cuda.go: %v", err)
+	}
+	text := string(src)
+	for _, needle := range []string{
+		"rec.Launches = uint64(C.fcuda_hotreload_launches(C.int(slotIdx)))",
+		"winLaunches := results[winnerIdx].Launches",
+		"results[winnerIdx].Launches = batchWinnerLaunches(winLaunches, uint64(C.fcuda_hotreload_launches(C.int(slotIdx))))",
+	} {
+		if !strings.Contains(text, needle) {
+			t.Fatalf("cuda_hotreload_cuda.go missing %q", needle)
+		}
+	}
+}
+
+func TestCUDAKernelSlotUnifiedOnHotReloadDriverAPI(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("cuda", "kernel_slot.cuh"))
+	if err != nil {
+		t.Fatalf("read cuda/kernel_slot.cuh: %v", err)
+	}
+	text := string(src)
+	ifdefIdx := strings.Index(text, "#ifdef __linux__")
+	if ifdefIdx < 0 {
+		t.Fatalf("cuda/kernel_slot.cuh missing #ifdef __linux__")
+	}
+	relElseIdx := strings.Index(text[ifdefIdx:], "#else")
+	if relElseIdx <= 0 {
+		t.Fatalf("cuda/kernel_slot.cuh missing #else after #ifdef __linux__")
+	}
+	linuxSection := text[ifdefIdx : ifdefIdx+relElseIdx]
+	for _, needle := range []string{
+		"fcuda_kslot_supported",
+		"fcuda_kslot_load",
+		"fcuda_kslot_unload",
+		"fcuda_kslot_argmax_f32",
+		"fcuda_hr_ensure_loaded()",
+		"g_hr_api.module_load_data_ex",
+		"g_hr_api.module_get_function",
+		"g_hr_api.module_unload",
+		"g_hr_api.launch_kernel",
+	} {
+		if !strings.Contains(linuxSection, needle) {
+			t.Fatalf("cuda/kernel_slot.cuh linux section missing %q", needle)
+		}
+	}
+}

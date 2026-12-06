@@ -443,6 +443,7 @@ func HotReloadCUDABatch(ctx context.Context, req CUDAHotReloadBatchRequest) (CUD
 			continue
 		}
 
+		rec.Launches = uint64(C.fcuda_hotreload_launches(C.int(slotIdx)))
 		rec.SwappedUs = candUs
 		if candUs > 0 {
 			rec.SpeedupX = baseUs / candUs
@@ -509,6 +510,7 @@ func HotReloadCUDABatch(ctx context.Context, req CUDAHotReloadBatchRequest) (CUD
 
 	winCand := req.Candidates[winnerIdx]
 	winComp := compiled[winnerIdx]
+	winLaunches := results[winnerIdx].Launches
 	if err := loadPTXIntoSlot(slotIdx, winComp.ptx, winComp.symbol, winComp.blockDim, winCand.SharedMemBytes); err != nil {
 		_ = restoreCUDAHotReloadSlotLocked(slotIdx, prev)
 		batchReceipt.WinnerIndex = -1
@@ -527,7 +529,7 @@ func HotReloadCUDABatch(ctx context.Context, req CUDAHotReloadBatchRequest) (CUD
 	})
 	results[winnerIdx].Generation = newGen
 	results[winnerIdx].Status = "applied"
-	results[winnerIdx].Launches = uint64(C.fcuda_hotreload_launches(C.int(slotIdx)))
+	results[winnerIdx].Launches = batchWinnerLaunches(winLaunches, uint64(C.fcuda_hotreload_launches(C.int(slotIdx))))
 	batchReceipt.WinnerGeneration = newGen
 	batchReceipt.TotalWallMs = float64(time.Since(totalStart).Microseconds()) / 1000.0
 	return batchReceipt, nil
