@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/modelreg"
 )
 
 const defaultLocalModelID = "local"
@@ -34,7 +35,22 @@ func NewDualPlanner(proxy, local agent.Planner, localID string) (*DualPlanner, e
 	ids := map[string]struct{}{
 		strings.ToLower(id): {},
 		defaultLocalModelID: {},
-		strings.ToLower(strings.TrimSpace(local.Model())): {},
+	}
+	if ik, ok := local.(*agent.InKernelPlanner); ok {
+		if ik == nil {
+			return nil, errors.New("gateway: dual planner requires both a proxy and a local planner")
+		}
+		served := strings.ToLower(strings.TrimSpace(ik.Model()))
+		ids[served] = struct{}{}
+		if target, inCatalog := modelreg.Catalog[served]; served != "" && inCatalog && target != "" {
+			for alias := range modelreg.Catalog {
+				if sameServedModel(alias, served) {
+					ids[strings.ToLower(strings.TrimSpace(alias))] = struct{}{}
+				}
+			}
+		}
+	} else {
+		ids[strings.ToLower(strings.TrimSpace(local.Model()))] = struct{}{}
 	}
 	delete(ids, "")
 	return &DualPlanner{proxy: proxy, local: local, localID: id, localIDs: ids}, nil
