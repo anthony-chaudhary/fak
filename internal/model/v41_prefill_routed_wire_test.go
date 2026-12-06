@@ -434,4 +434,22 @@ func TestV41PrefillWireInstallGuardsLazyVRAMOverAllocation(t *testing.T) {
 			t.Fatalf("refused despite sufficient post-materialization VRAM: source=%v prepCalls=%d", st.prefillRoutedSource != nil, be.prepCalls)
 		}
 	})
+
+	t.Run("ignores host denseResidentBoundBytes ceiling", func(t *testing.T) {
+		m := v41WireModel(L, E, H, I)
+		m.denseResidentBoundBytes = 100 * need
+		be := &v41CapacityWireFake{
+			v41WireFake: v41WireFake{v41FusedFake: v41FusedFake{qualified: true}},
+			total:       4 * need,
+			free:        3 * need,
+		}
+		s := &Session{M: m, Backend: be, ExpertRingBytes: need}
+		st := &v41ForwardState{}
+		t.Setenv(v41PrefillRoutedGateEnv, "1")
+		t.Setenv(v41PrefillUbatchEnv, "64")
+		s.v41InstallPrefillRouted(st)
+		if st.prefillRoutedSource == nil || be.prepCalls != 1 {
+			t.Fatalf("refused due to host denseResidentBoundBytes=%d: source=%v prepCalls=%d", m.denseResidentBoundBytes, st.prefillRoutedSource != nil, be.prepCalls)
+		}
+	})
 }

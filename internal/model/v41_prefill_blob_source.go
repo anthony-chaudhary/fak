@@ -117,9 +117,6 @@ func v41PrefillUnmaterializedDenseBytes(m *Model, be compute.Backend) int64 {
 		total += int64(len(qt.raw)) + int64(len(qt.q)) + int64(len(qt.d))*4
 	}
 	total += int64(len(m.raw))
-	if m.denseResidentBoundBytes > total {
-		total = m.denseResidentBoundBytes
-	}
 	resident := m.ResidentDeviceWeightBytes(be)
 	if total <= resident {
 		return 0
