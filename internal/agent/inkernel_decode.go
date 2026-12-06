@@ -1370,6 +1370,7 @@ func (d *inKernelDecodeIteration) stepSerial(ctx context.Context) bool {
 		if !advance {
 			continue
 		}
+		started := ln.measurement.traceNow()
 		stepStart := time.Now()
 		if err := ln.step(laneCtx, next); err != nil {
 			ln.err, ln.done = err, true
@@ -1377,6 +1378,10 @@ func (d *inKernelDecodeIteration) stepSerial(ctx context.Context) bool {
 		}
 		stepDur := time.Since(stepStart)
 		enginestep.Default.ObserveDecodeStep(enginestep.PathSerial, 1, stepDur)
+		if err := ln.measurement.recordForwardTiming(ln.gen, NativeForwardSessionStep, 1, ln.measurement.traceNow().Sub(started)); err != nil {
+			ln.err, ln.done = err, true
+			continue
+		}
 		diagLanes++
 		diagStepSum += stepDur
 		diagStepMax = max(diagStepMax, stepDur)
