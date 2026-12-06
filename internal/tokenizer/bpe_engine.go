@@ -59,6 +59,7 @@ type bpeEngine struct {
 	runeToID    map[rune]uint32
 	scratchPool sync.Pool
 	pieceCache  [bpePieceCacheSets]bpePieceCacheSet
+	backtrack   *bpeBacktrack
 }
 
 func (s *bpePieceCacheSet) lookup(piece string) *bpePieceCacheEntry {
@@ -189,6 +190,7 @@ func compileBPEEngine(t *Tokenizer) *bpeEngine {
 		}
 	}
 
+	e.backtrack = compileBPEBacktrack(t, e)
 	return e
 }
 
@@ -497,17 +499,25 @@ func (e *bpeEngine) appendByteLevelPieceScratch(t *Tokenizer, ids []int, piece s
 				}
 			}
 			var syms [bpeSmallCap]uint32
-			for i := 0; i < len(piece); i++ {
-				id := e.byteToID[piece[i]]
-				if id < 0 {
-					return e.appendByteLevelPieceSlow(t, ids, piece, addedCheck)
+			n := 0
+			if e.backtrack != nil {
+				if cnt, ok := e.backtrack.encodeSmall(piece, &syms); ok {
+					n = cnt
 				}
-				syms[i] = uint32(id)
 			}
-			n := e.mergeSmallIDs(syms[:len(piece)])
-			for i := 0; i < n; i++ {
-				if syms[i] >= e.vocabLen {
-					return e.appendByteLevelPieceSlow(t, ids, piece, addedCheck)
+			if n == 0 {
+				for i := 0; i < len(piece); i++ {
+					id := e.byteToID[piece[i]]
+					if id < 0 {
+						return e.appendByteLevelPieceSlow(t, ids, piece, addedCheck)
+					}
+					syms[i] = uint32(id)
+				}
+				n = e.mergeSmallIDs(syms[:len(piece)])
+				for i := 0; i < n; i++ {
+					if syms[i] >= e.vocabLen {
+						return e.appendByteLevelPieceSlow(t, ids, piece, addedCheck)
+					}
 				}
 			}
 			if n <= bpePieceMaxIDs {
@@ -532,6 +542,11 @@ func (e *bpeEngine) appendByteLevelPieceScratch(t *Tokenizer, ids []int, piece s
 		}
 
 		var syms [bpeSmallCap]uint32
+		if e.backtrack != nil {
+			if cnt, ok := e.backtrack.encodeSmall(piece, &syms); ok {
+				return e.emitByteLevelIDs(t, ids, piece, syms[:cnt], addedCheck)
+			}
+		}
 		for i := 0; i < len(piece); i++ {
 			id := e.byteToID[piece[i]]
 			if id < 0 {
@@ -546,6 +561,12 @@ func (e *bpeEngine) appendByteLevelPieceScratch(t *Tokenizer, ids []int, piece s
 	if t.ignoreMerges {
 		if id, ok := e.lookupIgnoreMerges(t, piece, addedCheck); ok {
 			return append(ids, id), nil
+		}
+	}
+
+	if e.backtrack != nil {
+		if out, ok, err := e.backtrack.appendLargePiece(t, e, ids, piece, addedCheck); ok {
+			return out, err
 		}
 	}
 
