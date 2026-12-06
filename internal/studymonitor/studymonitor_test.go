@@ -34,7 +34,7 @@ func TestRegistryValidationRejectsUnsupportedInventoryMode(t *testing.T) {
 // using "scoped" (a partial first pass) or "refresh" (a re-check of an
 // exhaustive study) failed Validate and study-monitor exited before reporting.
 func TestRegistryValidationAcceptsScopedAndRefreshInventoryModes(t *testing.T) {
-	for _, mode := range []string{InventoryModeScoped, InventoryModeRefresh} {
+	for _, mode := range []string{InventoryModeScoped, InventoryModeDeep, InventoryModeRefresh} {
 		r := Registry{Schema: Schema, Methodology: "ranked", Repositories: []Repository{
 			{Repository: "owner/repo", URL: "https://github.com/owner/repo", Status: "studied", Priority: 1, Why: "rescan", LastChecked: "2026-08-14", CheckedRevision: "abc", Inventory: &InventoryContract{Mode: mode}},
 		}}
@@ -44,6 +44,9 @@ func TestRegistryValidationAcceptsScopedAndRefreshInventoryModes(t *testing.T) {
 		if got := effectiveInventoryMode(r.Repositories[0]); got != mode {
 			t.Fatalf("effectiveInventoryMode() = %q, want %q", got, mode)
 		}
+	}
+	if !isFullInventoryMode(InventoryModeDeep) {
+		t.Fatalf("isFullInventoryMode(%q) = false, want true", InventoryModeDeep)
 	}
 	if !isFullInventoryMode(InventoryModeRefresh) {
 		t.Fatalf("isFullInventoryMode(%q) = false, want true", InventoryModeRefresh)

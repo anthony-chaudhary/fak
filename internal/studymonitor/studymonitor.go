@@ -17,6 +17,7 @@ const (
 	InventorySchema         = "fak-study-inventory-report/1"
 	InventoryModeStandard   = "standard"
 	InventoryModeScoped     = "scoped"
+	InventoryModeDeep       = "deep"
 	InventoryModeExhaustive = "exhaustive"
 	InventoryModeRefresh    = "refresh"
 )
@@ -169,7 +170,7 @@ func (r Registry) Validate() error {
 		}
 		if repo.Inventory != nil {
 			mode := strings.TrimSpace(repo.Inventory.Mode)
-			if mode != "" && mode != InventoryModeStandard && mode != InventoryModeScoped && mode != InventoryModeExhaustive && mode != InventoryModeRefresh {
+			if mode != "" && mode != InventoryModeStandard && mode != InventoryModeScoped && mode != InventoryModeDeep && mode != InventoryModeExhaustive && mode != InventoryModeRefresh {
 				return fmt.Errorf("%s: unsupported inventory mode %q", prefix, repo.Inventory.Mode)
 			}
 			for j, class := range repo.Inventory.SourceClasses {
@@ -617,7 +618,7 @@ func missingInventoryEvidenceFacets(class string, evidence []string) []string {
 func isFullInventoryMode(mode string) bool {
 	// A refresh re-checks an already exhaustively studied repository, so it
 	// carries the same full inventory contract as an exhaustive first study.
-	return mode == InventoryModeExhaustive || mode == InventoryModeRefresh
+	return mode == InventoryModeDeep || mode == InventoryModeExhaustive || mode == InventoryModeRefresh
 }
 
 func effectiveInventoryMode(repo Repository) string {
