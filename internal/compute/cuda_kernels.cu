@@ -267,6 +267,7 @@ static int g_qwen35_gdn_test_fault_stage = 0;
 #include "cuda/v41_prefill_stage.cuh"
 #include "cuda/v41_prefill_routed.cuh"
 #include "cuda/v41_prefill_routed_grouped.cuh"
+#include "cuda/hotreload_ptx.cuh"
 #include "cuda/transformer_ops.cuh"
 #include "cuda/qwen35_mtp.cuh"
 #include "cuda/qwen35_attention_postprocess.cuh"

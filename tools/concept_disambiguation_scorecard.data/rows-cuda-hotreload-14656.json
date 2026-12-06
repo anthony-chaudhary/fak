@@ -1,0 +1,94 @@
+{
+  "rows": [
+    {
+      "id": "compute-cuda-hotreload-slot-status-14656",
+      "canonical": "CUDAHotReloadSlotStatus",
+      "family": "session-runtime",
+      "kind": "symbol",
+      "definition": "CUDAHotReloadSlotStatus reports the live runtime state, active generation, artifact digest, block dimension, and launch count of one in-process CUDA PTX hot-reload slot.",
+      "distinction": "CUDAHotReloadSlotStatus inspects an in-process CUDA Driver API slot inside internal/compute; not CUDAHotReloadReceipt, which records a single reload or rollback transition.",
+      "distinct_from": [
+        "compute-hotreload-cuda-kernel-14656"
+      ],
+      "aliases": [],
+      "grounding": "CUDAHotReloadSlotStatus",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    },
+    {
+      "id": "compute-cuda-hotreload-status-14656",
+      "canonical": "CUDAHotReloadStatus",
+      "family": "session-runtime",
+      "kind": "symbol",
+      "definition": "CUDAHotReloadStatus returns whether libcuda.so.1 driver hot reload is available and lists the current CUDAHotReloadSlotStatus for every transformer op slot.",
+      "distinction": "CUDAHotReloadStatus reads live slot state from the CUDA driver registry; not HotReloadCUDAKernel, which compiles and swaps a candidate PTX module.",
+      "distinct_from": [
+        "compute-hotreload-cuda-kernel-14656"
+      ],
+      "aliases": [],
+      "grounding": "CUDAHotReloadStatus",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    },
+    {
+      "id": "compute-hotreload-cuda-kernel-14656",
+      "canonical": "HotReloadCUDAKernel",
+      "family": "gateway-engine",
+      "kind": "symbol",
+      "definition": "HotReloadCUDAKernel compiles or decodes a candidate CUDA PTX kernel, runs an on-device parity and micro-latency check under cudaMu, and swaps or rejects the slot fail-closed.",
+      "distinction": "HotReloadCUDAKernel performs in-process cuModuleLoadDataEx hot-swap inside internal/compute; not enginekit.SourceKernelReloader, which executes standalone subprocess binaries.",
+      "distinct_from": [
+        "compute-rollback-cuda-kernel-14656"
+      ],
+      "aliases": [],
+      "grounding": "HotReloadCUDAKernel",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    },
+    {
+      "id": "compute-rollback-cuda-kernel-14656",
+      "canonical": "RollbackCUDAKernel",
+      "family": "gateway-engine",
+      "kind": "symbol",
+      "definition": "RollbackCUDAKernel restores a prior verified PTX generation or unloads the hot-reloaded slot back to the builtin compiled CUDA kernel under cudaMu.",
+      "distinction": "RollbackCUDAKernel reverts an in-process CUDA PTX slot in internal/compute; not gateway route rollback, which restores model-routing tables.",
+      "distinct_from": [
+        "compute-hotreload-cuda-kernel-14656"
+      ],
+      "aliases": [],
+      "grounding": "RollbackCUDAKernel",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    },
+    {
+      "id": "gateway-cuda-kernel-component-reloader-14656",
+      "canonical": "NewCUDAKernelComponentReloader",
+      "family": "plan",
+      "kind": "symbol",
+      "definition": "NewCUDAKernelComponentReloader constructs the gateway ComponentReloader for component_id cuda-kernel so /v1/fak/components/{reload,rollback} drives live CUDA PTX swaps.",
+      "distinction": "NewCUDAKernelComponentReloader wires the hardware-plane CUDA PTX reloader into the gateway component registry; not policyComponentAdapter or routeComponentAdapter.",
+      "distinct_from": [
+        "compute-hotreload-cuda-kernel-14656"
+      ],
+      "aliases": [],
+      "grounding": "NewCUDAKernelComponentReloader",
+      "grounding_kind": "symbol",
+      "glossary_anchor": "",
+      "parent": "",
+      "verdict": "defined",
+      "gaps": []
+    }
+  ]
+}

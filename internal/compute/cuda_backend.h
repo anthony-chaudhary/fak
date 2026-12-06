@@ -1257,6 +1257,19 @@ int fcuda_kslot_load(const void *image, const char *entry, void **out_lib, void 
 int fcuda_kslot_unload(void *lib);
 int fcuda_kslot_argmax_f32(void *kern, const float *d_logits, int n);
 
+enum {
+  FCUDA_HR_RMSNORM = 0,
+  FCUDA_HR_SWIGLU = 1,
+  FCUDA_HR_ADD = 2,
+  FCUDA_HR_SLOT_COUNT = 3
+};
+int fcuda_hotreload_available(void);
+int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, const char *symbol,
+                             int block_dim, int shared_mem_bytes, char *err_buf, int err_cap);
+int fcuda_hotreload_unload(int slot);
+uint64_t fcuda_hotreload_launches(int slot);
+int fcuda_hotreload_active(int slot);
+
 #ifdef __cplusplus
 }
 #endif

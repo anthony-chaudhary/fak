@@ -212,6 +212,7 @@ func (rt *serveRuntime) buildGateway(sf *serveFlags) (result *gateway.DurableCon
 		}
 		return nil, err
 	}
+	srv.RegisterComponentReloader(gateway.NewCUDAKernelComponentReloader())
 	if sf.toolprocReuseRoot != nil && strings.TrimSpace(*sf.toolprocReuseRoot) != "" {
 		coalesce := sf.toolprocReuseQueries != nil && *sf.toolprocReuseQueries
 		srv.SetToolprocReuse(toolproc.ArmedConfig{CoalesceQueries: coalesce}, toolproc.FileDigest(*sf.toolprocReuseRoot))

@@ -17,6 +17,7 @@ __global__ void k_rmsnorm(const float *X, const float *W, float *Y, int rows, in
   for (int i = threadIdx.x; i < n; i += blockDim.x) y[i] = x[i] * inv * W[i];
 }
 extern "C" void fcuda_rmsnorm_f32(const float *dX, const float *dW, float *dY, int rows, int n, float eps) {
+  if (fcuda_hotreload_try_rmsnorm(dX, dW, dY, rows, n, eps)) return;
   FCUDA_TS("k_rmsnorm", rows, k_rmsnorm<<<rows, 256, 0, g_stream>>>(dX, dW, dY, rows, n, eps));
 }
 
@@ -323,12 +324,14 @@ __global__ void k_swiglu(const float *G, const float *U, float *Y, int n) {
   Y[i] = (g / (1.f + expf(-g))) * U[i];
 }
 extern "C" void fcuda_swiglu_f32(const float *dG, const float *dU, float *dY, int n) {
+  if (fcuda_hotreload_try_swiglu(dG, dU, dY, n)) return;
   FCUDA_TS("k_swiglu", (n + 255) / 256, k_swiglu<<<(n + 255) / 256, 256, 0, g_stream>>>(dG, dU, dY, n));
 }
 __global__ void k_add(float *D, const float *S, int n) {
   int i = blockIdx.x * blockDim.x + threadIdx.x; if (i < n) D[i] += S[i];
 }
 extern "C" void fcuda_add_f32(float *dDst, const float *dSrc, int n) {
+  if (fcuda_hotreload_try_add(dDst, dSrc, n)) return;
   FCUDA_TS("k_add", (n + 255) / 256, k_add<<<(n + 255) / 256, 256, 0, g_stream>>>(dDst, dSrc, n));
 }
 __global__ void k_add_bias(float *D, const float *B, int rows, int width) {
