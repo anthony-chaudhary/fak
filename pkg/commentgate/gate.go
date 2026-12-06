@@ -245,7 +245,9 @@ func judgeDiff(e stagedEntry, baseM, newM FileMetrics) (FileVerdict, []Violation
 	exportedDocAllowed := 0
 	for _, g := range addedGroups {
 		if g.ProseLines >= 2 {
-			multiLineGroups = append(multiLineGroups, g)
+			if !isInPlaceLegacyMultiLineEdit(g, baseM.Groups, baseM.proseLinesList) {
+				multiLineGroups = append(multiLineGroups, g)
+			}
 			continue
 		}
 		if newM.IsPublicPkg && g.ExportedDoc && !g.HasInlineCode && !baseExported[g.ExportedName] {
@@ -370,6 +372,25 @@ func diffAddedGroups(base, curr []CommentGroup) []CommentGroup {
 		added = append(added, g)
 	}
 	return added
+}
+
+func isInPlaceLegacyMultiLineEdit(g CommentGroup, baseGroups []CommentGroup, baseLines []string) bool {
+	if g.ProseLines < 2 || len(baseGroups) == 0 {
+		return false
+	}
+	gLines := strings.Split(g.Text, "\n")
+	if diffMultisetCount(baseLines, gLines) > 1 {
+		return false
+	}
+	for _, bg := range baseGroups {
+		if bg.ProseLines < 2 || g.ProseLines > bg.ProseLines {
+			continue
+		}
+		if diffMultisetCount(strings.Split(bg.Text, "\n"), gLines) <= 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func collectExportedDocs(file *ast.File) (map[*ast.CommentGroup]string, []string) {

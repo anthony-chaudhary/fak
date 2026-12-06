@@ -225,3 +225,44 @@ func TestCheckStagedSkipsVendorAndGenerated(t *testing.T) {
 		t.Fatalf("expected 2 skipped files, got %+v", rep.Files)
 	}
 }
+
+func TestCheckStagedInPlaceLegacyMultiLineEdit(t *testing.T) {
+	dir, env := initTestRepo(t)
+	base := "package legacy\n\n// Line one.\n// Registers all 31 gates today.\n// Line three.\nfunc Keep() {}\n"
+	writeRepoFile(t, dir, "internal/legacy/keep.go", base)
+	runGitTest(t, dir, env, "add", "internal/legacy/keep.go")
+	runGitTest(t, dir, env, "commit", "-q", "--no-verify", "-m", "add legacy")
+
+	singleLineEdit := "package legacy\n\n// Line one.\n// Registers all 32 gates today.\n// Line three.\nfunc Keep() {}\n"
+	writeRepoFile(t, dir, "internal/legacy/keep.go", singleLineEdit)
+	runGitTest(t, dir, env, "add", "internal/legacy/keep.go")
+	rep, err := CheckStaged(dir, env)
+	if err != nil {
+		t.Fatalf("CheckStaged single-line in-place edit: %v", err)
+	}
+	if !rep.Passed {
+		t.Fatalf("expected 1-line in-place edit in legacy doc block to pass, got %+v", rep.Violations)
+	}
+
+	growBlock := "package legacy\n\n// Line one.\n// Registers all 32 gates today.\n// Line three.\n// Line four.\nfunc Keep() {}\n"
+	writeRepoFile(t, dir, "internal/legacy/keep.go", growBlock)
+	runGitTest(t, dir, env, "add", "internal/legacy/keep.go")
+	rep, err = CheckStaged(dir, env)
+	if err != nil {
+		t.Fatalf("CheckStaged grown block: %v", err)
+	}
+	if rep.Passed {
+		t.Fatalf("expected growing legacy block to fail")
+	}
+
+	twoLineEdit := "package legacy\n\n// Updated one.\n// Registers all 32 gates today.\n// Line three.\nfunc Keep() {}\n"
+	writeRepoFile(t, dir, "internal/legacy/keep.go", twoLineEdit)
+	runGitTest(t, dir, env, "add", "internal/legacy/keep.go")
+	rep, err = CheckStaged(dir, env)
+	if err != nil {
+		t.Fatalf("CheckStaged two-line edit: %v", err)
+	}
+	if rep.Passed {
+		t.Fatalf("expected 2-line in-place edit in legacy block to fail")
+	}
+}
