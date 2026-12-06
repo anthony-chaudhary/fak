@@ -133,6 +133,13 @@ func codexMCPManifestPath(configPath string) string {
 	return filepath.Join(codexMCPInstallDir(configPath), codexMCPManifestName)
 }
 
+func codexMCPManifestPathForServer(configPath, server string) string {
+	if server == "" || server == "fak" {
+		return codexMCPManifestPath(configPath)
+	}
+	return filepath.Join(codexMCPInstallDir(configPath), "install-"+sanitizeVersion(server)+".json")
+}
+
 // ---- install ----------------------------------------------------------------
 
 func runCodexMCPInstall(stdout, stderr io.Writer, argv []string) int {
@@ -247,7 +254,7 @@ func runCodexMCPInstall(stdout, stderr io.Writer, argv []string) int {
 	// would make rollback restore a fak entry (or nothing) instead of the
 	// pre-fak config. Carry the original forward from the existing manifest so
 	// rollback still restores what the operator had before fak ever touched it.
-	if existing, mErr := readCodexMCPManifest(*config); mErr == nil {
+	if existing, mErr := readCodexMCPManifestForServer(*config, *server); mErr == nil {
 		if priorCmd == existing.InstalledCommand || (priorCmd != "" && withinDir(dir, priorCmd)) {
 			priorSection = existing.PriorConfigSection
 			priorCmd = existing.PriorCommand
@@ -276,7 +283,7 @@ func runCodexMCPInstall(stdout, stderr io.Writer, argv []string) int {
 	// still both in the live config and recorded here, so rollback recovers it;
 	// writing the manifest afterwards would leave a crash window with the prior
 	// entry overwritten and no record of it.
-	if err := writeCodexMCPManifest(*config, man); err != nil {
+	if err := writeCodexMCPManifestForServer(*config, *server, man); err != nil {
 		return codexMCPFail(stderr, asJSON, "install", "MANIFEST_WRITE", err.Error())
 	}
 	if err := patchCodexMCPConfig(*config, *server, installedCmd, args); err != nil {
@@ -340,7 +347,7 @@ func runCodexMCPInstall(stdout, stderr io.Writer, argv []string) int {
 }
 
 func runCodexMCPRollback(stdout, stderr io.Writer, config, server string, asJSON bool) int {
-	man, err := readCodexMCPManifest(config)
+	man, err := readCodexMCPManifestForServer(config, server)
 	if err != nil {
 		return codexMCPFail(stderr, &asJSON, "rollback", "NO_MANIFEST", fmt.Sprintf("no install manifest to roll back from: %v", err))
 	}
@@ -426,7 +433,7 @@ func classifyCodexMCPStatus(config, server string, timeout time.Duration, probe 
 	}
 	rep.Command = command
 
-	man, manErr := readCodexMCPManifest(config)
+	man, manErr := readCodexMCPManifestForServer(config, server)
 	if manErr != nil {
 		rep.State = "unmanaged"
 		rep.Detail = "config entry exists but no fak install manifest owns it"
@@ -591,29 +598,36 @@ func runCodexMCPUninstall(stdout, stderr io.Writer, argv []string) int {
 	// (config included) and tell the operator to retry — a half-removed state that
 	// stripped the config while leaving a live binary must never happen.
 	if !*keepBinaries {
-		if man, err := readCodexMCPManifest(*config); err == nil {
-			removed, locked, rmErr := removeCodexOwnedArtifact(man.InstalledCommand)
-			if rmErr != nil {
-				return codexMCPFail(stderr, asJSON, "uninstall", "ARTIFACT_REMOVE", rmErr.Error())
+		if man, err := readCodexMCPManifestForServer(*config, *server); err == nil {
+			otherManifests := otherCodexMCPManifests(*config, *server)
+			referenced := codexMCPReferencedArtifacts(otherManifests)
+			if !referenced[filepath.Clean(man.InstalledCommand)] {
+				removed, locked, rmErr := removeCodexOwnedArtifact(man.InstalledCommand)
+				if rmErr != nil {
+					return codexMCPFail(stderr, asJSON, "uninstall", "ARTIFACT_REMOVE", rmErr.Error())
+				}
+				if locked {
+					return codexMCPUninstallLocked(stdout, stderr, asJSON, *config, *server, man.InstalledCommand)
+				}
+				if removed {
+					removedFiles = append(removedFiles, man.InstalledCommand)
+				}
 			}
-			if locked {
-				return codexMCPUninstallLocked(stdout, stderr, asJSON, *config, *server, man.InstalledCommand)
+			var candidates []string
+			if len(otherManifests) > 0 {
+				if man.PolicyPath != "" && withinDir(dir, man.PolicyPath) {
+					candidates = append(candidates, man.PolicyPath)
+				}
+			} else {
+				owned, _ := filepath.Glob(filepath.Join(dir, "fak-*"))
+				candidates = append(candidates, owned...)
+				if pol, _ := filepath.Glob(filepath.Join(dir, "policy-*.json")); len(pol) > 0 {
+					candidates = append(candidates, pol...)
+				}
 			}
-			if removed {
-				removedFiles = append(removedFiles, man.InstalledCommand)
-			}
-			// Reap every other artifact the install dir owns: the current policy
-			// plus any binaries/policies orphaned by prior upgrades (versioned
-			// filenames mean an upgrade leaves the superseded pair behind). Older
-			// binaries may be held open by other live sessions; skip those
-			// best-effort rather than block the whole uninstall on them.
-			owned, _ := filepath.Glob(filepath.Join(dir, "fak-*"))
-			if pol, _ := filepath.Glob(filepath.Join(dir, "policy-*.json")); len(pol) > 0 {
-				owned = append(owned, pol...)
-			}
-			for _, p := range owned {
-				if p == man.InstalledCommand {
-					continue // gated above
+			for _, p := range candidates {
+				if filepath.Clean(p) == filepath.Clean(man.InstalledCommand) || referenced[filepath.Clean(p)] {
+					continue
 				}
 				removed, locked, rmErr := removeCodexOwnedArtifact(p)
 				if rmErr != nil {
@@ -641,7 +655,7 @@ func runCodexMCPUninstall(stdout, stderr io.Writer, argv []string) int {
 		// Everything owned is gone: drop the manifest and the dir (if empty).
 		// When artifacts remain locked we keep the manifest so a later uninstall
 		// can still find and reap them.
-		manPath := codexMCPManifestPath(*config)
+		manPath := codexMCPManifestPathForServer(*config, *server)
 		if err := os.Remove(manPath); err == nil {
 			removedFiles = append(removedFiles, manPath)
 		}
@@ -910,6 +924,10 @@ func tomlHeaderName(raw string) (name string, ok, array bool) {
 // ---- manifest IO ------------------------------------------------------------
 
 func writeCodexMCPManifest(configPath string, man codexMCPManifest) error {
+	return writeCodexMCPManifestForServer(configPath, man.Server, man)
+}
+
+func writeCodexMCPManifestForServer(configPath, server string, man codexMCPManifest) error {
 	dir := codexMCPInstallDir(configPath)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
@@ -918,14 +936,29 @@ func writeCodexMCPManifest(configPath string, man codexMCPManifest) error {
 	if err != nil {
 		return err
 	}
-	// 0o600: the manifest embeds the operator's prior config section, which may
-	// hold API keys or other secrets carried in the entry we replaced.
-	return writeFileAtomic(codexMCPManifestPath(configPath), b, 0o600)
+	return writeFileAtomic(codexMCPManifestPathForServer(configPath, server), b, 0o600)
 }
 
 func readCodexMCPManifest(configPath string) (codexMCPManifest, error) {
+	return readCodexMCPManifestAt(codexMCPManifestPath(configPath))
+}
+
+func readCodexMCPManifestForServer(configPath, server string) (codexMCPManifest, error) {
+	man, err := readCodexMCPManifestAt(codexMCPManifestPathForServer(configPath, server))
+	if err == nil {
+		return man, nil
+	}
+	if server != "" && server != "fak" {
+		if legacy, lErr := readCodexMCPManifestAt(codexMCPManifestPath(configPath)); lErr == nil && legacy.Server == server {
+			return legacy, nil
+		}
+	}
+	return man, err
+}
+
+func readCodexMCPManifestAt(path string) (codexMCPManifest, error) {
 	var man codexMCPManifest
-	b, err := os.ReadFile(codexMCPManifestPath(configPath))
+	b, err := os.ReadFile(path)
 	if err != nil {
 		return man, err
 	}
@@ -933,6 +966,39 @@ func readCodexMCPManifest(configPath string) (codexMCPManifest, error) {
 		return man, fmt.Errorf("decode install manifest: %w", err)
 	}
 	return man, nil
+}
+
+func otherCodexMCPManifests(configPath, excludeServer string) []codexMCPManifest {
+	dir := codexMCPInstallDir(configPath)
+	paths := []string{codexMCPManifestPath(configPath)}
+	if extra, _ := filepath.Glob(filepath.Join(dir, "install-*.json")); len(extra) > 0 {
+		paths = append(paths, extra...)
+	}
+	var out []codexMCPManifest
+	for _, p := range paths {
+		man, err := readCodexMCPManifestAt(p)
+		if err != nil || man.Server == "" || man.Server == excludeServer {
+			continue
+		}
+		if _, _, cfgErr := readCodexMCPEntry(configPath, man.Server); cfgErr != nil {
+			continue
+		}
+		out = append(out, man)
+	}
+	return out
+}
+
+func codexMCPReferencedArtifacts(manifests []codexMCPManifest) map[string]bool {
+	ref := make(map[string]bool, len(manifests)*2)
+	for _, m := range manifests {
+		if m.InstalledCommand != "" {
+			ref[filepath.Clean(m.InstalledCommand)] = true
+		}
+		if m.PolicyPath != "" {
+			ref[filepath.Clean(m.PolicyPath)] = true
+		}
+	}
+	return ref
 }
 
 // ---- binary helpers ---------------------------------------------------------
