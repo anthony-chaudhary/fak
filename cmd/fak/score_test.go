@@ -18,6 +18,7 @@ func TestScoreRoutesCoverTheMetaVerbs(t *testing.T) {
 		"brittleness",
 		"cache-health",
 		"cachevalue-gate",
+		"ci-base-red-diagnosis",
 		"code-quality",
 		"conflation",
 		"concept-usage",

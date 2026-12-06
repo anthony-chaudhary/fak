@@ -1,6 +1,6 @@
 # Makefile — portable build/test entrypoints (unit 12). On Windows without make,
 # use scripts/ci.ps1, which this mirrors.
-.PHONY: ci build build-all cross-build-harnessres clean vet architest-gate test test-fast test-integration test-airgap smoke-build test-fast-build-regression test-affected test-durations test-race bench mac-perf status status-check release-staleness release-staleness-check release-readiness garden garden-check dogfood-recent dogfood-test smoke-exec smoke performance-rsi-health vcache-gate cache-default-readiness gitdaily-score leaseref-announce-score claims-lint cache-headline-lint cachedoc-numbers-lint salience dos-lint index-sync model logvault-drill gofmt-check hygiene demo-audit demo-tool-tests demo-scorecards scorecard-ratchet demo-smoke demo-headless-smoke demo-live-status demo-https-status demo-published-status demo-published-check demo-readiness-status gated-tests metal-check cuda-check cuda-build cuda-build-sm90 cuda-build-sm100 cuda-build-sm103 cuda-build-sm120 cuda-build-sm120f cuda-build-sm120a cuda-test cuda-accept-model cuda-accept cuda-occupancy
+.PHONY: ci build build-all cross-build-harnessres clean vet architest-gate test test-fast test-integration test-airgap smoke-build test-fast-build-regression test-affected test-durations test-race bench mac-perf status status-check release-staleness release-staleness-check release-readiness ci-base-red-diagnosis garden garden-check dogfood-recent dogfood-test smoke-exec smoke performance-rsi-health vcache-gate cache-default-readiness gitdaily-score leaseref-announce-score claims-lint cache-headline-lint cachedoc-numbers-lint salience dos-lint index-sync model logvault-drill gofmt-check hygiene demo-audit demo-tool-tests demo-scorecards scorecard-ratchet demo-smoke demo-headless-smoke demo-live-status demo-https-status demo-published-status demo-published-check demo-readiness-status gated-tests metal-check cuda-check cuda-build cuda-build-sm90 cuda-build-sm100 cuda-build-sm103 cuda-build-sm120 cuda-build-sm120f cuda-build-sm120a cuda-test cuda-accept-model cuda-accept cuda-occupancy
 
 VERIFY_LOOP_BUDGET ?= 30s
 SMOKE_BUILD_BUDGET ?= 2m
@@ -248,6 +248,9 @@ release-staleness-check:
 # tree + live release signals; folds into the scorecard control pane. Pure-stdlib.
 release-readiness:
 	@$(FAK) release readiness
+
+ci-base-red-diagnosis:
+	@$(FAK) score ci-base-red-diagnosis --json
 
 # garden: the default-on gardening bundle — ONE read-only fold over the repo's
 # self-maintenance passes (the scorecard control pane + fresh status), so "run the
