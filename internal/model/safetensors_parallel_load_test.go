@@ -218,6 +218,95 @@ func TestDirectIOHelpers(t *testing.T) {
 	}
 }
 
+func TestParallelSafetensorsDefaultToggleAndStreamRangeIntoSlots(t *testing.T) {
+	prevEnabled := DefaultParallelSafetensorsEnabled(nil)
+	prevCfg := ActiveParallelLoadConfig(nil)
+	t.Cleanup(func() {
+		SetDefaultParallelSafetensorsLoad(prevEnabled, prevCfg)
+	})
+
+	env := map[string]string{
+		"FAK_SAFETENSORS_CONCURRENCY": "6",
+		"FAK_SAFETENSORS_CHUNK_MB":    "8",
+		"FAK_SAFETENSORS_DIRECT_IO":   "0",
+	}
+	resolved := ResolveParallelLoadConfig(func(k string) string { return env[k] })
+	if resolved.Concurrency != 6 || resolved.ChunkSize != 8<<20 || resolved.UseDirectIO {
+		t.Fatalf("unexpected resolved parallel config: %+v", resolved)
+	}
+
+	SetDefaultParallelSafetensorsLoad(true, resolved)
+	if !DefaultParallelSafetensorsEnabled(func(string) string { return "" }) {
+		t.Fatal("expected DefaultParallelSafetensorsEnabled=true")
+	}
+	if DefaultParallelSafetensorsEnabled(func(k string) string {
+		if k == "FAK_SAFETENSORS_PARALLEL" {
+			return "0"
+		}
+		return ""
+	}) {
+		t.Fatal("expected FAK_SAFETENSORS_PARALLEL=0 to disable default parallel load")
+	}
+	if DefaultParallelSafetensorsEnabled(func(k string) string {
+		if k == "FAK_CUDA_FAST_BOOT" {
+			return "off"
+		}
+		return ""
+	}) {
+		t.Fatal("expected FAK_CUDA_FAST_BOOT=off to disable default parallel load")
+	}
+
+	path, cfg := writeSingleFileSafetensors(t)
+	mPar, err := LoadSafetensors(path, cfg)
+	if err != nil {
+		t.Fatalf("LoadSafetensors with parallel default: %v", err)
+	}
+	SetDefaultParallelSafetensorsLoad(false, ParallelLoadConfig{})
+	mLeg, err := LoadSafetensors(path, cfg)
+	if err != nil {
+		t.Fatalf("LoadSafetensors legacy: %v", err)
+	}
+	if !bytes.Equal(mPar.raw, mLeg.raw) {
+		t.Fatalf("default parallel vs legacy raw mismatch: %d vs %d", len(mPar.raw), len(mLeg.raw))
+	}
+
+	pr, err := OpenParallelSafetensorsReader(path, ParallelLoadConfig{
+		Concurrency: 2,
+		ChunkSize:   4096,
+		UseDirectIO: true,
+	})
+	if err != nil {
+		t.Fatalf("OpenParallelSafetensorsReader: %v", err)
+	}
+	defer pr.Close()
+
+	dataLen := pr.FileSize() - pr.DataBase()
+	want := AllocAlignedBuffer(int(dataLen), directIOBlockAlign)
+	if err := pr.ReadDataInto(want); err != nil {
+		t.Fatalf("ReadDataInto: %v", err)
+	}
+
+	var streamed []byte
+	chunks := 0
+	slotBuf := make([]byte, 4096)
+	err = pr.StreamRangeIntoSlots(pr.DataBase(), dataLen, 4096, func(n int) ([]byte, func(int) error, func(), error) {
+		chunks++
+		return slotBuf[:n], func(written int) error {
+			streamed = append(streamed, slotBuf[:written]...)
+			return nil
+		}, func() {}, nil
+	})
+	if err != nil {
+		t.Fatalf("StreamRangeIntoSlots: %v", err)
+	}
+	if chunks < 2 {
+		t.Fatalf("expected multi-chunk stream, got %d chunks", chunks)
+	}
+	if !bytes.Equal(want, streamed) {
+		t.Fatalf("StreamRangeIntoSlots byte mismatch: got %d want %d", len(streamed), len(want))
+	}
+}
+
 func writeBenchSafetensors(b *testing.B, payloadBytes int) string {
 	b.Helper()
 	path := filepath.Join(b.TempDir(), "bench.safetensors")

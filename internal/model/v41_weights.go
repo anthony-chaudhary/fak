@@ -4,7 +4,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
+	"sync"
+
+	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
 var ErrV41PackedUnsupported = errors.New("model: DeepSeek V4.1 packed tensor request is not served")
@@ -41,6 +45,81 @@ func OpenV41PackedShard(path string, cfg Config) (*V41PackedShard, error) {
 		return nil, err
 	}
 	return openV41PackedShardWith(path, inv, openSafetensorsFile)
+}
+
+func OpenV41PackedShardParallel(path string, cfg Config, pcfg ParallelLoadConfig) (*V41PackedShard, error) {
+	if !cfg.IsDeepSeekV41() || cfg.DeepSeekV41 == nil {
+		return nil, fmt.Errorf("%w: config is not admitted DeepSeek V4.1", ErrV41PackedUnsupported)
+	}
+	inv, err := DeepSeekV41Inventory(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return openV41PackedShardWith(path, inv, func(p string) (*safetensorsFile, error) {
+		return openSafetensorsFileParallel(p, pcfg)
+	})
+}
+
+func OpenV41PackedShardsParallel(paths []string, cfg Config, pcfg ParallelLoadConfig) ([]*V41PackedShard, error) {
+	if !cfg.IsDeepSeekV41() || cfg.DeepSeekV41 == nil {
+		return nil, fmt.Errorf("%w: config is not admitted DeepSeek V4.1", ErrV41PackedUnsupported)
+	}
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	inv, err := DeepSeekV41Inventory(cfg)
+	if err != nil {
+		return nil, err
+	}
+	pcfg = pcfg.normalized()
+	workers := pcfg.Concurrency
+	if workers > len(paths) {
+		workers = len(paths)
+	}
+	shards := make([]*V41PackedShard, len(paths))
+	errs := make([]error, len(paths))
+	if workers <= 1 {
+		for i, p := range paths {
+			shards[i], errs[i] = openV41PackedShardWith(p, inv, func(sp string) (*safetensorsFile, error) {
+				return openSafetensorsFileParallel(sp, pcfg)
+			})
+			if errs[i] != nil {
+				for j := 0; j < i; j++ {
+					if shards[j] != nil {
+						_ = shards[j].Close()
+					}
+				}
+				return nil, errs[i]
+			}
+		}
+		return shards, nil
+	}
+
+	sem := make(chan struct{}, workers)
+	var wg sync.WaitGroup
+	for i, p := range paths {
+		wg.Add(1)
+		go func(idx int, path string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			shards[idx], errs[idx] = openV41PackedShardWith(path, inv, func(sp string) (*safetensorsFile, error) {
+				return openSafetensorsFileParallel(sp, pcfg)
+			})
+		}(i, p)
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			for _, sh := range shards {
+				if sh != nil {
+					_ = sh.Close()
+				}
+			}
+			return nil, err
+		}
+	}
+	return shards, nil
 }
 
 func openV41PackedShardWith(path string, inv *V41Inventory, open safetensorsFileOpener) (*V41PackedShard, error) {
@@ -234,4 +313,126 @@ func (s *V41PackedShard) ReadScale(t V41PackedTensor, bound int64) ([]byte, erro
 		return nil, fmt.Errorf("read V4.1 scale %s: %w", t.Ref.ScaleName, err)
 	}
 	return payload, nil
+}
+
+func (s *V41PackedShard) ReadBatchParallel(tensors []V41PackedTensor, bound int64, pcfg ParallelLoadConfig) ([][]byte, error) {
+	if s == nil || s.file == nil {
+		return nil, fmt.Errorf("%w: nil shard", ErrV41PackedUnsupported)
+	}
+	if len(tensors) == 0 {
+		return nil, nil
+	}
+	out := make([][]byte, len(tensors))
+	type readItem struct {
+		idx   int
+		start int64
+		end   int64
+		entry stEntry
+	}
+	items := make([]readItem, len(tensors))
+	for i, t := range tensors {
+		if bound > 0 && t.ByteLen() > bound {
+			return nil, fmt.Errorf("%w: %s packed payload %d exceeds bound %d", ErrV41PackedUnsupported, t.Ref.Name, t.ByteLen(), bound)
+		}
+		entry, ok := s.entries[t.Ref.Name]
+		if !ok {
+			return nil, fmt.Errorf("%w: %s is not present in shard %s", ErrV41PackedUnsupported, t.Ref.Name, s.path)
+		}
+		start, end, err := safetensorsDataBounds(s.file.dataBase, s.file.size, entry)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %s: %v", ErrV41PackedUnsupported, t.Ref.Name, err)
+		}
+		if start != t.Start || end != t.End {
+			return nil, fmt.Errorf("%w: %s span moved %d..%d -> %d..%d", ErrV41PackedUnsupported, t.Ref.Name, t.Start, t.End, start, end)
+		}
+		items[i] = readItem{idx: i, start: start, end: end, entry: entry}
+	}
+	sort.SliceStable(items, func(i, j int) bool {
+		return items[i].start < items[j].start
+	})
+
+	if len(s.file.data) > 0 {
+		for _, it := range items {
+			payload, err := s.file.tensorBytes(it.entry)
+			if err != nil {
+				return nil, fmt.Errorf("read V4.1 packed tensor %s: %w", tensors[it.idx].Ref.Name, err)
+			}
+			out[it.idx] = payload
+		}
+		return out, nil
+	}
+
+	pr, err := OpenParallelSafetensorsReader(s.path, pcfg)
+	if err != nil {
+		for _, it := range items {
+			payload, rerr := s.file.tensorBytes(it.entry)
+			if rerr != nil {
+				return nil, fmt.Errorf("read V4.1 packed tensor %s: %w", tensors[it.idx].Ref.Name, rerr)
+			}
+			out[it.idx] = payload
+		}
+		return out, nil
+	}
+	defer pr.Close()
+
+	ranges := make([]Range, len(items))
+	for i, it := range items {
+		buf := AllocAlignedBuffer(int(it.end-it.start), directIOBlockAlign)
+		out[it.idx] = buf
+		ranges[i] = Range{Offset: it.start, Dst: buf}
+	}
+	if err := pr.ReadRangesInto(ranges); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func v41PackedDtypeToCompute(dtype string) compute.Dtype {
+	switch dtype {
+	case "F32":
+		return compute.F32
+	case "F16":
+		return compute.F16
+	case "BF16":
+		return compute.BF16
+	default:
+		return compute.F32
+	}
+}
+
+func (s *V41PackedShard) StageBulkWeights(
+	m *Model,
+	be compute.Backend,
+	tensors []V41PackedTensor,
+	pcfg ParallelLoadConfig,
+	stageFn func(t V41PackedTensor, payload []byte) compute.Tensor,
+) ([]compute.Tensor, error) {
+	if m == nil || be == nil {
+		return nil, fmt.Errorf("%w: nil model or backend", ErrV41PackedUnsupported)
+	}
+	if len(tensors) == 0 {
+		return nil, nil
+	}
+	payloads, err := s.ReadBatchParallel(tensors, 0, pcfg)
+	if err != nil {
+		return nil, err
+	}
+	specs := make([]BulkWeightSpec, len(tensors))
+	for i, t := range tensors {
+		pt := t
+		raw := payloads[i]
+		var stage func() compute.Tensor
+		if stageFn != nil {
+			stage = func() compute.Tensor { return stageFn(pt, raw) }
+		}
+		specs[i] = BulkWeightSpec{
+			Key:     pt.Ref.Name,
+			ByteLen: pt.ByteLen(),
+			Shape:   append([]int(nil), pt.Ref.Shape...),
+			Dtype:   v41PackedDtypeToCompute(pt.Ref.Dtype),
+			Layout:  compute.RowMajor,
+			Stage:   stage,
+		}
+	}
+	return m.StageBulkWeights(be, specs)
 }

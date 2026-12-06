@@ -3,7 +3,10 @@ package compute
 import (
 	"os"
 	"path/filepath"
+	"sync"
 )
+
+var cudaFastInitMu sync.Mutex
 
 const (
 	DefaultCUDAModuleLoading = "LAZY"
@@ -51,6 +54,8 @@ func ResolveCUDAFastInitConfig(getenv func(string) string, userCacheDir func() (
 }
 
 func ApplyCUDAFastInitEnv() CUDAFastInitConfig {
+	cudaFastInitMu.Lock()
+	defer cudaFastInitMu.Unlock()
 	cfg := ResolveCUDAFastInitConfig(os.Getenv, os.UserCacheDir)
 	if os.Getenv("CUDA_MODULE_LOADING") == "" && cfg.ModuleLoading != "" {
 		_ = os.Setenv("CUDA_MODULE_LOADING", cfg.ModuleLoading)

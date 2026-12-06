@@ -7,6 +7,7 @@ import "C"
 
 import (
 	"fmt"
+	"os"
 	"strconv"
 	"unsafe"
 )
@@ -23,7 +24,11 @@ import (
 // already-landed fence, so narrowing (F16, Q8_0, NVFP4, Q2_0) is identical to Upload by
 // construction.
 
-var _ ClassedAsyncUploader = (*cudaBackend)(nil)
+var (
+	_ ClassedAsyncUploader = (*cudaBackend)(nil)
+	_ PinnedRingUploader   = (*cudaBackend)(nil)
+	_ PinnedSlot           = (*CUDAPinnedSlot)(nil)
+)
 
 // cudaUploadFence is one in-flight copy. slot/gen name the pinned slot's event; a slot is reused
 // only after its event completed, so a stale generation reads as landed.
@@ -273,6 +278,17 @@ func (s *CUDAPinnedSlot) Bytes() []byte {
 	return unsafe.Slice((*byte)(s.host), s.reqLen)
 }
 
+func (s *CUDAPinnedSlot) Cap() int {
+	if s == nil || s.closed {
+		return 0
+	}
+	return s.capLen
+}
+
+func (s *CUDAPinnedSlot) CommitPinnedSlot(dst unsafe.Pointer, n int) (Fence, error) {
+	return s.SubmitAsyncH2D(dst, n)
+}
+
 func (s *CUDAPinnedSlot) Release() error {
 	if s == nil || s.closed {
 		return nil
@@ -318,13 +334,37 @@ func (s *CUDAPinnedSlot) SubmitAsyncH2D(dst unsafe.Pointer, n int) (Fence, error
 	}
 }
 
+var cudaPinnedRingActiveCfg CUDAPinnedRingConfig
+
 func (c *cudaBackend) ConfigurePinnedRing(cfg CUDAPinnedRingConfig) error {
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	if rc := int(C.fcuda_pinned_ring_configure(C.int(cfg.Slots), C.size_t(cfg.SlotCapBytes), C.int(cfg.Streams))); rc != 0 {
 		return fmt.Errorf("cuda pinned ring configure: invalid config %+v", cfg)
 	}
+	cudaPinnedRingActiveCfg = cfg
 	return nil
+}
+
+func (c *cudaBackend) PinnedRingConfig() CUDAPinnedRingConfig {
+	cudaMu.Lock()
+	cfg := cudaPinnedRingActiveCfg
+	cudaMu.Unlock()
+	if cfg.Slots > 0 && cfg.SlotCapBytes > 0 {
+		return cfg
+	}
+	return ResolveCUDAPinnedRingConfig(0, os.Getenv)
+}
+
+func (c *cudaBackend) AcquireRingSlot(n int) (PinnedSlot, error) {
+	return c.AcquirePinnedSlot(n)
+}
+
+func (c *cudaBackend) CommitPinnedSlot(slot *CUDAPinnedSlot, dst unsafe.Pointer, n int) (Fence, error) {
+	if slot == nil {
+		return nil, fmt.Errorf("cuda pinned ring commit: nil slot")
+	}
+	return slot.SubmitAsyncH2D(dst, n)
 }
 
 func (c *cudaBackend) AcquirePinnedSlot(n int) (*CUDAPinnedSlot, error) {

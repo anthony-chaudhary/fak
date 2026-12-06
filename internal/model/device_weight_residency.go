@@ -1,10 +1,13 @@
 package model
 
 import (
+	"errors"
 	"fmt"
 	"reflect"
+	"sort"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
@@ -25,13 +28,45 @@ type BulkSlabAllocator interface {
 }
 
 type BulkWeightSpec struct {
-	Key     string
-	ByteLen int64
-	Shape   []int
-	Dtype   compute.Dtype
-	Layout  compute.Layout
-	Quant   *compute.QuantSpec
-	Stage   func() compute.Tensor
+	Key        string
+	ByteLen    int64
+	Shape      []int
+	Dtype      compute.Dtype
+	Layout     compute.Layout
+	Quant      *compute.QuantSpec
+	HostData   []byte
+	FileReader *ParallelSafetensorsReader
+	FileOffset int64
+	Stage      func() compute.Tensor
+}
+
+type computeWeightSlabAdapter struct {
+	slab compute.WeightSlab
+}
+
+func (a *computeWeightSlabAdapter) Bytes() int64 {
+	return a.slab.Bytes()
+}
+
+func (a *computeWeightSlabAdapter) SliceTensor(offset int64, spec BulkWeightSpec) compute.Tensor {
+	return a.slab.SliceTensor(offset, int(spec.ByteLen), spec.Shape, spec.Dtype, spec.Layout, spec.Quant)
+}
+
+func (a *computeWeightSlabAdapter) PtrAt(offset int64) unsafe.Pointer {
+	return a.slab.PtrAt(offset)
+}
+
+func (a *computeWeightSlabAdapter) CopyFromHost(offset int64, src []byte) error {
+	return a.slab.CopyFromHost(offset, src)
+}
+
+func (a *computeWeightSlabAdapter) Free() {
+	a.slab.Free()
+}
+
+type bulkSlabTransferTarget interface {
+	PtrAt(offset int64) unsafe.Pointer
+	CopyFromHost(offset int64, src []byte) error
 }
 
 type BulkArenaEntry struct {
@@ -392,27 +427,74 @@ func (r *backendHALWeightResidency) StageBulkWeights(specs []BulkWeightSpec) ([]
 	if len(pendingSpecs) == 0 {
 		return out, nil
 	}
-	if alloc, ok := r.be.(BulkSlabAllocator); ok {
+	var allocFn func(bytes int64, site string) (BulkWeightSlab, error)
+	if compute.IsCUDAWeightArenaEnabled() {
+		if alloc, ok := r.be.(BulkSlabAllocator); ok {
+			allocFn = alloc.AllocWeightSlab
+		} else if cAlloc, ok := r.be.(compute.WeightSlabAllocator); ok {
+			allocFn = func(bytes int64, site string) (BulkWeightSlab, error) {
+				slab, err := cAlloc.AllocComputeWeightSlab(bytes, site)
+				if err != nil {
+					return nil, err
+				}
+				return &computeWeightSlabAdapter{slab: slab}, nil
+			}
+		}
+	}
+	if allocFn != nil {
+		var ring compute.PinnedRingUploader
+		if compute.IsCUDAPinnedRingEnabled() {
+			if u, ok := r.be.(compute.PinnedRingUploader); ok {
+				ring = u
+			}
+		}
 		plans := PlanBulkWeightArena(pendingSpecs, DefaultWeightArenaAlign, DefaultWeightArenaMaxSlabBytes)
 		allocated := make([]*weightArenaSlabRef, 0, len(plans))
-		for _, plan := range plans {
-			slab, err := alloc.AllocWeightSlab(plan.TotalBytes, "bulk-weight-arena")
-			if err != nil {
-				for _, prev := range allocated {
-					prev.release()
+		var inflight []compute.Fence
+		drainFences := func() {
+			for _, f := range inflight {
+				if f != nil {
+					f.Wait()
 				}
+			}
+			inflight = inflight[:0]
+		}
+		releaseAll := func() {
+			drainFences()
+			for _, prev := range allocated {
+				prev.release()
+			}
+		}
+		for _, plan := range plans {
+			slab, err := allocFn(plan.TotalBytes, "bulk-weight-arena")
+			if err != nil {
+				releaseAll()
 				return nil, err
 			}
 			ref := &weightArenaSlabRef{slab: slab}
 			ref.refs.Store(1)
 			allocated = append(allocated, ref)
-			if r.arenaRefs == nil {
-				r.arenaRefs = make(map[string]*weightArenaSlabRef, len(pendingSpecs))
+			xfer, hasXfer := slab.(bulkSlabTransferTarget)
+			for _, entry := range plan.Entries {
+				sp := pendingSpecs[entry.SpecIndex]
+				if hasXfer && (sp.FileReader != nil || len(sp.HostData) > 0) {
+					if err := uploadSpecToSlab(xfer, entry.Offset, sp, ring, &inflight); err != nil {
+						releaseAll()
+						return nil, err
+					}
+				}
 			}
+		}
+		drainFences()
+		if r.arenaRefs == nil {
+			r.arenaRefs = make(map[string]*weightArenaSlabRef, len(pendingSpecs))
+		}
+		for slabIdx, plan := range plans {
+			ref := allocated[slabIdx]
 			for _, entry := range plan.Entries {
 				origIdx := pendingIdx[entry.SpecIndex]
 				sp := pendingSpecs[entry.SpecIndex]
-				t := slab.SliceTensor(entry.Offset, sp)
+				t := ref.slab.SliceTensor(entry.Offset, sp)
 				ref.acquire()
 				r.weights[sp.Key] = t
 				r.arenaRefs[sp.Key] = ref
@@ -443,10 +525,233 @@ func (r *backendHALWeightResidency) StageBulkWeights(specs []BulkWeightSpec) ([]
 	return out, nil
 }
 
+func acquireRingSlotWithBackpressure(ring compute.PinnedRingUploader, n int, inflight *[]compute.Fence) (compute.PinnedSlot, error) {
+	for {
+		slot, err := ring.AcquireRingSlot(n)
+		if err == nil {
+			return slot, nil
+		}
+		if !errors.Is(err, compute.ErrPinnedRingBusy) || len(*inflight) == 0 {
+			return nil, err
+		}
+		oldest := (*inflight)[0]
+		*inflight = (*inflight)[1:]
+		if oldest != nil {
+			oldest.Wait()
+		}
+	}
+}
+
+func uploadSpecToSlab(
+	slab bulkSlabTransferTarget,
+	slabOffset int64,
+	sp BulkWeightSpec,
+	ring compute.PinnedRingUploader,
+	inflight *[]compute.Fence,
+) error {
+	dstBase := slab.PtrAt(slabOffset)
+	if sp.FileReader != nil {
+		if ring != nil && dstBase != nil {
+			cfg := ring.PinnedRingConfig()
+			maxChunk := int64(cfg.SlotCapBytes)
+			if maxChunk <= 0 {
+				maxChunk = int64(compute.DefaultPinnedRingSlotCap)
+			}
+			var relOff int64
+			return sp.FileReader.StreamRangeIntoSlots(sp.FileOffset, sp.ByteLen, maxChunk, func(n int) ([]byte, func(int) error, func(), error) {
+				slot, err := acquireRingSlotWithBackpressure(ring, n, inflight)
+				if err != nil {
+					return nil, nil, nil, err
+				}
+				curOff := relOff
+				relOff += int64(n)
+				commit := func(written int) error {
+					f, err := slot.CommitPinnedSlot(unsafe.Add(dstBase, curOff), written)
+					if err != nil {
+						return err
+					}
+					if f != nil {
+						*inflight = append(*inflight, f)
+					}
+					return nil
+				}
+				release := func() { _ = slot.Release() }
+				return slot.Bytes(), commit, release, nil
+			})
+		}
+		buf := AllocAlignedBuffer(int(sp.ByteLen), directIOBlockAlign)
+		if err := sp.FileReader.ReadRangeInto(sp.FileOffset, sp.ByteLen, buf); err != nil {
+			return err
+		}
+		return slab.CopyFromHost(slabOffset, buf)
+	}
+	if len(sp.HostData) == 0 {
+		return nil
+	}
+	if ring != nil && dstBase != nil {
+		cfg := ring.PinnedRingConfig()
+		maxChunk := cfg.SlotCapBytes
+		if maxChunk <= 0 {
+			maxChunk = compute.DefaultPinnedRingSlotCap
+		}
+		for off := 0; off < len(sp.HostData); off += maxChunk {
+			n := maxChunk
+			if off+n > len(sp.HostData) {
+				n = len(sp.HostData) - off
+			}
+			slot, err := acquireRingSlotWithBackpressure(ring, n, inflight)
+			if err != nil {
+				return err
+			}
+			copy(slot.Bytes()[:n], sp.HostData[off:off+n])
+			f, err := slot.CommitPinnedSlot(unsafe.Add(dstBase, off), n)
+			if err != nil {
+				_ = slot.Release()
+				return err
+			}
+			if f != nil {
+				*inflight = append(*inflight, f)
+			}
+		}
+		return nil
+	}
+	return slab.CopyFromHost(slabOffset, sp.HostData)
+}
+
 func (m *Model) StageBulkWeights(be compute.Backend, specs []BulkWeightSpec) ([]compute.Tensor, error) {
 	resident := m.immutableDeviceWeights(be)
 	if resident == nil {
 		return nil, fmt.Errorf("model: device weight residency unavailable for backend")
 	}
 	return resident.StageBulkWeights(specs)
+}
+
+func (m *Model) StageModelWeights(be compute.Backend, prof *StartupProfile) ([]compute.Tensor, error) {
+	if m == nil || be == nil {
+		return nil, fmt.Errorf("model: nil model or backend")
+	}
+	resident := m.immutableDeviceWeights(be)
+	if resident == nil {
+		return nil, nil
+	}
+	names := make([]string, 0, len(m.manifest))
+	for name, meta := range m.manifest {
+		if meta.Dtype == "f32" && meta.Nbytes > 0 && meta.Offset >= 0 && meta.Offset+meta.Nbytes <= len(m.raw) {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 {
+		return nil, nil
+	}
+	sort.Strings(names)
+	specs := make([]BulkWeightSpec, 0, len(names))
+	var totalBytes int64
+	for _, name := range names {
+		meta := m.manifest[name]
+		rawSlice := m.raw[meta.Offset : meta.Offset+meta.Nbytes]
+		shape := append([]int(nil), meta.Shape...)
+		n := name
+		specs = append(specs, BulkWeightSpec{
+			Key:      "f32:" + name,
+			ByteLen:  int64(meta.Nbytes),
+			Shape:    shape,
+			Dtype:    compute.F32,
+			Layout:   compute.RowMajor,
+			HostData: rawSlice,
+			Stage: func() compute.Tensor {
+				return uploadHostF32Class(be, shape, m.tensor(n), compute.MemoryWeights, "hal-weight "+n)
+			},
+		})
+		totalBytes += int64(meta.Nbytes)
+	}
+	h2dSpan := prof.StartPhase(StartupPhaseH2DDMA)
+	staged, err := resident.StageBulkWeights(specs)
+	h2dSpan.End(totalBytes)
+	if err != nil {
+		return nil, err
+	}
+	return staged, nil
+}
+
+func (m *Model) StageSafetensorsWeights(be compute.Backend, reader *ParallelSafetensorsReader, names []string, prof *StartupProfile) ([]compute.Tensor, error) {
+	if m == nil || be == nil || reader == nil {
+		return nil, fmt.Errorf("model: nil model, backend, or reader")
+	}
+	resident := m.immutableDeviceWeights(be)
+	if resident == nil {
+		return nil, nil
+	}
+	if len(names) == 0 {
+		names = reader.TensorNames()
+	}
+	specs := make([]BulkWeightSpec, 0, len(names))
+	var totalBytes int64
+	for _, name := range names {
+		entry, ok := reader.TensorEntry(name)
+		if !ok {
+			return nil, fmt.Errorf("safetensors: tensor %q not found", name)
+		}
+		start, end, err := safetensorsDataBounds(reader.DataBase(), reader.FileSize(), entry)
+		if err != nil {
+			return nil, err
+		}
+		var dt compute.Dtype
+		switch entry.Dtype {
+		case "F32":
+			dt = compute.F32
+		case "F16":
+			dt = compute.F16
+		case "BF16":
+			dt = compute.BF16
+		default:
+			continue
+		}
+		byteLen := end - start
+		shape := append([]int(nil), entry.Shape...)
+		n := name
+		e := entry
+		specs = append(specs, BulkWeightSpec{
+			Key:        stringsKeyForDtype(dt, name),
+			ByteLen:    byteLen,
+			Shape:      shape,
+			Dtype:      dt,
+			Layout:     compute.RowMajor,
+			FileReader: reader,
+			FileOffset: start,
+			Stage: func() compute.Tensor {
+				buf := AllocAlignedBuffer(int(byteLen), directIOBlockAlign)
+				if rerr := reader.ReadRangeInto(start, byteLen, buf); rerr != nil {
+					panic(rerr)
+				}
+				f32Bytes, derr := decodeSafetensorF32(n, e, buf)
+				if derr != nil {
+					panic(derr)
+				}
+				f32 := unsafe.Slice((*float32)(unsafe.Pointer(&f32Bytes[0])), len(f32Bytes)/4)
+				return uploadHostF32Class(be, shape, f32, compute.MemoryWeights, "hal-weight "+n)
+			},
+		})
+		totalBytes += byteLen
+	}
+	if len(specs) == 0 {
+		return nil, nil
+	}
+	h2dSpan := prof.StartPhase(StartupPhaseH2DDMA)
+	staged, err := resident.StageBulkWeights(specs)
+	h2dSpan.End(totalBytes)
+	if err != nil {
+		return nil, err
+	}
+	return staged, nil
+}
+
+func stringsKeyForDtype(dt compute.Dtype, name string) string {
+	switch dt {
+	case compute.F16:
+		return "f16:" + name
+	case compute.BF16:
+		return "bf16:" + name
+	default:
+		return "f32:" + name
+	}
 }

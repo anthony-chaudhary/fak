@@ -387,6 +387,9 @@ func (s *uniqueJSONScanner) scanNumber() bool {
 }
 
 func openSafetensorsFile(path string) (*safetensorsFile, error) {
+	if DefaultParallelSafetensorsEnabled(os.Getenv) {
+		return openSafetensorsFileParallel(path, ActiveParallelLoadConfig(os.Getenv))
+	}
 	if sf, err := openSafetensorsFileMmap(path); err == nil {
 		return sf, nil
 	}

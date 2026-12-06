@@ -2,9 +2,17 @@
 
 package compute
 
+// #include "cuda_backend.h"
+import "C"
+
 import (
 	"fmt"
 	"unsafe"
+)
+
+var (
+	_ WeightSlabAllocator = (*cudaBackend)(nil)
+	_ WeightSlab          = (*CUDAWeightSlab)(nil)
 )
 
 type CUDAWeightSlab struct {
@@ -45,6 +53,23 @@ func (s *CUDAWeightSlab) SliceTensor(offset int64, byteLen int, shape []int, dt 
 		view:  true,
 	}
 	return makeTensor(s.be, dt, lo, append([]int(nil), shape...), q, sub)
+}
+
+func (c *cudaBackend) AllocComputeWeightSlab(bytes int64, site string) (WeightSlab, error) {
+	return c.NewWeightSlab(bytes, site)
+}
+
+func (s *CUDAWeightSlab) CopyFromHost(offset int64, src []byte) error {
+	if len(src) == 0 {
+		return nil
+	}
+	if s == nil || s.buf == nil || s.buf.ptr == nil || offset < 0 || offset+int64(len(src)) > s.size {
+		return fmt.Errorf("cuda weight slab: copy [%d, %d) out of bounds (size %d)", offset, offset+int64(len(src)), s.Bytes())
+	}
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	C.fcuda_h2d(unsafe.Add(s.buf.ptr, offset), unsafe.Pointer(&src[0]), C.size_t(len(src)))
+	return nil
 }
 
 func (s *CUDAWeightSlab) Free() {

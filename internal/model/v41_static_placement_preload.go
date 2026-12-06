@@ -6,6 +6,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/polymodel"
 )
 
@@ -24,15 +25,41 @@ type V41StaticPreloadResult = MoEStaticPreloadResult
 func (t *ExpertCheckpointTier) v41StaticNamesForLayers(want map[int]bool) ([]string, int64) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	var names []string
+	type orderedEntry struct {
+		name   string
+		shard  int
+		fused  string
+		expert int
+	}
+	var entries []orderedEntry
 	var bytes int64
 	for name, e := range t.index {
 		if want[e.layer] {
-			names = append(names, name)
+			entries = append(entries, orderedEntry{
+				name:   name,
+				shard:  e.shard,
+				fused:  e.fused,
+				expert: e.expert,
+			})
 			bytes += e.stride
 		}
 	}
-	sort.Strings(names)
+	sort.Slice(entries, func(i, j int) bool {
+		if entries[i].shard != entries[j].shard {
+			return entries[i].shard < entries[j].shard
+		}
+		if entries[i].fused != entries[j].fused {
+			return entries[i].fused < entries[j].fused
+		}
+		if entries[i].expert != entries[j].expert {
+			return entries[i].expert < entries[j].expert
+		}
+		return entries[i].name < entries[j].name
+	})
+	names := make([]string, len(entries))
+	for i, e := range entries {
+		names[i] = e.name
+	}
 	return names, bytes
 }
 
@@ -101,6 +128,56 @@ func V41StaticPreload(t *ExpertCheckpointTier, plan V41StaticPlacementOutcome, l
 		res.Layers, res.Names, res.Bytes, res.Started, res.Seconds)
 	if err != nil {
 		return res, err
+	}
+	return res, nil
+}
+
+func V41StaticPreloadBulkArena(m *Model, be compute.Backend, t *ExpertCheckpointTier, plan V41StaticPlacementOutcome, log io.Writer) (V41StaticPreloadResult, error) {
+	res, err := V41StaticPreload(t, plan, log)
+	if err != nil {
+		return res, err
+	}
+	if m == nil || be == nil || !be.Caps().DeviceMemory {
+		return res, nil
+	}
+	want := make(map[int]bool, len(plan.DeviceLayers))
+	for _, l := range plan.DeviceLayers {
+		want[l] = true
+	}
+	names, _ := t.v41StaticNamesForLayers(want)
+	if len(names) == 0 {
+		return res, nil
+	}
+	t.mu.Lock()
+	specs := make([]BulkWeightSpec, 0, len(names))
+	for _, name := range names {
+		e, ok := t.index[name]
+		if !ok {
+			continue
+		}
+		entryName := name
+		entry := e
+		specs = append(specs, BulkWeightSpec{
+			Key:     entry.halKey(entryName),
+			ByteLen: entry.stride,
+			Shape:   []int{entry.rows, entry.cols},
+			Dtype:   entry.dtype(),
+			Layout:  compute.RowMajor,
+			Stage: func() compute.Tensor {
+				n := entry.rows * entry.cols
+				if n < 0 {
+					n = 0
+				}
+				return be.Upload(compute.NewF32(compute.Default(), []int{entry.rows, entry.cols}, make([]float32, n)), entry.dtype())
+			},
+		})
+	}
+	t.mu.Unlock()
+	if len(specs) == 0 {
+		return res, nil
+	}
+	if _, err := m.StageBulkWeights(be, specs); err != nil {
+		return res, fmt.Errorf("%w: bulk arena stage failed: %w", ErrV41StaticPlacement, err)
 	}
 	return res, nil
 }

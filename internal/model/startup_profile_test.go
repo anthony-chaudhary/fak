@@ -161,6 +161,80 @@ func TestStartupProfileSafetensorsAndLoad(t *testing.T) {
 	}
 }
 
+func TestStartupProfileOverlapAndDeferredPhases(t *testing.T) {
+	prof := NewStartupProfile()
+	prof.RecordPhase(StartupPhaseCUDACtxInit, 80*time.Millisecond, 0)
+	prof.RecordPhase(StartupPhaseManifestPreScan, 60*time.Millisecond, 4096)
+	prof.RecordOverlap(85*time.Millisecond, 140*time.Millisecond)
+	prof.RecordDeferredPhase(StartupPhaseGraphCaptureDeferred, 120*time.Millisecond, 0)
+	prof.RecordDeferredPhase(StartupPhaseRepackDeferred, 30*time.Millisecond, 1<<20)
+	prof.Finish()
+
+	snap := prof.Snapshot()
+	if math.Abs(snap.AccountedMS-140.0) > 0.01 {
+		t.Fatalf("accounted_ms = %v, want 140", snap.AccountedMS)
+	}
+	if math.Abs(snap.OverlapSavedMS-55.0) > 0.01 {
+		t.Fatalf("overlap_saved_ms = %v, want 55", snap.OverlapSavedMS)
+	}
+	if math.Abs(snap.CriticalPathMS-85.0) > 0.01 {
+		t.Fatalf("critical_path_ms = %v, want 85", snap.CriticalPathMS)
+	}
+	if math.Abs(snap.DeferredMS-150.0) > 0.01 {
+		t.Fatalf("deferred_ms = %v, want 150", snap.DeferredMS)
+	}
+
+	byName := make(map[string]StartupPhase, len(snap.Phases))
+	for _, ph := range snap.Phases {
+		byName[ph.Name] = ph
+	}
+	if !byName[StartupPhaseGraphCaptureDeferred].Deferred {
+		t.Fatalf("expected graph_capture_deferred to have Deferred=true")
+	}
+	if !byName[StartupPhaseRepackDeferred].Deferred {
+		t.Fatalf("expected repack_deferred to have Deferred=true")
+	}
+	if byName[StartupPhaseManifestPreScan].Deferred {
+		t.Fatalf("expected manifest_prescan to have Deferred=false")
+	}
+
+	var buf bytes.Buffer
+	if err := prof.WriteJSON(&buf); err != nil {
+		t.Fatalf("WriteJSON: %v", err)
+	}
+	var decoded StartupSummary
+	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
+		t.Fatalf("Unmarshal: %v", err)
+	}
+	if math.Abs(decoded.OverlapSavedMS-55.0) > 0.01 || math.Abs(decoded.DeferredMS-150.0) > 0.01 || math.Abs(decoded.CriticalPathMS-85.0) > 0.01 {
+		t.Fatalf("decoded JSON mismatch: %+v", decoded)
+	}
+}
+
+func TestStartupProfileConcurrentSpanIntervalOverlap(t *testing.T) {
+	prof := NewStartupProfile()
+	s1 := prof.StartPhase(StartupPhaseCUDACtxInit)
+	s2 := prof.StartPhase(StartupPhaseManifestPreScan)
+	time.Sleep(15 * time.Millisecond)
+	s1.End(0)
+	s2.End(1024)
+	d := prof.StartDeferredPhase(StartupPhaseGraphCaptureDeferred)
+	time.Sleep(5 * time.Millisecond)
+	d.End(0)
+	prof.Finish()
+
+	snap := prof.Snapshot()
+	if snap.OverlapSavedMS <= 0 {
+		t.Fatalf("expected positive overlap_saved_ms for concurrent spans, got %v", snap.OverlapSavedMS)
+	}
+	if snap.CriticalPathMS >= snap.AccountedMS {
+		t.Fatalf("expected critical_path_ms (%v) < accounted_ms (%v)", snap.CriticalPathMS, snap.AccountedMS)
+	}
+	if snap.DeferredMS <= 0 {
+		t.Fatalf("expected positive deferred_ms, got %v", snap.DeferredMS)
+	}
+}
+
 func BenchmarkStartupProfileWaterfall(b *testing.B) {
 	b.Run("disabled_nil", func(b *testing.B) {
 		var prof *StartupProfile

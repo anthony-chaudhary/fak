@@ -10,6 +10,7 @@ import (
 	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
 // Default memory limits and pacing thresholds for GGUF model loading.
@@ -291,4 +292,51 @@ func (g *LoadMemoryGovernor) Close() {
 		debug.SetGCPercent(g.origGCPercent)
 	}
 	runtime.GC()
+}
+
+func DefaultFastLoadEnabled() bool {
+	if v := strings.ToLower(strings.TrimSpace(os.Getenv("FAK_GGUF_FAST_LOAD"))); v != "" {
+		switch v {
+		case "0", "false", "no", "off":
+			return false
+		case "1", "true", "yes", "on":
+			return true
+		}
+	}
+	return true
+}
+
+func OpenWeightsFast(path string) (*WeightSource, error) {
+	if !DefaultFastLoadEnabled() || ggufMmapResolved() {
+		return OpenWeights(path)
+	}
+	ws, err := OpenWeightsParallel(path, EnvParallelGGUFConfig())
+	if err == nil {
+		return ws, nil
+	}
+	return OpenWeights(path)
+}
+
+func openWeightsFastOrDefault(path string) (*WeightSource, error) {
+	return OpenWeightsFast(path)
+}
+
+func LoadModelFast(path string) (*model.Model, error) {
+	ws, err := OpenWeightsFast(path)
+	if err != nil {
+		return nil, err
+	}
+	defer ws.Close()
+	return ws.Model()
+}
+
+func LoadModelQuantFast(path string, p *LoadProfiler) (*model.Model, error) {
+	t := loadProfileStart(p)
+	ws, err := OpenWeightsFast(path)
+	loadProfileEnd(p, "gguf_open_index", t, 0, 0)
+	if err != nil {
+		return nil, err
+	}
+	defer ws.Close()
+	return ws.QuantModelProfile(p)
 }

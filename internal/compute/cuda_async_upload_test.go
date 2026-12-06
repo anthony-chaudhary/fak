@@ -94,3 +94,57 @@ func TestPinnedUploadSlotRingZeroCopyAcquireFillSubmitRecycle(t *testing.T) {
 		t.Fatalf("unexpected stats pinned=%d issued=%d recycled=%d", pinned, issued, recycled)
 	}
 }
+
+func TestCUDAAsyncUploadFastBootDefaultsAndOptOuts(t *testing.T) {
+	empty := func(string) string { return "" }
+	if !CUDAFastBootEnabled(empty) || !CUDAPinnedRingEnabled(empty) || !CUDAWeightArenaEnabled(empty) {
+		t.Fatal("expected CUDA fast-boot, pinned ring, and weight arena enabled by default")
+	}
+	if CUDAFastBootEnabled(func(k string) string {
+		if k == "FAK_CUDA_FAST_BOOT" {
+			return "0"
+		}
+		return ""
+	}) {
+		t.Fatal("expected FAK_CUDA_FAST_BOOT=0 to disable fast boot")
+	}
+	if CUDAPinnedRingEnabled(func(k string) string {
+		if k == "FAK_CUDA_PINNED_RING" {
+			return "false"
+		}
+		return ""
+	}) {
+		t.Fatal("expected FAK_CUDA_PINNED_RING=false to disable pinned ring")
+	}
+	if CUDAWeightArenaEnabled(func(k string) string {
+		if k == "FAK_CUDA_WEIGHT_ARENA" {
+			return "off"
+		}
+		return ""
+	}) {
+		t.Fatal("expected FAK_CUDA_WEIGHT_ARENA=off to disable weight arena")
+	}
+
+	prevPinned := IsCUDAPinnedRingEnabled()
+	prevArena := IsCUDAWeightArenaEnabled()
+	t.Cleanup(func() {
+		SetCUDAPinnedRingEnabled(prevPinned)
+		SetCUDAWeightArenaEnabled(prevArena)
+	})
+	SetCUDAPinnedRingEnabled(false)
+	if IsCUDAPinnedRingEnabled() {
+		t.Fatal("expected IsCUDAPinnedRingEnabled=false after toggle")
+	}
+	SetCUDAPinnedRingEnabled(true)
+	if !IsCUDAPinnedRingEnabled() {
+		t.Fatal("expected IsCUDAPinnedRingEnabled=true after restore")
+	}
+	SetCUDAWeightArenaEnabled(false)
+	if IsCUDAWeightArenaEnabled() {
+		t.Fatal("expected IsCUDAWeightArenaEnabled=false after toggle")
+	}
+	SetCUDAWeightArenaEnabled(true)
+	if !IsCUDAWeightArenaEnabled() {
+		t.Fatal("expected IsCUDAWeightArenaEnabled=true after restore")
+	}
+}

@@ -295,3 +295,32 @@ type WeightSource struct {
 	size    int64
 	byName  map[string]int
 }
+
+func (s *WeightSource) ParallelReader() *ParallelGGUFReader {
+	if s == nil {
+		return nil
+	}
+	pr, _ := s.r.(*ParallelGGUFReader)
+	return pr
+}
+
+func (s *WeightSource) ParallelReaders() []*ParallelGGUFReader {
+	if s == nil {
+		return nil
+	}
+	seen := make(map[*ParallelGGUFReader]struct{})
+	var out []*ParallelGGUFReader
+	if pr, ok := s.r.(*ParallelGGUFReader); ok && pr != nil {
+		seen[pr] = struct{}{}
+		out = append(out, pr)
+	}
+	for _, r := range s.readerFor {
+		if pr, ok := r.(*ParallelGGUFReader); ok && pr != nil {
+			if _, dup := seen[pr]; !dup {
+				seen[pr] = struct{}{}
+				out = append(out, pr)
+			}
+		}
+	}
+	return out
+}

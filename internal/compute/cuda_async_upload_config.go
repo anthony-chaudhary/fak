@@ -2,8 +2,12 @@ package compute
 
 import (
 	"errors"
+	"os"
 	"strconv"
+	"strings"
 	"sync"
+	"sync/atomic"
+	"unsafe"
 )
 
 const (
@@ -192,4 +196,85 @@ func (r *PinnedSlotRing) Stats() (pinned int64, issued, recycled uint64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.pinned, r.issued, r.recycled
+}
+
+var (
+	cudaPinnedRingDefaultEnabled  atomic.Bool
+	cudaWeightArenaDefaultEnabled atomic.Bool
+)
+
+func init() {
+	cudaPinnedRingDefaultEnabled.Store(true)
+	cudaWeightArenaDefaultEnabled.Store(true)
+}
+
+func envFlagDisabled(getenv func(string) string, key string) bool {
+	if getenv == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv(key))) {
+	case "0", "false", "off", "no":
+		return true
+	default:
+		return false
+	}
+}
+
+func CUDAFastBootEnabled(getenv func(string) string) bool {
+	return !envFlagDisabled(getenv, "FAK_CUDA_FAST_BOOT")
+}
+
+func CUDAPinnedRingEnabled(getenv func(string) string) bool {
+	if !CUDAFastBootEnabled(getenv) || envFlagDisabled(getenv, "FAK_CUDA_PINNED_RING") {
+		return false
+	}
+	return true
+}
+
+func CUDAWeightArenaEnabled(getenv func(string) string) bool {
+	if !CUDAFastBootEnabled(getenv) || envFlagDisabled(getenv, "FAK_CUDA_WEIGHT_ARENA") {
+		return false
+	}
+	return true
+}
+
+func SetCUDAPinnedRingEnabled(enabled bool) {
+	cudaPinnedRingDefaultEnabled.Store(enabled)
+}
+
+func IsCUDAPinnedRingEnabled() bool {
+	return cudaPinnedRingDefaultEnabled.Load() && CUDAPinnedRingEnabled(os.Getenv)
+}
+
+func SetCUDAWeightArenaEnabled(enabled bool) {
+	cudaWeightArenaDefaultEnabled.Store(enabled)
+}
+
+func IsCUDAWeightArenaEnabled() bool {
+	return cudaWeightArenaDefaultEnabled.Load() && CUDAWeightArenaEnabled(os.Getenv)
+}
+
+type PinnedSlot interface {
+	Bytes() []byte
+	Cap() int
+	Release() error
+	CommitPinnedSlot(dst unsafe.Pointer, n int) (Fence, error)
+}
+
+type PinnedRingUploader interface {
+	ConfigurePinnedRing(cfg CUDAPinnedRingConfig) error
+	AcquireRingSlot(n int) (PinnedSlot, error)
+	PinnedRingConfig() CUDAPinnedRingConfig
+}
+
+type WeightSlab interface {
+	Bytes() int64
+	PtrAt(offset int64) unsafe.Pointer
+	SliceTensor(offset int64, byteLen int, shape []int, dt Dtype, lo Layout, q *QuantSpec) Tensor
+	CopyFromHost(offset int64, src []byte) error
+	Free()
+}
+
+type WeightSlabAllocator interface {
+	AllocComputeWeightSlab(bytes int64, site string) (WeightSlab, error)
 }

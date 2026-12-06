@@ -467,6 +467,7 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 
 func cmdServe(argv []string) {
 	t0 := time.Now()
+	compute.ApplyCUDAFastInitEnv()
 	compute.StartBackendInit()
 	exitCode := 0
 	defer func() {
@@ -551,9 +552,27 @@ func cmdServe(argv []string) {
 		waterfall = fakmodel.NewStartupProfile()
 	}
 
-	ctxSpan := waterfall.StartPhase(fakmodel.StartupPhaseCUDACtxInit)
-	rt.resolveCompute(sf)
-	ctxSpan.End(0)
+	preScanPath := ""
+	if !*sf.dryAdmit && sf.ggufPath != nil {
+		preScanPath = strings.TrimSpace(*sf.ggufPath)
+	}
+	overlapRes := runServeStartupOverlap(context.Background(), serveStartupOverlapSpec{
+		ModelPath: preScanPath,
+		Profile:   waterfall,
+		ComputeFn: func(context.Context) error {
+			return rt.resolveComputeWithEnv(sf, os.Getenv)
+		},
+	})
+	if overlapRes.ComputeErr != nil {
+		var unavailable *serveBackendUnavailableError
+		if errors.As(overlapRes.ComputeErr, &unavailable) {
+			writeBackendUnavailableBail(os.Stderr, "fak serve", unavailable.backendName)
+		} else {
+			fmt.Fprintln(os.Stderr, overlapRes.ComputeErr)
+		}
+		os.Exit(2)
+	}
+	ApplyServeCUDAFastBootWithProfile(sf, rt, waterfall)
 	gatewayPrebuilt, standbySwappable, closeControlIngress := rt.maybePrebuildWarmStandbyGateway(sf, manifest, explicit, featureExplicit)
 	if closeControlIngress != nil {
 		defer closeControlIngress()
@@ -576,6 +595,9 @@ func cmdServe(argv []string) {
 		}
 	}
 	releaseVulkanResidency, releaseMetalResidency := loadServeWeightsWithLeases(sf, rt, gatewayPrebuilt)
+	if _, stageErr := StageServeModelWeightsFastBoot(rt, waterfall); stageErr != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: fast-boot weight stage: %v\n", stageErr)
+	}
 	foldServeStartupWaterfall(waterfall, rt)
 	defer releaseVulkanResidency()
 	if releaseMetalResidency != nil {
@@ -617,6 +639,8 @@ func cmdServe(argv []string) {
 		}
 	}
 	rt.addStartupMessage(serveDurabilityStartupMessage(durability))
+	deferredGraphWarmup := startServeDeferredCUDAGraphWarmup(context.Background(), sf, rt, waterfall)
+	defer deferredGraphWarmup.Close()
 	emitServeStartupWaterfall(waterfall, os.Stderr)
 	exitCode = rt.run(sf)
 }

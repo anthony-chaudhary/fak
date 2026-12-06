@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -36,9 +37,106 @@ func DefaultParallelLoadConfig() ParallelLoadConfig {
 	return ParallelLoadConfig{
 		Concurrency: conc,
 		ChunkSize:   defaultParallelChunkSize,
-		UseDirectIO: false,
+		UseDirectIO: directIOAvailable(),
 		Fadvise:     true,
 	}
+}
+
+func parallelEnvDisabled(getenv func(string) string, key string) bool {
+	if getenv == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv(key))) {
+	case "0", "false", "off", "no":
+		return true
+	default:
+		return false
+	}
+}
+
+func parallelEnvEnabled(getenv func(string) string, key string) bool {
+	if getenv == nil {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(getenv(key))) {
+	case "1", "true", "on", "yes":
+		return true
+	default:
+		return false
+	}
+}
+
+func ResolveParallelLoadConfig(getenv func(string) string) ParallelLoadConfig {
+	cfg := DefaultParallelLoadConfig()
+	if getenv == nil {
+		return cfg.normalized()
+	}
+	if parallelEnvDisabled(getenv, "FAK_SAFETENSORS_DIRECT_IO") {
+		cfg.UseDirectIO = false
+	} else if parallelEnvEnabled(getenv, "FAK_SAFETENSORS_DIRECT_IO") {
+		cfg.UseDirectIO = directIOAvailable()
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(getenv("FAK_SAFETENSORS_CONCURRENCY"))); err == nil && v >= 1 {
+		cfg.Concurrency = v
+	}
+	if v, err := strconv.Atoi(strings.TrimSpace(getenv("FAK_SAFETENSORS_CHUNK_MB"))); err == nil && v >= 1 {
+		cfg.ChunkSize = int64(v) << 20
+	}
+	return cfg.normalized()
+}
+
+var (
+	parallelSafetensorsDefaultMu      sync.RWMutex
+	parallelSafetensorsDefaultEnabled bool
+	parallelSafetensorsDefaultCfg     ParallelLoadConfig
+)
+
+func SetDefaultParallelSafetensorsLoad(enabled bool, pcfg ParallelLoadConfig) {
+	parallelSafetensorsDefaultMu.Lock()
+	parallelSafetensorsDefaultEnabled = enabled
+	if enabled {
+		parallelSafetensorsDefaultCfg = pcfg.normalized()
+	} else {
+		parallelSafetensorsDefaultCfg = ParallelLoadConfig{}
+	}
+	parallelSafetensorsDefaultMu.Unlock()
+}
+
+func DefaultParallelSafetensorsEnabled(getenv func(string) string) bool {
+	if parallelEnvDisabled(getenv, "FAK_CUDA_FAST_BOOT") || parallelEnvDisabled(getenv, "FAK_SAFETENSORS_PARALLEL") {
+		return false
+	}
+	if parallelEnvEnabled(getenv, "FAK_SAFETENSORS_PARALLEL") {
+		return true
+	}
+	parallelSafetensorsDefaultMu.RLock()
+	enabled := parallelSafetensorsDefaultEnabled
+	parallelSafetensorsDefaultMu.RUnlock()
+	return enabled
+}
+
+func ActiveParallelLoadConfig(getenv func(string) string) ParallelLoadConfig {
+	parallelSafetensorsDefaultMu.RLock()
+	cfg := parallelSafetensorsDefaultCfg
+	enabled := parallelSafetensorsDefaultEnabled
+	parallelSafetensorsDefaultMu.RUnlock()
+	if !enabled || (cfg.Concurrency == 0 && cfg.ChunkSize == 0) {
+		return ResolveParallelLoadConfig(getenv)
+	}
+	if getenv != nil {
+		if parallelEnvDisabled(getenv, "FAK_SAFETENSORS_DIRECT_IO") {
+			cfg.UseDirectIO = false
+		} else if parallelEnvEnabled(getenv, "FAK_SAFETENSORS_DIRECT_IO") {
+			cfg.UseDirectIO = directIOAvailable()
+		}
+		if v, err := strconv.Atoi(strings.TrimSpace(getenv("FAK_SAFETENSORS_CONCURRENCY"))); err == nil && v >= 1 {
+			cfg.Concurrency = v
+		}
+		if v, err := strconv.Atoi(strings.TrimSpace(getenv("FAK_SAFETENSORS_CHUNK_MB"))); err == nil && v >= 1 {
+			cfg.ChunkSize = int64(v) << 20
+		}
+	}
+	return cfg.normalized()
 }
 
 func (c ParallelLoadConfig) normalized() ParallelLoadConfig {
@@ -453,6 +551,55 @@ func readAtFull(r io.ReaderAt, dst []byte, offset int64) error {
 	return nil
 }
 
+func (r *ParallelSafetensorsReader) StreamRangeIntoSlots(
+	offset, length, maxChunkBytes int64,
+	acquire func(n int) (dst []byte, commit func(n int) error, release func(), err error),
+) error {
+	if offset < 0 || length < 0 || offset+length > r.size {
+		return fmt.Errorf("safetensors: stream range [%d, %d) out of bounds (size %d)", offset, offset+length, r.size)
+	}
+	if length == 0 {
+		return nil
+	}
+	if acquire == nil {
+		return fmt.Errorf("safetensors: nil slot acquirer")
+	}
+	chunkSize := r.cfg.ChunkSize
+	if maxChunkBytes > 0 && maxChunkBytes < chunkSize {
+		chunkSize = maxChunkBytes
+	}
+	if chunkSize <= 0 {
+		chunkSize = defaultParallelChunkSize
+	}
+	var bounce []byte
+	for rel := int64(0); rel < length; rel += chunkSize {
+		n := chunkSize
+		if rel+n > length {
+			n = length - rel
+		}
+		dst, commit, release, err := acquire(int(n))
+		if err != nil {
+			return err
+		}
+		if len(dst) < int(n) {
+			if release != nil {
+				release()
+			}
+			return fmt.Errorf("safetensors: acquired slot too small: got %d, need %d", len(dst), n)
+		}
+		if err := r.readChunk(offset+rel, dst[:n], &bounce); err != nil {
+			if release != nil {
+				release()
+			}
+			return err
+		}
+		if err := commit(int(n)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func openSafetensorsFileParallel(path string, pcfg ParallelLoadConfig) (*safetensorsFile, error) {
 	r, err := OpenParallelSafetensorsReader(path, pcfg)
 	if err != nil {
@@ -464,9 +611,14 @@ func openSafetensorsFileParallel(path string, pcfg ParallelLoadConfig) (*safeten
 	if dataLen < 0 {
 		return nil, fmt.Errorf("safetensors: negative data length")
 	}
-	buf := AllocAlignedBuffer(int(dataLen), directIOBlockAlign)
-	if err := r.ReadDataInto(buf); err != nil {
-		return nil, err
+	var buf []byte
+	if dataLen == 0 {
+		buf = []byte{}
+	} else {
+		buf = AllocAlignedBuffer(int(dataLen), directIOBlockAlign)
+		if err := r.ReadDataInto(buf); err != nil {
+			return nil, err
+		}
 	}
 	return &safetensorsFile{
 		hdr:      r.hdr,
