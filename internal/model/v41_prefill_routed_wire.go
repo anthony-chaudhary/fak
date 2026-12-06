@@ -282,8 +282,7 @@ func (s *Session) v41InstallPrefillRouted(st *v41ForwardState) {
 		log.Printf("v41 prefill routed: not installed, fallback to historical path: %v", firstErr)
 		return
 	}
-	// Refuse before Prepare reserves the slots, so a too-large model never reaches the kernel stage.
-	if !v41PrefillCheckStagingBudget(st, s.Backend, m.expertCheckpoint.DeviceRingBudget(), int64(maxBlob), int64(H)*int64(I)*2) {
+	if !v41PrefillCheckStagingBudget(st, s, int64(maxBlob), int64(H)*int64(I)*2) {
 		return
 	}
 	ubatch := v41PrefillUbatch()

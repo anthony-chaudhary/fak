@@ -353,3 +353,85 @@ func TestV41PrefillWireInstallPerLayerMixedDtype(t *testing.T) {
 		t.Fatalf("drain: %v", err)
 	}
 }
+
+// fak-test:runtime fast est=1s lane=default
+func TestV41PrefillWireInstallGuardsLazyVRAMOverAllocation(t *testing.T) {
+	const L, E, H, I = 2, 3, 256, 256
+	maxBlob := int64(E * (4*I + 4*I + 4*H))
+	need := v41PrefillStagingNeed(maxBlob, int64(H)*int64(I)*2)
+
+	t.Run("refuses when staging exceeds planned device ring budget", func(t *testing.T) {
+		m := v41WireModel(L, E, H, I)
+		be := &v41CapacityWireFake{
+			v41WireFake: v41WireFake{v41FusedFake: v41FusedFake{qualified: true}},
+			total:       10 * need,
+			free:        10 * need,
+		}
+		s := &Session{M: m, Backend: be, ExpertRingBytes: need - 1}
+		st := &v41ForwardState{}
+		t.Setenv(v41PrefillRoutedGateEnv, "1")
+		t.Setenv(v41PrefillUbatchEnv, "64")
+		s.v41InstallPrefillRouted(st)
+		if st.prefillRoutedSource != nil || be.prepCalls != 0 {
+			t.Fatalf("installed despite need=%d > ring=%d: source=%v prepCalls=%d", need, s.ExpertRingBytes, st.prefillRoutedSource != nil, be.prepCalls)
+		}
+		if got := st.prefillRouted.Fallbacks[v41PrefillReasonStagingBudget]; got != 1 {
+			t.Fatalf("staging_budget_refused = %d, want 1", got)
+		}
+	})
+
+	t.Run("refuses when unmaterialized dense and KV leave insufficient VRAM", func(t *testing.T) {
+		m := v41WireModel(L, E, H, I)
+		m.Cfg.NumKVHeads = 8
+		m.Cfg.HeadDim = 128
+		m.Cfg.MaxPositionEmbeddings = 1024
+		m.q4kw = map[string]*q4kTensor{
+			"blk.0.attn_q.weight": {lazy: &LazyQ4KRange{Bytes: int(need)}},
+		}
+		kvReserve := m.Cfg.KVCacheBytesAtBits(1024, 16)
+		if kvReserve <= 0 {
+			t.Fatalf("kvReserve = %d, want > 0", kvReserve)
+		}
+		be := &v41CapacityWireFake{
+			v41WireFake: v41WireFake{v41FusedFake: v41FusedFake{qualified: true}},
+			total:       4 * need,
+			free:        2*need + kvReserve - 1,
+		}
+		s := &Session{M: m, Backend: be}
+		st := &v41ForwardState{}
+		t.Setenv(v41PrefillRoutedGateEnv, "1")
+		t.Setenv(v41PrefillUbatchEnv, "64")
+		s.v41InstallPrefillRouted(st)
+		if st.prefillRoutedSource != nil || be.prepCalls != 0 {
+			t.Fatalf("installed despite lazy dense+KV reserve: source=%v prepCalls=%d", st.prefillRoutedSource != nil, be.prepCalls)
+		}
+		if got := st.prefillRouted.Fallbacks[v41PrefillReasonStagingBudget]; got != 1 {
+			t.Fatalf("staging_budget_refused = %d, want 1", got)
+		}
+	})
+
+	t.Run("admits when post-materialization free VRAM and ring budget suffice", func(t *testing.T) {
+		m := v41WireModel(L, E, H, I)
+		m.Cfg.NumKVHeads = 8
+		m.Cfg.HeadDim = 128
+		m.Cfg.MaxPositionEmbeddings = 1024
+		m.q4kw = map[string]*q4kTensor{
+			"blk.0.attn_q.weight": {lazy: &LazyQ4KRange{Bytes: int(need)}},
+		}
+		kvReserve := m.Cfg.KVCacheBytesAtBits(1024, 16)
+		ring := need
+		be := &v41CapacityWireFake{
+			v41WireFake: v41WireFake{v41FusedFake: v41FusedFake{qualified: true}},
+			total:       4*need + kvReserve,
+			free:        3*need + kvReserve,
+		}
+		s := &Session{M: m, Backend: be, ExpertRingBytes: ring}
+		st := &v41ForwardState{}
+		t.Setenv(v41PrefillRoutedGateEnv, "1")
+		t.Setenv(v41PrefillUbatchEnv, "64")
+		s.v41InstallPrefillRouted(st)
+		if st.prefillRoutedSource == nil || be.prepCalls != 1 {
+			t.Fatalf("refused despite sufficient post-materialization VRAM: source=%v prepCalls=%d", st.prefillRoutedSource != nil, be.prepCalls)
+		}
+	})
+}
