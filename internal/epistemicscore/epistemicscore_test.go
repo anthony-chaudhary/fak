@@ -448,4 +448,49 @@ func TestCheckPhysicsAndNominalGrounding(t *testing.T) {
 			t.Fatalf("expected 0 defects for 3-anchor grounded high-multiplier line and fractional ratio, got %v", kpi.Defects)
 		}
 	})
+
+	t.Run("results_defects_not_duplicated_into_frontdoor_kpi", func(t *testing.T) {
+		root := cleanEpistemicFixture(t)
+		writeFixtureFile(t, root, "docs/benchmarks/published/sample/RESULTS.md", "# Sample [HW-WITNESSED]\n- 12x decode speedup (48.0 tok/s)\n")
+		p := Build(root)
+		fd := kpiByKey(t, p, "frontdoor_fact_consistency")
+		if len(fd.Defects) != 0 {
+			t.Fatalf("frontdoor_fact_consistency must not duplicate RESULTS.md Layer 3 defects, got %v", fd.Defects)
+		}
+		ml := kpiByKey(t, p, "ml_perf_and_rsi_honesty")
+		if len(ml.Defects) == 0 {
+			t.Fatalf("expected RESULTS.md Layer 3 defects in ml_perf_and_rsi_honesty")
+		}
+	})
+
+	t.Run("dimension_products_not_flagged_as_multipliers", func(t *testing.T) {
+		doc := "# Tile Probe [HW-WITNESSED]\n- tile_cov = fraction of 64×64 geometric tiles; proceed = 598 = 23 × 26.\n"
+		defects := strings.Join(CheckPhysicsAndNominalGrounding("docs/benchmarks/published/tile/RESULTS.md", doc), "\n")
+		if strings.Contains(defects, DefectUngroundedMultiplier) {
+			t.Fatalf("tile dimensions 64x64 / 23 x 26 must not trigger %s, got:\n%s", DefectUngroundedMultiplier, defects)
+		}
+	})
+
+	t.Run("non_gpu_speedup_false_positives_exempt_while_genuine_fails", func(t *testing.T) {
+		root := cleanEpistemicFixture(t)
+		writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", strings.Join([]string{
+			"# Benchmarks",
+			"- Speculative decode E(K=4) = 5.00× verify-pass ceiling; NOT wall-clock tokens/sec, no GPU.",
+			"- GPU/CPU Q8 decode crossover: CPU lead 7.2× (135M) -> 1.16× (1.5B).",
+			"| Exact prefill-token ratio A/C | 62.0× | prefill_tokens.a_over_c=62.05 |",
+			"- On 135M the CPU wins outright: cpu-q8 decode 176.9 tok/s is 7.2× the GPU, and CPU prefill is 40-75× the GPU.",
+			"### F1 — tombstone note",
+			"Re-measured as 5.3×/7.4× after prefill softcap.",
+			"---",
+		}, "\n"))
+		if kpi := kpiMLPerfAndRSIHonesty(root); len(kpi.Defects) != 0 {
+			t.Fatalf("expected 0 false-positive defects, got %v", kpi.Defects)
+		}
+
+		writeFixtureFile(t, root, "BENCHMARK-AUTHORITY.md", "# Benchmarks\n- M2 sequence prefill: 7.80× speedup (19.73 ms vs 153.91 ms, 120.63 tok/s).\n")
+		kpi := kpiMLPerfAndRSIHonesty(root)
+		if !strings.Contains(strings.Join(kpi.Defects, "\n"), DefectUngroundedMultiplier) {
+			t.Fatalf("expected genuine ungrounded 7.80x prefill claim to fail with %s, got %v", DefectUngroundedMultiplier, kpi.Defects)
+		}
+	})
 }

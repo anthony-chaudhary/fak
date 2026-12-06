@@ -9,6 +9,10 @@ description: "Scrubbed HW-WITNESSED RTX 5080 (sm_120) receipt for fak v0.60.0: 1
 
 **Scope:** `Inkling-2-Mini-UD-Q3_K_XL.gguf`, `C1-C4` concurrency, `<= 16K` context (`f16` KV cache). Apple Silicon Metal `resident` and `> 16K` coding context (`fp8` KV auto-selection) are tracked separately and are not claimed by this receipt.
 
+- `physics_ceiling_tok_s`: N/A (historical 2026-11-27 release witness; active-expert bandwidth roofline not recorded in `perf-receipt-v2.json`)
+- `nominal_ref_tok_s`: 118.63 (`realugbun/llama.cpp` HTTP `C1_p512_d128`; `fak` in-process decode 122.34 tok/s = 103.1% nominal, HTTP C1 102.45 tok/s = 86.4% nominal)
+- `perf_regime`: `NOMINAL`
+
 ## 1. In-Process Decode & Speculative Oracle
 
 | Witness | Config | Result |

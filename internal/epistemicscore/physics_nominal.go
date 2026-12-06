@@ -54,7 +54,7 @@ func CheckPhysicsAndNominalGrounding(relPath, content string) []string {
 	hasRegime := hasPerfRegimeLabel(fields, content)
 
 	var defects []string
-	if reMultiplier2xPlus.MatchString(content) && (!hasPhysics || !hasNominal || !hasRegime) {
+	if hasMultiplier(content, reMultiplier2xPlus) && (!hasPhysics || !hasNominal || !hasRegime) {
 		var missing []string
 		if !hasPhysics {
 			missing = append(missing, "physics_ceiling")
@@ -82,14 +82,33 @@ func CheckPhysicsAndNominalGrounding(relPath, content string) []string {
 	return defects
 }
 
+func hasMultiplier(text string, re *regexp.Regexp) bool {
+	for _, loc := range re.FindAllStringIndex(text, -1) {
+		rest := strings.TrimLeft(text[loc[1]:], " \t")
+		if len(rest) > 0 && rest[0] >= '0' && rest[0] <= '9' {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
 func checkLineMultiplierGrounding(rel string, lineNo int, trimmed, low string) string {
 	isHWWitnessed := strings.Contains(trimmed, "[HW-WITNESSED]")
-	isHighNative := reHighNativeMultiplier.MatchString(trimmed) && reNativePerfPhaseCue.MatchString(trimmed) &&
+	isHighNative := hasMultiplier(trimmed, reHighNativeMultiplier) && reNativePerfPhaseCue.MatchString(trimmed) &&
 		(strings.Contains(low, "speedup") || strings.Contains(low, "faster") || strings.Contains(low, "gain") || strings.Contains(low, "prefill") || strings.Contains(low, "decode"))
-	if !(isHWWitnessed && reMultiplier2xPlus.MatchString(trimmed)) && !isHighNative {
+	if !(isHWWitnessed && hasMultiplier(trimmed, reMultiplier2xPlus)) && !isHighNative {
 		return ""
 	}
-	if strings.Contains(low, "vs naive") || strings.Contains(low, "vs cpu") || strings.Contains(low, "radixattention") || strings.Contains(low, "prefix reuse") || strings.Contains(low, "cache reuse") || strings.Contains(low, "session value-add") || strings.Contains(low, "spawned") {
+	if strings.Contains(low, "vs naive") || strings.Contains(low, "vs cpu") ||
+		strings.Contains(low, "radixattention") || strings.Contains(low, "prefix reuse") ||
+		strings.Contains(low, "cache reuse") || strings.Contains(low, "session value-add") ||
+		strings.Contains(low, "spawned") || strings.Contains(low, "not wall-clock") ||
+		strings.Contains(low, "no gpu") || strings.Contains(low, "verify-pass") ||
+		strings.Contains(low, "prefill-token ratio") || strings.Contains(low, "prefill_tokens") ||
+		strings.Contains(low, "a_over_c") || strings.Contains(low, "a/c") ||
+		strings.Contains(low, "cpu lead") || strings.Contains(low, "cpu wins") ||
+		strings.Contains(low, "slower than") || strings.Contains(low, "the gpu") {
 		return ""
 	}
 

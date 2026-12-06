@@ -10,6 +10,10 @@ Model: `unsloth/Inkling-2-Mini-GGUF`, file `Inkling-2-Mini-UD-Q3_K_XL.gguf`
 Workload: one stream, greedy, the 19-token capitals prompt, then 128 tokens; decode
 is the 127 steps after the first token, prefill excluded. Order A B B A, profiler off.
 
+- `physics_ceiling_tok_s`: N/A (historical 2026-11-24 receipt; active-expert bandwidth roofline not recorded in raw log)
+- `nominal_ref_tok_s`: 119.28 (`realugbun/llama.cpp` fork on same card; `fak` trunk 104.65 tok/s = 87.7% nominal, 129.2% of upstream `llama.cpp` 80.99 tok/s)
+- `perf_regime`: `NOMINAL`
+
 ## Result
 
 | engine | decode tok/s | ms/token |

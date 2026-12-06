@@ -13,6 +13,9 @@ description: "Scrubbed HW-WITNESSED Blackwell (sm_120 / sm_120f) receipt for fak
 - Model: `unsloth/Inkling-2-Mini-GGUF` (`Inkling-2-Mini-UD-Q3_K_XL.gguf`)
 - Runs: Live hardware runs on 2026-11-27 and 2026-11-28 against same-window `realugbun/llama.cpp` and upstream `llama.cpp` (`0e4e925e`)
 - Artifacts: Landed public commits `e9389a4684`, `19c562aa68`, `2596e9e471`, `fab3abe599`
+- `physics_ceiling_tok_s`: N/A (historical 2026-11-28 receipt; 512K KV+MoE bandwidth roofline not recorded in raw log)
+- `nominal_ref_tok_s`: 48.26 (`realugbun/llama.cpp` `f16` same-window 512K baseline; `fak` 45.12 tok/s `f16` = 93.5% nominal, 59.28 tok/s `fp8` = 122.8% nominal)
+- `perf_regime`: `NOMINAL`
 
 ## 1. 512K Deep-KV Decode (`OPT3D` FlashDecoding GQA, `e9389a4684`)
 

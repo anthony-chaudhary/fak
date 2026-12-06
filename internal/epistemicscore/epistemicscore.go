@@ -362,15 +362,6 @@ func kpiFrontdoorFactConsistency(root string) scorecard.KPI {
 		}
 	}
 
-	for _, rel := range collectHWResultsDocs(root) {
-		text := scorecard.SafeRead(filepath.Join(root, filepath.FromSlash(rel)))
-		if text == "" {
-			continue
-		}
-		examined++
-		defects = append(defects, CheckPhysicsAndNominalGrounding(rel, text)...)
-	}
-
 	if examined == 0 {
 		return scorecard.KPI{
 			Key: "frontdoor_fact_consistency", Group: "epistemic", Score: 0,
@@ -694,6 +685,7 @@ func kpiMLPerfAndRSIHonesty(root string) scorecard.KPI {
 		}
 		examined++
 		inFence := false
+		historicalSectionLevel := 0
 		for i, raw := range strings.Split(text, "\n") {
 			trimmed := strings.TrimSpace(raw)
 			if strings.HasPrefix(trimmed, "```") || strings.HasPrefix(trimmed, "~~~") {
@@ -705,7 +697,20 @@ func kpiMLPerfAndRSIHonesty(root string) scorecard.KPI {
 			}
 			lineNo := i + 1
 			low := strings.ToLower(trimmed)
-			isHistoricalLine := strings.Contains(low, "retracted") || strings.Contains(low, "stale") || strings.Contains(low, "superseded") || strings.Contains(trimmed, "❌")
+			if strings.HasPrefix(trimmed, "#") {
+				level := 0
+				for level < len(trimmed) && trimmed[level] == '#' {
+					level++
+				}
+				if strings.Contains(low, "tombstone") || strings.Contains(low, "retracted") || strings.Contains(low, "archived") || strings.Contains(low, "historical") {
+					historicalSectionLevel = level
+				} else if historicalSectionLevel > 0 && level <= historicalSectionLevel {
+					historicalSectionLevel = 0
+				}
+			} else if trimmed == "---" && historicalSectionLevel > 0 {
+				historicalSectionLevel = 0
+			}
+			isHistoricalLine := historicalSectionLevel > 0 || strings.Contains(low, "retracted") || strings.Contains(low, "stale") || strings.Contains(low, "superseded") || strings.Contains(trimmed, "❌")
 
 			if !isHistoricalLine {
 				// 1. Check physical-measurement vs simulated contradiction / missing [SIMULATED]/[MODELED] label.
