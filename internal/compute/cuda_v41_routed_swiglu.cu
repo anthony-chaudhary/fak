@@ -18,9 +18,8 @@ __device__ static unsigned routed_swiglu_lane(float gate,float up,float limit,fl
  float g=__uint_as_float(gr),u=__uint_as_float(ur);
  if(limit>0.f){g=fminf(g,limit);u=fmaxf(-limit,fminf(u,limit));}
  // Precise donor order: do not contract or substitute approximate division.
- // expf is device precision, as permitted by V41RoutedSwiGLUBackend;
- // qualification must bound it against the host oracle.
- float t=__fadd_rn(1.f,expf(-g));
+ // Match host float32(math.Exp(float64(-g))) in FP64 for greedy parity (#14570).
+ float t=__fadd_rn(1.f,(float)exp(-(double)g));
  float f=__fmul_rn(__fdiv_rn(g,t),u);
  if(routed_swiglu_nonfinite(__float_as_uint(f))){*out=0x7fc00000u;return 1u;}
  float w=__fmul_rn(f,weight);unsigned wb=__float_as_uint(w),wr=routed_swiglu_bf16(wb);
