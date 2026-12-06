@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
 
 	billingledger "github.com/anthony-chaudhary/fak/pkg/billing/ledger"
 	billingpricebook "github.com/anthony-chaudhary/fak/pkg/billing/pricebook"
@@ -21,9 +22,55 @@ import (
 // http://host:8000/v1 plus /v1/chat/completions must not double the prefix),
 // and usage is captured on the way back for settlement.
 func (c *Chain) serveUpstream(w http.ResponseWriter, r *http.Request, st *reqState, payload map[string]any) {
-	payload["model"] = st.upstreamModel
+	w.Header().Set("X-Fak-Billing-Request-Id", st.reqID)
+
+	targetBase := c.routes[st.servedModel].base
+	upstreamModel := st.upstreamModel
+	releaseBackend := func(bool) {}
+
+	if c.cfg.BackendSelector != nil {
+		sel, err := c.cfg.BackendSelector(r.Context(), st.tenantID, st.servedModel, payload)
+		if err != nil {
+			c.releaseOnce(st)
+			status := http.StatusServiceUnavailable
+			code := "backend_unavailable"
+			var statusErr HTTPStatusError
+			if errors.As(err, &statusErr) {
+				if s := statusErr.HTTPStatus(); s > 0 {
+					status = s
+				}
+				if ec := statusErr.ErrorCode(); ec != "" {
+					code = ec
+				}
+			}
+			writeError(w, status, code, err.Error())
+			return
+		}
+		if sel.BaseURL == nil {
+			if sel.Release != nil {
+				sel.Release(false)
+			}
+			c.releaseOnce(st)
+			writeError(w, http.StatusServiceUnavailable, "backend_unavailable", "selected backend has no base URL")
+			return
+		}
+		targetBase = sel.BaseURL
+		if sel.UpstreamModel != "" {
+			upstreamModel = sel.UpstreamModel
+		}
+		if sel.Release != nil {
+			var once sync.Once
+			fn := sel.Release
+			releaseBackend = func(ok bool) {
+				once.Do(func() { fn(ok) })
+			}
+		}
+	}
+
+	payload["model"] = upstreamModel
 	body, err := json.Marshal(payload)
 	if err != nil {
+		releaseBackend(false)
 		// Nothing was served and nothing is owed: release the hold.
 		c.releaseOnce(st)
 		writeError(w, http.StatusInternalServerError, "encoding_error",
@@ -37,16 +84,10 @@ func (c *Chain) serveUpstream(w http.ResponseWriter, r *http.Request, st *reqSta
 	r.ContentLength = int64(len(body))
 	r.Header.Set("Content-Length", strconv.Itoa(len(body)))
 
-	// Every response this chain writes — success, upstream error, or 502 —
-	// carries the billing request id, so operators can join a wire request
-	// to its ledger events.
-	w.Header().Set("X-Fak-Billing-Request-Id", st.reqID)
-
-	rt := c.routes[st.servedModel]
 	proxy := &httputil.ReverseProxy{
 		Rewrite: func(pr *httputil.ProxyRequest) {
-			pr.SetURL(rt.base)
-			pr.Out.URL.Path = joinBasePath(rt.base, r.URL.Path)
+			pr.SetURL(targetBase)
+			pr.Out.URL.Path = joinBasePath(targetBase, r.URL.Path)
 			pr.Out.URL.RawPath = ""
 			pr.SetXForwarded()
 			// The gateway consumes the upstream's response itself; a
@@ -54,6 +95,7 @@ func (c *Chain) serveUpstream(w http.ResponseWriter, r *http.Request, st *reqSta
 			pr.Out.Header.Set("Accept-Encoding", "identity")
 		},
 		ModifyResponse: func(resp *http.Response) error {
+			releaseBackend(resp.StatusCode < http.StatusInternalServerError)
 			if resp.StatusCode >= http.StatusBadRequest {
 				// The upstream refused the request: nothing was served,
 				// nothing is owed. Release the hold and pass the upstream's
@@ -73,6 +115,7 @@ func (c *Chain) serveUpstream(w http.ResponseWriter, r *http.Request, st *reqSta
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, perr error) {
+			releaseBackend(false)
 			// Transport-level upstream failure: release the hold, surface 502.
 			c.releaseOnce(st)
 			c.stats.ProxyErrors.Add(1)

@@ -63,6 +63,8 @@ type Config struct {
 
 	// Now overrides the clock, for tests. Nil means time.Now.
 	Now func() time.Time
+
+	BackendSelector BackendSelector
 }
 
 func (c *Config) fillDefaults() error {
