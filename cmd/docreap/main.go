@@ -14,12 +14,11 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/docappeal"
 	"github.com/anthony-chaudhary/fak/internal/docreap"
-	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
 
 const usage = "usage: docreap rank|archive|check [flags]  (see `docreap <command> -h`)"
@@ -125,7 +124,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 
 	var score docreap.AppealFunc
 	if appeal {
-		score = pythonAppeal(root)
+		score = nativeAppeal(root)
 	}
 	rows, err := docreap.Rank(root, recursive, today, score)
 	if err != nil {
@@ -160,23 +159,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// pythonAppeal scores a doc with the grandfathered prose scorer. It is an optional
-// signal: a doc the scorer cannot read simply ranks without it.
-func pythonAppeal(root string) docreap.AppealFunc {
-	script := filepath.Join(root, "tools", "doc_appeal_scorecard.py")
+func nativeAppeal(root string) docreap.AppealFunc {
 	return func(rel, _ string) (float64, bool) {
-		for _, py := range []string{"python3", "python"} {
-			// The scorer exits 1 on appeal debt and still prints its payload.
-			out, _ := windowgate.Command(py, script, "--workspace", root, "--target", rel, "--json").Output()
-			var payload struct {
-				Doc *struct {
-					AppealScore *float64 `json:"appeal_score"`
-				} `json:"doc"`
-			}
-			if json.Unmarshal(out, &payload) == nil && payload.Doc != nil && payload.Doc.AppealScore != nil {
-				return *payload.Doc.AppealScore, true
-			}
+		p := docappeal.Collect(root, rel)
+		if p.Verdict == "AUDIT_ERROR" {
+			return 0, false
 		}
-		return 0, false
+		return p.Doc.AppealScore, true
 	}
 }

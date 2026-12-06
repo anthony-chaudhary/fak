@@ -44,6 +44,8 @@ func cmdSkill(args []string) {
 	switch args[0] {
 	case "pull":
 		code = runSkillPull(os.Stdout, os.Stderr, args[1:])
+	case "lint", "frontmatter-lint":
+		code = skillenv.RunFrontmatterLint(os.Stdout, os.Stderr, args[1:], repoRoot())
 	case "query":
 		code = runSkillQuery(os.Stdout, os.Stderr, args[1:])
 	case "residency":

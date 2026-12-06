@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/dojocal"
+	"github.com/anthony-chaudhary/fak/internal/treedoctor"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
 	"github.com/anthony-chaudhary/fak/internal/workerworktree"
 	"github.com/anthony-chaudhary/fak/pkg/pendingadmission"
@@ -33,6 +34,8 @@ func cmdWorktreeVerb(argv []string) {
 	switch argv[0] {
 	case "worker":
 		cmdWorktreeWorker(argv[1:])
+	case "doctor":
+		os.Exit(treedoctor.RunFleetDoctor(os.Stdout, os.Stderr, argv[1:]))
 	case "-h", "--help", "help":
 		worktreeWorkerUsage()
 	default:

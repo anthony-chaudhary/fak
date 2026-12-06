@@ -45,6 +45,8 @@ func run(stdout, stderr io.Writer, argv []string) int {
 		return devcmd.RunGoCacheTrim(stdout, stderr, argv[1:])
 	case "ci-preflight":
 		return devcmd.RunCIPreflight(stdout, stderr, argv[1:])
+	case "extend-preflight":
+		return devcmd.RunExtendPreflight(stdout, stderr, argv[1:])
 	case "checkpoint":
 		return devcmd.RunCheckpoint(stdout, stderr, argv[1:])
 	case "build":

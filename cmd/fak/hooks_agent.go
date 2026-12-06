@@ -105,11 +105,6 @@ var dosHookCommand = func() ([]string, bool) {
 	return []string{dos}, true
 }
 
-// repoguardArgv prefers the compiled repoguard, falling back to its Python source — the same
-// preference the settings.json one-liner encodes. The staleness check that wrapper performs is
-// deliberately NOT reproduced: it blanked the binary and fell through to a source path it never
-// confirmed existed, so a stale binary plus a missing script silently ran nothing. Here a
-// resolved path that does not exist is reported as could-not-run.
 func repoguardArgv(root string) ([]string, bool) {
 	bin := filepath.Join(root, "tools", ".bin", "repoguard.exe")
 	if !fileExistsAt(bin) {
@@ -118,25 +113,12 @@ func repoguardArgv(root string) ([]string, bool) {
 	if fileExistsAt(bin) {
 		return []string{bin, "--hook"}, true
 	}
-	if src := filepath.Join(root, "tools", "repo_guard.py"); fileExistsAt(src) {
-		return []string{pythonExe(), src, "--hook"}, true
-	}
 	return nil, false
 }
 
 func fileExistsAt(p string) bool {
 	st, err := os.Stat(p)
 	return err == nil && !st.IsDir()
-}
-
-func pythonExe() string {
-	if p, err := exec.LookPath("python3"); err == nil {
-		return p
-	}
-	if p, err := exec.LookPath("python"); err == nil {
-		return p
-	}
-	return "python"
 }
 
 // agentHookOutcome classifies one delegate run onto the harness's exit vocabulary. It is the
