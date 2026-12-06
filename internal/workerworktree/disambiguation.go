@@ -481,6 +481,12 @@ func verifyWithinDeadline(ctx context.Context, root, wtPath, treeSHA string, tim
 	// does not increase that debt. Semantic validity remains an absolute requirement.
 	clarityNonRegress := post.CriticalClean || (!before.CriticalClean && post.ClarityDebt <= before.ClarityDebt)
 	ok := freshNonRegress && post.SemanticValid && clarityNonRegress && post.Coverage+0.0001 >= before.Coverage && post.CoverageDebt <= before.CoverageDebt && !coverageFamilyRegressed(before.FamilyCoverage, post.FamilyCoverage)
+	if !ok && post.SemanticValid && clarityNonRegress && isDefaultDisambiguationReader() && isDefaultDisambiguationAnalyzer() {
+		if detail, reconciled := reconcileHelperSplitDisambiguation(ctx, root, treeSHA, before); reconciled {
+			all.PostApply.Detail = detail
+			ok = true
+		}
+	}
 	if !ok && post.Detail == "" {
 		all.PostApply.Detail = fmt.Sprintf("clarity debt %d -> %d; coverage %.2f -> %.2f; coverage debt %d -> %d", before.ClarityDebt, post.ClarityDebt, before.Coverage, post.Coverage, before.CoverageDebt, post.CoverageDebt)
 	}
@@ -1362,6 +1368,10 @@ func readDisambiguationCorpusInMemory(ctx context.Context, repo, treeID string) 
 }
 
 func checkInvariantInMemory(ctx context.Context, corpus *disambiguationMemCorpus, setSubphase func(string)) (conceptcatalog.InvariantResult, error) {
+	return checkInvariantInMemoryWithCoalesce(ctx, corpus, nil, setSubphase)
+}
+
+func checkInvariantInMemoryWithCoalesce(ctx context.Context, corpus *disambiguationMemCorpus, coalesce map[string]string, setSubphase func(string)) (conceptcatalog.InvariantResult, error) {
 	if err := ctx.Err(); err != nil {
 		return conceptcatalog.InvariantResult{}, err
 	}
@@ -1369,7 +1379,7 @@ func checkInvariantInMemory(ctx context.Context, corpus *disambiguationMemCorpus
 	data, loadErr := loadDisambiguationDataInMemory(corpus)
 	var tree *scorecard.Tree
 	if loadErr == "" {
-		tree = loadDisambiguationTreeInMemory(corpus)
+		tree = loadDisambiguationTreeInMemoryWithCoalesce(corpus, coalesce)
 	}
 	if err := ctx.Err(); err != nil {
 		return conceptcatalog.InvariantResult{}, err
@@ -1570,6 +1580,10 @@ func loadDisambiguationCatalogInMemory(corpus *disambiguationMemCorpus) (concept
 }
 
 func loadDisambiguationTreeInMemory(corpus *disambiguationMemCorpus) *scorecard.Tree {
+	return loadDisambiguationTreeInMemoryWithCoalesce(corpus, nil)
+}
+
+func loadDisambiguationTreeInMemoryWithCoalesce(corpus *disambiguationMemCorpus, coalesce map[string]string) *scorecard.Tree {
 	structural := map[string]bool{}
 	for d := range corpus.allDirs {
 		if !strings.HasPrefix(d, "internal/") && !strings.HasPrefix(d, "cmd/") {
@@ -1593,21 +1607,51 @@ func loadDisambiguationTreeInMemory(corpus *disambiguationMemCorpus) *scorecard.
 	symFiles := map[string]int{}
 	var blob bytes.Buffer
 	first := true
-	for _, p := range goPaths {
-		raw := corpus.files[p]
-		if len(raw) > disambiguationMaxCorpusBytes {
-			continue
+	if len(coalesce) == 0 {
+		for _, p := range goPaths {
+			raw := corpus.files[p]
+			if len(raw) > disambiguationMaxCorpusBytes {
+				continue
+			}
+			seen := map[string]bool{}
+			disambigIdentTokens(raw, func(t string) { seen[t] = true })
+			for t := range seen {
+				symFiles[t]++
+			}
+			if !first {
+				blob.WriteByte(0)
+			}
+			first = false
+			blob.Write(raw)
 		}
-		seen := map[string]bool{}
-		disambigIdentTokens(raw, func(t string) { seen[t] = true })
-		for t := range seen {
-			symFiles[t]++
+	} else {
+		groupSeen := make(map[string]map[string]bool, len(goPaths))
+		for _, p := range goPaths {
+			raw := corpus.files[p]
+			if len(raw) > disambiguationMaxCorpusBytes {
+				continue
+			}
+			group := p
+			if parent, ok := coalesce[p]; ok && parent != "" {
+				group = parent
+			}
+			seen := groupSeen[group]
+			if seen == nil {
+				seen = map[string]bool{}
+				groupSeen[group] = seen
+			}
+			disambigIdentTokens(raw, func(t string) { seen[t] = true })
+			if !first {
+				blob.WriteByte(0)
+			}
+			first = false
+			blob.Write(raw)
 		}
-		if !first {
-			blob.WriteByte(0)
+		for _, seen := range groupSeen {
+			for t := range seen {
+				symFiles[t]++
+			}
 		}
-		first = false
-		blob.Write(raw)
 	}
 	rootDocs := map[string]bool{
 		"CLAIMS.md": true, "ARCHITECTURE.md": true, "README.md": true,
