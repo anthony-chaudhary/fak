@@ -286,8 +286,11 @@ internal/compute/cuda/q4k_fp8lt.cuh	finish_scales	32	32	literal	1	0
 internal/compute/cuda/q4k_mmq.cuh	mul_mat_q<J, fallback>	block_dims	256	resolved-chain	block_nums_stream_k	nbytes
 internal/compute/cuda/q4k_mmq.cuh	mul_mat_q_stream_k_fixup<J, fallback>	block_dims_fixup	128	resolved-chain	block_nums_fixup	0
 internal/compute/cuda/q4k_mmq.cuh	quantize_mmq_q8_1_ds4	block_size	128	resolved-chain	num_blocks	0
+internal/compute/cuda/q4k_mmvq.cuh	mul_mat_vec_q<1, dot_q6>	block	128	resolved-chain	grid	0
 internal/compute/cuda/q4k_mmvq.cuh	mul_mat_vec_q<1>	block	128	resolved-chain	grid	0
+internal/compute/cuda/q4k_mmvq.cuh	mul_mat_vec_q<2, dot_q6>	block	128	resolved-chain	grid	0
 internal/compute/cuda/q4k_mmvq.cuh	mul_mat_vec_q<2>	block	128	resolved-chain	grid	0
+internal/compute/cuda/q4k_mmvq.cuh	mul_mat_vec_q<3, dot_q6>	block	128	resolved-chain	grid	0
 internal/compute/cuda/q4k_mmvq.cuh	mul_mat_vec_q<3>	block	128	resolved-chain	grid	0
 internal/compute/cuda/q4k_mmvq.cuh	quantize_q8_1	256	256	literal	qgrid	0
 internal/compute/cuda/q4k_shared_input.cuh	mul_mat_vec_q<1>	block	128	resolved-chain	grid	0

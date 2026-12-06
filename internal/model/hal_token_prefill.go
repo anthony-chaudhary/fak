@@ -491,6 +491,20 @@ func (s *Session) halFinalLogits(x compute.Tensor, mode halOutputMode, capturing
 		return compute.Tensor{}, 0
 	}
 	finalNorm := s.normWeightHAL("model.norm.weight")
+	if s.lmHeadFallsBackToHostKQuant() {
+		hidden := be.RMSNorm(x, finalNorm, eps)
+		finishGraph()
+		s.M.setHALLMHeadRoute("")
+		logitsHost := s.headResident(be.Read(hidden))
+		if mode == halArgmax {
+			return compute.Tensor{}, argmaxF32(logitsHost)
+		}
+		logits := s.uploadHostF32([]int{len(logitsHost)}, logitsHost, compute.MemoryActivation, "hal-kquant-head-fallback-logits")
+		if mode == halRetainedArgmax {
+			return logits, argmaxF32(logitsHost)
+		}
+		return logits, 0
+	}
 	head := s.lmHeadMatHAL()
 	if mode == halArgmax {
 		if fused, ok := be.(rmsNormMatMulArgmaxBackend); ok && !capturing && !useQ8Weights && head.Dtype != compute.Q2_K {

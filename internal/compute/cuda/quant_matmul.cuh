@@ -1217,10 +1217,18 @@ extern "C" int fcuda_q5k_matmul_checked_f32(const uint8_t *w, const float *x, fl
 #endif
     fcuda_q5k_matmul_f32(w,x,y,out,in,p); return 0;
 }
+static int g_q6k_decode_arm = 0;
+extern "C" void fcuda_set_q6k_decode_arm(int arm) { g_q6k_decode_arm = arm; }
+
 extern "C" int fcuda_q6k_matmul_checked_f32(const uint8_t *w, const float *x, float *y, int out, int in, int p) {
 #ifdef FAK_CUDA_Q56K_MMVQ_QUALIFICATION
     if (p < 4) return q56k_mmvq_run<fak_q4k_mmvq::dot_q6>(w,x,y,out,in,p,6);
 #endif
+    if (p < 4 && g_q6k_decode_arm == 1) {
+        const int rc = fcuda_q6k_mmvq_matmul(w, x, y, out, in, p);
+        if (rc == 0) return 0;
+        if (rc != FCUDA_Q4K_MMVQ_REFUSED && rc != FCUDA_SCRATCH_ALLOC_FAILED) return rc;
+    }
     fcuda_q6k_matmul_f32(w,x,y,out,in,p); return 0;
 }
 

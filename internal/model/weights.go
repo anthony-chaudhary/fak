@@ -209,6 +209,8 @@ type Model struct {
 
 	kqw map[string]*kQuantTensor
 
+	halLMHeadRoute string
+
 	denseResidentBoundBytes int64
 
 	denseResidentLedger *denseResidentLedger

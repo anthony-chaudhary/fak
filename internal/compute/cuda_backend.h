@@ -584,6 +584,8 @@ void fcuda_q56k_mmq_retirement_failed(int first);
  * run fcuda_q6k_matmul_checked_f32 instead. */
 void fcuda_set_q6k_prefill_arm(int arm);
 int fcuda_q6k_prefill_mmq_f32(const uint8_t *w, const float *x, float *y, int out, int in, int p);
+void fcuda_set_q6k_decode_arm(int arm);
+unsigned long long fcuda_q6k_mmvq_launch_count(void);
 int fcuda_q56k_mmvq_enabled(void);
 int fcuda_q56k_mmvq_terminal(void);
 unsigned long long fcuda_q56k_mmvq_launch_count(int kind);

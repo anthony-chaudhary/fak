@@ -152,3 +152,119 @@ func TestHALDenseQ6KDecodeAndPrefill(t *testing.T) {
 		t.Fatalf("prefill BatchedMatMul weight dtypes = %v, want [Q6_K]", rec.batchDtypes)
 	}
 }
+
+type cudaQ6KHeadTestBackend struct {
+	*denseQ6KRecordingBackend
+	name          string
+	maxBufBytes   int64
+	freeVRAMBytes int64
+	totalVRAM     int64
+}
+
+func (b *cudaQ6KHeadTestBackend) Name() string { return b.name }
+
+func (b *cudaQ6KHeadTestBackend) MaxWeightBufferBytes() int64 { return b.maxBufBytes }
+
+func (b *cudaQ6KHeadTestBackend) MemoryInfo() (total, free int64, ok bool) {
+	if b.totalVRAM <= 0 {
+		return 0, 0, false
+	}
+	return b.totalVRAM, b.freeVRAMBytes, true
+}
+
+func TestHALQ6KLMHeadRouteAndVRAMFallback(t *testing.T) {
+	const out, in = 4, qkK
+	raw := make([]byte, out*(in/qkK)*q6kBlockBytes)
+	for block := 0; block < out*(in/qkK); block++ {
+		for i := 0; i < 192; i++ {
+			raw[block*q6kBlockBytes+i] = byte((block*29 + i*7 + 3) & 0xff)
+		}
+		for i := 192; i < 208; i++ {
+			raw[block*q6kBlockBytes+i] = byte(block + 1)
+		}
+		binary.LittleEndian.PutUint16(raw[(block+1)*q6kBlockBytes-2:], 0x3800)
+	}
+	normRaw := make([]byte, in*4)
+	for i := 0; i < in; i++ {
+		binary.LittleEndian.PutUint32(normRaw[i*4:], 0x3f800000)
+	}
+	qt := quantizeKQuantFromRaw(raw, out, in, kindQ6K)
+	headBytes := kQuantResidentBytes(qt)
+
+	newModel := func() *Model {
+		return &Model{
+			Cfg: Config{VocabSize: out, HiddenSize: in, RMSNormEps: 1e-6},
+			manifest: map[string]tensorMeta{
+				"model.norm.weight": {Dtype: "F32", Shape: []int{in}, Nbytes: len(normRaw)},
+			},
+			raw: normRaw,
+			kqw: map[string]*kQuantTensor{"lm_head.weight": qt},
+		}
+	}
+
+	t.Run("cuda-device-resident", func(t *testing.T) {
+		m := newModel()
+		rec := &denseQ6KRecordingBackend{Backend: compute.Default(), deviceMemory: true, uploadDtype: true, q6k: true}
+		be := &cudaQ6KHeadTestBackend{denseQ6KRecordingBackend: rec, name: "cuda", maxBufBytes: headBytes * 2, totalVRAM: headBytes * 4, freeVRAMBytes: headBytes * 2}
+		if route := m.BindHALLMHeadBackend(be); route != "cuda-q6k" {
+			t.Fatalf("BindHALLMHeadBackend = %q, want cuda-q6k", route)
+		}
+		if got := m.LMHeadRoute(); got != "cuda-q6k" {
+			t.Fatalf("LMHeadRoute = %q, want cuda-q6k", got)
+		}
+		s := &Session{M: m, Backend: be, halW: map[string]compute.Tensor{}}
+		if s.lmHeadFallsBackToHostKQuant() {
+			t.Fatal("lmHeadFallsBackToHostKQuant = true, want false when VRAM fits")
+		}
+		head := s.lmHeadMatHAL()
+		if head.Dtype != compute.Q6_K {
+			t.Fatalf("lmHeadMatHAL dtype = %s, want Q6_K", head.Dtype)
+		}
+		if len(rec.q6Uploads) != 1 {
+			t.Fatalf("Q6_K uploads = %d, want 1", len(rec.q6Uploads))
+		}
+		be.freeVRAMBytes = 1
+		if s.lmHeadFallsBackToHostKQuant() {
+			t.Fatal("cached Q6_K head must stay device-resident even after free VRAM shrinks")
+		}
+	})
+
+	t.Run("vram-cap-clean-fallback", func(t *testing.T) {
+		m := newModel()
+		rec := &denseQ6KRecordingBackend{Backend: compute.Default(), deviceMemory: true, uploadDtype: true, q6k: true}
+		be := &cudaQ6KHeadTestBackend{denseQ6KRecordingBackend: rec, name: "cuda", maxBufBytes: headBytes - 1}
+		if route := m.BindHALLMHeadBackend(be); route != "cpu-q6k" {
+			t.Fatalf("BindHALLMHeadBackend over cap = %q, want cpu-q6k", route)
+		}
+		if got := m.LMHeadRoute(); got != "cpu-q6k" {
+			t.Fatalf("LMHeadRoute over cap = %q, want cpu-q6k", got)
+		}
+		s := &Session{M: m, Backend: be, halW: map[string]compute.Tensor{}}
+		if !s.lmHeadFallsBackToHostKQuant() {
+			t.Fatal("lmHeadFallsBackToHostKQuant = false, want true when head exceeds buffer cap")
+		}
+		xData := make([]float32, in)
+		for i := range xData {
+			xData[i] = float32((i%11)-5) * 0.1
+		}
+		x := compute.NewF32(compute.Default(), []int{in}, xData)
+		finished := false
+		logitsTen, _ := s.halFinalLogits(x, halFullLogits, false, false, func() { finished = true })
+		if !finished {
+			t.Fatal("halFinalLogits fallback did not call finishGraph")
+		}
+		if len(rec.q6Uploads) != 0 {
+			t.Fatalf("vram-capped fallback performed %d Q6_K uploads, want 0", len(rec.q6Uploads))
+		}
+		got := be.Read(logitsTen)
+		want := s.headResident(be.Read(be.RMSNorm(x, s.normWeightHAL("model.norm.weight"), float32(m.Cfg.RMSNormEps))))
+		if len(got) != len(want) {
+			t.Fatalf("fallback logits len = %d, want %d", len(got), len(want))
+		}
+		for i := range want {
+			if got[i] != want[i] {
+				t.Fatalf("fallback logit[%d] = %g, want %g", i, got[i], want[i])
+			}
+		}
+	})
+}

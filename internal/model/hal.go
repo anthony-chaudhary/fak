@@ -622,6 +622,56 @@ func (s *Session) lmHeadHAL() compute.Tensor {
 	return s.weightHAL("model.embed_tokens.weight")
 }
 
+func (s *Session) halQ6KHeadCached(name string) bool {
+	if s == nil || s.halW == nil {
+		return false
+	}
+	desc, ok := LookupQuantDescriptor(kindQ6K)
+	if !ok {
+		return false
+	}
+	wt, ok := s.halW[desc.KeyPrefix()+name]
+	return ok && wt.Ready()
+}
+
+func (s *Session) lmHeadQ6KFitsBackend(name string, qt *kQuantTensor) bool {
+	if qt == nil || qt.kind != kindQ6K {
+		return true
+	}
+	return halBackendSupportsQ6KHead(s.Backend, qt, s.halQ6KHeadCached(name))
+}
+
+func (s *Session) lmHeadFallsBackToHostKQuant() bool {
+	if s == nil || s.M == nil || s.Backend == nil {
+		return false
+	}
+	if s.useHALQ8Weights() {
+		if _, ok := s.M.q8w[s.M.headName()]; ok {
+			return false
+		}
+	}
+	if s.useHALQ4KWeights() {
+		if _, ok := s.M.q4kw[s.M.q4kHeadName()]; ok {
+			return false
+		}
+	}
+	if !s.useHALKQuantWeights() {
+		return false
+	}
+	name := "lm_head.weight"
+	if _, ok := s.M.kqw[name]; !ok {
+		name = "model.embed_tokens.weight"
+	}
+	qt, ok := s.M.kqw[name]
+	if !ok || qt == nil || qt.kind != kindQ6K || !s.useHALKQuantWeight(qt) {
+		return false
+	}
+	if s.M.has(name) {
+		return false
+	}
+	return !s.lmHeadQ6KFitsBackend(name, qt)
+}
+
 func (s *Session) lmHeadMatHAL() compute.Tensor {
 	if s.useHALQ8Weights() {
 		name := s.M.headName()
@@ -641,7 +691,14 @@ func (s *Session) lmHeadMatHAL() compute.Tensor {
 			name = "model.embed_tokens.weight"
 		}
 		if qt, ok := s.M.kqw[name]; ok && s.useHALKQuantWeight(qt) {
-			return s.weightHALKQuant(name, qt)
+			if s.lmHeadQ6KFitsBackend(name, qt) {
+				wt := s.weightHALKQuant(name, qt)
+				if wt.Ready() && wt.Dtype == compute.Q6_K && s.Backend.Caps().DeviceMemory {
+					s.M.setHALLMHeadRoute(s.Backend.Name() + "-q6k")
+				}
+				return wt
+			}
+			s.M.setHALLMHeadRoute("")
 		}
 	}
 	if s.useHALF16Weights() {

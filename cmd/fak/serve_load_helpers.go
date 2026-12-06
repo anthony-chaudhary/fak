@@ -597,6 +597,7 @@ func loadResidentQ4KDeviceErr(ggufPath string, tLoad time.Time, memPlan compute.
 		_ = mm.CloseWeights()
 		return nil, false, nil, gateway.StartupPhase{}, memPlan, err
 	}
+	mm.BindHALLMHeadBackend(backend)
 	messages = append(messages, serveStartupMessage("resident-layout", "info", fakmodel.FormatResidentReport(mm.ResidentReport())))
 	if text, ok := serveVulkanPostLoadReservations(mm, backend, memPlan); ok {
 		fmt.Fprintln(os.Stderr, "fak serve: post-load Vulkan reservations:", text)

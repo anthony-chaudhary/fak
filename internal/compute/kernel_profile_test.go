@@ -541,6 +541,9 @@ func cudaLaunchTimingName(path, launch, kernel string) string {
 		"cuda/q4k_mmvq.cuh:mul_mat_vec_q<1>":                                                                         "k_q4k_mmvq_gemv",
 		"cuda/q4k_mmvq.cuh:mul_mat_vec_q<2>":                                                                         "k_q4k_mmvq_gemv",
 		"cuda/q4k_mmvq.cuh:mul_mat_vec_q<3>":                                                                         "k_q4k_mmvq_gemv",
+		"cuda/q4k_mmvq.cuh:mul_mat_vec_q<1,dot_q6>":                                                                  "k_q6k_mmvq_gemv",
+		"cuda/q4k_mmvq.cuh:mul_mat_vec_q<2,dot_q6>":                                                                  "k_q6k_mmvq_gemv",
+		"cuda/q4k_mmvq.cuh:mul_mat_vec_q<3,dot_q6>":                                                                  "k_q6k_mmvq_gemv",
 		"cuda/quant_matmul.cuh:fak_q4k_mmvq::mul_mat_vec_q<1,Dot>":                                                   "k_q56k_mmvq_gemv",
 		"cuda/quant_matmul.cuh:fak_q4k_mmvq::mul_mat_vec_q<2,Dot>":                                                   "k_q56k_mmvq_gemv",
 		"cuda/quant_matmul.cuh:fak_q4k_mmvq::mul_mat_vec_q<3,Dot>":                                                   "k_q56k_mmvq_gemv",
@@ -1324,7 +1327,7 @@ func TestKernelOpClassCUDANames(t *testing.T) {
 	}
 	for name, want := range map[string]string{
 		"k_q5k_gemm_panel": KernelOpMatmul, "k_q6k_gemm_panel": KernelOpMatmul, "q4k_fp8lt_matmul": KernelOpMatmul,
-		"k_q4k_gemm": KernelOpMatmul, "k_q8_gemm_rowtile": KernelOpMatmul, "k_q2k_gemv": KernelOpMatvec, "k_q4k_mmvq_gemv": KernelOpMatvec, "k_q3k_mmvq_gemv": KernelOpMatvec,
+		"k_q4k_gemm": KernelOpMatmul, "k_q8_gemm_rowtile": KernelOpMatmul, "k_q2k_gemv": KernelOpMatvec, "k_q4k_mmvq_gemv": KernelOpMatvec, "k_q6k_mmvq_gemv": KernelOpMatvec, "k_q3k_mmvq_gemv": KernelOpMatvec,
 		"k_iq4xs_gemv": KernelOpMatvec, "k_iq4xs_mmvq_gemv": KernelOpMatvec,
 		"k_awq_gemv": KernelOpMatvec, "k_rex_gemv_mxfp4_e8m0": KernelOpMatvec, "k_rex_gemv_fp8_block32_e8m0": KernelOpMatvec,
 		"q8_mul_mat_q": KernelOpMatmul, "q8_mul_mat_q_stream_k_fixup": KernelOpMatmul,

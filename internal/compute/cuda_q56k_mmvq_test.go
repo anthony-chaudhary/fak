@@ -20,6 +20,7 @@ type cudaQ56KMMVQWitness interface {
 	Backend
 	cudaQ56KMMVQForTest() (bool, uint64, uint64, uint64)
 	cudaQ56KMMVQNullInputForTest(Tensor, Tensor) int
+	cudaQ6KDecodeMMVQArmForTest() bool
 	cudaAllocationCountsForTest() (int, int)
 	GraphBegin() bool
 	GraphAbort()
@@ -102,7 +103,7 @@ func TestCUDAQ56KMMVQ(t *testing.T) {
 							t.Fatalf("wrong real launch deltas %d/%d want %d/%d", a5-q5, a6-q6, want5, want6)
 						}
 						activation := values
-						if selected {
+						if selected || cudaQ6KDecodeMMVQEligible(cudaQ6KDecodeArmForWitness(be), kind, p, selected) {
 							activation = effective
 						}
 						if len(got) != p*out {
@@ -269,4 +270,11 @@ func cudaQ56Activations(p, in int) ([]float32, []float32) {
 		}
 	}
 	return x, effective
+}
+
+func cudaQ6KDecodeArmForWitness(be cudaQ56KMMVQWitness) CUDAQ6KDecodeArm {
+	if be.cudaQ6KDecodeMMVQArmForTest() {
+		return CUDAQ6KDecodeMMVQ
+	}
+	return CUDAQ6KDecodeF32
 }

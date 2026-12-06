@@ -128,12 +128,8 @@ static __device__ __forceinline__ float vec_dot_q4_K_q8_1(
 // Additional Q5_K/Q6_K dots from the same immutable llama.cpp pin above
 // (MIT, Copyright (c) 2023-2026 The ggml authors; full license in
 // THIRD_PARTY_NOTICES.md, "llama.cpp"). Modified only for local intrinsics/load names.
-// Selection is qualification-only: q8_1 changes F32-activation precision.
-#ifdef FAK_CUDA_Q56K_MMVQ_QUALIFICATION
-constexpr int QR5_K = 2, QR6_K = 2, QI6_K = 32;
-struct block_q5_K { half2 dm; uint8_t scales[12], qh[32], qs[128]; };
+constexpr int QR6_K = 2, QI6_K = 32;
 struct block_q6_K { uint8_t ql[128], qh[64]; int8_t scales[16]; half d; };
-static_assert(sizeof(block_q5_K) == 176, "canonical Q5_K");
 static_assert(sizeof(block_q6_K) == 210, "canonical Q6_K");
 // A Q6_K block is only two-byte aligned. Preserve the donor's two-word load,
 // never turn its 210-byte stride into an unaligned int dereference.
@@ -144,6 +140,66 @@ static __device__ __forceinline__ int q56_get_int_b2(const void *p, int i) {
 static __device__ __forceinline__ int q56_get_int_b4(const void *p, int i) {
     return ((const int *)p)[i];
 }
+
+static __device__ __forceinline__ float vec_dot_q6_K_q8_1_impl_mmvq(
+    const int & vl, const int & vh, const int * __restrict__ u, const int8_t * __restrict__ scales,
+    const float & d, const float * __restrict__ d8) {
+
+    float sumf = 0.0f;
+
+#pragma unroll
+    for (int i = 0; i < QR6_K; ++i) {
+        const int sc = scales[4*i];
+
+        const int vil = (vl >> (4*i)) & 0x0F0F0F0F;
+
+        const int vih = ((vh >> (4*i)) << 4) & 0x30303030;
+
+        const int vi = __vsubss4((vil | vih), 0x20202020); // vi = (vil | vih) - 32
+
+        sumf += d8[i] * (__dp4a(vi, u[i], 0) * sc); // SIMD dot product
+    }
+
+    return d*sumf;
+}
+
+static __device__ __forceinline__ float vec_dot_q6_K_q8_1(
+    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
+
+    const block_q6_K * bq6_K = (const block_q6_K *) vbq + kbx;
+
+    const int bq8_offset = 2 * QR6_K * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/4);
+    const int scale_offset = (QI6_K/4) * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/8);
+    const int vh_shift = 2 * ((iqs % (QI6_K/2)) / (QI6_K/4));
+
+    const int vl = q56_get_int_b2(bq6_K->ql, iqs);
+    const int vh = q56_get_int_b2(bq6_K->qh, (QI6_K/4) * (iqs / (QI6_K/2)) + iqs % (QI6_K/4)) >> vh_shift;
+
+    const int8_t * scales = bq6_K->scales + scale_offset;
+
+    int    u[QR6_K];
+    float d8[QR6_K];
+
+#pragma unroll
+    for (int i = 0; i < QR6_K; ++i) {
+        u[i]  = q56_get_int_b4(bq8_1[bq8_offset + 2*i].qs, iqs % QI8_1);
+        d8[i] = __low2float(bq8_1[bq8_offset + 2*i].ds);
+    }
+
+    return vec_dot_q6_K_q8_1_impl_mmvq(vl, vh, u, scales, __half2float(bq6_K->d), d8);
+}
+
+struct dot_q6 {
+    static constexpr int qi = 32, vdr = 1;
+    static __device__ __forceinline__ float run(const void *w, const block_q8_1 *x, int b, int q) {
+        return vec_dot_q6_K_q8_1(w, x, b, q);
+    }
+};
+
+#ifdef FAK_CUDA_Q56K_MMVQ_QUALIFICATION
+constexpr int QR5_K = 2;
+struct block_q5_K { half2 dm; uint8_t scales[12], qh[32], qs[128]; };
+static_assert(sizeof(block_q5_K) == 176, "canonical Q5_K");
 static __device__ __forceinline__ float vec_dot_q5_K_q8_1_impl_vmmq(
     const int * __restrict__ vl, const int * __restrict__ vh, const int * __restrict__ u, const uint8_t * __restrict__ sc,
     const uint8_t * __restrict__ m, const half2 & dm5, const float * __restrict__ d8) {
@@ -221,63 +277,10 @@ static __device__ __forceinline__ float vec_dot_q5_K_q8_1(
     return vec_dot_q5_K_q8_1_impl_vmmq(vl, vh, u, sc, m, bq5_K->dm, d8);
 }
 
-static __device__ __forceinline__ float vec_dot_q6_K_q8_1_impl_mmvq(
-    const int & vl, const int & vh, const int * __restrict__ u, const int8_t * __restrict__ scales,
-    const float & d, const float * __restrict__ d8) {
-
-    float sumf = 0.0f;
-
-#pragma unroll
-    for (int i = 0; i < QR6_K; ++i) {
-        const int sc = scales[4*i];
-
-        const int vil = (vl >> (4*i)) & 0x0F0F0F0F;
-
-        const int vih = ((vh >> (4*i)) << 4) & 0x30303030;
-
-        const int vi = __vsubss4((vil | vih), 0x20202020); // vi = (vil | vih) - 32
-
-        sumf += d8[i] * (__dp4a(vi, u[i], 0) * sc); // SIMD dot product
-    }
-
-    return d*sumf;
-}
-
-static __device__ __forceinline__ float vec_dot_q6_K_q8_1(
-    const void * __restrict__ vbq, const block_q8_1 * __restrict__ bq8_1, const int & kbx, const int & iqs) {
-
-    const block_q6_K * bq6_K = (const block_q6_K *) vbq + kbx;
-
-    const int bq8_offset = 2 * QR6_K * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/4);
-    const int scale_offset = (QI6_K/4) * (iqs / (QI6_K/2)) + (iqs % (QI6_K/2)) / (QI6_K/8);
-    const int vh_shift = 2 * ((iqs % (QI6_K/2)) / (QI6_K/4));
-
-    const int vl = q56_get_int_b2(bq6_K->ql, iqs);
-    const int vh = q56_get_int_b2(bq6_K->qh, (QI6_K/4) * (iqs / (QI6_K/2)) + iqs % (QI6_K/4)) >> vh_shift;
-
-    const int8_t * scales = bq6_K->scales + scale_offset;
-
-    int    u[QR6_K];
-    float d8[QR6_K];
-
-#pragma unroll
-    for (int i = 0; i < QR6_K; ++i) {
-        u[i]  = q56_get_int_b4(bq8_1[bq8_offset + 2*i].qs, iqs % QI8_1);
-        d8[i] = __low2float(bq8_1[bq8_offset + 2*i].ds);
-    }
-
-    return vec_dot_q6_K_q8_1_impl_mmvq(vl, vh, u, scales, bq6_K->d, d8);
-}
 struct dot_q5 {
     static constexpr int qi = 32, vdr = 2;
     static __device__ __forceinline__ float run(const void *w, const block_q8_1 *x, int b, int q) {
         return vec_dot_q5_K_q8_1(w, x, b, q);
-    }
-};
-struct dot_q6 {
-    static constexpr int qi = 32, vdr = 1;
-    static __device__ __forceinline__ float run(const void *w, const block_q8_1 *x, int b, int q) {
-        return vec_dot_q6_K_q8_1(w, x, b, q);
     }
 };
 #endif
@@ -355,14 +358,31 @@ static __global__ void mul_mat_vec_q(const void *__restrict__ vx, const block_q8
 static fak_q4k_mmvq::block_q8_1 *g_q4k_mmvq_y = nullptr;
 static size_t g_q4k_mmvq_y_cap = 0; // bytes
 static unsigned long long g_q4k_mmvq_launches = 0;
+static unsigned long long g_q6k_mmvq_launches = 0;
 
 extern "C" unsigned long long fcuda_q4k_mmvq_launch_count(void) { return g_q4k_mmvq_launches; }
+extern "C" unsigned long long fcuda_q6k_mmvq_launch_count(void) { return g_q6k_mmvq_launches; }
 
-// fcuda_q4k_mmvq_matmul is the mmvq decode arm of fcuda_q4k_matmul_f32 (cuda_backend.h):
-// Y[P,out] = X[P,in] @ W[out,in]^T for P in 1..3. It quantizes X to q8_1 per 32 values on
-// device and runs llama.cpp's DP4A Q4_K dot. Returns 0, FCUDA_SCRATCH_ALLOC_FAILED, or
-// FCUDA_Q4K_MMVQ_REFUSED for a shape this arm does not take (nothing launched on either).
 #define FCUDA_Q4K_MMVQ_REFUSED 80006
+static int ensure_q4k_mmvq_y(size_t need) {
+    if (need <= g_q4k_mmvq_y_cap) return 0;
+    if (g_capture_open) return FCUDA_Q4K_MMVQ_REFUSED;
+    if (g_q4k_mmvq_y) {
+        fak_alloc_untrack(g_q4k_mmvq_y);
+        cudaFree(g_q4k_mmvq_y);
+    }
+    g_q4k_mmvq_y = nullptr;
+    g_q4k_mmvq_y_cap = 0;
+    if (fcuda_alloc_status(cudaMalloc(&g_q4k_mmvq_y, need)) != cudaSuccess || !g_q4k_mmvq_y) {
+        g_q4k_mmvq_y = nullptr;
+        return FCUDA_SCRATCH_ALLOC_FAILED;
+    }
+    fak_alloc_track(g_q4k_mmvq_y, FAK_ALLOC_ACTIVATIONS_SCRATCH, FAK_ALLOC_DEVICE_LOCAL,
+                    FAK_ALLOC_SITE("q4k-mmvq-q8_1-activations"), need);
+    g_q4k_mmvq_y_cap = need;
+    return 0;
+}
+
 static int fcuda_q4k_mmvq_matmul(const uint8_t *dQ4K, const float *dX, float *dY, int out, int in, int P) {
 #ifdef FAK_CUDA_V41_CHECKED_STREAM
   if (v41_candidates_stream_uncertain()) return FCUDA_Q4K_MMVQ_REFUSED;
@@ -371,21 +391,8 @@ static int fcuda_q4k_mmvq_matmul(const uint8_t *dQ4K, const float *dX, float *dY
     if (!dQ4K || !dX || !dY || out <= 0 || in <= 0 || in % QK_K != 0 || P < 1 || P > max_cols)
         return FCUDA_Q4K_MMVQ_REFUSED;
     size_t need = (size_t)P * (in / QK8_1) * sizeof(block_q8_1);
-    if (need > g_q4k_mmvq_y_cap) {
-        if (g_q4k_mmvq_y) {
-            fak_alloc_untrack(g_q4k_mmvq_y);
-            cudaFree(g_q4k_mmvq_y);
-        }
-        g_q4k_mmvq_y = nullptr;
-        g_q4k_mmvq_y_cap = 0;
-        if (fcuda_alloc_status(cudaMalloc(&g_q4k_mmvq_y, need)) != cudaSuccess || !g_q4k_mmvq_y) {
-            g_q4k_mmvq_y = nullptr;
-            return FCUDA_SCRATCH_ALLOC_FAILED;
-        }
-        fak_alloc_track(g_q4k_mmvq_y, FAK_ALLOC_ACTIVATIONS_SCRATCH, FAK_ALLOC_DEVICE_LOCAL,
-                        FAK_ALLOC_SITE("q4k-mmvq-q8_1-activations"), need);
-        g_q4k_mmvq_y_cap = need;
-    }
+    const int rc = ensure_q4k_mmvq_y(need);
+    if (rc != 0) return rc;
     dim3 qgrid((in + 255) / 256, P);
     FCUDA_TS("quantize_q8_1", qgrid, quantize_q8_1<<<qgrid, 256, 0, g_stream>>>(dX, g_q4k_mmvq_y, in));
     switch (P) {
@@ -406,5 +413,40 @@ static int fcuda_q4k_mmvq_matmul(const uint8_t *dQ4K, const float *dX, float *dY
     }
     }
     ++g_q4k_mmvq_launches;
+    return 0;
+}
+
+static int fcuda_q6k_mmvq_matmul(const uint8_t *dQ6K, const float *dX, float *dY, int out, int in, int P) {
+#ifdef FAK_CUDA_V41_CHECKED_STREAM
+  if (v41_candidates_stream_uncertain()) return FCUDA_Q4K_MMVQ_REFUSED;
+#endif
+    using namespace fak_q4k_mmvq;
+    if (!dQ6K || !dX || !dY || out <= 0 || in <= 0 || in % QK_K != 0 || P < 1 || P > max_cols)
+        return FCUDA_Q4K_MMVQ_REFUSED;
+    if ((int64_t)out * (in / QK_K) > INT_MAX || (int64_t)P * in > INT_MAX || (int64_t)P * out > INT_MAX)
+        return FCUDA_Q4K_MMVQ_REFUSED;
+    size_t need = (size_t)P * (in / QK8_1) * sizeof(block_q8_1);
+    const int rc = ensure_q4k_mmvq_y(need);
+    if (rc != 0) return rc;
+    dim3 qgrid((in + 255) / 256, P);
+    FCUDA_TS("quantize_q8_1", qgrid, quantize_q8_1<<<qgrid, 256, 0, g_stream>>>(dX, g_q4k_mmvq_y, in));
+    switch (P) {
+    case 1: {
+        dim3 grid((out + calc_rows_per_block(1) - 1) / calc_rows_per_block(1)), block(warp_size, calc_nwarps(1));
+        FCUDA_TS("k_q6k_mmvq_gemv", grid, mul_mat_vec_q<1, dot_q6><<<grid, block, 0, g_stream>>>(dQ6K, g_q4k_mmvq_y, dY, in, out));
+        break;
+    }
+    case 2: {
+        dim3 grid((out + calc_rows_per_block(2) - 1) / calc_rows_per_block(2)), block(warp_size, calc_nwarps(2));
+        FCUDA_TS("k_q6k_mmvq_gemv", grid, mul_mat_vec_q<2, dot_q6><<<grid, block, 0, g_stream>>>(dQ6K, g_q4k_mmvq_y, dY, in, out));
+        break;
+    }
+    default: {
+        dim3 grid((out + calc_rows_per_block(3) - 1) / calc_rows_per_block(3)), block(warp_size, calc_nwarps(3));
+        FCUDA_TS("k_q6k_mmvq_gemv", grid, mul_mat_vec_q<3, dot_q6><<<grid, block, 0, g_stream>>>(dQ6K, g_q4k_mmvq_y, dY, in, out));
+        break;
+    }
+    }
+    ++g_q6k_mmvq_launches;
     return 0;
 }
