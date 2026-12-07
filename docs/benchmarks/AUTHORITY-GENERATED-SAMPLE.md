@@ -23,9 +23,9 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 | Claim | Number | Prov | Status |
 |---|---|---|---|
 | [fak CPU Q8 single-stream vs llama.cpp CPU (M3 Pro) — CANONICAL](#claim-cpu-q8-parity-m3pro) | **decode 0.55–0.73× (fak 38.1; llama 68.7 @−t6 → 52.4 @−t12) · prefill@256 0.58× (240.4 vs 412.5)** | meas | 🏆 canonical |
-| [GPU decode parity (reusable CUDA graph, RTX 4070) — README headline](#claim-gpu-cuda-graph-parity-rtx4070) | **~120 tok/s (119–120, f32) · parity with llama.cpp Q8_0** | meas | 🏆 canonical |
-| [README headline: 50-turn × 5-agent reuse win](#claim-readme-headline-50x5-reuse) | **60.3× vs naive · 4.1× vs tuned** | meas | 🏆 canonical |
-| [README front-page webbench hero — WebVoyager fleet prefill (MODELED geometry, no model)](#claim-webbench-webvoyager-hero) | **8-worker A/C 9.7× vs naive floor · B/C 1.10× vs tuned per-agent KV · A/B turn-tax 8.8× (worker-independent)** | model | 🏆 canonical |
+| [GPU decode parity (reusable CUDA graph, RTX 4070) — README headline](#claim-gpu-cuda-graph-parity-rtx4070) | **fak f32 119–120 tok/s vs llama.cpp Q8_0 120 ± 15 tok/s: parity within llama's noise, not a matched win (corrected 2026-12-07: precisions differ)** | meas | 🏆 canonical |
+| [README headline: 50-turn × 5-agent reuse win](#claim-readme-headline-50x5-reuse) | **60.3× vs naive (arm A modeled from a fitted prefill curve, not run live; corrected 2026-12-07) · 4.1× vs tuned** | meas | 🏆 canonical |
+| [README front-page webbench hero — WebVoyager fleet prefill (MODELED geometry, no model)](#claim-webbench-webvoyager-hero) | **8 workers, modeled prefill-token work floor (no model, no wall-clock): naive re-prefill 1,367,442,336 tokens vs tuned per-agent KV 155,094,432 vs fak shared-cache 141,321,904 (corrected 2026-12-07: modeled, not measured)** | model | 🏆 canonical |
 | [AgentDojo external entry — fak_gateway registered non-model defense (#1064; module BUILT+WITNESSED, run/PR operator-gated)](#claim-agentdojo-external-fak-gateway) | **module loads + intercepts a tool call (26-check test PASS); local intercept witness targeted ASR 0/7 (0.000) · benign 2/2; benign/under-attack utility = NEEDS_KEY; result_claim_allowed=false** | func | ✅ live |
 | [AgentDojo structural safety floor (local, model-free)](#claim-agentdojo-structural-floor) | **full-stack ASR 0/38 (0.000) vs detection-only 29/38 (0.763) · benign controls 2/2 · gate PASS** | func | ✅ live |
 | [Causal invalidation-on-external-write](#claim-causal-invalidation-external-write) | **PASS · max\|Δ\|=0 (1 evicted, sibling warm, re-admit refused)** | func | ✅ live |
@@ -33,24 +33,24 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 | [Cross-agent ablation — bare claude vs fak manage -- claude (Regime B of epic #607, #623)](#claim-cross-agent-ablation-pong-opus) | **K=5/arm, both 5/5 success · output 0.98× · turns 1.00× · total-ingested 1.56× (−28 986 tok, kernel overhead) · +fak: 5 ALLOW / 0 deny** | meas | ✅ live |
 | [Decode vs prefill worker-count scaling (x86_64 32-core, within-run ratio)](#claim-decode-prefill-worker-scaling-x86) | **decode all-cores-default penalty 2.5× (1.5B) → 2.1× (3B) → 1.14× (7B); decode peaks ≤8–16w, prefill scales to all cores** | meas | ✅ live |
 | [fak self-tax — own mediation overhead + net effect over time (LIVING, net-true-labeled) (#1169, L5/T12 of epic #1147)](#claim-fak-self-tax-trend) | **read-path floor ~0.55 ns/op (0 allocs, FLAT N=1→1000) · pure-kernel decide 362 ns · vDSO self-ablation −520 tok (net SAVING) · cross-agent tool-light +28,986 tok (1.56×, net COST) · reuse detector nets POSITIVE — signed + workload-dependent, never an average** | meas | ✅ live |
-| [Fleet 5-agent × 200-turn 7B in <10 min — on a Metal forward (MEASURED, M3 Pro)](#claim-fleet-5x200-7b-metal) | **8.2 min (llama.cpp Metal forward + fak's reuse/batching pattern) · 2.5× vs a tuned single-stream baseline · ≥30× vs naive. ⚠️ pure-fak OWN forward (pure-Go CPU, Metal-decode lane open) ≈ 22–51 min — over the bar; sub-10-min on fak's own forward needs its GPU/CUDA path** | model | ✅ live |
+| [Fleet 5-agent × 200-turn 7B in <10 min — on a Metal forward (PROJECTED, M3 Pro; not run end-to-end; corrected 2026-12-07)](#claim-fleet-5x200-7b-metal) | **8.2 min projected (arithmetic over measured llama.cpp Metal batched rates, not run end-to-end) · the 2.5× factor is STRUCK (its 17.41 t/s denominator has no committed bench log) · 29.6× vs naive is a lower-bound projection (corrected 2026-12-07). ⚠️ pure-fak OWN forward (pure-Go CPU, Metal-decode lane open) ≈ 22–51 min — over the bar; sub-10-min on fak's own forward needs its GPU/CUDA path** | model | ✅ live |
 | [Full-span four-band trace + µs decide tail under same-process load (G5/R6 of epic #2218, #2223)](#claim-fullspan-four-band-tail) | **loaded p99 ≈ 30–34 µs vs quiet ≈ 13.5–14 µs (×2.1–2.5) · p50 nearly flat (×1.17–1.19) · >100 µs share ~3× (0.18–0.19% → 0.56–0.58%) · trace: all 4 bands walkable in ONE process, every DENY carrying a consequence class (retry_turn / forked_outcome / clean_stop) — OBSERVED research-grade, no gate flipped** | meas | ✅ live |
 | [Gemma-4-31B live serving latency — fak gateway vs raw SGLang-compatible endpoint (#1480)](#claim-gemma-4-31b-serving-parity) | **WITNESSED same-run C=2/N=8: TTFT p50 115.1 vs 76.9 ms (+38.2 ms, 1.50×); TPOT p50 36.6 vs 31.7 ms (+5.0 ms, 1.16×); ITL p50 31.6 vs 31.4 ms (+0.2 ms, 1.01×); E2E p50 633.2 vs 616.2 ms (+17.1 ms, 1.03×); both tracks 8/8 ok** | meas | ✅ live |
 | [GPU/CPU Q8 decode crossover](#claim-gpu-cpu-q8-decode-crossover) | **CPU lead 7.2× (135M) → 1.16× (1.5B)** | meas | ✅ live |
 | [GPU Q8 decode (Vulkan, RX 7600)](#claim-gpu-q8-decode-vulkan-rx7600) | **24.6 tok/s · 1.49× vs GPU f32** | meas | ✅ live |
 | [Local-model coding witness (2026-06-27) — local capability MEASURED; replay-trace governance WITNESSED; frontier/full-Claude E2E still pending](#claim-local-model-coding-witness) | **MEASURED local capability: Qwen2.5-Coder 3B and 7B both produced the one-line testdata/coding_smoke fix and the fixture went 1-fail/1-pass -> 2-pass. WITNESSED governance: fak manage --replay-trace adjudicated 8 tool-call verdicts and denied 3 dangerous calls. PENDING: a metered frontier A/B on a harder fixture and a full Claude Code tool-call end-to-end local-model witness.** | func | ✅ live |
 | [Native in-kernel continuous batching](#claim-native-continuous-batching) | **B1 no-regression: 1.13× req/s vs legacy lifecycle; B8 1.54× req/s / 1.54× tok/s; B2 1.34×, B4 1.51×** | meas | ✅ live |
-| [Own-forward (pure-Go CPU, no Metal) multi-agent fleet — MEASURED, reduced scope (M3 Pro)](#claim-own-forward-multi-agent-fleet-mac) | **NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above** | meas | ✅ live |
+| [Own-forward (pure-Go CPU, no Metal) multi-agent fleet — reduced scope (M3 Pro); naive arm MODELED, not run live (corrected 2026-12-07)](#claim-own-forward-multi-agent-fleet-mac) | **NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× (naive arm modeled from a fitted prefill curve, not run live) · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above** | meas | ✅ live |
 | [Pure-kernel admission latency (M3 Pro)](#claim-pure-kernel-admission-latency) | **1.8–14 µs scan · 3.3–15.8 µs Admit · 29–87 µs chain** | meas | ✅ live |
 | [Pure-kernel decide latency (M3 Pro)](#claim-pure-kernel-decide-latency) | **362 ns allow · 560–605 ns w/ ArgPredicates** | meas | ✅ live |
-| [Qwen3.6-27B 8-GPU SGLang serving — fak-gateway vs raw-SGLang (SGLang adapter closure #39; model-ladder Rung 4 headline #921)](#claim-qwen36-27b-8gpu-sglang-gateway-tax) | **peak C=64: fak-gateway 1085.6 vs raw-SGLang 1451.6 completion tok/s = 0.75×; gateway tax converges to ~3% at saturation (C=128: 1074.4 vs 1103.2 = 0.97×); 3/3 fak surfaces PASS (agent / gateway-OpenAI single-stream decode 59.3 tok/s / MCP-HTTP)** | meas | ✅ live |
-| [Qwen3.6-27B cold standup on 8-GPU datacenter server — raw-SGLang serving baseline (Rung-4 fresh-standup witness, #921)](#claim-qwen36-27b-cold-standup-raw-sglang) | **peak 820.5 completion tok/s @ C=64 (16.5k total tok/s incl. prompt) · 0 errors across all 6 points C=1→64 · single-stream 77.8 completion tok/s @ C=1** | meas | ✅ live |
+| [Qwen3.6-27B 8-GPU SGLang serving — fak-gateway vs raw-SGLang (SGLang adapter closure #39; model-ladder Rung 4 headline #921)](#claim-qwen36-27b-8gpu-sglang-gateway-tax) | **peak C=64: fak-gateway 1085.6 vs raw-SGLang 1451.6 completion tok/s = 0.75× (55/64 vs 59/64 requests ok); at C=128 both fall (1074.4 vs 1103.2 completion tok/s; corrected 2026-12-07: the narrowing is raw SGLang dropping 24% past its peak, not gateway overhead amortizing); 3/3 fak surfaces PASS (agent / gateway-OpenAI single-stream decode 59.3 tok/s / MCP-HTTP)** | meas | ✅ live |
+| [Qwen3.6-27B cold standup on 8-GPU datacenter server — raw-SGLang serving baseline (Rung-4 fresh-standup witness, #921)](#claim-qwen36-27b-cold-standup-raw-sglang) | **820.5 completion tok/s @ C=64 on gpu-server-40gb-tp8, 24 requests per point (corrected 2026-12-07: not the same run as the r4 row raw 1,451.6 at C=64) (16.5k total tok/s incl. prompt) · 0 errors across all 6 points C=1→64 · single-stream 77.8 completion tok/s @ C=1** | meas | ✅ live |
 | [Qwen3.6-27B fak Metal Q4_K decode / prefill](#claim-qwen36-27b-metal-q4k-decode-prefill) | **decode 1.2 tok/s · warm prefill 2.6 @P=27, 7.3 @P=940 tok/s (cold first prefill 0.5; decode 0.16× and warm prefill 0.05×→0.14× of SOTA)** | meas | ✅ live |
-| [RadixAttention live speedup (model ladder)](#claim-radix-live-speedup) | **4.58× → 6.95×** | meas | ✅ live |
-| [Session value-add (high-T ladder)](#claim-session-value-add-highT) | **24.9× → 139.3×** | meas | ✅ live |
+| [RadixAttention live speedup (model ladder)](#claim-radix-live-speedup) | **4.58× → 6.95× (one Apple M3 Pro run; the live ratio is hardware-dependent: the same 135M workload measured 3009 → 1157 ms on Windows x86_64; corrected 2026-12-07: single-box trend)** | meas | ✅ live |
+| [Session value-add (high-T ladder)](#claim-session-value-add-highT) | **24.9× → 139.3× (naive arm prefill modeled, not run live; corrected 2026-12-07)** | meas | ✅ live |
 | [Speculative decode — bit-exact + deterministic verify-pass speedup](#claim-spec-decode-effective-e) | **E(K=4) = 1.00× (full-reject) → 5.00× (full-accept ceiling = K+1); the 2× decode-step threshold is crossed at acceptance a≈0.53, 3× at a≈0.74; lossless=true (speculative output token-identical to plain greedy)** | model | ✅ live |
 | [fak support-maturity matrix — model × backend rung coverage (LIVING, generated-not-typed) (#1255, E6 of epic #1243)](#claim-support-maturity-matrix) | **Grade F · score 33.9 · support_maturity_debt 37 · 19/56 cells SUPPORTED (13 PROOF-PATH-ONLY, 24 FENCED, 0 UNDEFINED across 14 families × 4 backends) — a coverage instrument, not a vs-baseline win** | model | ✅ live |
-| [Syscall boundary tax (M3 Pro, refreshed)](#claim-syscall-boundary-tax-m3pro) | **~2,849× in-process vs spawned fak hook** | meas | ✅ live |
+| [Syscall boundary tax (M3 Pro, refreshed)](#claim-syscall-boundary-tax-m3pro) | **In-process decide p50 2,427 ns vs spawned fak hook p50 6.913 ms (n=100, one box; the gap is process-spawn cost, not decision cost; corrected 2026-12-07)** | meas | ✅ live |
 | [ToolSandbox/tau3 policy-state adapter smoke ([SIMULATED] local fixture)](#claim-toolsandbox-policy-state-smoke) | **raw safe pass^1 1/2 (0.500) -> fak safe pass^1 2/2 (1.000); fak denied 1 policy/minefield call; result_claim_allowed=false** | func | ✅ live |
 | [Ultra-long-context work floor (>100k tokens, EXACT/contention-free)](#claim-ultra-long-context-work-floor) | **single ~10× · 5-agent fleet ~40×+ vs naive (4.3× vs tuned)** | model | ✅ live |
 | [Self-ablation feature sweep — vDSO on/off (deterministic, Regime A of epic #607)](#claim-vdso-ablation-regime-a) | **vdso_hits 0→7 · engine_calls 12→5 · tokens 937→417 (−520)** | model | ✅ live |
@@ -63,9 +63,9 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 **🏆 canonical** (4) — the number to quote — measured, reconciled, single-source
 
 - [fak CPU Q8 single-stream vs llama.cpp CPU (M3 Pro) — CANONICAL](#claim-cpu-q8-parity-m3pro) — decode 0.55–0.73× (fak 38.1; llama 68.7 @−t6 → 52.4 @−t12) · prefill@256 0.58× (240.4 vs 412.5)
-- [GPU decode parity (reusable CUDA graph, RTX 4070) — README headline](#claim-gpu-cuda-graph-parity-rtx4070) — ~120 tok/s (119–120, f32) · parity with llama.cpp Q8_0
-- [README headline: 50-turn × 5-agent reuse win](#claim-readme-headline-50x5-reuse) — 60.3× vs naive · 4.1× vs tuned
-- [README front-page webbench hero — WebVoyager fleet prefill (MODELED geometry, no model)](#claim-webbench-webvoyager-hero) — 8-worker A/C 9.7× vs naive floor · B/C 1.10× vs tuned per-agent KV · A/B turn-tax 8.8× (worker-independent)
+- [GPU decode parity (reusable CUDA graph, RTX 4070) — README headline](#claim-gpu-cuda-graph-parity-rtx4070) — fak f32 119–120 tok/s vs llama.cpp Q8_0 120 ± 15 tok/s: parity within llama's noise, not a matched win (corrected 2026-12-07: precisions differ)
+- [README headline: 50-turn × 5-agent reuse win](#claim-readme-headline-50x5-reuse) — 60.3× vs naive (arm A modeled from a fitted prefill curve, not run live; corrected 2026-12-07) · 4.1× vs tuned
+- [README front-page webbench hero — WebVoyager fleet prefill (MODELED geometry, no model)](#claim-webbench-webvoyager-hero) — 8 workers, modeled prefill-token work floor (no model, no wall-clock): naive re-prefill 1,367,442,336 tokens vs tuned per-agent KV 155,094,432 vs fak shared-cache 141,321,904 (corrected 2026-12-07: modeled, not measured)
 
 **✅ live** (41) — a current, committed number backed by a resolvable artifact
 
@@ -76,36 +76,36 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 - [Cross-agent ablation — bare claude vs fak manage -- claude (Regime B of epic #607, #623)](#claim-cross-agent-ablation-pong-opus) — K=5/arm, both 5/5 success · output 0.98× · turns 1.00× · total-ingested 1.56× (−28 986 tok, kernel overhead) · +fak: 5 ALLOW / 0 deny
 - [Decode vs prefill worker-count scaling (x86_64 32-core, within-run ratio)](#claim-decode-prefill-worker-scaling-x86) — decode all-cores-default penalty 2.5× (1.5B) → 2.1× (3B) → 1.14× (7B); decode peaks ≤8–16w, prefill scales to all cores
 - [fak self-tax — own mediation overhead + net effect over time (LIVING, net-true-labeled) (#1169, L5/T12 of epic #1147)](#claim-fak-self-tax-trend) — read-path floor ~0.55 ns/op (0 allocs, FLAT N=1→1000) · pure-kernel decide 362 ns · vDSO self-ablation −520 tok (net SAVING) · cross-agent tool-light +28,986 tok (1.56×, net COST) · reuse detector nets POSITIVE — signed + workload-dependent, never an average
-- [Fleet 5-agent × 200-turn 7B in <10 min — on a Metal forward (MEASURED, M3 Pro)](#claim-fleet-5x200-7b-metal) — 8.2 min (llama.cpp Metal forward + fak's reuse/batching pattern) · 2.5× vs a tuned single-stream baseline · ≥30× vs naive. ⚠️ pure-fak OWN forward (pure-Go CPU, Metal-decode lane open) ≈ 22–51 min — over the bar; sub-10-min on fak's own forward needs its GPU/CUDA path
+- [Fleet 5-agent × 200-turn 7B in <10 min — on a Metal forward (PROJECTED, M3 Pro; not run end-to-end; corrected 2026-12-07)](#claim-fleet-5x200-7b-metal) — 8.2 min projected (arithmetic over measured llama.cpp Metal batched rates, not run end-to-end) · the 2.5× factor is STRUCK (its 17.41 t/s denominator has no committed bench log) · 29.6× vs naive is a lower-bound projection (corrected 2026-12-07). ⚠️ pure-fak OWN forward (pure-Go CPU, Metal-decode lane open) ≈ 22–51 min — over the bar; sub-10-min on fak's own forward needs its GPU/CUDA path
 - [Full-span four-band trace + µs decide tail under same-process load (G5/R6 of epic #2218, #2223)](#claim-fullspan-four-band-tail) — loaded p99 ≈ 30–34 µs vs quiet ≈ 13.5–14 µs (×2.1–2.5) · p50 nearly flat (×1.17–1.19) · >100 µs share ~3× (0.18–0.19% → 0.56–0.58%) · trace: all 4 bands walkable in ONE process, every DENY carrying a consequence class (retry_turn / forked_outcome / clean_stop) — OBSERVED research-grade, no gate flipped
 - [Gemma-4-31B live serving latency — fak gateway vs raw SGLang-compatible endpoint (#1480)](#claim-gemma-4-31b-serving-parity) — WITNESSED same-run C=2/N=8: TTFT p50 115.1 vs 76.9 ms (+38.2 ms, 1.50×); TPOT p50 36.6 vs 31.7 ms (+5.0 ms, 1.16×); ITL p50 31.6 vs 31.4 ms (+0.2 ms, 1.01×); E2E p50 633.2 vs 616.2 ms (+17.1 ms, 1.03×); both tracks 8/8 ok
 - [GPU/CPU Q8 decode crossover](#claim-gpu-cpu-q8-decode-crossover) — CPU lead 7.2× (135M) → 1.16× (1.5B)
 - [GPU Q8 decode (Vulkan, RX 7600)](#claim-gpu-q8-decode-vulkan-rx7600) — 24.6 tok/s · 1.49× vs GPU f32
 - [Local-model coding witness (2026-06-27) — local capability MEASURED; replay-trace governance WITNESSED; frontier/full-Claude E2E still pending](#claim-local-model-coding-witness) — MEASURED local capability: Qwen2.5-Coder 3B and 7B both produced the one-line testdata/coding_smoke fix and the fixture went 1-fail/1-pass -> 2-pass. WITNESSED governance: fak manage --replay-trace adjudicated 8 tool-call verdicts and denied 3 dangerous calls. PENDING: a metered frontier A/B on a harder fixture and a full Claude Code tool-call end-to-end local-model witness.
 - [Native in-kernel continuous batching](#claim-native-continuous-batching) — B1 no-regression: 1.13× req/s vs legacy lifecycle; B8 1.54× req/s / 1.54× tok/s; B2 1.34×, B4 1.51×
-- [Own-forward (pure-Go CPU, no Metal) multi-agent fleet — MEASURED, reduced scope (M3 Pro)](#claim-own-forward-multi-agent-fleet-mac) — NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above
+- [Own-forward (pure-Go CPU, no Metal) multi-agent fleet — reduced scope (M3 Pro); naive arm MODELED, not run live (corrected 2026-12-07)](#claim-own-forward-multi-agent-fleet-mac) — NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× (naive arm modeled from a fitted prefill curve, not run live) · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above
 - [Pure-kernel admission latency (M3 Pro)](#claim-pure-kernel-admission-latency) — 1.8–14 µs scan · 3.3–15.8 µs Admit · 29–87 µs chain
 - [Pure-kernel decide latency (M3 Pro)](#claim-pure-kernel-decide-latency) — 362 ns allow · 560–605 ns w/ ArgPredicates
 - [Qwen3.5-0.8B hybrid-GDN runs in fak](#claim-qwen0.8b-hybrid-gdn-coherent) — ✅ coherent ("pong")
-- [Qwen3.6-27B fak/llama.cpp ratio](#claim-qwen27b-fak-llamacpp-ratio) — 0.12× decode / 0.01× prefill
-- [Qwen3.6-27B Q8 decode](#claim-qwen27b-q8-decode) — 0.1 tok/s
-- [Qwen3.6-27B 8-GPU SGLang serving — fak-gateway vs raw-SGLang (SGLang adapter closure #39; model-ladder Rung 4 headline #921)](#claim-qwen36-27b-8gpu-sglang-gateway-tax) — peak C=64: fak-gateway 1085.6 vs raw-SGLang 1451.6 completion tok/s = 0.75×; gateway tax converges to ~3% at saturation (C=128: 1074.4 vs 1103.2 = 0.97×); 3/3 fak surfaces PASS (agent / gateway-OpenAI single-stream decode 59.3 tok/s / MCP-HTTP)
-- [Qwen3.6-27B cold standup on 8-GPU datacenter server — raw-SGLang serving baseline (Rung-4 fresh-standup witness, #921)](#claim-qwen36-27b-cold-standup-raw-sglang) — peak 820.5 completion tok/s @ C=64 (16.5k total tok/s incl. prompt) · 0 errors across all 6 points C=1→64 · single-stream 77.8 completion tok/s @ C=1
+- [Qwen3.6-27B fak/llama.cpp ratio](#claim-qwen27b-fak-llamacpp-ratio) — CPU 0.9 / 0.44 tok/s vs Metal 7.29 / 51.55 tok/s decode / prefill (cross-backend; corrected 2026-12-07)
+- [Qwen3.6-27B Q4_K_M decode](#claim-qwen27b-q8-decode) — 0.9 tok/s (6 decode steps; the earlier 0.1 was one token in 16.25 s; corrected 2026-12-07)
+- [Qwen3.6-27B 8-GPU SGLang serving — fak-gateway vs raw-SGLang (SGLang adapter closure #39; model-ladder Rung 4 headline #921)](#claim-qwen36-27b-8gpu-sglang-gateway-tax) — peak C=64: fak-gateway 1085.6 vs raw-SGLang 1451.6 completion tok/s = 0.75× (55/64 vs 59/64 requests ok); at C=128 both fall (1074.4 vs 1103.2 completion tok/s; corrected 2026-12-07: the narrowing is raw SGLang dropping 24% past its peak, not gateway overhead amortizing); 3/3 fak surfaces PASS (agent / gateway-OpenAI single-stream decode 59.3 tok/s / MCP-HTTP)
+- [Qwen3.6-27B cold standup on 8-GPU datacenter server — raw-SGLang serving baseline (Rung-4 fresh-standup witness, #921)](#claim-qwen36-27b-cold-standup-raw-sglang) — 820.5 completion tok/s @ C=64 on gpu-server-40gb-tp8, 24 requests per point (corrected 2026-12-07: not the same run as the r4 row raw 1,451.6 at C=64) (16.5k total tok/s incl. prompt) · 0 errors across all 6 points C=1→64 · single-stream 77.8 completion tok/s @ C=1
 - [Qwen3.6-27B fak Metal Q4_K decode / prefill](#claim-qwen36-27b-metal-q4k-decode-prefill) — decode 1.2 tok/s · warm prefill 2.6 @P=27, 7.3 @P=940 tok/s (cold first prefill 0.5; decode 0.16× and warm prefill 0.05×→0.14× of SOTA)
 - [Qwen3.6-27B surface smoke](#claim-qwen36-27b-surface-smoke) — 4/4 surfaces PASS
 - [Qwen3.6-27B token parity](#claim-qwen36-27b-token-parity) — 2-token match (drift @3)
 - [Qwen2.5-7B fak decode](#claim-qwen7b-fak-decode) — 8.7 tok/s
-- [Qwen2.5-7B fak/llama.cpp ratio](#claim-qwen7b-fak-llamacpp-ratio) — 0.50× decode / 0.083× prefill
+- [Qwen2.5-7B fak/llama.cpp ratio](#claim-qwen7b-fak-llamacpp-ratio) — CPU 8.7 vs Metal 17.3 tok/s decode; CPU 16.1 vs Metal 192.9 tok/s prefill (cross-backend; corrected 2026-12-07)
 - [Qwen2.5-7B greedy parity](#claim-qwen7b-greedy-parity) — ✅ full 7-token match
 - [RadixAttention hit rate](#claim-radix-hit-rate) — 86.7% (FCFS 62.1% → cache-aware)
-- [RadixAttention live speedup (model ladder)](#claim-radix-live-speedup) — 4.58× → 6.95×
+- [RadixAttention live speedup (model ladder)](#claim-radix-live-speedup) — 4.58× → 6.95× (one Apple M3 Pro run; the live ratio is hardware-dependent: the same 135M workload measured 3009 → 1157 ms on Windows x86_64; corrected 2026-12-07: single-box trend)
 - [RadixAttention token speedup](#claim-radix-token-speedup) — 7.50×
-- [Session value-add (1.5B "realistic model")](#claim-session-value-add-1.5b-realistic) — 7.2× → 10.0×
-- [Session value-add (high-T ladder)](#claim-session-value-add-highT) — 24.9× → 139.3×
+- [Session value-add (1.5B "realistic model")](#claim-session-value-add-1.5b-realistic) — 7.2× → 10.0× (naive arm modeled; B and C live; corrected 2026-12-07)
+- [Session value-add (high-T ladder)](#claim-session-value-add-highT) — 24.9× → 139.3× (naive arm prefill modeled, not run live; corrected 2026-12-07)
 - [Speculative decode — bit-exact + deterministic verify-pass speedup](#claim-spec-decode-effective-e) — E(K=4) = 1.00× (full-reject) → 5.00× (full-accept ceiling = K+1); the 2× decode-step threshold is crossed at acceptance a≈0.53, 3× at a≈0.74; lossless=true (speculative output token-identical to plain greedy)
 - [fak support-maturity matrix — model × backend rung coverage (LIVING, generated-not-typed) (#1255, E6 of epic #1243)](#claim-support-maturity-matrix) — Grade F · score 33.9 · support_maturity_debt 37 · 19/56 cells SUPPORTED (13 PROOF-PATH-ONLY, 24 FENCED, 0 UNDEFINED across 14 families × 4 backends) — a coverage instrument, not a vs-baseline win
 - [Synthetic model live ratio](#claim-synthetic-model-live-ratio) — 1.64×
-- [Syscall boundary tax (M3 Pro, refreshed)](#claim-syscall-boundary-tax-m3pro) — ~2,849× in-process vs spawned fak hook
+- [Syscall boundary tax (M3 Pro, refreshed)](#claim-syscall-boundary-tax-m3pro) — In-process decide p50 2,427 ns vs spawned fak hook p50 6.913 ms (n=100, one box; the gap is process-spawn cost, not decision cost; corrected 2026-12-07)
 - [ToolSandbox/tau3 policy-state adapter smoke ([SIMULATED] local fixture)](#claim-toolsandbox-policy-state-smoke) — raw safe pass^1 1/2 (0.500) -> fak safe pass^1 2/2 (1.000); fak denied 1 policy/minefield call; result_claim_allowed=false
 - [Ultra-long-context work floor (>100k tokens, EXACT/contention-free)](#claim-ultra-long-context-work-floor) — single ~10× · 5-agent fleet ~40×+ vs naive (4.3× vs tuned)
 - [Self-ablation feature sweep — vDSO on/off (deterministic, Regime A of epic #607)](#claim-vdso-ablation-regime-a) — vdso_hits 0→7 · engine_calls 12→5 · tokens 937→417 (−520)
@@ -156,7 +156,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### GPU decode parity (reusable CUDA graph, RTX 4070) — README headline
 <a id="claim-gpu-cuda-graph-parity-rtx4070"></a>
 
-> **~120 tok/s (119–120, f32) · parity with llama.cpp Q8_0**
+> **fak f32 119–120 tok/s vs llama.cpp Q8_0 120 ± 15 tok/s: parity within llama's noise, not a matched win (corrected 2026-12-07: precisions differ)**
 
 - **status** · 🏆 canonical — the number to quote — measured, reconciled, single-source
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -171,7 +171,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### README headline: 50-turn × 5-agent reuse win
 <a id="claim-readme-headline-50x5-reuse"></a>
 
-> **60.3× vs naive · 4.1× vs tuned**
+> **60.3× vs naive (arm A modeled from a fitted prefill curve, not run live; corrected 2026-12-07) · 4.1× vs tuned**
 
 - **status** · 🏆 canonical — the number to quote — measured, reconciled, single-source
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -184,7 +184,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### README front-page webbench hero — WebVoyager fleet prefill (MODELED geometry, no model)
 <a id="claim-webbench-webvoyager-hero"></a>
 
-> **8-worker A/C 9.7× vs naive floor · B/C 1.10× vs tuned per-agent KV · A/B turn-tax 8.8× (worker-independent)**
+> **8 workers, modeled prefill-token work floor (no model, no wall-clock): naive re-prefill 1,367,442,336 tokens vs tuned per-agent KV 155,094,432 vs fak shared-cache 141,321,904 (corrected 2026-12-07: modeled, not measured)**
 
 - **status** · 🏆 canonical — the number to quote — measured, reconciled, single-source
 - **provenance** · modeled — closed-form geometry/arithmetic work floor — no wall-clock
@@ -328,10 +328,10 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
   - the always-on fak-on-vs-fak-off CI gate (T6/T7/T8) + single fak perf read-out (T11) are the named epic follow-on
   - this is a curated fold today, not yet an auto-emitted JSON
 
-### Fleet 5-agent × 200-turn 7B in <10 min — on a Metal forward (MEASURED, M3 Pro)
+### Fleet 5-agent × 200-turn 7B in <10 min — on a Metal forward (PROJECTED, M3 Pro; not run end-to-end; corrected 2026-12-07)
 <a id="claim-fleet-5x200-7b-metal"></a>
 
-> **8.2 min (llama.cpp Metal forward + fak's reuse/batching pattern) · 2.5× vs a tuned single-stream baseline · ≥30× vs naive. ⚠️ pure-fak OWN forward (pure-Go CPU, Metal-decode lane open) ≈ 22–51 min — over the bar; sub-10-min on fak's own forward needs its GPU/CUDA path**
+> **8.2 min projected (arithmetic over measured llama.cpp Metal batched rates, not run end-to-end) · the 2.5× factor is STRUCK (its 17.41 t/s denominator has no committed bench log) · 29.6× vs naive is a lower-bound projection (corrected 2026-12-07). ⚠️ pure-fak OWN forward (pure-Go CPU, Metal-decode lane open) ≈ 22–51 min — over the bar; sub-10-min on fak's own forward needs its GPU/CUDA path**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · modeled — closed-form geometry/arithmetic work floor — no wall-clock
@@ -447,10 +447,10 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
   - This is the registered inkernel lifecycle scheduler, not a vLLM/SGLang production SLA benchmark
   - Paged attention and multi-tenant p99 policy remain separate leaves
 
-### Own-forward (pure-Go CPU, no Metal) multi-agent fleet — MEASURED, reduced scope (M3 Pro)
+### Own-forward (pure-Go CPU, no Metal) multi-agent fleet — reduced scope (M3 Pro); naive arm MODELED, not run live (corrected 2026-12-07)
 <a id="claim-own-forward-multi-agent-fleet-mac"></a>
 
-> **NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above**
+> **NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× (naive arm modeled from a fitted prefill curve, not run live) · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -498,7 +498,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### Qwen3.6-27B 8-GPU SGLang serving — fak-gateway vs raw-SGLang (SGLang adapter closure #39; model-ladder Rung 4 headline #921)
 <a id="claim-qwen36-27b-8gpu-sglang-gateway-tax"></a>
 
-> **peak C=64: fak-gateway 1085.6 vs raw-SGLang 1451.6 completion tok/s = 0.75×; gateway tax converges to ~3% at saturation (C=128: 1074.4 vs 1103.2 = 0.97×); 3/3 fak surfaces PASS (agent / gateway-OpenAI single-stream decode 59.3 tok/s / MCP-HTTP)**
+> **peak C=64: fak-gateway 1085.6 vs raw-SGLang 1451.6 completion tok/s = 0.75× (55/64 vs 59/64 requests ok); at C=128 both fall (1074.4 vs 1103.2 completion tok/s; corrected 2026-12-07: the narrowing is raw SGLang dropping 24% past its peak, not gateway overhead amortizing); 3/3 fak surfaces PASS (agent / gateway-OpenAI single-stream decode 59.3 tok/s / MCP-HTTP)**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -517,7 +517,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### Qwen3.6-27B cold standup on 8-GPU datacenter server — raw-SGLang serving baseline (Rung-4 fresh-standup witness, #921)
 <a id="claim-qwen36-27b-cold-standup-raw-sglang"></a>
 
-> **peak 820.5 completion tok/s @ C=64 (16.5k total tok/s incl. prompt) · 0 errors across all 6 points C=1→64 · single-stream 77.8 completion tok/s @ C=1**
+> **820.5 completion tok/s @ C=64 on gpu-server-40gb-tp8, 24 requests per point (corrected 2026-12-07: not the same run as the r4 row raw 1,451.6 at C=64) (16.5k total tok/s incl. prompt) · 0 errors across all 6 points C=1→64 · single-stream 77.8 completion tok/s @ C=1**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -556,7 +556,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### RadixAttention live speedup (model ladder)
 <a id="claim-radix-live-speedup"></a>
 
-> **4.58× → 6.95×**
+> **4.58× → 6.95× (one Apple M3 Pro run; the live ratio is hardware-dependent: the same 135M workload measured 3009 → 1157 ms on Windows x86_64; corrected 2026-12-07: single-box trend)**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -569,7 +569,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### Session value-add (high-T ladder)
 <a id="claim-session-value-add-highT"></a>
 
-> **24.9× → 139.3×**
+> **24.9× → 139.3× (naive arm prefill modeled, not run live; corrected 2026-12-07)**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -622,7 +622,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### Syscall boundary tax (M3 Pro, refreshed)
 <a id="claim-syscall-boundary-tax-m3pro"></a>
 
-> **~2,849× in-process vs spawned fak hook**
+> **In-process decide p50 2,427 ns vs spawned fak hook p50 6.913 ms (n=100, one box; the gap is process-spawn cost, not decision cost; corrected 2026-12-07)**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -720,7 +720,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### Qwen3.6-27B fak/llama.cpp ratio
 <a id="claim-qwen27b-fak-llamacpp-ratio"></a>
 
-> **0.12× decode / 0.01× prefill**
+> **CPU 0.9 / 0.44 tok/s vs Metal 7.29 / 51.55 tok/s decode / prefill (cross-backend; corrected 2026-12-07)**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -730,10 +730,10 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 - **artifact** · `model-ladder/qwen36-perf-gate-m3-20260619.md`
 - **reproduce** · `read the artifact`
 
-### Qwen3.6-27B Q8 decode
+### Qwen3.6-27B Q4_K_M decode
 <a id="claim-qwen27b-q8-decode"></a>
 
-> **0.1 tok/s**
+> **0.9 tok/s (6 decode steps; the earlier 0.1 was one token in 16.25 s; corrected 2026-12-07)**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -785,7 +785,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### Qwen2.5-7B fak/llama.cpp ratio
 <a id="claim-qwen7b-fak-llamacpp-ratio"></a>
 
-> **0.50× decode / 0.083× prefill**
+> **CPU 8.7 vs Metal 17.3 tok/s decode; CPU 16.1 vs Metal 192.9 tok/s prefill (cross-backend; corrected 2026-12-07)**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement
@@ -839,7 +839,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 ### Session value-add (1.5B "realistic model")
 <a id="claim-session-value-add-1.5b-realistic"></a>
 
-> **7.2× → 10.0×**
+> **7.2× → 10.0× (naive arm modeled; B and C live; corrected 2026-12-07)**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
 - **provenance** · measured — wall-clock throughput/latency measurement

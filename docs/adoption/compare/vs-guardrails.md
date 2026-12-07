@@ -1,6 +1,6 @@
 ---
 title: "fak vs a guardrails library: an honest side-by-side"
-description: "A fair, sourced comparison of fak against the guardrails class (Guardrails AI, NeMo Guardrails, Llama Guard). They recognize and classify content and fail open; fak is a default-deny capability gate on the tool-call path and fails closed. Where each fits, where they overlap, and why they are complements you run together."
+description: "A fair, sourced comparison of fak against the guardrails class (Guardrails AI, NeMo Guardrails, Llama Guard). They recognize and classify content and fail open; fak is a capability gate on the tool-call path; it fails closed under the opt-in fail_closed posture (the shipped default is default_open). Where each fits, where they overlap, and why they are complements you run together."
 slug: fak-vs-guardrails
 keywords:
   - fak vs guardrails
@@ -38,9 +38,9 @@ fail-open property, and it is inherent to any approach whose control unit is con
 default outcome of a miss is that the text flows through.
 
 fak is a **gate**. The control unit is the tool call, not the text. Every tool call is
-default-denied unless the policy allows the capability, so a lever that is off the allow-list
-cannot fire no matter what the model was convinced to emit. A miss does not open the door,
-because there is no recognition step to miss. That is the fail-closed property. fak also
+default-denied under the opt-in fail_closed posture unless the policy allows the capability, so a lever that is off the allow-list
+cannot fire no matter what the model was convinced to emit. Under the shipped default_open posture, an unlisted tool is permitted unless a structural deny or danger rule refuses it (corrected 2026-12-07; SECURITY.md:11). A miss does not open the door,
+because there is no recognition step to miss. That is the fail-closed property of the opt-in posture. fak also
 ships a result *detector*, and that detector is roughly 100% evadable by design — but it is
 explicitly not the load-bearing part. The floor is the capability lock plus structural
 containment (a suspicious tool result is held out of context by a `QUARANTINE` verdict, not
@@ -85,8 +85,8 @@ not replace it.
 
 ## Where they overlap
 
-There is one honest overlap. NeMo Guardrails' execution/dialog rails can constrain which
-actions a flow is allowed to invoke, which sounds like fak's capability gate. And fak ships
+There is one honest overlap. NeMo Guardrails has flow-level controls that may constrain which
+actions a flow is allowed to invoke (vendor behaviour not verified against primary NeMo docs in this audit; corrected 2026-12-07), which sounds like fak's capability gate. And fak ships
 a result detector that classifies tool output, which sounds like a guardrails validator. So
 the surfaces touch at two points: action-constraint and content-classification. The
 difference is which side owns the guarantee. NeMo's action constraint is expressed in a
@@ -100,9 +100,9 @@ library's classifier is its primary, and much more developed, product.
 | Dimension | Guardrails class (Guardrails AI / NeMo / Llama Guard) | fak |
 |---|---|---|
 | Primary unit of control | Content — a prompt, response, or retrieved passage | The tool call (a capability on the call path) |
-| Failure mode on a miss | Fail-open: unrecognized content passes | Fail-closed: an un-allowed tool call cannot fire |
+| Failure mode on a miss | Fail-open: unrecognized content passes | Fail-closed only under the opt-in `fail_closed` posture: an un-allowed tool call cannot fire (the shipped default is `default_open`; corrected 2026-12-07) |
 | Content classification / PII / toxicity / schema | Strong — this is the core job | Weak; a bonus detector, ~100% evadable by design |
-| Stops a destructive action the model was tricked into | No — it does not adjudicate tool calls | Yes — default-deny capability lock |
+| Stops a destructive action the model was tricked into | Partial: NeMo execution rails can constrain flow actions, but that runs inside the model-mediated flow; Guardrails AI and Llama Guard do not gate tool calls | Yes under the opt-in `fail_closed` posture (default-deny allow-list); under the shipped `default_open` posture, only structural denies and danger rules refuse a call (corrected 2026-12-07) |
 | Poisoned tool *result* held out of context by structure | No | Yes — `QUARANTINE` verdict, not a classifier catch |
 | Conversational / dialog-flow control | Yes (NeMo dialog rails) | No — not fak's job |
 | Packaging | Python libraries / a model you host | Single static Go binary, drop-in via one base URL |
@@ -119,7 +119,7 @@ The useful architecture is not fak *or* a guardrails library. It is both, in ser
 a guardrails library for what it is good at (validate and shape the *content* the model
 produces or consumes) and put `fak serve` on the tool-call path for what it is good at
 (default-deny the *actions*, quarantine poisoned results, verify a claimed "done" from git
-evidence). fak is designed to sit in front of a model endpoint with one base-URL change, so
+evidence). fak can sit in front of a model endpoint by pointing clients at fak's base URL (the verified client list is in `docs/integrations/compatibility-matrix.md`; corrected 2026-12-07: the README documents `--base-url` in the reverse direction, and the client-side drop-in was not re-verified in this audit), so
 a guardrails validator on your response objects and fak on your tool boundary do not compete
 for the same seat. A prompt-injection attack that slips past the content classifier still
 hits fak's capability lock, and a malformed response that fak's action gate never inspects
