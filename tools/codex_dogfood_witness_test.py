@@ -457,14 +457,13 @@ class DogfoodWitnessTest(unittest.TestCase):
         self.assertEqual(
             saved["summary"]["codex_hook_fast_path"]["post_repair_shell_shape_counts"],
             {
-                "shell_in_tree_or_safe_write_target": 1,
-                "shell_no_write_target_detected": 1,
+                "shell_classifier_retired": 2,
             },
         )
         self.assertEqual(saved["summary"]["codex_actionability"]["status"], "PASS")
         self.assertEqual(saved["summary"]["codex_actionability"]["residual"], ["HOST_SHELL_OPACITY"])
         self.assertEqual(saved["summary"]["codex_actionability"]["delegate_count"], 0)
-        self.assertEqual(saved["summary"]["codex_actionability"]["post_repair_shell_shape_counts"]["shell_no_write_target_detected"], 1)
+        self.assertEqual(saved["summary"]["codex_actionability"]["post_repair_shell_shape_counts"]["shell_classifier_retired"], 2)
         self.assertEqual(
             saved["summary"]["codex_actionability"]["post_repair_shell_family_counts"],
             {"search_rg": 1, "shell_redirect": 1},

@@ -891,8 +891,7 @@ class RecentCodexDosAuditTest(unittest.TestCase):
                 shapes["shell_shape_counts"],
                 {
                     "non_shell_tool": 1,
-                    "shell_in_tree_or_safe_write_target": 1,
-                    "shell_no_write_target_detected": 1,
+                    "shell_classifier_retired": 2,
                 },
             )
             self.assertEqual(
@@ -906,8 +905,8 @@ class RecentCodexDosAuditTest(unittest.TestCase):
                 shapes["shell_remediation_counts"],
                 {
                     "non_shell_tool_already_structured": 1,
-                    "replace_path_bearing_write_with_apply_patch_or_artifact_tool": 1,
                     "replace_with_path_visible_read_tool": 1,
+                    "split_script_or_redirect_into_structured_steps": 1,
                 },
             )
             self.assertEqual(report["actionability"]["status"], "PASS")
@@ -920,7 +919,7 @@ class RecentCodexDosAuditTest(unittest.TestCase):
             debt = mod.render_debt_packet(report)
             self.assertIn("Codex DOS Host-Opacity Debt", debt)
             self.assertIn("HOST_SHELL_OPACITY", debt)
-            self.assertIn("shell_no_write_target_detected", debt)
+            self.assertIn("shell_classifier_retired", debt)
             self.assertIn("post_repair_shell_remediation", debt)
             self.assertIn("replace_with_path_visible_read_tool", debt)
             self.assertIn("search_rg", debt)

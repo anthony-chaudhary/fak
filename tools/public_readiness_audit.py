@@ -369,20 +369,6 @@ def check_example_files(root, tracked):
     return out
 
 
-def check_committed_files(root, tracked):
-    # No build artifacts / junk / oversized blobs in the tree. The Python gate
-    # (tools/check_committed_files.py) was ported to Go; FILE_ADMISSION runs in
-    # `go run ./cmd/fak hygiene --gates FILE_ADMISSION` (ci.yml). Kept as a no-op here.
-    return []
-
-
-def check_secret_shapes(root, tracked):
-    # Operator-leak SHAPES. The Python gate (tools/check_secret_shapes.py) was ported
-    # to Go; SECRET_SHAPE runs in `go run ./cmd/fak hygiene --gates SECRET_SHAPE`
-    # (ci.yml). Kept as a no-op here.
-    return []
-
-
 def check_frontdoor_leaks(root, tracked):
     out = []
     version = read(root, "VERSION").strip()
@@ -422,8 +408,6 @@ CHECKS = {
     "index-sync": check_index_sync,
     "example-files": check_example_files,
     "doc-placement": check_doc_placement,
-    "committed-files": check_committed_files,
-    "secret-shapes": check_secret_shapes,
 }
 
 

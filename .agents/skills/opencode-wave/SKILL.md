@@ -140,7 +140,7 @@ Verify this skill definition using the project gates:
 python tools/skill_slop_scorecard.py .claude/skills/opencode-wave/SKILL.md --corpus .claude/skills
 
 # 2. Frontmatter portability check:
-python tools/skill_frontmatter_lint.py --check
+go run ./cmd/fak skill lint --check
 
 # 3. Synchronize cross-harness adapter for OpenCode (.agents/skills/opencode-wave/SKILL.md):
 go run ./cmd/fak-project-assets sync --json

@@ -110,7 +110,7 @@ gofmt -w     "$F" "$D/kvcache.go" "$D/rope.go"
 Then **re-add any aliased import by hand** to the new file (`goimports` won't re-derive a local alias, and the build fails `undefined: <alias>` without it). If the source file leads with a license/SPDX header above `package`, copy it to each new
 file too. The `sed -n 'A,Bp' > newfile` and `sed -i` here are the right tool for line-range
 code motion; redirect only to **in-tree** paths — the repo-guard PreToolUse hook
-(`tools/repo_guard.py`; AGENTS.md `OUT_OF_TREE_WRITE`) refuses a `> /dev/null` or `../` escape.
+(`cmd/repoguard` (Go; was tools/repo_guard.py); AGENTS.md `OUT_OF_TREE_WRITE`) refuses a `> /dev/null` or `../` escape.
 
 ### B. God-FUNCTION → helpers
 

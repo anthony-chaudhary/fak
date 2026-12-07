@@ -153,7 +153,7 @@ This repo's `opencode.json` ports the one fully-portable gate — `phased-plan`
 permission can't express one-to-one, so they stay `claude-only`: run them under
 Claude, or under an opencode agent whose `permission.edit` is `deny`.
 
-**Lint.** `python tools/skill_frontmatter_lint.py` flags every skill whose
+**Lint.** `go run ./cmd/fak skill lint` flags every skill whose
 Claude-only frontmatter is load-bearing and not yet acknowledged;
 `--check` is the CI gate (exit 1 on an unacknowledged one).
 

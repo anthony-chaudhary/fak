@@ -84,17 +84,6 @@ def load_hook_doctor_module():
     return mod
 
 
-def load_repo_guard_module():
-    script = Path(__file__).resolve().with_name("repo_guard.py")
-    spec = importlib.util.spec_from_file_location("repo_guard", script)
-    if spec is None or spec.loader is None:
-        raise RuntimeError(f"cannot load {script}")
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules[spec.name] = mod
-    spec.loader.exec_module(mod)
-    return mod
-
-
 def parse_ts(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value:
         return None
@@ -1499,21 +1488,12 @@ def parse_arguments(value: Any) -> dict[str, Any] | None:
 
 
 def classify_shell_shape(command: str, repo_root: Path) -> tuple[str, Counter[str]]:
-    try:
-        guard = load_repo_guard_module()
-        workspace = str(repo_root)
-        safe_roots = guard.default_safe_roots() + guard.private_companion_roots(workspace)
-        targets = guard.extract_targets(command)
-        violations = guard.classify_command(command, workspace_root=workspace, safe_roots=safe_roots)
-    except Exception:  # noqa: BLE001 - diagnostic should fail closed to unknown category, not leak.
-        return "shell_classifier_error", Counter()
-
-    ops = Counter(str(op) for op, _raw in targets)
-    if violations:
-        return "shell_out_of_tree_write_target", ops
-    if targets:
-        return "shell_in_tree_or_safe_write_target", ops
-    return "shell_no_write_target_detected", ops
+    # The write-target classifier was tools/repo_guard.py, deleted when the guard moved
+    # to Go (cmd/repoguard, `repoguard --check <cmd> --json`). That CLI reports violations
+    # but not the parsed targets this shape needs, so no Python shape is derived here.
+    # Report the retirement explicitly instead of loading a missing module (the old path
+    # swallowed the ImportError and mislabelled every shell command as a classifier error).
+    return "shell_classifier_retired", Counter()
 
 
 def shell_command_family(command: str) -> str:
@@ -1844,7 +1824,8 @@ def actionable_gate(
     if command_shapes.get("status") == "UNKNOWN":
         unknown.append("post-repair command-shape evidence is missing")
 
-    if shape_counts.get("shell_no_write_target_detected") and not reasons:
+    # An unclassifiable shell command (shell_classifier_retired) is host opacity too.
+    if (shape_counts.get("shell_no_write_target_detected") or shape_counts.get("shell_classifier_retired")) and not reasons:
         residual.append("HOST_SHELL_OPACITY")
     if post_repair.get("unknown_tree_admission_warnings") and not reasons:
         residual.append("UNKNOWN_TREE_WARNINGS")

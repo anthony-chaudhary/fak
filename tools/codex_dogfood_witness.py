@@ -1090,7 +1090,7 @@ def dogfood_summary(
         and post_repair.get("unknown_tree_admission_warnings")
     ):
         next_actions.append("fast path is repaired; remaining post-repair issue is unknown-tree admission for opaque Codex host calls")
-    if shell_shape_counts.get("shell_no_write_target_detected"):
+    if shell_shape_counts.get("shell_no_write_target_detected") or shell_shape_counts.get("shell_classifier_retired"):
         next_actions.append("post-repair Codex shell calls include commands with no path-visible write target")
     if str(proof.get("status", "")).upper() not in {"PROVEN", "REFUTED"}:
         next_actions.append("repair vcache telemetry proof input or parser")

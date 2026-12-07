@@ -17,8 +17,8 @@
 //   - the EXACT trailer template for the concept's own lane, spelled out rather
 //     than described;
 //   - the OFFLINE CHECK that decides gradeability BEFORE the commit is taken
-//     (tools/check_commit_msg.py --message "<subject>"; exit 0 means the witness
-//     can grade the subject). This is the load-bearing line: an arm that can run
+//     (`fak hooks commit-msg <file>` on the subject; the verdict is the Go port
+//     of the witness verb set, and no block means the witness can grade it). This is the load-bearing line: an arm that can run
 //     the check does not have to have memorized which verbs the witness accepts,
 //     and the check is the same code the real witness mirrors;
 //   - the report-`not yet` rule, which is what makes an unfinished episode honest
@@ -99,10 +99,12 @@ Subject shape. Copy it exactly, including the trailer:
 The "(fak %s)" trailer IS the ship stamp: a subject without it stays NOT_SHIPPED,
 and the leaf inside it must name the lane the committed paths live in.
 
-Check your own subject BEFORE you commit. The check is offline and instant:
-    python tools/check_commit_msg.py --message "<your subject line>"
-Exit 0 means the witness can grade that subject. Exit 1 prints the reason — most
-often the first word after the colon is not one the witness recognizes as a verb.
+Check your own subject BEFORE you commit. The check is offline and instant: write
+the subject to a file, then run the commit-msg check on it:
+    fak hooks commit-msg <subject-file>
+It prints a witness-gradeability nudge when the first word after the colon is not
+one the witness recognizes as a verb; no nudge means the witness can grade that
+subject.
 Rewrite the subject and run the check again. The witness ABSTAINs permanently on a
 subject it cannot grade, and a landed subject cannot be rewritten.
 

@@ -32,9 +32,8 @@ func TestAffordanceHintCarriesTrailerTemplateAndCheckableStep(t *testing.T) {
 		"type(scope): <verb> <what> (fak gateway)",
 		// The checkable step: the offline verdict check, named as a runnable
 		// command, plus what its exit codes mean.
-		"tools/check_commit_msg.py",
-		"--message",
-		"Exit 0",
+		"fak hooks commit-msg",
+		"witness-gradeability",
 		// The witness rule, in the form that makes an unfinished episode honest.
 		"CLAIM_UNWITNESSED",
 		"not yet",

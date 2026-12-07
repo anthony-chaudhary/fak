@@ -261,7 +261,7 @@ In `opencode.json`, point `skills.paths` at the synced portable bundle:
 ### 3. Access control and frontmatter mediation
 
 Claude Code frontmatter fields (`disable-model-invocation`, `user-invocable`, `allowed-tools`) are dropped by OpenCode's parser. In fak, this gap is bridged cleanly:
-1. **Metadata Acknowledgment:** Skills with load-bearing Claude frontmatter specify `metadata.opencode: agent-permission` or `metadata.opencode: claude-only`. Verified via `python tools/skill_frontmatter_lint.py --check`.
+1. **Metadata Acknowledgment:** Skills with load-bearing Claude frontmatter specify `metadata.opencode: agent-permission` or `metadata.opencode: claude-only`. Verified via `go run ./cmd/fak skill lint --check`.
 2. **Re-expression in `opencode.json`:** Per-skill invocation gates are re-expressed in `opencode.json` under `permission.skill`:
 ```json
 {
