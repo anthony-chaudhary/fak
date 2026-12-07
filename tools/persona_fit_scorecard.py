@@ -999,10 +999,18 @@ def parse_claims_section_tags(text: str) -> dict[str, set[str]]:
     tags: dict[str, set[str]] = {}
     cur: str | None = None
     tag_re = re.compile(r"^\s*-\s*\[(SHIPPED|SIMULATED|STUB)\]")
+    # The compact ledger form ``- [SHIPPED] [Title (detail)](docs/claims/...)`` keys
+    # each claim by its own title, so a grounding check can name a claim directly.
+    ledger_re = re.compile(r"^\s*-\s*\[(SHIPPED|SIMULATED|STUB)\]\s*\[([^\]]+)\]")
     for line in text.splitlines():
         if line.startswith("## "):
             cur = norm_section(line[3:].strip())
-        elif cur is not None:
+            continue
+        m = ledger_re.match(line)
+        if m:
+            tags.setdefault(norm_section(m.group(2)), set()).add(m.group(1))
+            continue
+        if cur is not None:
             m = tag_re.match(line)
             if m:
                 tags.setdefault(cur, set()).add(m.group(1))

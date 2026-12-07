@@ -90,6 +90,22 @@ def test_eval_check_command_resolves_needs_dir_and_documented_verb():
     assert okf
 
 
+def test_parse_claims_ledger_entries_are_keyed_by_title():
+    # CLAIMS.md is a compact ledger: each claim is a bullet under `## Claims`, not its own
+    # `##` section. Its title must still resolve as a grounding-check section.
+    text = (
+        "## Claims\n\n"
+        "- [SHIPPED] [Security substrate (the kernel stops believing the model)](docs/claims/s.md) [exposure: default-on]\n"
+        "- [STUB] [Context-MMU (write-time result admission)](docs/claims/c.md)\n"
+    )
+    tags = M.parse_claims_section_tags(text)
+    assert tags.get("security substrate") == {"SHIPPED"}, tags
+    assert tags.get("context-mmu") == {"STUB"}, tags
+    ok, _ = M.eval_check({"kind": "claim_section", "section": "Security substrate", "tags": ["SHIPPED"]},
+                         _tree(section_tags=tags))
+    assert ok
+
+
 def test_eval_check_claim_section_tag():
     tree = _tree(section_tags={"security substrate": {"SHIPPED"}})
     ok, _ = M.eval_check({"kind": "claim_section", "section": "Security substrate", "tags": ["SHIPPED"]}, tree)
