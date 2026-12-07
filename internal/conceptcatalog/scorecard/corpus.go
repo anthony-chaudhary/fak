@@ -14,21 +14,26 @@ import (
 	"unicode/utf8"
 )
 
+// skipDir names directories the corpus never descends into. .worktrees, _scratch
+// and .fak hold peer lanes, scratch output and fak's own state: none of it is
+// committed production source, and walking it makes the generated scorecard
+// depend on whichever lanes happen to exist on the machine that ran the generator.
 var skipDir = map[string]bool{
 	".git": true, ".cache": true, "node_modules": true, "testdata": true, "_registry": true,
 	"__pycache__": true, ".pytest_cache": true, ".ruff_cache": true, "vendor": true,
 	".dispatch-runs": true, ".goal-runs": true,
+	".worktrees": true, "_scratch": true, ".fak": true,
 }
 
 var rootDocs = []string{"CLAIMS.md", "ARCHITECTURE.md", "README.md", "AGENTS.md", "INDEX.md", "GLOSSARY.md"}
 
 const maxCorpusBytes = 512 * 1024
 
-// Path globbing is case-insensitive on Windows, as pathlib's is.
+// hasSuffixGlob is a byte-exact suffix test on every OS. It was case-folding on
+// Windows to mirror pathlib's glob, but that made the corpus (and therefore the
+// committed artifacts) differ by host: a file named FOO.GO was production source
+// on Windows and invisible on Linux.
 func hasSuffixGlob(name, suffix string) bool {
-	if runtime.GOOS == "windows" {
-		return len(name) >= len(suffix) && strings.EqualFold(name[len(name)-len(suffix):], suffix)
-	}
 	return strings.HasSuffix(name, suffix)
 }
 
@@ -50,6 +55,12 @@ func walkTree(dir string, visit func(path string, isDir bool)) {
 		return
 	}
 	for _, e := range entries {
+		// Prune skipped names here rather than filtering in every visitor: the
+		// visitors already reject any path with a skip part, so pruning is
+		// equivalent, and it avoids walking e.g. 100+ peer worktrees under .worktrees.
+		if skipDir[e.Name()] {
+			continue
+		}
 		p := filepath.Join(dir, e.Name())
 		switch {
 		case e.IsDir():
