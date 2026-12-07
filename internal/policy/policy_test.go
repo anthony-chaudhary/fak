@@ -372,8 +372,81 @@ func TestDeniesToolUnconditionally(t *testing.T) {
 	}
 
 	bad := Manifest{Allow: []string{"read_file"}, Deny: map[string]string{"x": "NOPE_NOT_A_REASON"}}
-	if !bad.DeniesToolUnconditionally("x") {
-		t.Error("an unresolvable manifest must fail closed (true)")
+	if bad.DeniesToolUnconditionally("x") {
+		t.Error("an unresolvable manifest must return false (never prune against a floor that did not load)")
+	}
+	if denied, err := bad.DeniesToolUnconditionallyErr("x"); err == nil || denied {
+		t.Fatalf("DeniesToolUnconditionallyErr on malformed manifest = (%v, %v), want (false, non-nil err)", denied, err)
+	}
+	if denied, err := m.DeniesToolUnconditionallyErr("exfiltrate"); err != nil || !denied {
+		t.Fatalf("DeniesToolUnconditionallyErr on blanket-denied tool = (%v, %v), want (true, nil)", denied, err)
+	}
+	if denied, err := m.DeniesToolUnconditionallyErr("read_file"); err != nil || denied {
+		t.Fatalf("DeniesToolUnconditionallyErr on allowed tool = (%v, %v), want (false, nil)", denied, err)
+	}
+}
+
+func TestEvaluateAgainstTiersDeterministicDenyOrder(t *testing.T) {
+	m := Manifest{
+		Allow: []string{"read_file", "write_file"},
+		Deny: map[string]string{
+			"z_tool": "POLICY_BLOCK",
+			"a_tool": "POLICY_BLOCK",
+			"m_tool": "SECRET_EXFIL",
+			"b_tool": "DEFAULT_DENY",
+		},
+	}
+	wantPatterns := []string{"read_file", "write_file", "a_tool", "b_tool", "m_tool", "z_tool"}
+	wantActions := []string{"allow", "allow", "deny", "deny", "deny", "deny"}
+	for i := 0; i < 64; i++ {
+		rs := buildTierPermissionRuleset(m)
+		if len(rs) != len(wantPatterns) {
+			t.Fatalf("iter %d: len(rs)=%d want=%d", i, len(rs), len(wantPatterns))
+		}
+		for j := range wantPatterns {
+			if rs[j].Pattern != wantPatterns[j] || rs[j].Action != wantActions[j] {
+				t.Fatalf("iter %d rule[%d] = %+v, want {%s %s}", i, j, rs[j], wantPatterns[j], wantActions[j])
+			}
+		}
+	}
+	t.Setenv("FAK_POLICY_PERM_RULESET", "1")
+	for i := 0; i < 32; i++ {
+		if dec := m.EvaluateAgainstTiers("m_tool", `{}`); dec.Allowed || dec.Tier != TierFrozenCore {
+			t.Fatalf("iter %d: expected deterministic deny for m_tool, got %+v", i, dec)
+		}
+		if dec := m.EvaluateAgainstTiers("read_file", `{}`); !dec.Allowed {
+			t.Fatalf("iter %d: expected deterministic allow for read_file, got %+v", i, dec)
+		}
+	}
+}
+
+func TestEvaluateAgainstTiersUnmarshalableArgsFailClosed(t *testing.T) {
+	m := Manifest{
+		Allow: []string{"write_file"},
+		ArgRules: []ArgRule{
+			{Tool: "write_file", Arg: "path", AllowGlob: "./out/**"},
+		},
+	}
+	cases := []struct {
+		name string
+		args any
+	}{
+		{name: "func", args: func() {}},
+		{name: "map_with_chan", args: map[string]any{"path": "./out/ok.txt", "bad": make(chan int)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dec := m.EvaluateAgainstTiers("write_file", tc.args)
+			if dec.Allowed {
+				t.Fatalf("expected fail-closed deny for unmarshalable args, got %+v", dec)
+			}
+			if dec.Tier != TierFrozenCore {
+				t.Fatalf("tier = %v, want %v", dec.Tier, TierFrozenCore)
+			}
+			if !strings.Contains(dec.Reason, "marshal call args") {
+				t.Fatalf("reason = %q, want marshal call args error", dec.Reason)
+			}
+		})
 	}
 }
 

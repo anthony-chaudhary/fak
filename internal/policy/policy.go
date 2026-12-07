@@ -553,18 +553,15 @@ func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
 		target = details.raw
 	}
 	if os.Getenv("FAK_POLICY_PERM_RULESET") == "1" {
-		rs := make(pkgpolicy.PermissionRuleset, 0, len(m.Allow)+len(m.Deny))
-		for _, a := range m.Allow {
-			rs = append(rs, pkgpolicy.PermissionRule{Pattern: a, Action: "allow"})
-		}
-		for d := range m.Deny {
-			rs = append(rs, pkgpolicy.PermissionRule{Pattern: d, Action: "deny"})
-		}
+		rs := buildTierPermissionRuleset(m)
 		if action, matched := rs.Evaluate(tool, target); matched && action == "deny" {
 			return TierDecision{Allowed: false, Tier: TierFrozenCore, Reason: "denied by permission ruleset"}
 		}
 	}
-	rawArgs := marshalTierCallArgs(args, &details)
+	rawArgs, err := marshalTierCallArgs(args, &details)
+	if err != nil {
+		return TierDecision{Allowed: false, Tier: TierFrozenCore, Reason: fmt.Sprintf("marshal call args: %v", err)}
+	}
 	v := adjudicator.New(p).Adjudicate(context.Background(), &abi.ToolCall{
 		Tool: tool,
 		Args: abi.Ref{Kind: abi.RefInline, Inline: rawArgs},
@@ -576,30 +573,49 @@ func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
 	return eval.Evaluate(tool, args)
 }
 
-func marshalTierCallArgs(args any, details *callDetails) []byte {
+func buildTierPermissionRuleset(m Manifest) pkgpolicy.PermissionRuleset {
+	rs := make(pkgpolicy.PermissionRuleset, 0, len(m.Allow)+len(m.Deny))
+	for _, a := range m.Allow {
+		rs = append(rs, pkgpolicy.PermissionRule{Pattern: a, Action: "allow"})
+	}
+	denyKeys := make([]string, 0, len(m.Deny))
+	for d := range m.Deny {
+		denyKeys = append(denyKeys, d)
+	}
+	sort.Strings(denyKeys)
+	for _, d := range denyKeys {
+		rs = append(rs, pkgpolicy.PermissionRule{Pattern: d, Action: "deny"})
+	}
+	return rs
+}
+
+func marshalTierCallArgs(args any, details *callDetails) ([]byte, error) {
 	switch v := args.(type) {
 	case nil:
-		return []byte("{}")
+		return []byte("{}"), nil
 	case []byte:
 		if len(bytes.TrimSpace(v)) == 0 {
-			return []byte("{}")
+			return []byte("{}"), nil
 		}
-		return v
+		return v, nil
 	case string:
 		trimmed := strings.TrimSpace(v)
 		if strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}") {
-			return []byte(trimmed)
+			return []byte(trimmed), nil
 		}
 	}
 	if details != nil && len(details.data) > 0 {
-		if b, err := json.Marshal(details.data); err == nil {
-			return b
+		b, err := json.Marshal(details.data)
+		if err != nil {
+			return nil, err
 		}
+		return b, nil
 	}
-	if b, err := json.Marshal(args); err == nil {
-		return b
+	b, err := json.Marshal(args)
+	if err != nil {
+		return nil, err
 	}
-	return []byte("{}")
+	return b, nil
 }
 
 // DeniesToolUnconditionally reports whether the manifest denies tool for EVERY
@@ -616,11 +632,19 @@ func marshalTierCallArgs(args any, details *callDetails) []byte {
 // not resolve (malformed, unknown deny reason) reports false: never prune a tool-def
 // against a floor that did not load.
 func (m Manifest) DeniesToolUnconditionally(tool string) bool {
+	denied, err := m.DeniesToolUnconditionallyErr(tool)
+	if err != nil {
+		return false
+	}
+	return denied
+}
+
+func (m Manifest) DeniesToolUnconditionallyErr(tool string) (bool, error) {
 	p, err := m.ToPolicy()
 	if err != nil {
-		return true
+		return false, err
 	}
-	return p.NeverAdmits(tool)
+	return p.NeverAdmits(tool), nil
 }
 
 // ToRuntime validates the manifest and builds the complete runtime policy.
