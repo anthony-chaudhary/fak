@@ -101,28 +101,28 @@ func currentLoadConcurrencyPlan(tensors int) loadConcurrencyPlan {
 // is the order the serial loader emitted them (e.g. expert 0..E-1), so insertion order — and
 // thus the built model — is byte-identical to the serial path.
 type pendingTensor struct {
-	resident         bool       // true -> AddResident*(raw) by residentType; false -> AddF32Tensor(f32)
-	residentType     TensorType // which resident raw-quant store, when resident
-	canonicalMTPQ4K  bool       // already-reordered canonical MTP q/k; use the narrow model entry point
-	canonicalMTPFCQ8 bool       // exact canonical MTP fusion projection; preserve source Q8_0
-	canonicalMTPFCQ6K bool      // exact canonical MTP fusion projection; preserve source Q6_K
-	canonicalRows    bool       // qwen35 raw K-quant rows already permuted into canonical order (fak#13567)
-	deviceQKRows     bool       // canonicalRows admitted by qwen35DeviceQKNativeRow
-	tiledOutProj     bool       // qwen35 GDN out_proj kept in GGUF bytes and tiled column order
-	q2kEmbed         bool       // true -> model.NewQ2KEmbedding(raw) -> builder.SetQ2KEmbedding
-	q4kEmbed         bool       // true -> model.NewQ4KEmbedding(raw) -> builder.SetQ2KEmbedding
-	tiedQ6KEmbed     bool       // true -> builder.SetTiedQ6KEmbedding(raw): one copy for gather + tied head
-	lazyQ4K          bool
-	lazyKQuant       bool // non-Q4_K dense k-quant held as a bounded range (loader's lazyKQuantTensorWork; #13201)
-	sourceInfo       TensorInfo
-	lazyReader       io.ReaderAt
-	isKVBHalf        bool // true -> bufferGLMKVBHalf(layer, half, f32); merge applied on the 2nd half
-	name             string
-	shape            []int
-	raw              []byte    // resident raw super-block bytes (resident==true)
-	f32              []float32 // dequantized + normalized values (resident==false, or a KV-b half)
-	layer            int
-	half             string
+	resident          bool       // true -> AddResident*(raw) by residentType; false -> AddF32Tensor(f32)
+	residentType      TensorType // which resident raw-quant store, when resident
+	canonicalMTPQ4K   bool       // already-reordered canonical MTP q/k; use the narrow model entry point
+	canonicalMTPFCQ8  bool       // exact canonical MTP fusion projection; preserve source Q8_0
+	canonicalMTPFCQ6K bool       // exact canonical MTP fusion projection; preserve source Q6_K
+	canonicalRows     bool       // qwen35 raw K-quant rows already permuted into canonical order (fak#13567)
+	deviceQKRows      bool       // canonicalRows admitted by qwen35DeviceQKNativeRow
+	tiledOutProj      bool       // qwen35 GDN out_proj kept in GGUF bytes and tiled column order
+	q2kEmbed          bool       // true -> model.NewQ2KEmbedding(raw) -> builder.SetQ2KEmbedding
+	q4kEmbed          bool       // true -> model.NewQ4KEmbedding(raw) -> builder.SetQ2KEmbedding
+	tiedQ6KEmbed      bool       // true -> builder.SetTiedQ6KEmbedding(raw): one copy for gather + tied head
+	lazyQ4K           bool
+	lazyKQuant        bool // non-Q4_K dense k-quant held as a bounded range (loader's lazyKQuantTensorWork; #13201)
+	sourceInfo        TensorInfo
+	lazyReader        io.ReaderAt
+	isKVBHalf         bool // true -> bufferGLMKVBHalf(layer, half, f32); merge applied on the 2nd half
+	name              string
+	shape             []int
+	raw               []byte    // resident raw super-block bytes (resident==true)
+	f32               []float32 // dequantized + normalized values (resident==false, or a KV-b half)
+	layer             int
+	half              string
 }
 
 // residentExpertBlockGeometry returns the GGUF block geometry for an expert tensor type that can

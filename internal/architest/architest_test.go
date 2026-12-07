@@ -45,7 +45,7 @@ const modPrefix = "github.com/anthony-chaudhary/fak/internal/"
 // a leaf a conscious layering decision instead of an accident.
 var tier = map[string]int{
 	"incidentrsi": 2, // incident-to-RSI bridge: hook/gateway fault fingerprinting and held-out RSI gate wiring (stdlib-only, no internal imports).
-	"magicnum":     1, // Go AST magic-number audit scanner (stdlib-only, no internal imports).
+	"magicnum":    1, // Go AST magic-number audit scanner (stdlib-only, no internal imports).
 
 	"qwen38campaign":  3, // Qwen3.8 subagent fan-out multi-agent benchmark harness.
 	"factorymigrate":  1, // 5-Gate boundary and migration auditor across fak and fak-private.

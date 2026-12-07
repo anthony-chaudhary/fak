@@ -49,7 +49,7 @@ const (
 	// (4 bytes). Every arch not admitted to the FP8 branch pages on it, including
 	// unknown compute capabilities — the generic path is the always-available fallback.
 	CUDAPagedPrefillGeneric CUDAPagedPrefillPath = "generic"
-	CUDAPagedPrefillFP8 CUDAPagedPrefillPath = "fp8"
+	CUDAPagedPrefillFP8     CUDAPagedPrefillPath = "fp8"
 )
 
 // elementBytes is the per-slot width of the path's elements.

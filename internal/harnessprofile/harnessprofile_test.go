@@ -42,9 +42,9 @@ func TestLookupReproducesGuardDetectTable(t *testing.T) {
 		{"antigravity", WireGemini, true},          // Antigravity long name
 		{"agy.exe", WireGemini, true},              // Windows launcher
 		{"/usr/local/bin/antigravity", WireGemini, true},
-		{"vim", "", false},                         // unrecognized -> miss (caller falls back to anthropic)
-		{"some-unknown-agent", "", false},          // unrecognized -> miss
-		{"", "", false},                            // empty -> miss
+		{"vim", "", false},                // unrecognized -> miss (caller falls back to anthropic)
+		{"some-unknown-agent", "", false}, // unrecognized -> miss
+		{"", "", false},                   // empty -> miss
 	}
 	for _, tc := range cases {
 		p, ok := Lookup(tc.command)

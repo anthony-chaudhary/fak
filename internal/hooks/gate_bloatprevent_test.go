@@ -56,11 +56,11 @@ func TestGateBloatPrevent(t *testing.T) {
 			wantSub:   ".mp4",
 		},
 		{
-			name:      "rejects oversize jsonl m4a gz",
+			name: "rejects oversize jsonl m4a gz",
 			files: map[string][]byte{
-				"docs/a.jsonl":       oversize,
-				"experiments/b.m4a":  oversize,
-				"experiments/c.gz":   oversize,
+				"docs/a.jsonl":      oversize,
+				"experiments/b.m4a": oversize,
+				"experiments/c.gz":  oversize,
 			},
 			added:     []string{"docs/a.jsonl", "experiments/b.m4a", "experiments/c.gz"},
 			wantCount: 3,
@@ -184,9 +184,9 @@ func TestGateBloatPreventEnvAllowlist(t *testing.T) {
 	t.Setenv(bloatBlobAllowlistEnv, "docs/approved.json, experiments/ok.gz")
 	oversize := bytes.Repeat([]byte("z"), bloatBlobMaxBytes+1)
 	d := bloatDiff(map[string][]byte{
-		"docs/approved.json":  oversize,
-		"experiments/ok.gz":   oversize,
-		"docs/rejected.json":  oversize,
+		"docs/approved.json": oversize,
+		"experiments/ok.gz":  oversize,
+		"docs/rejected.json": oversize,
 	}, []string{"docs/approved.json", "experiments/ok.gz", "docs/rejected.json"}, nil)
 
 	got, err := CheckBloatPrevent(d)

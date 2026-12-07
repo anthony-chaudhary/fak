@@ -9,15 +9,15 @@ import (
 )
 
 type windowsCUDADriver struct {
-	dll              *syscall.LazyDLL
-	cuInit           *syscall.LazyProc
-	cuDeviceGet      *syscall.LazyProc
-	cuCtxCreateV2    *syscall.LazyProc
-	cuCtxDestroyV2   *syscall.LazyProc
-	cuMemAllocV2     *syscall.LazyProc
-	cuMemFreeV2      *syscall.LazyProc
-	cuMemcpyHtoDV2   *syscall.LazyProc
-	cuMemcpyDtoHV2   *syscall.LazyProc
+	dll            *syscall.LazyDLL
+	cuInit         *syscall.LazyProc
+	cuDeviceGet    *syscall.LazyProc
+	cuCtxCreateV2  *syscall.LazyProc
+	cuCtxDestroyV2 *syscall.LazyProc
+	cuMemAllocV2   *syscall.LazyProc
+	cuMemFreeV2    *syscall.LazyProc
+	cuMemcpyHtoDV2 *syscall.LazyProc
+	cuMemcpyDtoHV2 *syscall.LazyProc
 }
 
 func openCUDADriver() (cudaDriver, error) {
