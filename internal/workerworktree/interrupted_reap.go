@@ -7,6 +7,15 @@ import (
 	"strings"
 )
 
+// isEmptyWorktreeDir reports whether dir exists and has no entries at all.
+func isEmptyWorktreeDir(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	return len(entries) == 0, nil
+}
+
 // ReapInterruptedResidue recovers the exact-path interrupted-reap residue: a managed
 // worker whose .git marker and Git registration are gone but whose owner and pool
 // sidecars remain, with a dead owner and a released lease. It removes only that
@@ -70,12 +79,21 @@ func ReapInterruptedResidue(root, target string, git GitRunner, processAlive Pro
 	if processAlive(stamp.PID) {
 		return refuse("REAP_PROOF_REFUSED", "owner process is live", "")
 	}
-	// 8. Released lease.
-	if leaseLive == nil || stamp.LeaseID == "" {
-		return refuse("REAP_PROOF_REFUSED", "lease liveness unknown", "")
-	}
-	if leaseLive(stamp.LeaseID) {
-		return refuse("REAP_PROOF_REFUSED", "owner lease is live", "")
+	// 8. Released lease. A stamp with no lease ID cannot be proven released, so it
+	// is reapable only when the directory is an empty husk (nothing to lose). A
+	// non-empty directory with no lease ID stays refused.
+	if stamp.LeaseID == "" {
+		empty, emptyErr := isEmptyWorktreeDir(target)
+		if emptyErr != nil || !empty {
+			return refuse("REAP_PROOF_REFUSED", "lease liveness unknown", "")
+		}
+	} else {
+		if leaseLive == nil {
+			return refuse("REAP_PROOF_REFUSED", "lease liveness unknown", "")
+		}
+		if leaseLive(stamp.LeaseID) {
+			return refuse("REAP_PROOF_REFUSED", "owner lease is live", "")
+		}
 	}
 	// All conditions met: recover the residue. Remove the directory first so a
 	// sidecar-clearing failure cannot strand an unowned checkout; then clear the

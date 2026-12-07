@@ -1149,6 +1149,9 @@ func selfReapLandedWorktree(stderr io.Writer, repoRoot, worktreeDir string, res 
 		if res.DroppedOutOfLane > 0 {
 			res.Preserved = true
 		} else if workerworktree.IsWorkerWorktree(worktreeDir) {
+			// Windows cannot delete a directory that is the process cwd, so
+			// step out of the worktree before reaping it.
+			leaveWorktreeCwd(repoRoot, worktreeDir)
 			reapRes := workerworktree.ForceReap(repoRoot, worktreeDir, nil)
 			if reapRes.Removed {
 				res.Removed = true
@@ -1163,6 +1166,28 @@ func selfReapLandedWorktree(stderr io.Writer, repoRoot, worktreeDir string, res 
 		}
 	}
 	_, _ = workerworktree.PruneOrphanOwnerStamps(wtParent, true)
+}
+
+// leaveWorktreeCwd moves the process working directory out of worktreeDir when
+// the process currently sits inside it. It prefers repoRoot and falls back to
+// the worktree's parent. It is a no-op when cwd is already outside worktreeDir.
+func leaveWorktreeCwd(repoRoot, worktreeDir string) {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return
+	}
+	wt, err := filepath.Abs(worktreeDir)
+	if err != nil {
+		return
+	}
+	rel, err := filepath.Rel(wt, cwd)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return
+	}
+	if err := os.Chdir(repoRoot); err == nil {
+		return
+	}
+	_ = os.Chdir(filepath.Dir(wt))
 }
 
 func executeLegacyWorktreeWorkerLand(stderr io.Writer, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet, retainWorktree bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption) (workerworktree.Result, int) {

@@ -1480,10 +1480,49 @@ func (gitWorktree) Release(root, wtPath string, git GitRunner) Result {
 }
 
 // ForceReap destroys one worker worktree even when the warm pool is enabled. Normal
+//
+// The .git pointer is removed LAST. If any earlier removal fails, the worktree
+// keeps its .git marker and stays registered with Git, so a partial failure is
+// reapable by a later pass instead of leaving an unregistered empty husk.
 func safeRemoveAll(path string) error {
+	return removeTreeGitLast(path, removeAllWithRetry)
+}
+
+// removeTreeGitLast removes the children of path (except a top-level .git) with
+// remove, then removes .git, then the directory itself. The first failure stops
+// the walk and is returned with the .git marker still in place.
+func removeTreeGitLast(path string, remove func(string) error) error {
+	entries, err := os.ReadDir(path)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	hasGit := false
+	for _, e := range entries {
+		if e.Name() == ".git" {
+			hasGit = true
+			continue
+		}
+		if err := remove(filepath.Join(path, e.Name())); err != nil {
+			return err
+		}
+	}
+	if hasGit {
+		if err := remove(filepath.Join(path, ".git")); err != nil {
+			return err
+		}
+	}
+	return remove(path)
+}
+
+// removeAllWithRetry clears read-only bits under p and retries os.RemoveAll,
+// which is flaky on Windows while antivirus or a handle holds a file open.
+func removeAllWithRetry(p string) error {
 	var err error
 	for i := 0; i < 6; i++ {
-		_ = filepath.Walk(path, func(p string, info os.FileInfo, err error) error {
+		_ = filepath.Walk(p, func(q string, info os.FileInfo, err error) error {
 			if err == nil {
 				// Clear Windows read-only bits. Directories keep the owner
 				// search bit: a 0666 directory cannot be opened on Unix, so
@@ -1492,11 +1531,11 @@ func safeRemoveAll(path string) error {
 				if info.IsDir() {
 					mode = 0o755
 				}
-				_ = os.Chmod(p, mode)
+				_ = os.Chmod(q, mode)
 			}
 			return nil
 		})
-		err = os.RemoveAll(path)
+		err = os.RemoveAll(p)
 		if err == nil {
 			return nil
 		}
