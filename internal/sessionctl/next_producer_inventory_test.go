@@ -87,7 +87,7 @@ func TestModelFacingSyntheticProducersHaveNextWitnesses(t *testing.T) {
 		{File: "internal/agent/loop_wire.go", Role: "RoleSystem", Payload: "c.seedSystemPrompt()"},
 		{File: "internal/agent/loop_wire.go", Role: "RoleUser", Payload: "task"},
 		// Qwen ChatML re-renders a client tool row as a user turn carrying the same bytes.
-		{File: "internal/gateway/anthropic_messages.go", Role: "agent.RoleUser", Payload: "respText"},
+		{File: "internal/gateway/qwen_chatml.go", Role: "agent.RoleUser", Payload: "respText"},
 		// Prompt ordering moves client-supplied instructions and volatile text; it adds none.
 		{File: "internal/gateway/prompt_order.go", Role: "agent.RoleSystem", Payload: "cleanedInstructions"},
 		{File: "internal/gateway/prompt_order.go", Role: "agent.RoleUser", Payload: "hoistedText"},
@@ -135,12 +135,12 @@ func TestModelFacingSyntheticProducersHaveNextWitnesses(t *testing.T) {
 			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordInfraRepromptNext"}},
 		},
 		{
-			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleSystem", Payload: "guidanceMsg"},
-			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordCircuitBreakerNext"}},
+			Producer:    syntheticProducer{File: "internal/agent/loop_turn_dispatch.go", Role: "RoleSystem", Payload: "guidanceMsg"},
+			Authorities: []callAuthority{{File: "internal/agent/loop_turn_dispatch.go", Call: "RecordCircuitBreakerNext"}},
 		},
 		{
-			Producer:    syntheticProducer{File: "internal/agent/loop_turn.go", Role: "RoleSystem", Payload: "tripMsg"},
-			Authorities: []callAuthority{{File: "internal/agent/loop_turn.go", Call: "RecordCircuitBreakerNext"}},
+			Producer:    syntheticProducer{File: "internal/agent/loop_turn_dispatch.go", Role: "RoleSystem", Payload: "tripMsg"},
+			Authorities: []callAuthority{{File: "internal/agent/loop_turn_dispatch.go", Call: "RecordCircuitBreakerNext"}},
 		},
 		{
 			Producer:    syntheticProducer{File: "internal/gateway/messages.go", Role: "agent.RoleUser", Payload: "prompt"},
