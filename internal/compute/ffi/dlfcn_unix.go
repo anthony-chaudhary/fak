@@ -35,9 +35,21 @@ var syscallArgsPool = sync.Pool{
 	},
 }
 
+// checkDLBinding fails closed when a dl* ABI0 entry point did not resolve to a
+// usable trampoline, so callers return an error instead of jumping through it.
+func checkDLBinding(name string, fn uintptr) error {
+	if fn == 0 {
+		return fmt.Errorf("ffi: %s binding unresolved: %w", name, ErrNilFunction)
+	}
+	return nil
+}
+
 func OpenLibrary(path string) (uintptr, error) {
 	if path == "" {
 		return 0, ErrEmptyPath
+	}
+	if err := checkDLBinding("dlopen", dlopenABI0); err != nil {
+		return 0, err
 	}
 	buf, ptr, err := CString(path)
 	if err != nil {
@@ -57,6 +69,9 @@ func Sym(handle uintptr, name string) (uintptr, error) {
 	}
 	if name == "" {
 		return 0, ErrEmptySymbol
+	}
+	if err := checkDLBinding("dlsym", dlsymABI0); err != nil {
+		return 0, err
 	}
 	buf, ptr, err := CString(name)
 	if err != nil {

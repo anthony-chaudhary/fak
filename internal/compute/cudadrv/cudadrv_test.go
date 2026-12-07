@@ -504,3 +504,13 @@ func TestOpenDriverMissingLibrary(t *testing.T) {
 		t.Fatalf("expected ErrNoCUDADriver, got %v", err)
 	}
 }
+
+// TestOpenDriverMissingLibraryFailsClosed pins the no-cgo dlopen path: a
+// missing shared object must surface as ErrNoCUDADriver through the dl*
+// trampolines rather than faulting inside cgocall.
+func TestOpenDriverMissingLibraryFailsClosed(t *testing.T) {
+	_, err := OpenDriver("libfak_nocgo_missing_driver_99999.so.1")
+	if !errors.Is(err, ErrNoCUDADriver) {
+		t.Fatalf("expected ErrNoCUDADriver for missing .so, got %v", err)
+	}
+}
