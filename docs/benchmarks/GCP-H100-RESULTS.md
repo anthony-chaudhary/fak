@@ -56,11 +56,15 @@ Reading it honestly:
   paired f32 GPU with Q8_0 CPU).
 - **fak-cuda is behind llama.cpp** (3.24× behind on Q8 decode: 111.9 vs 362.7 tok/s; the
   prefill gap is larger, consistent with the un-amortized launch overhead defect). The
-  residual on decode is launch overhead (~600 kernel launches per token), motivating the
-  reusable CUDA graph capture in Lever 2.
+  residual decode gap has not been profiled (corrected 2026-12-07: no profile or kernel-launch
+  count is in the raw artifacts). Launch overhead (estimated at roughly 500–700 launches per
+  token) is the leading hypothesis, and the roadmap attributes the decode gap mainly to memory
+  bandwidth. Reusable CUDA graph capture is Lever 2.
 - **Precision is disclosed, not hidden:** fak-cuda runs f32 and fak-cuda-q8 runs Q8_0
-  matched weights, confirming that memory bandwidth reduction directly translates into
-  throughput gains on Hopper HBM3.
+  matched weights. Q8_0 raised decode 17.4% (95.4 to 111.9 tok/s) on the same run, far below
+  the weight-byte reduction (about 4 bytes per weight in f32 vs about 1 in Q8_0), so decode is
+  not purely weight-bandwidth bound on this run (corrected 2026-12-07: the earlier proportional-bandwidth
+  reading is contradicted by the raw).
 
 ## The finding that unblocked this run
 

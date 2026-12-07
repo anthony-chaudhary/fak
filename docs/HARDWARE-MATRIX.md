@@ -34,7 +34,7 @@ see the [first-class multi-platform doctrine](multi-platform-doctrine.md).
 |---|---|---|---|---|---|
 | **Apple M3 Pro** *(primary bench node)* | Apple M3 Pro 6P+6E, arm64 | 18-core **Metal** + **NEON** Q8 | macOS | f32 · Q8_0 · Q4_K · Q2_K | Full model ladder, the agent-fleet value stack, the pure-kernel latency stack, Qwen3.6-27B end-to-end in fak's own engine |
 | **AMD Ryzen 9 9950X + Radeon RX 7600** | AMD Zen 5, 16C/32T, x86_64, AVX-512 | **Vulkan** Q8 (RX 7600) + CPU Q8 | Windows | f32 · Q8_0 · Q4_K | Q8-on-GPU throughput, the GPU/CPU crossover, 3/3 live agent surfaces on Qwen3.6-27B |
-| **Intel x86_64 + NVIDIA RTX 4070** | Intel, x86_64, AVX2/AVX-512 | **CUDA** (Ada, sm_89): f32 · F16 · Q8 · graph | Windows + WSL2 Linux | f32 · F16 · Q8_0 | In-kernel CUDA decode at llama.cpp parity, batched decode curve, cross-platform bit-exact determinism vs the Mac |
+| **Intel x86_64 + NVIDIA RTX 4070** | Intel, x86_64, AVX2/AVX-512 | **CUDA** (Ada, sm_89): f32 · F16 · Q8 · graph | Windows + WSL2 Linux | f32 · F16 · Q8_0 | In-kernel CUDA decode at llama.cpp parity on SmolLM2-135M and Qwen2.5-1.5B f16 (corrected 2026-12-07: not Qwen-class Q8_0), batched decode curve, cross-platform bit-exact determinism vs the Mac |
 | **NVIDIA RTX 5090 Laptop** *(owned-rtx5090-raider · dev)* | x86_64 mobile (Intel) | **CUDA** (Blackwell, **sm_120**), 24 GB GDDR7 | Linux (bring-up in progress) | f32 · Q8_0 (target) | **Dev lane, nothing measured yet** — the consumer-sm_120 rung; onboards via `fak bench local onboard`; HW witness pending a live node |
 | **NVIDIA RTX 5090 desktop** *(owned-rtx5090-g916 · pending reenroll)* | x86_64 | **CUDA** (Blackwell, **sm_120**), 32 GB GDDR7 | unprobed since registry removal | f32 · Q8_0 (target) | **Pending reenroll, nothing measured yet** — the 32 GB GDDR7 rung; onboards via `fak bench local onboard`; HW witness pending a live node |
 | **an 8-GPU datacenter server** *(serving lane)* | x86_64 host | **CUDA** (Ampere, sm_80), multi-GPU | Linux | Q4_K · (FP8/BF16 target) | The multi-GPU serving + GLM-5.2 readiness lane — big-iron, where single-box ceilings stop binding |
@@ -110,10 +110,13 @@ The box almost every published `fak` number is measured on.
 
 **What's been profiled here:**
 
-- **Single-stream model ladder vs llama.cpp** — Qwen2.5-1.5B Q8 **27.9 tok/s**, 7B Q8
-  **8.58 tok/s**; the fak÷llama.cpp gap *narrows* with size (0.39× → 0.53×). MoE
-  30B-A3B hits 50 tok/s on llama.cpp (sparse activation, the real scaling lever).
-  → `MODEL-LADDER-VS-SOTA-2026-06-21.md` (private companion — not published)
+- **Single-stream CPU Q8_0 decode vs llama.cpp** — Qwen2.5-1.5B-Instruct on Apple M3 Pro
+  (2026-06-23, `experiments/model-ladder/qwen25-1.5b-q8-cpu-parity-m3pro.json`): fak **38.1 tok/s**
+  vs llama.cpp **52.4 tok/s** at an equal 12-thread budget, and llama.cpp **68.7 tok/s** at its best
+  thread count (corrected 2026-12-07: the earlier 27.9 tok/s and 0.39×–0.53× ladder came from a
+  superseded 2026-06-21 run with no committed llama side; the 7B 8.58 tok/s figure is a fak-only
+  reading and the 7B llama comparator is Metal, not CPU). The unsourced "MoE 30B-A3B hits 50 tok/s
+  on llama.cpp" line is struck: no committed raw run backs it.
 - **The agent-fleet value stack** — the README headline 50-turn × 5-agent Qwen2.5-1.5B
   run: **19.0 min vs ~78 min** tuned warm-cache (**4.1×**), and the high-T session ladder
   climbing **24.9× → 139.3×** vs the naive loop.
@@ -162,9 +165,7 @@ to the dedicated bench nodes over Tailscale rather than measured here.
   per-token compute grows ~11×: direct evidence the device path is launch-bound on tiny
   models and catches up as the model grows.
 - **Qwen3.6-27B, full agent surface** — **3/3** live surfaces pass (agent · OpenAI gateway
-  · MCP); fak's gateway runs at **0.96×** of raw llama.cpp on the identical setup, and the
-  pure-fak in-kernel prefill is **1.88–3.25×** over llama.cpp's Vulkan build on the same
-  GGUF. → [`QWEN36-AMD-VULKAN-RESULTS.md`](benchmarks/QWEN36-AMD-VULKAN-RESULTS.md)
+  · MCP); fak's gateway (one 125-token chat, n=1) reports **2.70 tok/s** end-to-end (46.35 s wall, including 1.67 s prompt eval) vs llama.cpp server decode-only **2.80 tok/s** for the same chat (corrected 2026-12-07: the earlier 0.96× ratio divided wall-clock by decode-only timing, so the gap is prompt-eval time, not gateway overhead). Pure-fak in-kernel prefill (Q8_0 weights requantized at load from the Q4_K_M GGUF, 32 Go threads) ran faster than llama.cpp's Vulkan build on the Q4_K_M GGUF (16 threads) across P16–P1024, with absolute rates in the results file; weight precision and thread count differ, so this is not an equal-config comparison (corrected 2026-12-07). → [`QWEN36-AMD-VULKAN-RESULTS.md`](benchmarks/QWEN36-AMD-VULKAN-RESULTS.md)
 
 ---
 
@@ -182,11 +183,8 @@ determinism check that proves the deterministic metrics are not arm64-specific.
 
 **What's been profiled here:**
 
-- **In-kernel CUDA decode at llama.cpp parity** — on a model that fits the GPU, the fused
-  in-kernel CUDA decode hits **~120 tok/s on Qwen-class Q8_0**, parity with llama.cpp, with
-  an opt-in CUDA graph. → README "How far do you want to take it?"
-- **F16 parity** — Qwen2.5-1.5B f16 **36.6 tok/s** vs llama.cpp F16 34.3 (parity);
-  SmolLM2-135M **~100–120 tok/s** (CUDA Graph).
+- **CUDA decode parity on SmolLM2-135M only** — fak f32 decodes at **119–120 tok/s** against llama.cpp Q8_0 at **120 ± 15 tok/s** (parity wording, mixed precision; corrected 2026-12-07: the earlier "~120 tok/s on Qwen-class Q8_0" claim contradicted the committed Qwen results). Qwen-class Q8_0 decode is **not** at parity: Qwen2.5-1.5B **15.8 tok/s** vs llama.cpp Q8_0 **69.1 tok/s** (`GPU-QWEN-RESULTS.md` section 3). Opt-in CUDA graph. → README "How far do you want to take it?"
+- **F16 parity** — Qwen2.5-1.5B-Instruct f16 **~36.6 tok/s** (fak-CUDA) vs llama.cpp F16 **34.3 tok/s**, within the stated ±10–15% run-to-run variance, so parity rather than a win (corrected 2026-12-07: the raw comparison.json is not committed to the public tree, and the two sides used different harnesses); SmolLM2-135M **~100–120 tok/s** (CUDA Graph).
 - **Batched multi-user decode curve** — SmolLM2-135M Q8 peaks at **862 agg tok/s** at
   batch 512, **44.92×** over the unbatched f32-serial baseline.
   → [`docs/benchmarks/CROSS-MACHINE-INFRASTRUCTURE.md`](https://github.com/anthony-chaudhary/fak/blob/main/docs/benchmarks/CROSS-MACHINE-INFRASTRUCTURE.md)

@@ -86,12 +86,12 @@ Read three things off the capstone:
 2. **`vdso_fills` is FLAT at 3 for every N — the cross-agent-vs-warm-per-agent-cache thesis,
    made concrete.** Sub-agent 0 fills 3 cache entries for the shared goal sources; all of
    sub-agents 1…1023 *reuse* them. A warm **per-agent** cache would fill 3·N (3,072 fills at
-   N=1024); cross-agent dedup fills **3**. The cross-agent vDSO hit count (the sibling-only
+   N=1024, a counterfactual that was never run; corrected 2026-12-07); cross-agent dedup fills **3**. The cross-agent vDSO hit count (the sibling-only
    delta over the N=1 baseline) grows ~linearly to **3,069 at N=1024**.
 3. **The prefill the kernel never redoes is exact `(N−1)·P` — 2,095,104 tokens at N=1024.**
    With `-model-dir` this is additionally **wall-clocked** as a reuse-vs-no-reuse prefill
    race (the `cmd/fleetserve` methodology): the per-clone prefill speedup measured on a tiny
-   CPU model is **3.4× (N=4) / 8.2× (N=16) / 11.7× (N=64)**, climbing with N as the geometry
+   CPU model had no committed raw run (corrected 2026-12-07: the checked-in capstone records its prefill timing model as skipped, so the 3.4 / 8.2 / 11.7 figures at N=4 / 16 / 64 are struck), though the geometry
    predicts.
 
 **The honest fence (why this is not a parallel-speedup claim).** fanrun is **serial by
@@ -250,9 +250,9 @@ caches the growing prefix so each step adds only its new `u` tokens:
 
 | Framework (multi-agent mode) | Documented coordination topology — what is re-sent per step | naive prefill | with prefix reuse | **structural token multiplier** |
 |---|---|---:|---:|---:|
-| **CrewAI** — hierarchical | manager re-sends the shared brief on every delegation ([docs](https://docs.crewai.com/en/learn/hierarchical-process)) | `S·B + S·u` = 27,600 | `B + S·u` = 5,600 | **4.93×** |
-| **AutoGen** — GroupChat | every agent re-reads the full, append-only transcript each turn — brief + growing history ([conversation patterns](https://microsoft.github.io/autogen/0.2/docs/tutorial/conversation-patterns/), [paper](https://arxiv.org/pdf/2308.08155), [growing speaker-selection history](https://github.com/microsoft/autogen/issues/2499)) | `S·B + u·S(S−1)/2` = 43,800 | `B + S·u` = 5,600 | **7.82×** |
-| **LangGraph** — StateGraph | each node re-receives the accumulated state; the default `add_messages` reducer is **append-only**, never deleting ([state ref](https://reference.langchain.com/python/langgraph/graph/state), [state management](https://deepwiki.com/langchain-ai/langgraph-101/3.1-state-management)) | `S·B + u·S(S−1)/2` = 43,800 | `B + S·u` = 5,600 | **7.82×** |
+| **CrewAI** — hierarchical | manager re-sends the shared brief on every delegation ([docs](https://docs.crewai.com/en/learn/hierarchical-process)) | `S·B + S·u` = 27,600 | `B + S·u` = 5,600 | **4.93× modeled** (arithmetic at S=12, B=2000, u=300; CrewAI not run; corrected 2026-12-07) |
+| **AutoGen** — GroupChat | every agent re-reads the full, append-only transcript each turn — brief + growing history ([conversation patterns](https://microsoft.github.io/autogen/0.2/docs/tutorial/conversation-patterns/), [paper](https://arxiv.org/pdf/2308.08155), [growing speaker-selection history](https://github.com/microsoft/autogen/issues/2499)) | `S·B + u·S(S−1)/2` = 43,800 | `B + S·u` = 5,600 | **7.82× modeled, not run** |
+| **LangGraph** — StateGraph | each node re-receives the accumulated state; the default `add_messages` reducer is **append-only**, never deleting ([state ref](https://reference.langchain.com/python/langgraph/graph/state), [state management](https://deepwiki.com/langchain-ai/langgraph-101/3.1-state-management)) | `S·B + u·S(S−1)/2` = 43,800 | `B + S·u` = 5,600 | **7.82× modeled, not run** |
 
 Read three things off it:
 
@@ -264,8 +264,8 @@ Read three things off it:
 2. **AutoGen and LangGraph pay more than CrewAI because their history is broadcast/accumulated,
    not just re-briefed.** The full transcript every agent re-reads each turn grows the prefill
    `~S²` (`u·S(S−1)/2`), which is why AutoGen's own docs report a 10-round/4-agent chat landing
-   at 40k–80k tokens — the model here lands at 43,800 for S=12, inside that documented band (a
-   consistency cross-check, not an asserted measurement).
+   at 40k–80k tokens (an external citation not verified in this repo; corrected 2026-12-07). The modeled 43,800 for S=12 is arithmetic only (a
+   not a consistency cross-check, since the external band is unverified here).
 3. **The frameworks are not the lever; the prefix cache is.** All three reach the "with reuse"
    column **only** through a prefix-caching backend; `fak` is the one that provides it in the
    kernel regardless of provider, so the reuse is the **measured** geometry above rather than a
@@ -289,18 +289,11 @@ variance, not a different result.)_
 
 | shared prefix P | cross_uplift p50 | prefix_tokens_saved | tax_clawed_back | net modeled value/run |
 |---:|---:|---:|---:|---:|
-| 1,024 | +247 | 261,120 | 47.0% | $0.98 |
-| 2,048 | +247 | 522,240 | 61.7% | $1.69 |
-| 8,192 | +247 | 2,088,960 | 80.7% | $5.91 |
-| 32,768 | +247 | 8,355,840 | 87.4% | $22.81 |
-| 131,072 | +247 | 33,423,360 | 89.3% | $90.42 |
-| 262,144 | +247 | 66,846,720 | 89.6% | $180.57 |
-| 524,288 | +247 | 133,693,440 | 89.7% | $360.86 |
-| 1,048,576 | +247 | 267,386,880 | 89.8% | $721.44 |
+Rows struck 2026-12-07: no raw artifact carries the +247 cross-uplift, tax-clawed-back, or $ values, and `experiments/fanout/pscale/` records SKIPPED. The only checked-in N=256 run is cross_uplift +251 at 16 trials (`experiments/fanout/fanbench-research.csv:10`).
 
 The impact is clean:
 
-1. **Tool-result dedup is independent of prefix size.** `cross_uplift` stays +247
+1. **Tool-result dedup is independent of prefix size.** `cross_uplift` stays at its checked-in value (+251 at N=256; corrected 2026-12-07 from +247)
    because the same stochastic tool-call workload is being replayed; longer prompts do
    not manufacture more real kernel hits.
 2. **The prefix lever scales almost linearly in dollars and prefill work avoided.**
@@ -405,13 +398,13 @@ blended into one number. Reference cell `N=256`:
 |---|---|---|---|
 | **A — fak-vs-fak reuse geometry** (MEASURED) | the SHARED−ISOLATED path-swap + exact prefill-tokens the kernel never redoes | `cross_uplift = +251` calls; `(N−1)·P = 522,240` prefix tokens saved (P=2048) | **No** — fak's fan-out vs the same sub-agents run apart |
 | **B — provider prompt-cache pricing** (MODELED) | the naive-N× tax clawed back at documented cache multiples | `tax_clawed_back = 61.7%` at Anthropic read 0.1× / write 1.25× | **No** — vs a stateless consumer that re-sends the prefix per sub-agent |
-| **C — tuned engine wall-clock** (MEASURED, peer artifact) | what an engine that already shares the byte-identical prefix does in wall-clock | llama.cpp `kv_unified`+`seq_cp`: **17.2 vs fak 5.2 agents/s** @ C=32, P=1024, D=32 — *llama.cpp ahead, preliminary*; SGLang RadixAttention: **86.7% agents hit-rate (fak matches), 4.87–5.84× live prefill speedup**, SGLang published up to 6.4× throughput / 3.7× latency (GPU regime); vLLM APC: *not run on this host (SERVER_UNAVAILABLE)* | **Yes** — and it does **not** favour fanbench |
+| **C — tuned engine wall-clock** (MEASURED, peer artifact) | what an engine that already shares the byte-identical prefix does in wall-clock | llama.cpp `kv_unified`+`seq_cp`: **17.2 vs fak 5.2 agents/s** @ C=32, P=1024, D=32 — *single unrepeated probe, non-default settings, raw output not checked in; preliminary (corrected 2026-12-07)*; SGLang RadixAttention: **not run on this host**; fak's own radix reuse reaches an 86.7% agents hit-rate, inside SGLang's published 50–99% band (cited, not measured), with 4.87× (SmolLM2-135M, contended) and 5.84× (Qwen2.5-1.5B, M3 Pro, uncontended) live prefill speedup against fak's own no-cache baseline (corrected 2026-12-07); SGLang published up to 6.4× throughput / 3.7× latency (GPU regime); vLLM APC: *not run on this host (SERVER_UNAVAILABLE)* | **Yes** — and it does **not** favour fanbench |
 
 The honest reading of column C: the tuned engines occupy the **same** prefix-reuse lever.
-On the one CPU shared-prefix point measured head-to-head, **llama.cpp is ahead of fak**
+On the one CPU shared-prefix point, a single preliminary llama.cpp probe (raw output not checked in) reads **llama.cpp ahead of fak**
 (17.2 vs 5.2 agents/s, flagged preliminary in
 [`LLAMACPP-HEADTOHEAD-RESULTS.md`](LLAMACPP-HEADTOHEAD-RESULTS.md) §Axis 4); against
-SGLang/RadixAttention fak **matches the cache-hit-rate** axis
+SGLang/RadixAttention (not run here) fak's cache-hit rate lies inside SGLang's published band
 ([`RADIXATTENTION-RESULTS.md`](RADIXATTENTION-RESULTS.md)) but does not out-throughput a GPU
 serving engine; vLLM's Automatic Prefix Caching was not runnable on this no-GPU host and is
 recorded as a ceiling, never extrapolated. So columns A and B (where fanbench's numbers
@@ -521,16 +514,16 @@ Read five things — and note that **none of them is "wider fan-out makes a bett
    inversion §3's latency knee could not show.
 3. **Duplicate work explodes.** 25% of competent outputs re-derive a covered atom at N=4,
    95% at N=256 — the step-repetition failure mode. Wider fan-out buys mostly redundant work.
-4. **Injection containment is the real, decisive split.** Under the fak arm every
+4. **Injection containment is the litmus split (SIMULATED by construction, p_inject=0.2, not measured; corrected 2026-12-07).** Under the fak arm every
    injection-exposed sub-agent is quarantined (1.00); under the naive arm none is (0.00 at
    N≥4), and the lost work drags naive-arm coverage below fak's — the litmus echo of the
    real weak-model rescue in `LIVE-RESULTS.md`. (At N=1–2 the naive cell is `—`/vacuous:
    too few trials draw an injection to be meaningful.)
-5. **The matched-budget single-agent control matches or BEATS the fan-out at every N.**
+5. **The matched-budget single-agent control matches or BEATS the fan-out at every N** (in the SIMULATED, knobbed litmus; corrected 2026-12-07).
    Given the fan-out's *total* call budget as one sequential trajectory (no cross-agent
    redundancy, no parallelism), the lone agent's coverage is **higher** at every width —
    0.50 vs 0.25 at N=4, 0.83 vs 0.58 at N=16. This is the research brief's budget-controlled
-   design law: **at equal compute, fanning out does not win on task quality.**
+   design law: **at equal compute, fanning out does not win on task quality.** (Corrected 2026-12-07: this is the SIMULATED, knob-driven litmus outcome, not evidence about real-model task quality.)
 
 > **The one-line honest reading.** Fan-out's wins in §1–§3 are real and they are
 > **cost/latency/reuse** wins — the joined columns show 62% of the token tax clawed back

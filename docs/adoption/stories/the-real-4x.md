@@ -1,6 +1,6 @@
 ---
 title: "The 4x that's real: the tuned warm-cache result, told honestly"
-description: "fak's honest performance headline is ~4.1x less work than a tuned, warm-cache single-tenant stack on a 50-turn, 5-agent session (Qwen2.5-1.5B, Q8_0, Apple M3 Pro) — not the flattering 60.3x naive number. This story tells what the 4x is (prefix reuse + decode batching over an already-warm KV cache), what it is not (a throughput win over llama.cpp; a hosted-API win), and the exact conditions it holds under. Every figure is witnessed against SESSION-VALUE-STACK-RESULTS.md."
+description: "fak's honest performance headline is ~4.1x less work than a tuned, warm-cache single-tenant stack on a 50-turn, 5-agent session (Qwen2.5-1.5B, Q8_0, Apple M3 Pro) — not the flattering 60.3x naive number. This story tells what the 4x is (prefix reuse + decode batching over an already-warm KV cache), what it is not (a throughput win over llama.cpp; a hosted-API win), and the exact conditions it holds under. The headline figures are witnessed by experiments/session/headline-qwen-50x5.json; the T=8/16/32 sweep rows lack raw files (corrected 2026-12-07: the earlier 'every figure is witnessed' claim was false)."
 slug: the-real-4x
 keywords:
   - honest benchmark
@@ -25,9 +25,10 @@ honestly: what it is, what it is not, and the conditions it holds under.
 
 *For anyone weighing whether fak's reuse story is worth it on a self-hosted fleet. By the end
 you will know which baseline the honest number is measured against, why the tuned number is the
-one to quote, and where the flattering number comes from. Every figure here is witnessed against
-[`SESSION-VALUE-STACK-RESULTS.md`](../../benchmarks/SESSION-VALUE-STACK-RESULTS.md) and indexed
-in [`BENCHMARK-AUTHORITY.md`](../../../BENCHMARK-AUTHORITY.md).*
+one to quote, and where the flattering number comes from. The headline figures are witnessed by
+`experiments/session/headline-qwen-50x5.json` (corrected 2026-12-07: the sweep rows in
+[`SESSION-VALUE-STACK-RESULTS.md`](../../benchmarks/SESSION-VALUE-STACK-RESULTS.md) have no raw file yet);
+the index is [`BENCHMARK-AUTHORITY.md`](../../../BENCHMARK-AUTHORITY.md).*
 
 ## The setup (what was measured, on what box)
 
@@ -58,8 +59,8 @@ is reused versus redone:
 | arm A (naive-stateless) | 68,726 s (computed from measured prefill curve) |
 | arm B (per-agent-KV, tuned single-tenant) | 4,697 s |
 | arm C (fak fused) | 1,139 s |
-| **net value-add vs tuned single-tenant (B/C)** | **4.1x** |
-| net value-add vs naive (A/C) | 60.3x |
+| **net value-add vs tuned single-tenant (B/C)** | **4.1x** (4,697 s / 1,139 s; arm B is the same fak engine with serial decode and no cross-agent batching, an in-engine ablation, not a measured external tuned stack; corrected 2026-12-07) |
+| net value-add vs naive (A/C) | 60.3x (arm A is computed from a measured prefill curve with a fitted anchor, not run live at this scale; corrected 2026-12-07) |
 | turn-tax (A/B) | 14.6x |
 
 **The 4.1x is B/C** — fak versus a stack that already has a warm KV cache. It comes from two
@@ -70,10 +71,11 @@ streams), while each agent keeps ownership of its own KV span.
 ## What the 4.1x is *not* (and the September 2026 evidence correction)
 
 - **It was not a throughput win over llama.cpp.**
-  In the initial July 2026 CPU benchmarks, a tuned `llama-server` with parallel slots was
-  *ahead* of fak's pure-Go CPU forward pass on raw single-stream tok/s (decode ≈0.46x, prefill
-  ≈0.15x on M3 Q8_0, per `M3-LLAMACPP-RESULTS.md`), so the 4.1x was strictly a *work-elimination*
-  ratio inside one engine.
+  In the 2026-06-23 CPU baseline (`experiments/model-ladder/qwen25-1.5b-q8-cpu-parity-m3pro.json`),
+  single-stream `llama-bench` (`-ngl 0`, 12 threads) was *ahead* of fak's pure-Go CPU forward pass
+  on Apple M3 Pro: decode 52.4 vs 38.1 tok/s, prefill 412.5 vs 240.4 tok/s, so the 4.1x was strictly
+  a *work-elimination* ratio inside one engine. (Corrected 2026-12-07: the llama arm is single-stream
+  `llama-bench`, not `llama-server` with parallel slots; the older 0.46x/0.15x run has no in-tree raw output.)
   
   **September 2026 evidence correction:** The cited 7.61 versus 7.38 tok/s row is a
   [SIMULATED #2723 fixture](../../notes/MAC-THREEWAY-BENCH-2026-09-03.md), not physical Metal parity.
@@ -82,13 +84,17 @@ streams), while each agent keeps ownership of its own KV span.
   (412.5 versus 1,732.5 seconds). The [agentic comparison note](../../notes/MAC-AGENTIC-4X-QWEN38-2026-09-05.md)
   classifies the multi-turn results as analytical projections, not a physical session.
   The original work-elimination measurements above retain their stated scope.
-- **It is not a hosted-API win.** If you just call a hosted endpoint you get fak's safety floor
-  and none of these savings — the reuse win is a self-hosted, read-heavy-fleet property.
+- **It is not shown to be a hosted-API win.** No hosted-API arm was measured; the savings are
+  measured only for self-hosted arms A–C on one box (corrected 2026-12-07).
 - **It is not "less work" across the whole scaling sweep at 4x.** On the smaller SmolLM2-135M
-  sweep the vs-tuned (B/C) number sits at **~2.4–2.7x**. The headline reaches 4.1x because it
-  uses a 4x-larger prefix (P=2048), which raises the prefix-reuse component. The repo's standing
-  honesty bound for the vs-tuned win is **~2–3x** (consistent with ~2–2.5x versus a tuned SGLang
-  in `TURN-TAX-RESULTS.md`). Quote 4.1x as *this session's* number, not a universal constant.
+  runs (P=512, C=4, D=24, R=48) the raw vs-tuned (B/C) ratios are 2.48 at T=10 and 2.19 at T=20
+  (`experiments/session/smoke-smollm2.json`). The T=8/16/32 table, including 1.24 at T=32, has no raw
+  file (corrected 2026-12-07: the earlier "~2.4–2.7x" range is restated from raw cells). The headline
+  (Qwen2.5-1.5B, T=50, C=5, P=2048, D=32, R=64) and the SmolLM2 runs differ in model, length, agent
+  count and prefix together, so no run isolates the prefix effect (corrected 2026-12-07: causal
+  attribution of 4.1x to P=2048 removed). No raw-backed universal vs-tuned bound exists;
+  `TURN-TAX-RESULTS.md`'s 2–3 bound cites an untracked BRAINSTORM note on a different axis (corrected
+  2026-12-07). Quote 4.1x as *this session's* number, not a universal constant.
 - **No single lever is novel.** Continuous batching, prefix/KV reuse, and prompt caching are all
   established. The contribution is the integrated kernel that delivers them correctly in one
   binary while preserving per-agent KV ownership (each agent can `Evict`/`Clone` its own span).
@@ -110,9 +116,10 @@ pass), so it is *computed* from `prefillCost(L)` sampled **live** at lengths acr
 — which captures prefill attention's real O(L²) growth (at L=2816 the measured cost is **2.9x**
 a linear extrapolation from L=256, so a linear model would badly under-price it). A `-validate`
 pass runs arm A fully live at small scale and confirms the projection:
-`anchored_computed_over_live = 1.004`, `decode_A_over_B = 1.001`. Arms **B and C are fully
-live**. So the flattering direction (arm A) is the one that is checked hardest against a live
-run — the opposite of inflation.
+`anchored_computed_over_live = 1.004` (unanchored raw ratio 1.178). Arms **B and C are fully live**
+at headline scale. The validation run is smaller (T=6, C=2, P=512, D=24, R=48), and its anchor is
+fitted per run (1.562 at headline, 0.853 in validation). Arm A was never run live at T=50 x C=5, so
+the claim that arm A is "checked hardest against a live run" overstates the evidence (corrected 2026-12-07).
 
 ## The floor that does not depend on any of this
 
@@ -142,8 +149,8 @@ go test ./internal/model/ -run 'TestBatchedDecodeMatchesSerial|TestBatchFromPref
 - The workload is **synthetic-but-fixed** (`cmd/sessionbench` shapes), not a captured
   production trace. The numbers are exact for that workload; a different shape shifts them.
 - Arm A is **computed-from-measurement** (validated live at small scale); arms B and C are live.
-- The 4.1x is *this* session (P=2048); the durable vs-tuned bound is ~2–3x. Do not carry 4.1x as
-  a constant.
+- The 4.1x is *this* session (P=2048); no raw-backed durable vs-tuned bound exists (corrected
+  2026-12-07). Do not carry 4.1x as a constant.
 - fak is **not faster than llama.cpp** on raw throughput. This is a reuse axis, not a race.
 
 ---

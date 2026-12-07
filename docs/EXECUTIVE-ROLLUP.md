@@ -48,7 +48,7 @@ with until it is. The live strategic goal (GLM-5.2 in fak's own kernel) is on-tr
   one you harden for a fleet.
 - **Bit-exact mid-run KV eviction.** fak can cut a poisoned tool result out of the *middle* of
   a live KV cache and the model behaves as if it never saw it (`max|delta| = 0.000`, with a
-  non-vacuity control). No shipped serving engine does mid-run eviction. _Honest fence: the
+  non-vacuity control). No shipped serving engine does mid-run eviction (a fak-authored survey in `docs/adoption/compare/matrix.md`, not a raw-verified check of every engine; corrected 2026-12-07). _Honest fence: the
   v1 deletion certificate is self-attesting (integrity, not third-party independence)._
 - **Mature, honestly-mapped product surface.** 11 durable laptop-runnable products, 13 more
   usable, 21 witnessed subsystems with no direct command yet; 100% concept coverage,
@@ -91,9 +91,11 @@ with until it is. The live strategic goal (GLM-5.2 in fak's own kernel) is on-tr
   tested** (`52dfea0d`); the live cache number is **PENDING — `not yet`**, residual is
   datacenter GPU access (#1012). [UNVERIFIED/pending — *not* simulated; there is simply no
   number yet.]
-- **Why route around, not through:** GLM-5.2 in-kernel decodes at **~0.03–0.17 tok/s** under
-  CPU-offload — a real, witnessed MoE expert-GEMM bandwidth wall (#996/#971), ~1000× slower
-  than a resident path. This is a host cost, never attributed to a fak action. The proof
+- **Why route around, not through:** GLM-5.2 in-kernel decode under CPU-offload is expected at
+  **~0.03–0.17 tok/s** (live decode not yet measured; no raw fak-kernel decode artifact exists).
+  The only resident baseline on record is llama.cpp on 8 GPUs at 23.2 tok/s, a different engine,
+  so no multiplier is stated (corrected 2026-12-07: the earlier "~1000×" figure had no raw basis).
+  This is a host cost, never attributed to a fak action. The proof
   routes around it via cache value on an already-solved ticket. [OBSERVED — box reading.]
 - **Open caveat:** GLM-5.2 *output correctness* on current code is unverified (the strong
   HF-oracle tests skip — no torch on the box). The cache-value witness only matters if output
@@ -103,8 +105,10 @@ with until it is. The live strategic goal (GLM-5.2 in fak's own kernel) is on-tr
 ## Positioning
 
 - **fak does not compete on raw token throughput.** As a gateway fronting SGLang it trails
-  raw SGLang **0.75× at peak** (1085.6 vs 1451.6 tok/s, Qwen3.6-27B, 64-concurrent) — the
-  gateway/adjudication tax, converging to ~3% at saturation. Naming this gap pre-empts the
+  raw SGLang at peak (1085.6 vs 1451.6 completion tok/s, Qwen3.6-27B, 64-concurrent; counted over
+  marker-compliant responses, 55/64 vs 59/64 ok). This is one sweep with no pass-through control,
+  so the gap is not isolated to the gateway (corrected 2026-12-07: the earlier "~3% at saturation"
+  convergence rests on a single C=128 point and is struck). Naming this gap pre-empts the
   "your benchmark is naive" attack; fak's field is governance/containment that *fronts*
   vLLM/SGLang/llama.cpp, not a faster engine. [WITNESSED]
 - The genuine moat: in-kernel capability floor + bit-exact KV reuse + the honesty ledger —

@@ -22,7 +22,7 @@ New here? [Install fak for your platform](INSTALL.md#local-model-setup) first.
 
 These losses are published next to the wins:
 
-- Serving one request at a time (`C1_p512_d128`), the realugbun llama.cpp fork decodes faster after the first token (119.50 vs 115.16 tok/s).
+- Serving one request at a time (`C1_p512_d128`), the realugbun llama.cpp fork decodes faster after the first token (HTTP decode 118.63 vs 102.45 tok/s; corrected 2026-12-07: the earlier 119.50 vs 115.16 figures had no raw artifact).
 - On a 16 GB RTX 5080, f16 KV hits an HTTP 500 cache limit above 19,456 positions. Runs over 16K need fp8 KV, which fak auto-selects.
 - A 14-task 32K fp8 eval scored pass@1 = 4/14, and all 14 tasks hit the 30-minute cap.
 - Multi-GPU serving (tensor and pipeline parallel) is still pending.
@@ -75,9 +75,9 @@ Set `FAK_INKLING2_SERVE_BATCH=0` to disable concurrent prefill batching (Inkling
 
 fak is a zero-Python Go+CUDA inference runtime and Live-Dev Inference Engine Framework. AI agents are the primary developers and operators. Human engineers set fail-closed policy floors and consume verified outcomes.
 
-- **Bundled Go+CUDA runtime (`fak up` / `fak serve`) `[HW-WITNESSED]`:** Fits `128K` context on a `16 GB` RTX 5080 with opt-in NVFP4 KV and `0 GiB` spill. It hits `59.28 tok/s` at `512K` FP8 decode and `944.53 tok/s` (`ctx=512`, `f16` KV, `C=16`) on RTX PRO 6000. It sustains `970–1,049` cluster `tok/s` across a 50-subagent A100 fanout (`91/91` ok). Single-stream short-context losses and pending multi-GPU TP/PP are published below.
+- **Bundled Go+CUDA runtime (`fak up` / `fak serve`) `[HW-WITNESSED]`:** Fits `128K` context on a `16 GB` RTX 5080 with opt-in NVFP4 KV and `0 GiB` spill. It hits `59.28 tok/s` at `512K` FP8 decode and `944.53 tok/s` (`ctx=512`, `f16` KV, `C=16`) on RTX PRO 6000. (Corrected 2026-12-07: a prior sentence on a 50-subagent A100 fanout at `970–1,049` cluster `tok/s` is removed; it had no tracked raw artifact.) Single-stream short-context losses and pending multi-GPU TP/PP are published below.
 - **Agent-operable live-dev control plane (`fak engine dev` / `pkg/enginekit`) `[SW-VERIFIED]` + `[HW-WITNESSED]` single-op GPU swap:** Agents get a SHA-256 content-hashed watcher and a parity-gated hot reload. Regressions roll back automatically (`reload.applied` / `reload.rolled_back`). The surface also includes SSE diagnostics (`/v1/engine/events?stream=1`), a self-describing schema (`/v1/engine/schema`), and a 9-tool MCP surface (`/v1/engine/mcp`). On RTX 5080 (`fak@51d4c3b6c4`), a live in-process `argmax_f32` CUDA PTX hot-swap matched `64/64` greedy tokens. The swap ran with `63` launches, `0 GiB` weight re-upload, and `14/14` probes at `426.54 -> 429.41 tok/s`. A broken PTX edit `rolled_back` with a `64/64` post-rollback match. This is a single-op uncaptured decode swap; CUDA-Graph multi-op swaps remain separate scope.
-- **Human-owned policy floors (`LockedFloors` & optional `fak guard`) `[SHIPPED]`:** These are fail-closed security invariants. Examples are `quarantine`, `zero_egress`, `tenant_isolation`, and `signed_receipts`. Drift is rejected with HTTP `403` `policy_violation` or MCP `isError: true`. Clamped `ControlGuardrails` and pinned `engine.lock.json` contracts back the floors. An optional structural tool-call floor (`default_open` with opt-in `fail_closed`) adds `362 ns` on an M3 Pro allow path, with `0/38` local model-free AgentDojo ASR.
+- **Human-owned policy floors (`LockedFloors` & optional `fak guard`) `[SHIPPED]`:** These are fail-closed security invariants. Examples are `quarantine`, `zero_egress`, `tenant_isolation`, and `signed_receipts`. Drift is rejected with HTTP `403` `policy_violation` or MCP `isError: true`. Clamped `ControlGuardrails` and pinned `engine.lock.json` contracts back the floors. An optional structural tool-call floor (`default_open` with opt-in `fail_closed`) with `0/38` local model-free AgentDojo ASR. (Corrected 2026-12-07: the M3 Pro `362 ns` allow-path latency is removed; the live measurement is still PENDING, and the 362 ns figure is a projected floor.)
 
 ## Live-Dev Engine Framework (`fak engine dev`)
 
@@ -99,29 +99,17 @@ See the [Engine Kit & live-dev guide](docs/engine-init.md) and the [RTX 5080 liv
 
 ![fak benchmark sweep: Inkling-2-Mini on Blackwell and AMD Vulkan gap, sorted from largest leads to where fak trails](visuals/61-hero-benchmark-sweep.png)
 
-On one RTX 5080 16 GB, `fak`’s CUDA engine decodes Inkling-2-Mini at 122.34 tok/s in-process (`kv=f16`, auto context 29,184). Over HTTP at 16K context (`C4_p2048_d256`), `fak` reaches 2,017.61 ms median TTFT. It also reaches 130.44 tok/s aggregate E2E output. That leads the `realugbun/llama.cpp` fork (3,718.34 ms / 122.47 tok/s) and stock `llama.cpp` (4,683.83 ms / 115.69 tok/s).
+On one RTX 5080 16 GB, `fak`’s CUDA engine decodes Inkling-2-Mini at 122.34 tok/s in-process (`kv=f16`, auto context 29,184). Over HTTP at 16K context (`C4_p2048_d256`), `fak` reaches 2,017.61 ms median TTFT. It also reaches 130.44 tok/s aggregate E2E output. That leads the `realugbun/llama.cpp` fork (3,718.34 ms / 122.47 tok/s) and stock `llama.cpp` (4,683.83 ms / 115.69 tok/s) (`-np 4 -c 16384 -fa on`; llama KV dtype and run window not recorded; the receipt is fak v0.60.0; corrected 2026-12-07).
 
-Single-stream served decode trails `realugbun` on post-first rate (115.16 vs 119.50 tok/s at `C1_p512_d128`). `fak` leads on TTFT (132.93 vs 203.79 ms). It also leads on aggregate E2E (103.58 vs 101.06 tok/s).
+Single-stream served decode at `C1_p512_d128` trails `realugbun` (HTTP decode 102.45 vs 118.63 tok/s). `realugbun` also leads on TTFT (267.81 vs 274.35 ms) and aggregate E2E (95.62 vs 84.54 tok/s) (`docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md`; corrected 2026-12-07: the earlier fak-leads TTFT and E2E figures had no raw artifact, and the only raw C1 sweep shows fak trailing).
 
-On `sm_120f`, NVFP4 W4A4 prefill reads a 512-token prompt at 5,861 tok/s against 3,012 for the fork. At 512K context on an RTX PRO 6000 (`sm_120`), `fak` decodes FP8 KV at 59.28 tok/s. That is `1.23×` `realugbun` (48.26) and `1.72×` stock (34.39). At `C=16` (`ctx=512`, `f16` KV) it reaches `944.53 tok/s`.
+On `sm_120f`, NVFP4 W4A4 prefill reads a 512-token prompt at 5,861 tok/s against 3,012 for the fork. At 512K context on an RTX PRO 6000 (`sm_120`, same-window runs), `fak` decodes FP8 KV at `59.28 tok/s` and f16 KV at `45.12 tok/s`, against `48.26 tok/s` for `realugbun` (f16) and `34.39 tok/s` for stock `llama.cpp` (f16) (corrected 2026-12-07: the earlier ratios paired fak FP8 KV against f16 baselines; at matched f16 KV fak trails the fork). At `C=16` (`ctx=512`, `f16` KV) it reaches `944.53 tok/s`.
 
 Published caveats follow. RTX 5080 16K `f16` KV hits an `HTTP 500` cache limit above 19,456 positions, so `>16K` coding runs need `fp8` KV auto-selection. A 14-task 32K `fp8` eval scored `pass@1 = 4/14`, and `14/14` hit the 30m cap. Speculative decode stays opt-in and off by default (`f32` oracle 294–326 tok/s). Multi-GPU TP/PP and pure `internal/metalgemm` resident Metal receipts remain pending. See the [benchmark index](docs/benchmarks/README.md), [512K Blackwell results](docs/benchmarks/published/rtx6000-inkling2-512k-20261128/RESULTS.md), and [RTX 5080 results](docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md).
 
-![Aggregate prompt throughput for fak and the realugbun fork at 2, 4, and 8 concurrent requests on an RTX 5080. The table below gives the measured rates.](visuals/inkling2-cuda-prefill.svg)
+Corrected 2026-12-07: the concurrent-prefill table (2/4/8 requests, 6,037.586 / 6,038.160 / 6,033.886 fak prompt tok/s) and its chart were removed. No tracked raw run backs those rates or their ratios, so they are struck until a raw run is committed.
 
-| Concurrent requests | fak prompt tok/s | Fork prompt tok/s | Smaller half-run speedup |
-| ---: | ---: | ---: | ---: |
-| 2 | 6,037.586 | 3,337.363 | 1.802× |
-| 4 | 6,038.160 | 3,537.808 | 1.675× |
-| 8 | 6,033.886 | 3,648.577 | 1.633× |
-
-Measured on one 16 GB RTX 5080 (Inkling-2-Mini 26B hybrid MoE · `UD-Q3_K_XL` · `ctx=131,072` · 121k uncached tokens · opt-in `FAK_INKLING2_KV=nvfp4`).
-
-All 24/24 expert layers stay resident, with `0 GiB` CPU/PCIe spill versus 12/24 spilled on FP16.
-
-128k prefill runs `4.21×` faster (`283 -> 1,190 tok/s`), and wall time drops `4.10×` (`451s -> 110s`).
-
-Decode gains `+21.7%` (`13.9 -> 16.9 tok/s`) with exact 128k needle retrieval and 4/4 `llama.cpp` greedy match.
+Corrected 2026-12-07: the 128K NVFP4 prefill figures (`283 -> 1,190 tok/s`, `4.21×`, wall time `451s -> 110s`), the 24/24 expert-residency claim, and the `+21.7%` decode gain are removed. No tracked raw run covers them, and the prefill comparison is NVFP4 KV against FP16 KV on the same engine, so it is confounded.
 
 The `nvfp4` and `fp8` KV modes stay opt-in while needle-KL gating finishes.
 
