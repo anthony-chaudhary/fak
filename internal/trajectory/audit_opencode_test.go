@@ -117,8 +117,7 @@ func TestAuditOpenCodeSQLiteLimits(t *testing.T) {
 	if res, err := ReadOpenCodeSQLite(path, OpenCodeSQLiteLimits{MaxRecords: 2}); err != nil || res.LimitHit != "max_records" || res.Parsed+res.Unknown != 2 {
 		t.Fatalf("max_records: %v %+v", err, res)
 	}
-	// Byte limit: first pages only; the cut must be explicit, never silent.
-	for _, maxBytes := range []int64{1024, 1536, 2048} {
+	for _, maxBytes := range []int64{512, 1024, 1536} {
 		res, err := ReadOpenCodeSQLite(path, OpenCodeSQLiteLimits{MaxBytes: maxBytes})
 		if !res.Truncated || res.BytesRead != maxBytes || res.FileBytes != 2560 || res.SourceSHA256 == "" {
 			t.Fatalf("max_bytes %d: %+v", maxBytes, res)
@@ -129,6 +128,9 @@ func TestAuditOpenCodeSQLiteLimits(t *testing.T) {
 		if err != nil && !errors.Is(err, ErrOpenCodeSQLiteSchema) {
 			t.Fatalf("max_bytes %d: %v", maxBytes, err)
 		}
+	}
+	if res, err := ReadOpenCodeSQLite(path, OpenCodeSQLiteLimits{MaxBytes: 2048}); err != nil || res.Truncated || res.BytesRead != 2048 || res.Parsed != 7 {
+		t.Fatalf("max_bytes 2048 page-on-demand: %v %+v", err, res)
 	}
 }
 

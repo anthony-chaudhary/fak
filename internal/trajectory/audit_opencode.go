@@ -1,12 +1,14 @@
 package trajectory
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"math"
 	"os"
@@ -14,28 +16,14 @@ import (
 	"strings"
 )
 
-// OpenCode SQLite snapshot reader (reader leaf of #12153).
-//
-// The module carries no SQLite driver, so this is a minimal pure-Go reader of
-// the on-disk format: it opens the file read-only, reads at most MaxBytes,
-// walks table b-trees, and never writes, locks, or replays a -wal sidecar.
-// Production audit dispatch is a separate leaf; nothing here is wired into
-// RunAudit.
-
-// OpenCodeSQLiteLimits bounds one snapshot read. Zero values mean "default"
-// for MaxBytes and "unbounded" for the others.
 type OpenCodeSQLiteLimits struct {
-	MaxBytes    int64 // bytes of the file read and digested (default 64 MiB)
-	MaxSessions int   // distinct sessions admitted (0 = unlimited)
-	MaxRecords  int   // message+part rows examined (0 = unlimited)
-	SinceMillis int64 // inclusive lower bound on row time_created (0 = none)
-	UntilMillis int64 // exclusive upper bound on row time_created (0 = none)
+	MaxBytes    int64
+	MaxSessions int
+	MaxRecords  int
+	SinceMillis int64
+	UntilMillis int64
 }
 
-const openCodeSQLiteDefaultMaxBytes = 64 << 20
-
-// OpenCodeUsage is one assistant message's token usage. Tokens is nil when the
-// message carried no usage (never an invented zero).
 type OpenCodeUsage struct {
 	SessionID string       `json:"session_id"`
 	MessageID string       `json:"message_id"`
@@ -43,11 +31,9 @@ type OpenCodeUsage struct {
 	Tokens    *AuditTokens `json:"tokens,omitempty"`
 	Reasoning *int64       `json:"reasoning_tokens,omitempty"`
 	Exact     bool         `json:"exact"`
-	Source    string       `json:"source"` // "message.data.tokens" or "missing"
+	Source    string       `json:"source"`
 }
 
-// OpenCodeToolOutcome is one tool part. Failed is true only for status "error".
-// Status is preserved verbatim, so "running"/unknown states stay visible.
 type OpenCodeToolOutcome struct {
 	SessionID string `json:"session_id"`
 	MessageID string `json:"message_id"`
@@ -58,16 +44,14 @@ type OpenCodeToolOutcome struct {
 	Failed    bool   `json:"failed"`
 }
 
-// OpenCodeSQLiteResult is the parsed snapshot. Every examined row is counted
-// in exactly one of Parsed or Unknown.
 type OpenCodeSQLiteResult struct {
-	SourceSHA256   string                `json:"source_sha256"` // digest of the bytes read
+	SourceSHA256   string                `json:"source_sha256"`
 	BytesRead      int64                 `json:"bytes_read"`
 	FileBytes      int64                 `json:"file_bytes"`
-	Truncated      bool                  `json:"truncated"` // file exceeded MaxBytes or a page lay beyond the read
+	Truncated      bool                  `json:"truncated"`
 	LimitHit       string                `json:"limit_hit,omitempty"`
-	SchemaVersion  string                `json:"schema_version"` // "user_version=N tables=a,b,c"
-	WALPresent     bool                  `json:"wal_mode"`       // header says WAL: the -wal sidecar is NOT read
+	SchemaVersion  string                `json:"schema_version"`
+	WALPresent     bool                  `json:"wal_mode"`
 	Sessions       []string              `json:"sessions"`
 	Usage          []OpenCodeUsage       `json:"usage"`
 	Tools          []OpenCodeToolOutcome `json:"tools"`
@@ -76,16 +60,16 @@ type OpenCodeSQLiteResult struct {
 	UnknownReasons map[string]int        `json:"unknown_reasons,omitempty"`
 }
 
-// ErrOpenCodeSQLiteSchema is returned (wrapped) when the file is not a SQLite
-// database or lacks the message/part tables with the columns this reader needs.
 var ErrOpenCodeSQLiteSchema = errors.New("opencode sqlite: unsupported schema")
 
-// ReadOpenCodeSQLite parses a bounded read-only snapshot at path.
+var errSQLiteStopWalk = errors.New("sqlite stop walk")
+
 func ReadOpenCodeSQLite(path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
+	return ReadOpenCodeSQLiteContext(context.Background(), path, lim)
+}
+
+func ReadOpenCodeSQLiteContext(ctx context.Context, path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
 	var res OpenCodeSQLiteResult
-	if lim.MaxBytes <= 0 {
-		lim.MaxBytes = openCodeSQLiteDefaultMaxBytes
-	}
 	f, err := os.OpenFile(path, os.O_RDONLY, 0)
 	if err != nil {
 		return res, err
@@ -95,39 +79,75 @@ func ReadOpenCodeSQLite(path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteRe
 	if err != nil {
 		return res, err
 	}
-	res.FileBytes = st.Size()
-	data, err := io.ReadAll(io.LimitReader(f, lim.MaxBytes))
-	if err != nil {
-		return res, err
-	}
-	res.BytesRead = int64(len(data))
-	sum := sha256.Sum256(data)
-	res.SourceSHA256 = hex.EncodeToString(sum[:])
-	res.Truncated = res.FileBytes > res.BytesRead
+	return ReadOpenCodeSQLiteReaderAt(ctx, f, st.Size(), lim)
+}
 
-	db, err := openSQLiteImage(data)
+func ReadOpenCodeSQLiteReaderAt(ctx context.Context, r io.ReaderAt, fileSize int64, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteResult, error) {
+	var res OpenCodeSQLiteResult
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	res.FileBytes = fileSize
+	db, err := openSQLiteReader(ctx, r, fileSize, lim.MaxBytes)
+	finalize := func() {
+		if db == nil {
+			return
+		}
+		res.BytesRead = db.bytesRead
+		if db.bytesRead > 0 {
+			res.SourceSHA256 = hex.EncodeToString(db.hash.Sum(nil))
+		}
+		if db.truncated {
+			res.Truncated = true
+		}
+		if db.limitHit != "" && res.LimitHit == "" {
+			res.LimitHit = db.limitHit
+		}
+	}
 	if err != nil {
+		finalize()
 		return res, err
 	}
 	res.WALPresent = db.wal
-	master, err := db.scan(1)
-	if err != nil {
+
+	var master []sqliteRow
+	if err := db.walkTable(1, -1, 0, 0, func(row sqliteRow) (bool, error) {
+		master = append(master, row)
+		return false, nil
+	}); err != nil {
+		finalize()
+		if isSQLiteContextErr(err) {
+			return res, err
+		}
 		return res, fmt.Errorf("%w: sqlite_master: %v", ErrOpenCodeSQLiteSchema, err)
 	}
+
 	type table struct {
 		root int
 		cols []string
 	}
 	tables := map[string]table{}
+	timeIndexes := map[string]int{}
 	var names []string
 	for _, row := range master {
-		if len(row.cols) < 5 || row.cols[0].str() != "table" {
+		if len(row.cols) < 5 {
 			continue
 		}
-		name := row.cols[1].str()
-		root, _ := row.cols[3].asInt()
-		tables[name] = table{root: int(root), cols: sqliteColumnNames(row.cols[4].str())}
-		names = append(names, name)
+		switch row.cols[0].str() {
+		case "table":
+			name := row.cols[1].str()
+			root, _ := row.cols[3].asInt()
+			tables[name] = table{root: int(root), cols: sqliteColumnNames(row.cols[4].str())}
+			names = append(names, name)
+		case "index":
+			tbl := row.cols[2].str()
+			root, _ := row.cols[3].asInt()
+			if root > 0 && sqliteIndexLeadsWithAscCol(row.cols[4].str(), "time_created") {
+				if _, exists := timeIndexes[tbl]; !exists {
+					timeIndexes[tbl] = int(root)
+				}
+			}
+		}
 	}
 	sort.Strings(names)
 	res.SchemaVersion = fmt.Sprintf("user_version=%d tables=%s", db.userVersion, strings.Join(names, ","))
@@ -151,10 +171,12 @@ func ReadOpenCodeSQLite(path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteRe
 	}
 	mi, err := need("message", msgT, "id", "session_id", "time_created", "data")
 	if err != nil {
+		finalize()
 		return res, err
 	}
 	pi, err := need("part", partT, "id", "message_id", "session_id", "time_created", "data")
 	if err != nil {
+		finalize()
 		return res, err
 	}
 
@@ -168,14 +190,14 @@ func ReadOpenCodeSQLite(path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteRe
 		res.UnknownReasons[reason]++
 	}
 	admit := func(sid string, created int64) (ok bool, stop bool) {
+		if (lim.SinceMillis > 0 && created < lim.SinceMillis) || (lim.UntilMillis > 0 && created >= lim.UntilMillis) {
+			return false, false
+		}
 		if lim.MaxRecords > 0 && examined >= lim.MaxRecords {
 			res.LimitHit = "max_records"
 			return false, true
 		}
 		examined++
-		if (lim.SinceMillis > 0 && created < lim.SinceMillis) || (lim.UntilMillis > 0 && created >= lim.UntilMillis) {
-			return false, false
-		}
 		if !sessions[sid] {
 			if lim.MaxSessions > 0 && len(sessions) >= lim.MaxSessions {
 				res.LimitHit = "max_sessions"
@@ -187,19 +209,45 @@ func ReadOpenCodeSQLite(path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteRe
 		return true, false
 	}
 
-	msgs, err := db.scan(msgT.root)
-	if err != nil {
-		res.Truncated = true
-		unknown("message_table_unreadable")
+	scanTable := func(tblName string, root, timeCol int, fn func(sqliteRow) (bool, error)) error {
+		if (lim.SinceMillis > 0 || lim.UntilMillis > 0) && timeIndexes[tblName] > 0 {
+			rowIDs, err := db.scanTimeIndexRange(timeIndexes[tblName], lim.SinceMillis, lim.UntilMillis)
+			if err != nil {
+				return err
+			}
+			sort.Slice(rowIDs, func(i, j int) bool { return rowIDs[i] < rowIDs[j] })
+			for i, rid := range rowIDs {
+				if i > 0 && rowIDs[i-1] == rid {
+					continue
+				}
+				row, found, err := db.lookupTableRowID(root, rid)
+				if err != nil {
+					return err
+				}
+				if !found {
+					continue
+				}
+				stop, err := fn(row)
+				if err != nil {
+					return err
+				}
+				if stop {
+					return nil
+				}
+			}
+			return nil
+		}
+		return db.walkTable(root, timeCol, lim.SinceMillis, lim.UntilMillis, fn)
 	}
-	for _, row := range msgs {
+
+	err = scanTable("message", msgT.root, mi[2], func(row sqliteRow) (bool, error) {
 		sid, created := row.col(mi[1]).str(), row.col(mi[2]).int()
 		ok, stop := admit(sid, created)
 		if stop {
-			break
+			return true, nil
 		}
 		if !ok {
-			continue
+			return false, nil
 		}
 		var m struct {
 			Role    string `json:"role"`
@@ -219,11 +267,11 @@ func ReadOpenCodeSQLite(path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteRe
 		}
 		if err := json.Unmarshal([]byte(row.col(mi[3]).str()), &m); err != nil {
 			unknown("message_data_not_json")
-			continue
+			return false, nil
 		}
 		if m.Role != "assistant" {
 			res.Parsed++
-			continue
+			return false, nil
 		}
 		u := OpenCodeUsage{SessionID: sid, MessageID: row.col(mi[0]).str(), Model: m.ModelID, Source: "missing"}
 		if u.Model == "" {
@@ -243,65 +291,92 @@ func ReadOpenCodeSQLite(path string, lim OpenCodeSQLiteLimits) (OpenCodeSQLiteRe
 		}
 		res.Usage = append(res.Usage, u)
 		res.Parsed++
+		return false, nil
+	})
+	if err != nil {
+		if isSQLiteContextErr(err) {
+			finalize()
+			return res, err
+		}
+		res.Truncated = true
+		unknown("message_table_unreadable")
 	}
 
-	parts, err := db.scan(partT.root)
-	if err != nil {
-		res.Truncated = true
-		unknown("part_table_unreadable")
+	if res.LimitHit != "max_records" {
+		err = scanTable("part", partT.root, pi[3], func(row sqliteRow) (bool, error) {
+			sid, created := row.col(pi[2]).str(), row.col(pi[3]).int()
+			ok, stop := admit(sid, created)
+			if stop {
+				return true, nil
+			}
+			if !ok {
+				return false, nil
+			}
+			var p struct {
+				Type   string `json:"type"`
+				CallID string `json:"callID"`
+				Tool   string `json:"tool"`
+				State  struct {
+					Status string `json:"status"`
+				} `json:"state"`
+			}
+			if err := json.Unmarshal([]byte(row.col(pi[4]).str()), &p); err != nil {
+				unknown("part_data_not_json")
+				return false, nil
+			}
+			switch p.Type {
+			case "tool":
+				res.Tools = append(res.Tools, OpenCodeToolOutcome{
+					SessionID: sid, MessageID: row.col(pi[1]).str(), PartID: row.col(pi[0]).str(),
+					CallID: p.CallID, Tool: p.Tool, Status: p.State.Status, Failed: p.State.Status == "error",
+				})
+				res.Parsed++
+			case "text", "reasoning", "step-start", "step-finish", "patch", "file", "snapshot", "agent", "compaction", "subtask", "retry":
+				res.Parsed++
+			default:
+				unknown("part_type_" + p.Type)
+			}
+			return false, nil
+		})
+		if err != nil {
+			if isSQLiteContextErr(err) {
+				finalize()
+				return res, err
+			}
+			res.Truncated = true
+			unknown("part_table_unreadable")
+		}
 	}
-	for _, row := range parts {
-		if res.LimitHit == "max_records" {
-			break
-		}
-		sid, created := row.col(pi[2]).str(), row.col(pi[3]).int()
-		ok, stop := admit(sid, created)
-		if stop {
-			break
-		}
-		if !ok {
-			continue
-		}
-		var p struct {
-			Type   string `json:"type"`
-			CallID string `json:"callID"`
-			Tool   string `json:"tool"`
-			State  struct {
-				Status string `json:"status"`
-			} `json:"state"`
-		}
-		if err := json.Unmarshal([]byte(row.col(pi[4]).str()), &p); err != nil {
-			unknown("part_data_not_json")
-			continue
-		}
-		switch p.Type {
-		case "tool":
-			res.Tools = append(res.Tools, OpenCodeToolOutcome{
-				SessionID: sid, MessageID: row.col(pi[1]).str(), PartID: row.col(pi[0]).str(),
-				CallID: p.CallID, Tool: p.Tool, Status: p.State.Status, Failed: p.State.Status == "error",
-			})
-			res.Parsed++
-		case "text", "reasoning", "step-start", "step-finish", "patch", "file", "snapshot", "agent", "compaction", "subtask", "retry":
-			res.Parsed++
-		default:
-			unknown("part_type_" + p.Type)
-		}
-	}
+
+	finalize()
 	return res, nil
 }
 
-// ---- minimal SQLite file-format reader (read-only, in-memory image) ----
+func isSQLiteContextErr(err error) bool {
+	return errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded)
+}
 
-type sqliteImage struct {
-	b           []byte
+const sqlitePageCacheCap = 256
+
+type sqliteReader struct {
+	ctx         context.Context
+	r           io.ReaderAt
+	fileSize    int64
+	maxBytes    int64
+	bytesRead   int64
+	truncated   bool
+	limitHit    string
+	hash        hash.Hash
 	pageSize    int
 	usable      int
 	userVersion uint32
 	wal         bool
+	cache       map[int][]byte
+	cacheOrder  []int
 }
 
 type sqliteValue struct {
-	kind byte // 'n' null, 'i' int, 'f' float, 't' text, 'b' blob
+	kind byte
 	i    int64
 	f    float64
 	s    string
@@ -331,46 +406,137 @@ func (r sqliteRow) col(i int) sqliteValue {
 	return r.cols[i]
 }
 
-func openSQLiteImage(b []byte) (*sqliteImage, error) {
-	if len(b) < 100 || string(b[:16]) != "SQLite format 3\x00" {
-		return nil, fmt.Errorf("%w: not a SQLite database", ErrOpenCodeSQLiteSchema)
+func openSQLiteReader(ctx context.Context, r io.ReaderAt, fileSize, maxBytes int64) (*sqliteReader, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
-	ps := int(binary.BigEndian.Uint16(b[16:18]))
+	db := &sqliteReader{
+		ctx:      ctx,
+		r:        r,
+		fileSize: fileSize,
+		maxBytes: maxBytes,
+		hash:     sha256.New(),
+		cache:    make(map[int][]byte, 32),
+	}
+	readPrefix := func(n int64) {
+		if n <= 0 {
+			return
+		}
+		buf := make([]byte, n)
+		nr, _ := r.ReadAt(buf, 0)
+		if nr > 0 {
+			db.bytesRead += int64(nr)
+			db.hash.Write(buf[:nr])
+		}
+	}
+	if fileSize < 100 {
+		n := fileSize
+		if maxBytes > 0 && n > maxBytes {
+			n = maxBytes
+			db.truncated = true
+			db.limitHit = "max_bytes"
+		}
+		readPrefix(n)
+		return db, fmt.Errorf("%w: not a SQLite database", ErrOpenCodeSQLiteSchema)
+	}
+	if maxBytes > 0 && maxBytes < 100 {
+		db.truncated = true
+		db.limitHit = "max_bytes"
+		readPrefix(maxBytes)
+		return db, fmt.Errorf("%w: header exceeds max_bytes %d", ErrOpenCodeSQLiteSchema, maxBytes)
+	}
+	var hdr [100]byte
+	nr, err := r.ReadAt(hdr[:], 0)
+	if err != nil && !(err == io.EOF && nr == 100) {
+		if nr > 0 {
+			db.bytesRead += int64(nr)
+			db.hash.Write(hdr[:nr])
+		}
+		db.truncated = true
+		return db, fmt.Errorf("%w: header read: %v", ErrOpenCodeSQLiteSchema, err)
+	}
+	if string(hdr[:16]) != "SQLite format 3\x00" {
+		db.bytesRead += int64(nr)
+		db.hash.Write(hdr[:nr])
+		return db, fmt.Errorf("%w: not a SQLite database", ErrOpenCodeSQLiteSchema)
+	}
+	ps := int(binary.BigEndian.Uint16(hdr[16:18]))
 	if ps == 1 {
 		ps = 65536
 	}
-	if ps < 512 || ps&(ps-1) != 0 {
-		return nil, fmt.Errorf("%w: bad page size %d", ErrOpenCodeSQLiteSchema, ps)
+	usable := ps - int(hdr[20])
+	if ps < 512 || ps&(ps-1) != 0 || usable < 480 {
+		db.bytesRead += int64(nr)
+		db.hash.Write(hdr[:nr])
+		return db, fmt.Errorf("%w: bad page size %d", ErrOpenCodeSQLiteSchema, ps)
 	}
-	if enc := binary.BigEndian.Uint32(b[56:60]); enc != 1 {
-		return nil, fmt.Errorf("%w: text encoding %d (only UTF-8)", ErrOpenCodeSQLiteSchema, enc)
+	if enc := binary.BigEndian.Uint32(hdr[56:60]); enc != 1 {
+		db.bytesRead += int64(nr)
+		db.hash.Write(hdr[:nr])
+		return db, fmt.Errorf("%w: text encoding %d (only UTF-8)", ErrOpenCodeSQLiteSchema, enc)
 	}
-	return &sqliteImage{
-		b: b, pageSize: ps, usable: ps - int(b[20]),
-		userVersion: binary.BigEndian.Uint32(b[60:64]), wal: b[18] == 2 || b[19] == 2,
-	}, nil
+	if maxBytes > 0 && maxBytes < int64(ps) {
+		db.truncated = true
+		db.limitHit = "max_bytes"
+		readPrefix(maxBytes)
+		return db, fmt.Errorf("%w: page 1 exceeds max_bytes %d", ErrOpenCodeSQLiteSchema, maxBytes)
+	}
+	db.pageSize = ps
+	db.usable = usable
+	db.userVersion = binary.BigEndian.Uint32(hdr[60:64])
+	db.wal = hdr[18] == 2 || hdr[19] == 2
+	return db, nil
 }
 
-func (db *sqliteImage) page(n int) ([]byte, error) {
+func (db *sqliteReader) page(n int) ([]byte, error) {
+	if err := db.ctx.Err(); err != nil {
+		return nil, err
+	}
 	if n < 1 {
 		return nil, errors.New("page number out of range")
 	}
-	off := (n - 1) * db.pageSize
-	if off+db.pageSize > len(db.b) {
-		return nil, fmt.Errorf("page %d beyond bytes read (truncated)", n)
+	if pg, ok := db.cache[n]; ok {
+		return pg, nil
 	}
-	return db.b[off : off+db.pageSize], nil
+	off := int64(n-1) * int64(db.pageSize)
+	if off < 0 || off+int64(db.pageSize) > db.fileSize {
+		db.truncated = true
+		return nil, fmt.Errorf("page %d beyond file size (truncated)", n)
+	}
+	if db.maxBytes > 0 && db.bytesRead+int64(db.pageSize) > db.maxBytes {
+		db.truncated = true
+		db.limitHit = "max_bytes"
+		return nil, fmt.Errorf("page %d beyond max_bytes %d (truncated)", n, db.maxBytes)
+	}
+	pg := make([]byte, db.pageSize)
+	nr, err := db.r.ReadAt(pg, off)
+	if nr > 0 {
+		db.bytesRead += int64(nr)
+		db.hash.Write(pg[:nr])
+	}
+	if err != nil && !(err == io.EOF && nr == db.pageSize) {
+		db.truncated = true
+		return nil, fmt.Errorf("read page %d: %w", n, err)
+	}
+	if len(db.cacheOrder) >= sqlitePageCacheCap {
+		evict := db.cacheOrder[0]
+		delete(db.cache, evict)
+		db.cacheOrder = db.cacheOrder[1:]
+	}
+	db.cache[n] = pg
+	db.cacheOrder = append(db.cacheOrder, n)
+	return pg, nil
 }
 
-// scan returns every row of the table b-tree rooted at page root, in rowid
-// (source) order. Rows already collected are returned alongside any error.
-func (db *sqliteImage) scan(root int) ([]sqliteRow, error) {
-	var rows []sqliteRow
-	err := db.walk(root, 0, &rows)
-	return rows, err
+func (db *sqliteReader) walkTable(root, timeCol int, sinceMillis, untilMillis int64, fn func(sqliteRow) (bool, error)) error {
+	err := db.walkTablePage(root, 0, timeCol, sinceMillis, untilMillis, fn)
+	if errors.Is(err, errSQLiteStopWalk) {
+		return nil
+	}
+	return err
 }
 
-func (db *sqliteImage) walk(pn, depth int, rows *[]sqliteRow) error {
+func (db *sqliteReader) walkTablePage(pn, depth, timeCol int, sinceMillis, untilMillis int64, fn func(sqliteRow) (bool, error)) error {
 	if depth > 40 {
 		return errors.New("b-tree too deep")
 	}
@@ -386,33 +552,323 @@ func (db *sqliteImage) walk(pn, depth int, rows *[]sqliteRow) error {
 	n := int(binary.BigEndian.Uint16(pg[hdr+3 : hdr+5]))
 	switch kind {
 	case 0x0d:
+		filterTime := timeCol >= 0 && (sinceMillis > 0 || untilMillis > 0)
 		for i := 0; i < n; i++ {
 			p := hdr + 8 + 2*i
 			if p+2 > len(pg) {
 				return errors.New("cell pointer outside page")
 			}
-			row, err := db.leafCell(pg, int(binary.BigEndian.Uint16(pg[p:p+2])))
+			off := int(binary.BigEndian.Uint16(pg[p : p+2]))
+			if filterTime {
+				if val, ok := sqliteLeafCellPrefixInt(pg, off, db.usable, timeCol); ok {
+					if (sinceMillis > 0 && val < sinceMillis) || (untilMillis > 0 && val >= untilMillis) {
+						continue
+					}
+				}
+			}
+			row, err := db.leafCell(pg, off)
 			if err != nil {
 				return err
 			}
-			*rows = append(*rows, row)
+			stop, err := fn(row)
+			if err != nil {
+				return err
+			}
+			if stop {
+				return errSQLiteStopWalk
+			}
 		}
 	case 0x05:
 		for i := 0; i < n; i++ {
 			p := hdr + 12 + 2*i
+			if p+2 > len(pg) {
+				return errors.New("interior cell pointer outside page")
+			}
 			off := int(binary.BigEndian.Uint16(pg[p : p+2]))
 			if off+4 > len(pg) {
 				return errors.New("interior cell outside page")
 			}
-			if err := db.walk(int(binary.BigEndian.Uint32(pg[off:off+4])), depth+1, rows); err != nil {
+			if err := db.walkTablePage(int(binary.BigEndian.Uint32(pg[off:off+4])), depth+1, timeCol, sinceMillis, untilMillis, fn); err != nil {
 				return err
 			}
 		}
-		return db.walk(int(binary.BigEndian.Uint32(pg[hdr+8:hdr+12])), depth+1, rows)
+		return db.walkTablePage(int(binary.BigEndian.Uint32(pg[hdr+8:hdr+12])), depth+1, timeCol, sinceMillis, untilMillis, fn)
 	default:
 		return fmt.Errorf("page %d: unexpected b-tree page type 0x%02x", pn, kind)
 	}
 	return nil
+}
+
+func (db *sqliteReader) lookupTableRowID(root int, target int64) (sqliteRow, bool, error) {
+	pn := root
+	for depth := 0; depth <= 40; depth++ {
+		pg, err := db.page(pn)
+		if err != nil {
+			return sqliteRow{}, false, err
+		}
+		hdr := 0
+		if pn == 1 {
+			hdr = 100
+		}
+		kind := pg[hdr]
+		n := int(binary.BigEndian.Uint16(pg[hdr+3 : hdr+5]))
+		switch kind {
+		case 0x05:
+			var parseErr error
+			idx := sort.Search(n, func(i int) bool {
+				p := hdr + 12 + 2*i
+				if p+2 > len(pg) {
+					parseErr = errors.New("interior cell pointer outside page")
+					return true
+				}
+				off := int(binary.BigEndian.Uint16(pg[p : p+2]))
+				if off+4 >= len(pg) {
+					parseErr = errors.New("interior cell outside page")
+					return true
+				}
+				key, nk := sqliteVarint(pg[off+4:])
+				if nk == 0 {
+					parseErr = errors.New("bad interior cell varint")
+					return true
+				}
+				return key >= target
+			})
+			if parseErr != nil {
+				return sqliteRow{}, false, parseErr
+			}
+			if idx < n {
+				p := hdr + 12 + 2*idx
+				off := int(binary.BigEndian.Uint16(pg[p : p+2]))
+				pn = int(binary.BigEndian.Uint32(pg[off : off+4]))
+			} else {
+				pn = int(binary.BigEndian.Uint32(pg[hdr+8 : hdr+12]))
+			}
+		case 0x0d:
+			var parseErr error
+			idx := sort.Search(n, func(i int) bool {
+				p := hdr + 8 + 2*i
+				if p+2 > len(pg) {
+					parseErr = errors.New("cell pointer outside page")
+					return true
+				}
+				off := int(binary.BigEndian.Uint16(pg[p : p+2]))
+				if off >= len(pg) {
+					parseErr = errors.New("cell offset outside page")
+					return true
+				}
+				_, n1 := sqliteVarint(pg[off:])
+				rowid, n2 := sqliteVarint(pg[off+n1:])
+				if n1 == 0 || n2 == 0 {
+					parseErr = errors.New("bad cell varint")
+					return true
+				}
+				return rowid >= target
+			})
+			if parseErr != nil {
+				return sqliteRow{}, false, parseErr
+			}
+			if idx >= n {
+				return sqliteRow{}, false, nil
+			}
+			p := hdr + 8 + 2*idx
+			off := int(binary.BigEndian.Uint16(pg[p : p+2]))
+			_, n1 := sqliteVarint(pg[off:])
+			rowid, _ := sqliteVarint(pg[off+n1:])
+			if rowid != target {
+				return sqliteRow{}, false, nil
+			}
+			row, err := db.leafCell(pg, off)
+			return row, err == nil, err
+		default:
+			return sqliteRow{}, false, fmt.Errorf("page %d: unexpected table b-tree page type 0x%02x", pn, kind)
+		}
+	}
+	return sqliteRow{}, false, errors.New("b-tree too deep")
+}
+
+func (db *sqliteReader) scanTimeIndexRange(root int, sinceMillis, untilMillis int64) ([]int64, error) {
+	var rowIDs []int64
+	err := db.walkIndexPage(root, 0, sinceMillis, untilMillis, &rowIDs)
+	return rowIDs, err
+}
+
+func sqliteIndexKeyBounds(v sqliteValue, sinceMillis, untilMillis int64) (belowSince, atOrAboveUntil bool) {
+	switch v.kind {
+	case 'n':
+		return sinceMillis > 0, false
+	case 'i', 'f':
+		iv := v.int()
+		return sinceMillis > 0 && iv < sinceMillis, untilMillis > 0 && iv >= untilMillis
+	default:
+		return false, untilMillis > 0
+	}
+}
+
+func (db *sqliteReader) walkIndexPage(pn, depth int, sinceMillis, untilMillis int64, out *[]int64) error {
+	if depth > 40 {
+		return errors.New("index b-tree too deep")
+	}
+	pg, err := db.page(pn)
+	if err != nil {
+		return err
+	}
+	hdr := 0
+	if pn == 1 {
+		hdr = 100
+	}
+	kind := pg[hdr]
+	n := int(binary.BigEndian.Uint16(pg[hdr+3 : hdr+5]))
+	switch kind {
+	case 0x0a:
+		start := 0
+		if sinceMillis > 0 && n > 0 {
+			var parseErr error
+			start = sort.Search(n, func(i int) bool {
+				p := hdr + 8 + 2*i
+				if p+2 > len(pg) {
+					parseErr = errors.New("index cell pointer outside page")
+					return true
+				}
+				off := int(binary.BigEndian.Uint16(pg[p : p+2]))
+				cols, err := db.indexCell(pg, off, false)
+				if err != nil {
+					parseErr = err
+					return true
+				}
+				if len(cols) == 0 {
+					return false
+				}
+				below, _ := sqliteIndexKeyBounds(cols[0], sinceMillis, untilMillis)
+				return !below
+			})
+			if parseErr != nil {
+				return parseErr
+			}
+		}
+		for i := start; i < n; i++ {
+			p := hdr + 8 + 2*i
+			if p+2 > len(pg) {
+				return errors.New("index cell pointer outside page")
+			}
+			off := int(binary.BigEndian.Uint16(pg[p : p+2]))
+			cols, err := db.indexCell(pg, off, false)
+			if err != nil {
+				return err
+			}
+			if len(cols) < 2 {
+				continue
+			}
+			below, atOrAbove := sqliteIndexKeyBounds(cols[0], sinceMillis, untilMillis)
+			if atOrAbove {
+				return nil
+			}
+			if !below {
+				if rid, ok := cols[len(cols)-1].asInt(); ok {
+					*out = append(*out, rid)
+				}
+			}
+		}
+	case 0x02:
+		for i := 0; i < n; i++ {
+			p := hdr + 12 + 2*i
+			if p+2 > len(pg) {
+				return errors.New("interior index cell pointer outside page")
+			}
+			off := int(binary.BigEndian.Uint16(pg[p : p+2]))
+			if off+4 > len(pg) {
+				return errors.New("interior index cell outside page")
+			}
+			leftChild := int(binary.BigEndian.Uint32(pg[off : off+4]))
+			cols, err := db.indexCell(pg, off+4, true)
+			if err != nil {
+				return err
+			}
+			if len(cols) < 2 {
+				continue
+			}
+			below, atOrAbove := sqliteIndexKeyBounds(cols[0], sinceMillis, untilMillis)
+			if !below {
+				if err := db.walkIndexPage(leftChild, depth+1, sinceMillis, untilMillis, out); err != nil {
+					return err
+				}
+			}
+			if atOrAbove {
+				return nil
+			}
+			if !below {
+				if rid, ok := cols[len(cols)-1].asInt(); ok {
+					*out = append(*out, rid)
+				}
+			}
+		}
+		rightChild := int(binary.BigEndian.Uint32(pg[hdr+8 : hdr+12]))
+		return db.walkIndexPage(rightChild, depth+1, sinceMillis, untilMillis, out)
+	default:
+		return fmt.Errorf("page %d: unexpected index b-tree page type 0x%02x", pn, kind)
+	}
+	return nil
+}
+
+func (db *sqliteReader) indexCell(pg []byte, off int, _ bool) ([]sqliteValue, error) {
+	if off >= len(pg) {
+		return nil, errors.New("index cell offset outside page")
+	}
+	size, n1 := sqliteVarint(pg[off:])
+	if n1 == 0 || size < 0 {
+		return nil, errors.New("bad index cell varint")
+	}
+	payload, err := db.readPayload(pg, off+n1, size, true)
+	if err != nil {
+		return nil, err
+	}
+	return sqliteDecodeRecord(payload)
+}
+
+func sqliteLocalPayloadSize(size int64, usable int, isIndex bool) int {
+	x := usable - 35
+	if isIndex {
+		x = (usable-12)*64/255 - 23
+	}
+	if int(size) <= x {
+		return int(size)
+	}
+	m := (usable-12)*32/255 - 23
+	k := m + (int(size)-m)%(usable-4)
+	if k <= x {
+		return k
+	}
+	return m
+}
+
+func (db *sqliteReader) readPayload(pg []byte, start int, size int64, isIndex bool) ([]byte, error) {
+	u := db.usable
+	local := sqliteLocalPayloadSize(size, u, isIndex)
+	if start+local > len(pg) {
+		return nil, errors.New("cell payload outside page")
+	}
+	payload := append([]byte(nil), pg[start:start+local]...)
+	if local < int(size) {
+		if start+local+4 > len(pg) {
+			return nil, errors.New("overflow pointer outside page")
+		}
+		next := int(binary.BigEndian.Uint32(pg[start+local:]))
+		for len(payload) < int(size) {
+			if next == 0 {
+				return nil, errors.New("overflow chain ended early")
+			}
+			op, err := db.page(next)
+			if err != nil {
+				return nil, err
+			}
+			next = int(binary.BigEndian.Uint32(op[:4]))
+			take := int(size) - len(payload)
+			if take > u-4 {
+				take = u - 4
+			}
+			payload = append(payload, op[4:4+take]...)
+		}
+	}
+	return payload, nil
 }
 
 func sqliteVarint(b []byte) (int64, int) {
@@ -429,7 +885,86 @@ func sqliteVarint(b []byte) (int64, int) {
 	return 0, 0
 }
 
-func (db *sqliteImage) leafCell(pg []byte, off int) (sqliteRow, error) {
+func sqliteSerialSize(t int64) (int, bool) {
+	switch {
+	case t == 0, t == 8, t == 9:
+		return 0, true
+	case t >= 1 && t <= 4:
+		return int(t), true
+	case t == 5:
+		return 6, true
+	case t == 6, t == 7:
+		return 8, true
+	case t >= 12:
+		if t%2 == 1 {
+			return int((t - 13) / 2), true
+		}
+		return int((t - 12) / 2), true
+	default:
+		return 0, false
+	}
+}
+
+func sqliteLeafCellPrefixInt(pg []byte, off, usable, colIdx int) (int64, bool) {
+	if off >= len(pg) {
+		return 0, false
+	}
+	size, n1 := sqliteVarint(pg[off:])
+	_, n2 := sqliteVarint(pg[off+n1:])
+	if n1 == 0 || n2 == 0 || size < 0 {
+		return 0, false
+	}
+	start := off + n1 + n2
+	local := sqliteLocalPayloadSize(size, usable, false)
+	if start+local > len(pg) {
+		return 0, false
+	}
+	p := pg[start : start+local]
+	hlen, n := sqliteVarint(p)
+	if n == 0 || int(hlen) > len(p) {
+		return 0, false
+	}
+	bodyOff := int(hlen)
+	col := 0
+	for pos := n; pos < int(hlen); {
+		t, k := sqliteVarint(p[pos:])
+		if k == 0 {
+			return 0, false
+		}
+		sz, ok := sqliteSerialSize(t)
+		if !ok {
+			return 0, false
+		}
+		if col == colIdx {
+			if bodyOff+sz > len(p) {
+				return 0, false
+			}
+			b := p[bodyOff : bodyOff+sz]
+			switch {
+			case t == 8:
+				return 0, true
+			case t == 9:
+				return 1, true
+			case t >= 1 && t <= 6:
+				v := int64(int8(b[0]))
+				for _, c := range b[1:] {
+					v = v<<8 | int64(c)
+				}
+				return v, true
+			case t == 7:
+				return int64(math.Float64frombits(binary.BigEndian.Uint64(b))), true
+			default:
+				return 0, false
+			}
+		}
+		bodyOff += sz
+		col++
+		pos += k
+	}
+	return 0, false
+}
+
+func (db *sqliteReader) leafCell(pg []byte, off int) (sqliteRow, error) {
 	if off >= len(pg) {
 		return sqliteRow{}, errors.New("cell offset outside page")
 	}
@@ -438,43 +973,9 @@ func (db *sqliteImage) leafCell(pg []byte, off int) (sqliteRow, error) {
 	if n1 == 0 || n2 == 0 || size < 0 {
 		return sqliteRow{}, errors.New("bad cell varint")
 	}
-	start := off + n1 + n2
-	u := db.usable
-	x := u - 35
-	local := int(size)
-	if int(size) > x {
-		m := (u-12)*32/255 - 23
-		k := m + (int(size)-m)%(u-4)
-		if k <= x {
-			local = k
-		} else {
-			local = m
-		}
-	}
-	if start+local > len(pg) {
-		return sqliteRow{}, errors.New("cell payload outside page")
-	}
-	payload := append([]byte(nil), pg[start:start+local]...)
-	if local < int(size) {
-		if start+local+4 > len(pg) {
-			return sqliteRow{}, errors.New("overflow pointer outside page")
-		}
-		next := int(binary.BigEndian.Uint32(pg[start+local:]))
-		for len(payload) < int(size) {
-			if next == 0 {
-				return sqliteRow{}, errors.New("overflow chain ended early")
-			}
-			op, err := db.page(next)
-			if err != nil {
-				return sqliteRow{}, err
-			}
-			next = int(binary.BigEndian.Uint32(op[:4]))
-			take := int(size) - len(payload)
-			if take > u-4 {
-				take = u - 4
-			}
-			payload = append(payload, op[4:4+take]...)
-		}
+	payload, err := db.readPayload(pg, off+n1+n2, size, false)
+	if err != nil {
+		return sqliteRow{}, err
 	}
 	cols, err := sqliteDecodeRecord(payload)
 	return sqliteRow{rowid: rowid, cols: cols}, err
@@ -552,8 +1053,6 @@ func sqliteDecodeRecord(p []byte) ([]sqliteValue, error) {
 	return out, nil
 }
 
-// sqliteColumnNames extracts column names, in order, from a CREATE TABLE
-// statement. Table constraints are skipped.
 func sqliteColumnNames(ddl string) []string {
 	open, end := strings.Index(ddl, "("), strings.LastIndex(ddl, ")")
 	if open < 0 || end <= open {
@@ -588,4 +1087,53 @@ func sqliteColumnNames(ddl string) []string {
 		cols = append(cols, strings.Trim(f[0], "`\"[]'"))
 	}
 	return cols
+}
+
+func sqliteIndexLeadsWithAscCol(ddl, want string) bool {
+	open := strings.Index(ddl, "(")
+	if open < 0 {
+		return false
+	}
+	depth, end := 0, -1
+	for i := open; i < len(ddl); i++ {
+		switch ddl[i] {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 {
+				end = i
+			}
+		}
+		if end >= 0 {
+			break
+		}
+	}
+	if end <= open {
+		return false
+	}
+	if strings.Contains(strings.ToUpper(ddl[end+1:]), "WHERE") {
+		return false
+	}
+	first := ddl[open+1 : end]
+	if comma := strings.IndexByte(first, ','); comma >= 0 {
+		first = first[:comma]
+	}
+	if strings.ContainsAny(first, "()") {
+		return false
+	}
+	fields := strings.Fields(first)
+	if len(fields) == 0 {
+		return false
+	}
+	col := strings.Trim(fields[0], "`\"[]'")
+	if !strings.EqualFold(col, want) {
+		return false
+	}
+	for _, tok := range fields[1:] {
+		if strings.EqualFold(tok, "DESC") {
+			return false
+		}
+	}
+	return true
 }
