@@ -29,6 +29,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	computestrix "github.com/anthony-chaudhary/fak/internal/compute/strix"
+	"github.com/anthony-chaudhary/fak/internal/engine"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
 	"github.com/anthony-chaudhary/fak/internal/hfhub"
@@ -119,6 +120,7 @@ type serveRuntime struct {
 	toolPlugins     []toolplugin.Plugin
 	toolPreferences toolplugin.PreferenceLayers
 	srv             *gateway.Server
+	loopsCP         *engine.LoopsControlPlane
 	armCoordinator  *researcharm.Coordinator
 	qwen38Deps      *qwen38RuntimeDependencies
 	llamaProcess    qwen38ChildProcess
@@ -975,7 +977,7 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 		}
 		serveErrCh := make(chan error, 1)
 		go func() {
-			serveErrCh <- rt.srv.Serve(ctx, ln)
+			serveErrCh <- rt.serveLoopsHTTP(ctx, *sf.addr, ln)
 		}()
 		if err := rt.standbyWaitAndLoad(); err != nil {
 			must(err)
@@ -992,7 +994,7 @@ func (rt *serveRuntime) run(sf *serveFlags) int {
 		persistServeExitObservations("http")
 		return serveExitCode(ctx, os.Stderr)
 	}
-	if err := rt.srv.ListenAndServe(ctx, *sf.addr); err != nil && !errors.Is(err, http.ErrServerClosed) {
+	if err := rt.serveLoopsHTTP(ctx, *sf.addr, nil); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		must(err)
 	}
 	persistServeExitObservations("http")
