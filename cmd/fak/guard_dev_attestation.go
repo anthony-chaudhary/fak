@@ -134,10 +134,6 @@ func firstGuardNonEmpty(vals ...string) string {
 	return ""
 }
 
-func matchingGuardDevLease(ctx context.Context, workspace, lane string) (guardDOSLease, error) {
-	return matchingGuardDevLeaseFor(ctx, workspace, lane, guardDevLeaseIdentity{})
-}
-
 func matchingGuardDevLeaseFor(ctx context.Context, workspace, lane string, id guardDevLeaseIdentity) (guardDOSLease, error) {
 	b, err := guardDevLeaseLive(ctx, workspace)
 	if err != nil {

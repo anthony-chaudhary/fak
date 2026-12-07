@@ -834,19 +834,6 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	return 0
 }
 
-func runRemoteEngineClimb(
-	addr string,
-	component string,
-	plane enginekit.EnginePlane,
-	baseline string,
-	candidates []climb.HotReloadCandidate,
-	tournament bool,
-	concurrency int,
-	continueOnErr bool,
-) (climb.HotReloadClimbReport, error) {
-	return runRemoteEngineClimbWithTimeout(addr, component, plane, baseline, candidates, tournament, concurrency, continueOnErr, defaultRemoteClimbHTTPTimeout)
-}
-
 func runRemoteEngineClimbWithTimeout(
 	addr string,
 	component string,

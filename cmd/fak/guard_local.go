@@ -251,20 +251,6 @@ func guardProbeLocalBackend(client *http.Client, b localBackend) localProbeResul
 	return res
 }
 
-func guardNormalizeHost(host, defaultPort string) string {
-	h := strings.TrimSpace(host)
-	if h == "" {
-		return ""
-	}
-	if !strings.HasPrefix(h, "http://") && !strings.HasPrefix(h, "https://") {
-		if !strings.Contains(h, ":") && defaultPort != "" {
-			h = h + ":" + defaultPort
-		}
-		h = "http://" + h
-	}
-	return strings.TrimRight(h, "/")
-}
-
 // guardOllamaHostBase normalizes an OLLAMA_HOST value into a bare base URL fak can probe.
 // OLLAMA_HOST is conventionally a "host:port" or a full URL; an empty value means "use the
 // default". It returns "" when the value is empty (the caller keeps the 127.0.0.1:11434

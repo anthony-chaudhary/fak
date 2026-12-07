@@ -203,6 +203,7 @@ var dispatchFuncPrefixes = []string{
 	"func dispatchCoreVerbA",
 	"func dispatchCoreVerbB",
 	"func dispatchExtendedVerbA",
+	"func dispatchExtendedVerbBCacheAndOps",
 	"func dispatchExtendedVerbB",
 }
 

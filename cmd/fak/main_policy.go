@@ -70,14 +70,6 @@ func reloadPolicy(path string) (policy.Runtime, string, error) {
 	return loadAndApplyPolicyWithProfileLocked(path, "", true)
 }
 
-func reloadPolicyWithPrior(path string) (policy.Runtime, adjudicator.Policy, string, error) {
-	policyReloadMu.Lock()
-	defer policyReloadMu.Unlock()
-	prior := adjudicator.Default.PolicySnapshot()
-	rt, warning, err := loadAndApplyPolicyWithProfileLocked(path, "", true)
-	return rt, prior, warning, err
-}
-
 func loadAndApplyPolicyWithProfileLocked(path string, profile string, enforceWideningGate bool) (policy.Runtime, string, error) {
 	if path == "" {
 		return policy.Runtime{}, "", errors.New("policy reload requires --policy FILE")
