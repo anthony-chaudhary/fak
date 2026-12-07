@@ -579,7 +579,7 @@ type SampleParams struct {
 	// means unset / fall back to effort tier resolution.
 	ThinkingBudget *int
 	// RawPrompt asks a native planner to encode the request text without a chat
-	// template (the legacy /v1/completions wire). Only DeepSeek V4.1 honors it.
+	// template (the legacy /v1/completions wire and fak run --raw).
 	RawPrompt bool
 	// MaxAttempts overrides the planner's per-call retry attempt cap when > 0
 	// (disabling the multi-hour default retry backoff budget so multi-candidate

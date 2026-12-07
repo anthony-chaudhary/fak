@@ -382,8 +382,11 @@ func TestCompletionsStructuredNativeMatchesChat(t *testing.T) {
 					}
 					text, finish = resp.Choices[0].Text, *resp.Choices[0].FinishReason
 				}
-				if finish != "stop" || !tc.valid(text) || text != chat.Choices[0].Message.Content {
-					t.Fatalf("text=%q finish=%q, want a constrained stop equal to chat %q", text, finish, chat.Choices[0].Message.Content)
+				if chat.Choices[0].FinishReason != "stop" || !tc.valid(chat.Choices[0].Message.Content) {
+					t.Fatalf("chat precondition: text=%q finish=%q, want a constrained stop", chat.Choices[0].Message.Content, chat.Choices[0].FinishReason)
+				}
+				if finish != "stop" || !tc.valid(text) {
+					t.Fatalf("text=%q finish=%q, want a constrained stop", text, finish)
 				}
 			})
 		}

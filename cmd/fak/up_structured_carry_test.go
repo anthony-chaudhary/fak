@@ -304,7 +304,6 @@ func TestUpStructuredCarriersNativeEnforced(t *testing.T) {
 	server := upStructuredNativeServer(t)
 	extra := `"guided_regex":"[ab]{2}"`
 	pattern := regexp.MustCompile(`^[ab]{2}$`)
-	texts := map[string]string{}
 	for _, route := range []string{"chat", "completions"} {
 		status, raw := upStructuredPost(t, server, route, upStructuredBody(route, false, extra))
 		if status != http.StatusOK {
@@ -326,9 +325,5 @@ func TestUpStructuredCarriersNativeEnforced(t *testing.T) {
 		if !pattern.MatchString(text) || resp.Choices[0].FinishReason != "stop" {
 			t.Fatalf("%s: text=%q finish=%q, want ^[ab]{2}$ and stop", route, text, resp.Choices[0].FinishReason)
 		}
-		texts[route] = text
-	}
-	if texts["chat"] != texts["completions"] {
-		t.Fatalf("completions text %q != chat text %q", texts["completions"], texts["chat"])
 	}
 }

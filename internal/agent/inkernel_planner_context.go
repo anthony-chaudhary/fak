@@ -193,16 +193,16 @@ func (p *InKernelPlanner) RenderIncrementalContext(messages []Message, tools []T
 	return plan.Prompt, p.applyInKernelBOS(plan.IDs, sp), plan.Stats, nil
 }
 
-// applyInKernelBOS applies the GGUF-declared BOS policy for a raw DeepSeek V4.1
-// completion request, mirroring preparePrompt. An absent add_bos_token retains the
-// historical prepend. Explicit false suppresses it; an already-present BOS is never
-// duplicated. It is a no-op for every other renderer.
+// applyInKernelBOS applies the GGUF-declared BOS policy for a raw completion
+// request, mirroring preparePrompt. DeepSeek V4.1 retains its legacy prepend
+// when add_bos_token is absent; other families require explicit add_bos_token=true.
+// An already-present BOS is never duplicated.
 func (p *InKernelPlanner) applyInKernelBOS(ids []int, sp SampleParams) []int {
 	if p == nil || p.m == nil {
 		return ids
 	}
 	cfg := p.m.Cfg
-	if !inKernelRawV41Prompt(cfg, sp) || cfg.BOSTokenID == nil || (cfg.AddBOSToken != nil && !*cfg.AddBOSToken) {
+	if !inKernelRawPrompt(sp) || cfg.BOSTokenID == nil || !inKernelRawPromptAddsBOS(cfg) {
 		return ids
 	}
 	if len(ids) == 0 || ids[0] != *cfg.BOSTokenID {
@@ -220,6 +220,9 @@ func (p *InKernelPlanner) ApplyPromptShrink(ctx context.Context, messages []Mess
 // applyPromptShrinkResolved shares the already-resolved controls used to render
 // this prompt. It does not evaluate option closures or freeze caller-owned data.
 func (p *InKernelPlanner) applyPromptShrinkResolved(ctx context.Context, messages []Message, tools []ToolDef, sp SampleParams) ([]Message, []ToolDef, TypedPromptShrinkOutcome) {
+	if sp.RawPrompt {
+		return messages, tools, TypedPromptShrinkOutcome{}
+	}
 	compactBudget := p.compactHistoryBudget
 	if sp.CompactHistoryBudget != nil {
 		compactBudget = *sp.CompactHistoryBudget

@@ -197,7 +197,7 @@ func (s *turnkeyCompletionStream) fail(message, code string) {
 // adjudicated completion before emitting the terminal finish/usage chunk.
 func (s *turnkeyServer) handleCompletionsStream(w http.ResponseWriter, r *http.Request, req gateway.ChatRequest, modelID string, sp agent.StreamingPlanner) {
 	stream := newTurnkeyCompletionStream(w, modelID)
-	opts := append(turnkeyChatSampleOpts(req, s.plan.ContextBudgetTokens), agent.WithPerTokenStream(true))
+	opts := append(turnkeyChatSampleOpts(req, s.plan.ContextBudgetTokens), agent.WithPerTokenStream(true), agent.WithRawPrompt())
 	comp, err := sp.CompleteStream(turnkeyRequestContext(r.Context()), stream.contentDelta, req.Messages, req.Tools, opts...)
 	if err != nil {
 		if !stream.started {

@@ -210,7 +210,7 @@ func (s *turnkeyServer) handleCompletions(w http.ResponseWriter, r *http.Request
 	var usage agent.Usage
 
 	if !s.mock && s.planner != nil {
-		sampleOpts := turnkeyChatSampleOpts(chatReq, s.plan.ContextBudgetTokens)
+		sampleOpts := append(turnkeyChatSampleOpts(chatReq, s.plan.ContextBudgetTokens), agent.WithRawPrompt())
 		comp, err := s.planner.Complete(turnkeyRequestContext(r.Context()), chatReq.Messages, nil, sampleOpts...)
 		if err != nil {
 			s.writeInferenceError(w, err)

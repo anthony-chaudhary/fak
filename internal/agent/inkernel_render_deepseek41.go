@@ -207,16 +207,16 @@ func deepSeekV41ToolArguments(raw string) []deepSeekV41ToolArgument {
 	return out
 }
 
-// inKernelRenderPrompt is the text a native planner encodes for one request: the
-// raw V4.1 completion text, the V4.1 or Inkling-2 chat template, or ChatML for
-// every other family.
+// inKernelRenderPrompt is the text a native planner encodes for one request:
+// raw completion text when sp.RawPrompt is set, the V4.1 or Inkling-2 chat
+// template, or ChatML for every other family.
 func inKernelRenderPrompt(messages []Message, tools []ToolDef, cfg model.Config, sp SampleParams) string {
 	var toolChoice string
 	if json.Unmarshal(sp.ToolChoice, &toolChoice) == nil && toolChoice == "none" {
 		tools = nil
 	}
 	switch {
-	case inKernelRawV41Prompt(cfg, sp):
+	case inKernelRawPrompt(sp):
 		var b strings.Builder
 		for _, m := range messages {
 			b.WriteString(m.Content)

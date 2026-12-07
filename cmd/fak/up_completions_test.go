@@ -18,14 +18,20 @@ import (
 // /v1/completions wire wraps the prompt as one user message and returns a
 // text_completion object.
 type turnkeyCompletionPlanner struct {
-	messages [][]agent.Message
+	messages  [][]agent.Message
+	rawPrompt []bool
 }
 
 func (p *turnkeyCompletionPlanner) Model() string      { return "local" }
 func (p *turnkeyCompletionPlanner) ContextWindow() int { return 8192 }
 
-func (p *turnkeyCompletionPlanner) Complete(_ context.Context, messages []agent.Message, _ []agent.ToolDef, _ ...agent.SampleOpt) (*agent.Completion, error) {
+func (p *turnkeyCompletionPlanner) Complete(_ context.Context, messages []agent.Message, _ []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, error) {
 	p.messages = append(p.messages, append([]agent.Message(nil), messages...))
+	var sp agent.SampleParams
+	for _, o := range opts {
+		o(&sp)
+	}
+	p.rawPrompt = append(p.rawPrompt, sp.RawPrompt)
 	return &agent.Completion{
 		Message:      agent.Message{Role: agent.RoleAssistant, Content: "legacy wire says hello"},
 		FinishReason: "stop",
@@ -72,6 +78,47 @@ func TestTurnkeyCompletionsBufferedTextCompletionShape(t *testing.T) {
 	}
 	if m := p.messages[0][0]; m.Role != agent.RoleUser || m.Content != "hello" {
 		t.Errorf("wrapped message = %+v, want user/hello", m)
+	}
+	if len(p.rawPrompt) != 1 || !p.rawPrompt[0] {
+		t.Errorf("rawPrompt = %v, want [true]", p.rawPrompt)
+	}
+}
+
+type turnkeyRawStreamPlanner struct {
+	turnkeyCompletionPlanner
+	streamRaw []bool
+}
+
+func (p *turnkeyRawStreamPlanner) StreamingSupported() bool { return true }
+
+func (p *turnkeyRawStreamPlanner) CompleteStream(_ context.Context, sink agent.StreamSink, _ []agent.Message, _ []agent.ToolDef, opts ...agent.SampleOpt) (*agent.Completion, error) {
+	var sp agent.SampleParams
+	for _, o := range opts {
+		o(&sp)
+	}
+	p.streamRaw = append(p.streamRaw, sp.RawPrompt)
+	if err := sink("ok"); err != nil {
+		return nil, err
+	}
+	return &agent.Completion{
+		Message:      agent.Message{Role: agent.RoleAssistant, Content: "ok"},
+		FinishReason: "stop",
+		Usage:        agent.Usage{PromptTokens: 2, CompletionTokens: 1, TotalTokens: 3},
+	}, nil
+}
+
+func TestTurnkeyCompletionsStreamingSetsRawPrompt(t *testing.T) {
+	p := &turnkeyRawStreamPlanner{}
+	ts := newTurnkeyCompletionsTestServer(p)
+	defer ts.Close()
+
+	resp := postTurnkeyCompletion(t, ts.URL, `{"model":"local","prompt":"hello","stream":true,"max_tokens":4}`)
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", resp.StatusCode)
+	}
+	if len(p.streamRaw) != 1 || !p.streamRaw[0] {
+		t.Fatalf("stream rawPrompt = %v, want [true]", p.streamRaw)
 	}
 }
 

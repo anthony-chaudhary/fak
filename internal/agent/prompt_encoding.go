@@ -129,7 +129,7 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 	if err != nil {
 		return preparedPrompt{}, err
 	}
-	raw := inKernelRawV41Prompt(p.m.Cfg, sp)
+	raw := inKernelRawPrompt(sp)
 	var rendered string
 	var ids []int
 	var usedIncrementalMemo bool
@@ -144,7 +144,7 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 		segs := inKernelRenderDeepSeekV41ChatSegments(renderMessages, tools, sp)
 		rendered = joinPromptSegments(segs)
 		ids, err = p.tok.EncodeSegments(segs)
-	} else if p.hasContextLayerMemo() && len(images) == 0 {
+	} else if !raw && p.hasContextLayerMemo() && len(images) == 0 {
 		var stats ContextLayerStats
 		rendered, ids, stats, err = p.RenderIncrementalContext(renderMessages, tools, sp)
 		if err == nil {
@@ -205,11 +205,21 @@ func (p *InKernelPlanner) preparePrompt(ctx context.Context, messages []Message,
 	}, nil
 }
 
-// inKernelRawV41Prompt reports a raw-completion request on DeepSeek V4.1: the text
-// is encoded as is and follows the GGUF's declared BOS policy instead of the
-// ChatML template other families use.
-func inKernelRawV41Prompt(cfg model.Config, sp SampleParams) bool {
-	return sp.RawPrompt && cfg.IsDeepSeekV41()
+// inKernelRawPrompt reports a raw-completion request: the text is encoded as is
+// without a chat template and follows the model's declared BOS policy.
+func inKernelRawPrompt(sp SampleParams) bool {
+	return sp.RawPrompt
+}
+
+// inKernelRawPromptAddsBOS reports whether raw prompt encoding prepends BOS.
+// DeepSeek V4.1 keeps its legacy undeclared-BOS prepend; all other BPE families
+// require an explicit AddBOSToken=true so Qwen and similar models do not emit a
+// stray BOS.
+func inKernelRawPromptAddsBOS(cfg model.Config) bool {
+	if cfg.IsDeepSeekV41() {
+		return cfg.AddBOSToken == nil || *cfg.AddBOSToken
+	}
+	return cfg.AddBOSToken != nil && *cfg.AddBOSToken
 }
 
 // DeepSeekV41SegmentedPromptEnv opts V4.1 chat prompts into segmented encoding:
@@ -219,7 +229,7 @@ const DeepSeekV41SegmentedPromptEnv = "FAK_DEEPSEEK41_SEGMENTED_PROMPT"
 const deepSeekV41SegmentedRendererSuffix = "+segmented-v1"
 
 func deepSeekV41SegmentedPrompt(cfg model.Config, sp SampleParams) bool {
-	return cfg.IsDeepSeekV41() && !inKernelRawV41Prompt(cfg, sp) && os.Getenv(DeepSeekV41SegmentedPromptEnv) == "1"
+	return cfg.IsDeepSeekV41() && !inKernelRawPrompt(sp) && os.Getenv(DeepSeekV41SegmentedPromptEnv) == "1"
 }
 
 func joinPromptSegments(segs []tokenizer.Segment) string {
@@ -236,11 +246,17 @@ func joinPromptSegments(segs []tokenizer.Segment) string {
 }
 
 func inKernelPromptRendererID(cfg model.Config, sp SampleParams) string {
-	if inKernelRawV41Prompt(cfg, sp) {
-		if cfg.AddBOSToken == nil || *cfg.AddBOSToken {
-			return "deepseek41-raw-bos-v1"
+	if inKernelRawPrompt(sp) {
+		if cfg.IsDeepSeekV41() {
+			if inKernelRawPromptAddsBOS(cfg) {
+				return "deepseek41-raw-bos-v1"
+			}
+			return "deepseek41-raw-v1"
 		}
-		return "deepseek41-raw-v1"
+		if inKernelRawPromptAddsBOS(cfg) {
+			return "raw-bos-v1"
+		}
+		return "raw-v1"
 	}
 	if cfg.IsDeepSeekV41() {
 		return deepSeekV41ChatRendererID
@@ -298,7 +314,7 @@ func admitsNonThinkingKwargs(raw json.RawMessage) bool {
 }
 
 func (p *InKernelPlanner) admitDeepSeekV41ChatProfile(messages []Message, sp SampleParams) error {
-	if p.m != nil && p.m.Cfg.IsDeepSeekV41() && !inKernelRawV41Prompt(p.m.Cfg, sp) {
+	if p.m != nil && p.m.Cfg.IsDeepSeekV41() && !inKernelRawPrompt(sp) {
 		if (sp.ReasoningEffort != "" && sp.ReasoningEffort != EffortTierNone) ||
 			(sp.ThinkingBudget != nil && *sp.ThinkingBudget != 0) ||
 			(len(sp.ChatTemplateKwargs) != 0 && !admitsNonThinkingKwargs(sp.ChatTemplateKwargs)) {
@@ -331,7 +347,7 @@ func (p *InKernelPlanner) admitDeepSeekV41ChatProfile(messages []Message, sp Sam
 			return fmt.Errorf("%w: structured content requires a separate renderer", ErrDeepSeekV41ChatProfile)
 		}
 	}
-	if inKernelRawV41Prompt(p.m.Cfg, sp) {
+	if inKernelRawPrompt(sp) {
 		return nil
 	}
 	return nil
@@ -348,7 +364,7 @@ func (p *InKernelPlanner) promptRendererID(sp SampleParams) string {
 	if deepSeekV41SegmentedPrompt(p.m.Cfg, sp) {
 		legacy += deepSeekV41SegmentedRendererSuffix
 	}
-	if p.deepSeekV41ChatProfile == "" || inKernelRawV41Prompt(p.m.Cfg, sp) {
+	if p.deepSeekV41ChatProfile == "" || inKernelRawPrompt(sp) {
 		return legacy
 	}
 	return p.deepSeekV41ChatProfile + ":" + legacy
