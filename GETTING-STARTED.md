@@ -29,7 +29,7 @@ Download prebuilt binaries from the [latest release](https://github.com/anthony-
 The installer defaults to Apple Silicon Metal or Linux amd64 Vulkan, including
 AMD Strix Halo. The Vulkan archive requires GNU glibc 2.39+ (Ubuntu 24.04+),
 the system Vulkan loader, and a compatible GPU driver. CPU builds are secondary
-references (`--variant cpu`). The [v0.60.0 release](https://github.com/anthony-chaudhary/fak/releases/tag/v0.60.0)
+references (`--variant cpu`). The [latest release](https://github.com/anthony-chaudhary/fak/releases/latest)
 includes both GPU archives and their SHA-256 checksums. Missing assets produce an error with
 source-build or explicit CPU-reference instructions. Packaging does not establish
 model/GPU qualification.
@@ -50,8 +50,8 @@ go install github.com/anthony-chaudhary/fak/cmd/fak@latest
 This builds the latest release from source and includes Inkling-2-Mini. On Apple Silicon
 the Metal build requires CGo and the Xcode command line tools. Leave
 `CGO_ENABLED` at its default of 1. For a prebuilt binary, the installer
-downloads GitHub's Latest release. Set `FAK_VERSION=0.60.0` to pin it.
-For NVIDIA CUDA, use the published `ghcr.io/anthony-chaudhary/fak:0.60.0-cuda`
+downloads GitHub's Latest release. Set `FAK_VERSION=0.63.0` to pin it.
+For NVIDIA CUDA, use the published `ghcr.io/anthony-chaudhary/fak:0.63.0-cuda`
 image or build from source below.
 
 ### Build from source (contributors)

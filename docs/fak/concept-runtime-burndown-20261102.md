@@ -7,11 +7,21 @@ description: "These distinctions describe existing source behavior; they do not 
 
 These distinctions describe existing source behavior; they do not assert that a particular entrypoint invokes it.
 
+**You'll be able to:** tell KV pool capacity, session branches, and soft slots apart, and find the source for each.
+
+For the timing side of these numbers, see [GPU clock cycles](../explainers/gpu-cycles.md).
+
 ## KV pool and capacity
 
 `KVPoolConfig` specifies paged KV geometry, `NewKVPool` constructs a pool, and `KVPool` owns sequence mappings and physical-block allocation. `SharedTokenPool` accounts reserved and committed token capacity across streams; it is not the block mapping. `EvictLRU` reclaims physical KVPool blocks, while `trimBackendIdlePools` asks the planner backend to release idle allocations before retry.
 
 Sources: [`kv_pool.go`](../../internal/ctxmmu/kv_pool.go), [`allocator.go`](../../internal/ctxmmu/allocator.go), [`inkernel_planner.go`](../../internal/agent/inkernel_planner.go), [`inkernel_oom_retention.go`](../../internal/agent/inkernel_oom_retention.go).
+
+Locate the pool constructor from the shell:
+
+```bash
+rg -n "func NewKVPool" internal/ctxmmu
+```
 
 ## Session branches and soft slots
 

@@ -21,6 +21,8 @@ reads 25 µs at a 2,000 MHz clock and 20 µs at 2,500 MHz, but costs roughly
 the same 50,000 cycles at both. When you reason about whether a kernel is near
 its floor, think in cycles.
 
+**You'll be able to:** convert a kernel's GPU time into SM clock cycles, and read the cycle fields in a perf record.
+
 ## The conversion
 
 ```

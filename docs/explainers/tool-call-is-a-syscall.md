@@ -102,7 +102,7 @@ execute once, and resume the parked turn. It does **not** require keeping a cont
 resident in RAM. The full state machine, plugin seams, and user-preference boundaries are in
 [REQUIRE_WITNESS as a durable tool-call continuation](require-witness-tool-call-continuations.md).
 To see the flow in motion, watch the
-[44-second agent-kernel explainer](../../visuals/agent-kernel-video.mp4).
+44-second agent-kernel explainer (video not in this checkout).
 
 ## Why the placement is the whole point
 

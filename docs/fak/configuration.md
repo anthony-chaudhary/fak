@@ -6,6 +6,8 @@ permalink: /configuration/
 
 # How to configure fak
 
+**Audience:** operators configuring `fak serve`. **Prereq:** an installed `fak` binary. **You'll be able to:** choose a config source and check the effective result before serving.
+
 These concise answers cover the decisions people most often make when configuring fak. For every `fak serve` flag, environment variable, and manifest field, use the [complete server configuration reference](server-config.md).
 
 <script type="application/ld+json">
@@ -286,6 +288,10 @@ Keep secret values out of TOML manifests and command history. Put secrets in env
 ## How do I validate a fak configuration before serving traffic?
 
 Use fak serve --print-effective-config to parse the manifest, reject unsupported fields, apply explicit overrides, and show the resulting configuration without starting the server. Then use the documented health and readiness endpoints for deployment checks.
+
+```bash
+fak serve --config fak.toml --print-effective-config
+```
 
 [Authoritative details](https://github.com/anthony-chaudhary/fak/blob/main/docs/fak/server-config.md#inspect-the-effective-configuration)
 

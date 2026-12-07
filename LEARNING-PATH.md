@@ -904,10 +904,9 @@ go run ./cmd/fak serve-receipt profiles
 - Read the durable serving ledger with `fak perf` (backed by `internal/perfledger`) and say what TTFT, prefill rate, and decode rate each measure
 - Record and rank benchmark arms with `fak baseline-arms` (the `internal/armtracking` store) and explain why a self-reported number is an input to verify, never evidence
 - Run a speculative combinatorial sweep with `fak sweep-speculative` and read the Pareto frontier and break-even boundaries it prints
-- Explain why `internal/benchpromotion` refuses to promote a candidate measured on the wrong hardware, and how `internal/benchsweep` decides which sweep outcomes count
 - Census a results directory with `fak results` (the `internal/resultstier` role rules) and say which files are claims that stay in git vs payloads that belong in a blob store
 
-**Read:** [`cmd/fak/perf.go`](cmd/fak/perf.go), [`cmd/fak/sweep_speculative.go`](cmd/fak/sweep_speculative.go), [`internal/perfledger/perfledger.go`](internal/perfledger/perfledger.go), [`internal/benchpromotion/hardware_packet.go`](internal/benchpromotion/hardware_packet.go), [`internal/benchsweep/eligibility.go`](internal/benchsweep/eligibility.go)
+**Read:** [`cmd/fak/perf.go`](cmd/fak/perf.go), [`cmd/fak/sweep_speculative.go`](cmd/fak/sweep_speculative.go), [`internal/perfledger/perfledger.go`](internal/perfledger/perfledger.go)
 
 **Lab:**
 ```bash
@@ -1018,7 +1017,7 @@ go test ./internal/sessionview/ -run TestMaterializedView_ZeroCounterDrift -coun
 - Explain why a repository-wide `git worktree prune` is refused and what replaces it
 - Reap exactly one worker worktree and say why there is no bulk or force mode
 
-**Read:** [`docs/managed-worker-worktrees.md`](docs/managed-worker-worktrees.md), [`internal/landingvoucher/WIRING-AUDIT.md`](internal/landingvoucher/WIRING-AUDIT.md), [`internal/worktreeprune/doc.go`](internal/worktreeprune/doc.go), [`cmd/fak/leaseref.go`](cmd/fak/leaseref.go)
+**Read:** [`docs/managed-worker-worktrees.md`](docs/managed-worker-worktrees.md), [`internal/worktreeprune/doc.go`](internal/worktreeprune/doc.go), [`cmd/fak/leaseref.go`](cmd/fak/leaseref.go)
 
 **Lab:**
 ```bash

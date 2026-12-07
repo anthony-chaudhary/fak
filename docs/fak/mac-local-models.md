@@ -44,8 +44,8 @@ fak run inkling2-mini --max-tokens 256 "What is 2 + 2? Reply with the number onl
 **Requirements.**
 
 - A `darwin/arm64` build with CGo. The v0.61.1 installer supplies the
-  prebuilt Metal archive on Apple Silicon. To build that release locally, run
-  `go install github.com/anthony-chaudhary/fak/cmd/fak@v0.61.1` with CGo
+  prebuilt Metal archive on Apple Silicon. To build the latest release locally, run
+  `go install github.com/anthony-chaudhary/fak/cmd/fak@latest` with CGo
   enabled and the Xcode command line tools installed. A clone of `main` also works:
   `git clone --depth 1 https://github.com/anthony-chaudhary/fak.git`, then
   `cd fak && go build -o fak ./cmd/fak`.
