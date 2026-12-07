@@ -50,3 +50,8 @@ Measured on a Windows 11 x86-64 workstation:
   and reserves, not a measured KV capacity.
 - The facts are as observed on the date in the file. They are not a live check
   against the model hub.
+
+## Runtime and determinism
+
+- Runtime: the plan is pure arithmetic over the facts file and completes in seconds, with no network and no model load.
+- Determinism: the same facts file and flags produce a byte-identical receipt on every run, so a re-run is repeatable and safe.

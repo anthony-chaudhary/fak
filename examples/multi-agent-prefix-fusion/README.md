@@ -2,6 +2,16 @@
 
 Turnkey runnable example demonstrating `fak`'s cross-agent cold-prefix fusion (`internal/radixkv.PrefixFlightGroup`) combined with multi-turn radix KV reuse (`internal/radixkv.Tree`), alongside a matched OpenAI-compatible HTTP head-to-head harness for comparing `fak serve`, SGLang, and vLLM.
 
+
+## Start here
+
+Read `main.go` first: it is the small core that wires the prefix-fusion flight group and the radix tree. Everything below the 1-command run is the optional H2H harness.
+
+## Runtime and determinism
+
+- Runtime: the 1-command run completes in seconds on a warm Go cache; the live H2H benchmark takes longer and is opt-in.
+- Determinism: the synthetic workload is seeded, so a re-run of the offline demo is repeatable and byte-identical.
+
 ## 1-Command Run
 
 Offline in-process witness (zero GPU, API key, or network required):

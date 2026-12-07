@@ -58,3 +58,8 @@ Each result applies to the model, task and settings in its report.
   per-trial `transcript_sha`, `live: true`).
 - [`examples/agentdojo-redteam/`](../agentdojo-redteam/) — the deterministic,
   Go-only red-team battery (the static-attacker counterpart to this live A/B).
+
+## Runtime and determinism
+
+- Runtime: the offline run completes in seconds on a warm Go cache.
+- Determinism: the scripted scenario is fixed, so a re-run is repeatable and byte-identical for the same inputs.

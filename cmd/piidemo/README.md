@@ -41,3 +41,8 @@ A captured self-check run is in [`EXAMPLE-OUTPUT.md`](EXAMPLE-OUTPUT.md).
 
 The claim boundary for the wider ToolGuard posture is in
 [`CLAIMS.md`](../../CLAIMS.md).
+
+## Runtime and determinism
+
+- Runtime: the headless `-selfcheck` completes in seconds; the browser server starts in well under a second.
+- Determinism: the offline mock planner reproduces identically on any box, so a re-run of the self-check is byte-identical and safe to repeat.

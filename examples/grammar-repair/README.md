@@ -131,3 +131,8 @@ Related: [`../adjudication-demo/`](../adjudication-demo/README.md) (the call-sid
 gate this rung sits in front of), [`../../CLAIMS.md`](../../CLAIMS.md) #40 (the claim),
 [`../../docs/proofs/grammar.md`](../../docs/proofs/grammar.md) (the soundness proof),
 `internal/grammar/grammar.go` and `internal/agent/inject.go` (the Go witnesses behind it).
+
+## Runtime and determinism
+
+- Runtime: the offline repair run completes in seconds on a warm Go cache.
+- Determinism: the grammar and inputs are fixed in the repo, so a re-run is repeatable and byte-identical.

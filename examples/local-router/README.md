@@ -23,7 +23,10 @@ Offline check that the committed roster and manifest parse and bind (uses
 captured output is in [EXAMPLE-OUTPUT.md](EXAMPLE-OUTPUT.md):
 
 ```bash
-bash examples/local-router/run.sh
+go build -o fak ./cmd/fak
+./fak serve --addr 127.0.0.1:18190 --mock \n  --route-accounts examples/local-router/accounts.json \n  --route-manifest examples/local-router/manifest.json --guard &
+curl -fsS http://127.0.0.1:18190/v1/router/status
+kill %1
 ```
 
 ## 3-Step Run
@@ -84,10 +87,10 @@ server and on the cloud fallbacks.
 
 ## Honest Scope
 
-- This example does not claim a production gateway. `run.sh` uses `--mock`, so
+- This example does not claim a production gateway. the offline check uses `--mock`, so
   it shows the routing table is valid and bound, not that a real model answers.
 - It does not prove failover under load. The `failovers` and `cooldown` fields
   stay at zero until requests flow through an unhealthy primary.
 - The `local-gpu` account assumes an OpenAI-compatible server on `127.0.0.1:8080`.
-  If that server is absent, `run.sh` still passes; live requests to `default`
+  If that server is absent, the offline check still passes; live requests to `default`
   then fall back to the cloud account, and `private` fails closed.

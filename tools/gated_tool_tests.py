@@ -91,7 +91,6 @@ QUARANTINE: dict[str, str] = {
     "gen_llms_full_test.py": "red",  # reads the live working tree; non-deterministic in the shared trunk
     "intent_literal_scorecard_test.py": "red",  # live docs scorecard has literal/intent disclosure debt
     "product_scorecard_test.py": "red",  # enforces 100% concept positioning; tree currently at ~90%
-    "repo_guard_test.py": "red",  # platform-divergent: green on win32, OUT_OF_TREE_WRITE deny missed on linux
     "steerability_scorecard_test.py": "red",  # live tree has hard steerability scorecard debt
 }
 

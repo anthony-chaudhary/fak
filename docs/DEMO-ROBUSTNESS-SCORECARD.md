@@ -1,6 +1,6 @@
 ---
 title: "fak Demo-Robustness Scorecard: Simplicity, Speed, Durability"
-description: "The fak demo-robustness scorecard grades 113 demos on simplicity, speed, and durability into a 0-100 robustness-score, A-F grade, and a robustness-debt count."
+description: "The fak demo-robustness scorecard grades 115 demos on simplicity, speed, and durability into a 0-100 robustness-score, A-F grade, and a robustness-debt count."
 ---
 
 # Demo-robustness scorecard
@@ -16,12 +16,12 @@ description: "The fak demo-robustness scorecard grades 113 demos on simplicity, 
 
 | Metric | Value |
 |---|---|
-| Demos scored | 113 |
-| **Robustness-debt (total defects)** | **4** |
-| Axis-debt | simplicity:0 · speed:2 · durability:2 |
-| Mean score | 97.9/100 |
-| Median / min / max | 100.0 / 76.2 / 100.0 |
-| Grade distribution | A:111 B:0 C:2 D:0 F:0 |
+| Demos scored | 115 |
+| **Robustness-debt (total defects)** | **0** |
+| Axis-debt | simplicity:0 · speed:0 · durability:0 |
+| Mean score | 98.3/100 |
+| Median / min / max | 100.0 / 91.6 / 100.0 |
+| Grade distribution | A:115 B:0 C:0 D:0 F:0 |
 
 ## Per-demo scores
 
@@ -29,8 +29,6 @@ Three axes, each 0–100 (simplicity · speed · durability), weighted into a sc
 
 | Score | Grade | Debt | simplicity | speed | durability | Demo |
 |---:|:--:|:--:|:--:|:--:|:--:|---|
-| 76.2 | C | 2 | 100 | 66 | 66 | `examples/serve-receipt` |
-| 76.2 | C | 2 | 100 | 66 | 66 | `cmd/piidemo` |
 | 91.6 | A | 0 | 100 | 88 | 88 | `examples/admit-and-log` |
 | 91.6 | A | 0 | 100 | 88 | 88 | `examples/agent-ab` |
 | 91.6 | A | 0 | 100 | 88 | 88 | `examples/context-debugger` |
@@ -48,9 +46,10 @@ Three axes, each 0–100 (simplicity · speed · durability), weighted into a sc
 | 95.8 | A | 0 | 100 | 88 | 100 | `examples/escalation-demo` |
 | 95.8 | A | 0 | 100 | 88 | 100 | `examples/federated-changes` |
 | 95.8 | A | 0 | 100 | 88 | 100 | `examples/fleet-reuse-demo` |
-| 95.8 | A | 0 | 100 | 88 | 100 | `examples/grammar-repair` |
+| 95.8 | A | 0 | 100 | 100 | 88 | `examples/grammar-repair` |
 | 95.8 | A | 0 | 100 | 88 | 100 | `examples/ifc-taint-flow` |
 | 95.8 | A | 0 | 100 | 88 | 100 | `examples/loader-properties` |
+| 95.8 | A | 0 | 100 | 88 | 100 | `examples/local-router` |
 | 95.8 | A | 0 | 100 | 88 | 100 | `examples/observability` |
 | 95.8 | A | 0 | 100 | 100 | 88 | `examples/plan-cfi` |
 | 95.8 | A | 0 | 100 | 88 | 100 | `examples/policy-hot-reload` |
@@ -89,6 +88,7 @@ Three axes, each 0–100 (simplicity · speed · durability), weighted into a sc
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/mcp` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/mcp-client` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/mobile-ffi` |
+| 100.0 | A | 0 | 100 | 100 | 100 | `examples/multi-agent-prefix-fusion` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/normgate-evasion` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/openai-agents-guardrail` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/openai-sdk-minimal` |
@@ -97,6 +97,7 @@ Three axes, each 0–100 (simplicity · speed · durability), weighted into a sc
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/receipt-trigger-rsi` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/release-steward` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/security-fleet-governance` |
+| 100.0 | A | 0 | 100 | 100 | 100 | `examples/serve-receipt` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/skill-program` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/steward-demo` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `examples/turntax` |
@@ -124,6 +125,7 @@ Three axes, each 0–100 (simplicity · speed · durability), weighted into a sc
 | 100.0 | A | 0 | 100 | 100 | 100 | `cmd/microcachedemo` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `cmd/microfleetdemo` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `cmd/perfrsidemo` |
+| 100.0 | A | 0 | 100 | 100 | 100 | `cmd/piidemo` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `cmd/poisonedmcpdemo` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `cmd/quantdemo` |
 | 100.0 | A | 0 | 100 | 100 | 100 | `cmd/qwen36codedemo` |
@@ -145,13 +147,7 @@ Three axes, each 0–100 (simplicity · speed · durability), weighted into a sc
 
 ## Robustness-debt work-list
 
-### `examples/serve-receipt` — 2 defect(s), score 76.2 (C)
-- speed: no stated expected runtime — the README never says how long a run takes; state it (e.g. 'runs in ~Ns', 'completes in seconds')
-- durability: no stability / determinism guarantee — the README doesn't say whether a re-run is repeatable (deterministic / byte-identical / pinned); state it
-
-### `cmd/piidemo` — 2 defect(s), score 76.2 (C)
-- speed: no stated expected runtime — the README never says how long a run takes; state it (e.g. 'runs in ~Ns', 'completes in seconds')
-- durability: no stability / determinism guarantee — the README doesn't say whether a re-run is repeatable (deterministic / byte-identical / pinned); state it
+No robustness-debt: every demo is simple, fast, and durable. 🎉
 
 ## Soft signals (score only, not debt)
 
@@ -219,12 +215,15 @@ Three axes, each 0–100 (simplicity · speed · durability), weighted into a sc
 - speed: builds the whole binary (`go build`) with no `go run` fast path — slower cold start and a leftover artifact
 
 ### `examples/grammar-repair`
-- speed: builds the whole binary (`go build`) with no `go run` fast path — slower cold start and a leftover artifact
+- durability: shell-only entry (`.sh`) with no `.ps1` and no cross-platform note — a Windows user can't tell how to run it
 
 ### `examples/ifc-taint-flow`
 - speed: builds the whole binary (`go build`) with no `go run` fast path — slower cold start and a leftover artifact
 
 ### `examples/loader-properties`
+- speed: builds the whole binary (`go build`) with no `go run` fast path — slower cold start and a leftover artifact
+
+### `examples/local-router`
 - speed: builds the whole binary (`go build`) with no `go run` fast path — slower cold start and a leftover artifact
 
 ### `examples/observability`

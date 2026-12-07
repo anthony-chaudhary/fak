@@ -3,7 +3,7 @@
 Captured with:
 
 ```bash
-bash examples/local-router/run.sh
+./fak serve --mock ... && curl -fsS http://127.0.0.1:18190/v1/router/status
 ```
 
 Exit status 0. The script builds `fak`, starts `fak serve --mock` on

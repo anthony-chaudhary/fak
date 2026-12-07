@@ -111,13 +111,24 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # imported by its test.
 import scorecard_since  # noqa: E402
 # The slop-scorecard test-classifier helpers lived in code_slop_scorecard.py, which was
-# ported to Go; the stand-alone classification (no exemption) is the only behavior left.
+# ported to Go. These are the two hidden-assertion exemptions, kept here so the scorecard
+# still agrees with its own test: a re-exec child helper (reads its GO_WANT_* / env gate
+# and calls os.Exit; the parent asserts on the exit code) and a does-not-panic test (named
+# DoesNotPanic/NoPanic and makes no t.* assertion; the un-panicking call is the assertion).
+_REEXEC_ENV_RE = re.compile(r'os\.Getenv\(|GO_WANT_\w+')
+_OS_EXIT_RE = re.compile(r'\bos\.Exit\s*\(')
+_DOES_NOT_PANIC_NAME_RE = re.compile(r'NotPanic|NoPanic')
+_T_CALL_RE = re.compile(r'\bt\.\w+\(')
+
+
 def _is_reexec_helper_test(body_blob: str, raw_lines: list[str], lineno: int) -> bool:
-    return False
+    return bool(_OS_EXIT_RE.search(body_blob) and _REEXEC_ENV_RE.search(body_blob))
 
 
 def _is_does_not_panic_test(fname: str, body: list[str]) -> bool:
-    return False
+    if not _DOES_NOT_PANIC_NAME_RE.search(fname):
+        return False
+    return not any(_T_CALL_RE.search(line) for line in body)
 
 SCHEMA = "fleet-code-quality-scorecard/1"
 
