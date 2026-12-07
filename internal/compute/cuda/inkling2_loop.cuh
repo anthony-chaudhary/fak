@@ -2270,6 +2270,8 @@ extern "C" int fcuda_ink2_add(const float *a, const float *b, float *out, int n)
 
 // outIdx[0] receives the index; outIdx[2..3] (8-byte aligned) hold the reduction key.
 extern "C" int fcuda_ink2_softcap_argmax(float *logits, int n, float cap, int *outIdx) {
+  // The hot-reloaded argmax is uncapped: take it only when no softcap applies.
+  if (cap == 0.0f && fcuda_hotreload_try_argmax(logits, n, outIdx)) return 0;
   unsigned long long *key = (unsigned long long *)(outIdx + 2);
   cudaError_t e = cudaSuccess;
   FCUDA_TS("fill", dim3(0, 0), e = cudaMemsetAsync(key, 0, sizeof(*key), g_stream));
@@ -2393,6 +2395,8 @@ extern "C" int fcuda_ink2_stream_sync(void) {
 // Capture-once per-token graph for the resident forward. Begin opens a capture on
 // g_stream; End instantiates and keeps the exec; Launch replays it and fences.
 static cudaGraphExec_t g_ink2_exec = nullptr;
+// Hot-reload graph generation each exec was instantiated under; a bump (PTX reload) makes it stale.
+static uint64_t g_ink2_exec_gen = 0;
 
 extern "C" int fcuda_ink2_graph_begin(void) {
   if (g_capture_open) return (int)cudaErrorInvalidValue;
@@ -2420,11 +2424,12 @@ extern "C" int fcuda_ink2_graph_end(void) {
   }
   const cudaError_t ie = cudaGraphInstantiate(&g_ink2_exec, graph, 0);
   cudaGraphDestroy(graph);
+  if (ie == cudaSuccess) g_ink2_exec_gen = fcuda_hotreload_graph_generation();
   return (int)ie;
 }
 
 extern "C" int fcuda_ink2_graph_launch(void) {
-  if (!g_ink2_exec) return (int)cudaErrorInvalidValue;
+  if (!g_ink2_exec || g_ink2_exec_gen != fcuda_hotreload_graph_generation()) return (int)cudaErrorInvalidValue;
   return (int)cudaGraphLaunch(g_ink2_exec, g_stream);
 }
 
@@ -2432,6 +2437,7 @@ extern "C" int fcuda_ink2_graph_launch(void) {
 // its draft graph and a verify and a commit graph per chunk width here.
 #define INK2_GRAPH_SLOTS 64
 static cudaGraphExec_t g_ink2_slot_exec[INK2_GRAPH_SLOTS] = {};
+static uint64_t g_ink2_slot_gen[INK2_GRAPH_SLOTS] = {};
 
 extern "C" int fcuda_ink2_graph_end_slot(int slot) {
   if (slot < 1 || slot >= INK2_GRAPH_SLOTS) return (int)cudaErrorInvalidValue;
@@ -2453,11 +2459,13 @@ extern "C" int fcuda_ink2_graph_end_slot(int slot) {
   }
   const cudaError_t ie = cudaGraphInstantiate(&g_ink2_slot_exec[slot], graph, 0);
   cudaGraphDestroy(graph);
+  if (ie == cudaSuccess) g_ink2_slot_gen[slot] = fcuda_hotreload_graph_generation();
   return (int)ie;
 }
 
 extern "C" int fcuda_ink2_graph_launch_slot(int slot) {
-  if (slot < 1 || slot >= INK2_GRAPH_SLOTS || !g_ink2_slot_exec[slot]) return (int)cudaErrorInvalidValue;
+  if (slot < 1 || slot >= INK2_GRAPH_SLOTS || !g_ink2_slot_exec[slot] ||
+      g_ink2_slot_gen[slot] != fcuda_hotreload_graph_generation()) return (int)cudaErrorInvalidValue;
   return (int)cudaGraphLaunch(g_ink2_slot_exec[slot], g_stream);
 }
 

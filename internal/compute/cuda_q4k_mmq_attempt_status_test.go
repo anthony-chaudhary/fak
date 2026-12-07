@@ -30,7 +30,7 @@ func TestCUDAQ4KMMQAttemptStatus(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Logf("production %s sha256=%x", path, sha256.Sum256(b))
-		return string(b)
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
 	}
 	mmq := read("cuda/q4k_mmq.cuh")
 	quant := read("cuda/quant_matmul.cuh")
@@ -198,6 +198,9 @@ static int quantize_calls,main_calls,fixup_calls,panel_calls,other_calls,checks;
 static int allocation_calls,fail_allocation,free_calls,device_calls,attribute_calls;
 static unsigned main_grid,fixup_grid;
 static size_t last_allocation_bytes;
+enum { FCUDA_HR_Q4K_GEMV = 0 };
+static int fcuda_hotreload_active(int) { return 0; }
+static int fcuda_hotreload_try_q4k_gemv(const unsigned char *, const float2 *, const float *, float *, int, int, int) { return 0; }
 alignas(16) static unsigned char storage[64];
 static int cudaGetDevice(int *p){++device_calls;*p=device_id;return device_error;}
 static int cudaDeviceGetAttribute(int *p,int attribute,int){

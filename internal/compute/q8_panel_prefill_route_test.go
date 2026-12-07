@@ -192,7 +192,7 @@ func TestQ8PanelPrefillRoute(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			return string(b)
+			return strings.ReplaceAll(string(b), "\r\n", "\n")
 		}
 		quant := read(filepath.Join("cuda", "quant_matmul.cuh"))
 		start := strings.Index(quant, "static signed char *g_q8_qX = nullptr;")
@@ -301,6 +301,7 @@ static cudaError_t cudaFree(void *) { return cudaSuccess; }
 // does not include the header, so carry the flat ABI prototype here.
 extern "C" int fcuda_q8_matmul_rows_f32(const int8_t *, const float *, const float *, float *,
                                         int, int, int, int);
+static inline int fcuda_hotreload_try_q8_0_gemv(const signed char *, const float *, const signed char *, const float *, float *, int, int, int, int) { return 0; }
 static int q8_dequant_sgemm(const int8_t *, const float *, const float *, float *, int, int, int, int) {
   launched.push_back("q8_dequant_sgemm");
   return 0;

@@ -24,7 +24,7 @@ func TestCUDAQ8ScratchRetirementOwnership(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(b)
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
 	}
 	quant := read("cuda/quant_matmul.cuh")
 	start := strings.Index(quant, "static signed char *g_q8_qX = nullptr;")
@@ -115,6 +115,7 @@ static cudaError_t cudaFree(void *ptr) {
 }
 // Discard only the CUDA launch expression. All ownership statements are exact.
 #define FCUDA_TS(name, grid, ...) (++launches)
+static inline int fcuda_hotreload_try_q8_0_gemv(const signed char *, const float *, const signed char *, const float *, float *, int, int, int, int) { return 0; }
 static int q8_dequant_sgemm(const int8_t *, const float *, const float *, float *, int, int, int, int) {
   ++launches; return 0;
 }
