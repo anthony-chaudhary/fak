@@ -279,6 +279,7 @@ type Server struct {
 	readBearer                string
 	policyRuntime             *policy.Runtime
 	loopDepthRule             atomic.Pointer[policy.LoopDepthRule]
+	defaultReasoningEffort    string
 	keyset                    *keyset
 	exposeUpstreamErrorDetail bool
 	denialRecoveryOff         bool

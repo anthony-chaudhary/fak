@@ -157,6 +157,7 @@ func (rt *serveRuntime) buildGatewayConfig(
 		VCacheCalibration:            loadVCacheRuntimeCalibration(*sf.provider, *sf.model),
 		APIKey:                       rt.apiKey,
 		EngineCacheEngine:            *sf.engineCacheEngine,
+		DefaultReasoningEffort:       *sf.defaultReasoningEffort,
 		EngineCacheBaseURL:           *sf.engineCacheBaseURL,
 		EngineCacheAdminKey:          rt.engineCacheAdminKey,
 		EngineCacheIdleTimeout:       *sf.engineCacheIdleTimeout,

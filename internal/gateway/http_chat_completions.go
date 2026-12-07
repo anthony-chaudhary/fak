@@ -32,6 +32,7 @@ func (s *Server) prepareChatIngress(w http.ResponseWriter, r *http.Request, turn
 		return r, req, nil, nil, nil, false
 	}
 	normalizeChatMaxTokens(&req)
+	applyDefaultReasoningEffort(&req.ReasoningEffort, s.defaultReasoningEffort)
 	req.AffinityKey = extractAffinityKey(r, req.AffinityKey)
 	req.Tools = normalizeServingToolDefs(req.Tools)
 	if !validateChatRequestIngress(w, req) {

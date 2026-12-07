@@ -611,3 +611,11 @@ func normalizeChatMaxTokens(req *ChatRequest) {
 		req.MaxTokens = req.MaxCompletionTokens
 	}
 }
+
+// applyDefaultReasoningEffort fills an unset request effort from the server
+// default; an explicit request value, including "none", is never overridden.
+func applyDefaultReasoningEffort(effort *string, serverDefault string) {
+	if *effort == "" {
+		*effort = serverDefault
+	}
+}

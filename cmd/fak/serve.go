@@ -85,6 +85,7 @@ type serveFlags struct {
 	llamaSoftSlot                *bool
 	llamaSoftSlotPolicy          *string
 	engineCacheEngine            *string
+	defaultReasoningEffort       *string
 	engineCacheBaseURL           *string
 	engineCacheAdminKeyEnv       *string
 	engineCacheIdleTimeout       *time.Duration
@@ -324,7 +325,8 @@ func newServeFlagSet() (*flag.FlagSet, *serveFlags) {
 	sf.llamaSlotAffinity = fs.Bool("llama-slot-affinity", true, "proxy mode: advisory llama-server prompt-cache hint. Adds cache_prompt=true and sends NO id_slot, so llama-server picks the slot and concurrent turns sharing a system prompt are not serialized; prefix KV reuse is the upstream's best effort, not guaranteed. (The old hard pin id_slot = crc32(prefix) % total_slots was removed: it queued same-prefix turns on one slot.) To pin a slot anyway, set id_slot explicitly through ExtraBody; operator-set keys always win. The OpenAI-provider upstream is probed once in the background at /props; the hint is sent only after it reports llama-server total_slots, so vLLM, SGLang, hosted APIs, and a downstream fak gateway are left untouched. Pass false to disable the probe and the hint.")
 	sf.llamaSoftSlot = fs.Bool("llama-soft-slot", false, "proxy mode: soft per-conversation llama-server slot choice. Each turn names its conversation's previous slot (id_slot) only while that slot is idle per GET /slots, a new conversation takes the least recently used idle slot, and with every slot busy id_slot is omitted so the upstream chooses. Under the default lru policy no turn queues behind a busy slot; under --llama-soft-slot-policy wait a conversation stays pinned to its own slot. Needs a llama-server upstream that answers /props and /slots; anything else is left untouched.")
 	sf.llamaSoftSlotPolicy = fs.String("llama-soft-slot-policy", "lru", "with --llama-soft-slot: what a conversation does when its own slot is busy. lru = move to the least recently used idle slot; wait = stay pinned to its own slot (llama-server gives a freed slot to a task pinned to it first) and never move.")
-	sf.engineCacheEngine = fs.String("engine-cache-engine", "", "self-hosted upstream cache reset engine for quarantined provider-bound tool results: sglang|vllm (empty disables)")
+	sf.defaultReasoningEffort = fs.String("default-reasoning-effort", "", "reasoning effort applied to chat and responses requests that set none of their own: none|minimal|low|medium|high|xhigh|max (empty = no default; env: FAK_DEFAULT_REASONING_EFFORT). An explicit per-request reasoning_effort, including none, always wins.")
+	sf.engineCacheEngine = fs.String("engine-cache-engine", "","self-hosted upstream cache reset engine for quarantined provider-bound tool results: sglang|vllm (empty disables)")
 	sf.engineCacheBaseURL = fs.String("engine-cache-base-url", "", "serving-engine control/base URL for cache reset (default: --base-url when --engine-cache-engine is set)")
 	sf.engineCacheAdminKeyEnv = fs.String("engine-cache-admin-key-env", "", "env var holding the serving-engine admin API key for cache reset")
 	sf.engineCacheIdleTimeout = fs.Duration("engine-cache-idle-timeout", 0, "SGLang /flush_cache idle timeout, e.g. 30s (0 fails fast)")
@@ -685,6 +687,12 @@ func parseServeStartupFlags(argv []string) (*flag.FlagSet, *serveFlags, deployma
 		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
 		os.Exit(2)
 	}
+	defaultEffort, err := resolveServeDefaultReasoningEffort(*sf.defaultReasoningEffort, os.Getenv)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fak serve: %v\n", err)
+		os.Exit(2)
+	}
+	*sf.defaultReasoningEffort = defaultEffort
 	return fs, sf, manifest, manifestPresent, configPath, parseDur
 }
 

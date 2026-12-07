@@ -479,6 +479,7 @@ func (s *Server) handleResponses(w http.ResponseWriter, r *http.Request) {
 	if setup.req.Reasoning != nil {
 		reasoningEffort = strings.ToLower(strings.TrimSpace(setup.req.Reasoning.Effort))
 	}
+	applyDefaultReasoningEffort(&reasoningEffort, s.defaultReasoningEffort)
 	sampleOpts := setup.serviceTier.appendSampleOpt([]agent.SampleOpt{
 		agent.WithModel(setup.reqModel),
 		agent.WithMaxTokens(sessionTurn.maxTokensFor(setup.req.MaxOutputTokens)),

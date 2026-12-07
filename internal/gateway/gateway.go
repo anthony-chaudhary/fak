@@ -291,6 +291,7 @@ func buildServerBase(cfg Config, vc *validatedServerConfig, startup *startupProf
 	}
 	return &Server{
 		causalEmbeddings:             vc.causalEmbeddings,
+		defaultReasoningEffort:       strings.ToLower(strings.TrimSpace(cfg.DefaultReasoningEffort)),
 		embeddingsHashOptIn:          vc.embeddingsBackend == "hash",
 		workspaceAdmissionPermissive: cfg.WorkspaceAdmissionPermissive,
 		workspaceAdmissionMode:       ResolveWorkspaceAdmissionMode(cfg),
