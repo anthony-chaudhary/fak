@@ -67,8 +67,8 @@ func TestConceptGeneratePreservesClassification(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Two production files make the probe token a discovered, uncovered member
-	// of the cache family, so the generated page must change once it is
-	// classified away.
+	// of the cache family; the committed pages must ignore it, because
+	// tree-derived coverage is not committed.
 	for _, pkg := range []string{"a", "b"} {
 		dir := filepath.Join(root, "internal", pkg)
 		if err := os.MkdirAll(dir, 0755); err != nil {
@@ -115,15 +115,14 @@ func TestConceptGeneratePreservesClassification(t *testing.T) {
 	if !strings.Contains(before, "| As of | 2026-11-24 (fak test) |") {
 		t.Fatalf("generator did not render the catalog it was given:\n%s", before)
 	}
-	// Coverage-by-family row: positioned | discovered | uncovered.
-	if !strings.Contains(before, "| cache | 0 | 1 | 1 |") {
-		t.Fatalf("unclassified probe token is not an uncovered cache token before classify:\n%s", before)
+	// Whole-tree coverage (discovered / uncovered tokens) is not committed: it
+	// churns with every Go commit, so the committed pages must not carry it and
+	// classifying a tree token away must leave them byte-identical.
+	if strings.Contains(before, "Coverage by family") || strings.Contains(before, "| cache | 0 | 1 | 1 |") {
+		t.Fatalf("committed concept pages carry whole-tree coverage again:\n%s", before)
 	}
-	if !strings.Contains(after, "| cache | 0 | 0 | 0 |") || strings.Contains(after, "| cache | 0 | 1 | 1 |") {
-		t.Fatalf("generated page did not read back the classification written by concept classify:\n%s", after)
-	}
-	if !strings.Contains(after, "**0** (clarity 0 + coverage 0)") {
-		t.Fatalf("classified token still counts as coverage debt on the generated page:\n%s", after)
+	if before != after {
+		t.Fatalf("classifying a discovered tree token changed the committed concept pages; tree-derived content must stay out of them:\n--- before\n%s\n--- after\n%s", before, after)
 	}
 }
 

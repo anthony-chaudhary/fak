@@ -52,8 +52,7 @@ func stampComment(stamp string) string {
 
 // RenderDocIndex renders the generated README.md (without its trailing newline).
 func (p *Payload) RenderDocIndex(stamp string) (string, error) {
-	c, empty := p.view()
-	cov := c.Coverage
+	c, _ := p.view()
 	out := frontMatter(
 		"fak concept-disambiguation scorecard - is every similar-sounding concept crystal-clear",
 		"Inward naming scorecard: each confusable fak concept positioned on the grounded / defined / "+
@@ -67,42 +66,24 @@ func (p *Payload) RenderDocIndex(stamp string) (string, error) {
 		"the question that bites a reader as the system grows: **of the massive, growing set of "+
 		"similar-sounding names (cache, vCache, KV cache, cachemeta, the provider prompt-cache), "+
 		"is each distinct concept crystal-clear - one canonical name, a written definition, and an "+
-		"explicit line drawn against the siblings it is confused with?** Every number below is "+
-		"re-derived by `tools/concept_disambiguation_scorecard.py` and cross-checked against the "+
+		"explicit line drawn against the siblings it is confused with?** Every verdict below is "+
+		"derived from the catalog and cross-checked against the "+
 		"real tree (the grounding token must appear in the production corpus; the glossary anchor "+
 		"must exist; a `distinct_from` reference must resolve). No verdict is hand-typed.", "")
 	out = append(out, "> Regenerate: `fak concept generate` (the canonical writer preserves "+
 		"classifications while refreshing every generated page).", "")
-	out = append(out, "## Headline", "")
-	out = append(out, "The driver is the UNBOUNDED disambiguation-debt (drive it to 0) plus the positive "+
-		"counters that climb without a ceiling. The old bounded /100 score SATURATES near the "+
-		"top - it hides the real, still-open work - so it is demoted to a labeled legacy line "+
-		"below and is NOT the metric to optimize.", "")
-	out = append(out, "| Metric (primary = unbounded driver) | Value |", "|---|---|")
-	out = append(out, fmt.Sprintf("| **Disambiguation-debt (drive to 0)** | **%d** (clarity %d + coverage %d) |",
-		c.DisambiguationDebt, c.ClarityDefects, c.CoverageDebt))
-	out = append(out, fmt.Sprintf("| **Crystal-clear concepts (and climbing)** | **%d** crystal of %d positioned |",
-		c.CrystalConcepts, c.Rows))
-	out = append(out, fmt.Sprintf("| **Confusable tokens positioned (covered / discovered)** | **%d / %d** (%s%% of the discovered confusable space) |",
-		cov.Covered, cov.Discovered, floatOr(empty, cov.CoveragePct, "0")))
-	out = append(out, fmt.Sprintf("| **Undrawn twin-pairs (drive to 0)** | **%d** of %d confusable name-pairs |",
-		c.Separation.Undrawn, c.Separation.ConfusablePairs))
-	out = append(out, fmt.Sprintf("| **Ambiguous lookup names (drive to 0)** | **%d** of %d indexed names |",
-		c.Index.AmbiguousKeys, c.Index.Keys))
 	prov, err := provenanceRow(c)
 	if err != nil {
 		return "", err
 	}
-	out = append(out, prov)
-	out = append(out, fmt.Sprintf("| Legacy bounded score (saturates; not the driver) | %s/100 (grade %s) |",
-		floatOr(empty, c.Score, "0"), c.Grade), "")
-	out = append(out, "> **Read this right.** The metric to optimize is the UNBOUNDED disambiguation-debt "+
-		"(drive it toward 0) and the counters that climb without a ceiling (crystal concepts, "+
-		"confusable tokens positioned). The bounded /100 score SATURATES - once the catalogued "+
-		"namespace is clean it sits near 100 and can no longer tell you how much confusable "+
-		"space is still un-disambiguated - so it is kept only as a labeled legacy line, not the "+
-		"driver.", "")
-	out = append(out, "## Standing at a glance", "", "```text", p.RenderChart(), "```", "")
+	out = append(out, "## Headline", "")
+	out = append(out, "Whole-tree totals - disambiguation-debt, coverage, undrawn twin-pairs, ambiguous "+
+		"lookup names, and the legacy bounded score - are deliberately NOT committed here. They are "+
+		"derived from a walk of the whole working tree, so they move with every commit that touches "+
+		"the Go sources and would make this page stale on each one. The live numbers belong in the "+
+		"generator's report, never in a committed file. What is committed is the catalog-derived "+
+		"provenance and the per-concept verdicts below.", "")
+	out = append(out, "| Field | Value |", "|---|---|", prov, "")
 	out = append(out, "## The clarity ladder", "", "| Verdict | Means |", "|---|---|",
 		"| * crystal | defined + a line drawn against siblings + that line anchored in a doc that exists |",
 		"| o defined | defined + a distinction line, but the line is not written in a discoverable doc |",
@@ -110,8 +91,6 @@ func (p *Payload) RenderDocIndex(stamp string) (string, error) {
 		"| = entangled | defined and draws SOME line, but not against the twin its own NAME is confusable with - per-row clean, pairwise still fog |",
 		"| x colliding | shares a canonical name with another concept - a true ambiguity, fixable only by a rename |",
 		"| . undocumented | the catalog gives no definition |", "")
-	sp := c.Separation
-	ix := c.Index
 	out = append(out, "## Separation - is each concept disambiguated FROM THE OTHERS?", "")
 	out = append(out, "Per-concept clarity is not the same question as pairwise separation. A concept "+
 		"in a 250-member family satisfies `disambiguated` by naming **any one** sibling - "+
@@ -124,14 +103,6 @@ func (p *Payload) RenderDocIndex(stamp string) (string, error) {
 		"**both** sides: `A.distinct_from = [B]` does nothing for a reader who arrived "+
 		"at B. A concept that does not separate from its own twin is `entangled` - "+
 		"clean per row, still fog pairwise.", "")
-	out = append(out, "| Separation metric | Value |", "|---|---|")
-	out = append(out, fmt.Sprintf("| Confusable name-pairs discovered | %d |", sp.ConfusablePairs))
-	out = append(out, fmt.Sprintf("| **Separated from each other (drive to all)** | **%d / %d** (%d mutual, %d one-sided) |",
-		sp.Separated, sp.ConfusablePairs, sp.Mutual, sp.OneSided))
-	out = append(out, fmt.Sprintf("| **Undrawn twin-pairs (drive to 0)** | **%d** |", sp.Undrawn))
-	out = append(out, fmt.Sprintf("| Entangled concepts (own twin undrawn) | %d |", sp.EntangledConcepts))
-	out = append(out, fmt.Sprintf("| Boundaries drawn (mutual / total) | %d / %d |", sp.MutualBoundaries, sp.Boundaries))
-	out = append(out, fmt.Sprintf("| Dangling `distinct_from` references (drive to 0) | %d |", sp.DanglingReferences), "")
 	out = append(out, "## Indexing - can a reader who meets a NAME find the concept?", "")
 	out = append(out, "The catalog is organised by concept; a reader arrives with a **spelling**. "+
 		"[`INDEX.md`](INDEX.md) turns it around: every surface a name can arrive as - the "+
@@ -140,11 +111,6 @@ func (p *Payload) RenderDocIndex(stamp string) (string, error) {
 		"and *how is it not the other one?* are answered together. A key that lands on two "+
 		"concepts is an **index** defect the canonical names cannot show: both canonicals "+
 		"may be unique while one row quietly claims the other's name as an alias.", "")
-	out = append(out, "| Index metric | Value |", "|---|---|")
-	out = append(out, fmt.Sprintf("| Lookup names indexed | %d over %d concepts |", ix.Keys, c.Rows))
-	out = append(out, fmt.Sprintf("| Lookup names landing on several concepts | %d |", ix.AmbiguousKeys))
-	out = append(out, fmt.Sprintf("| **Shared names whose concepts stay unseparated (drive to 0)** | **%d** |", ix.UnresolvedSharedNames))
-	out = append(out, fmt.Sprintf("| Concepts carrying a contrast set | %d |", ix.ContrastConcepts), "")
 	out = append(out, "## The concepts (best verdict first)", "")
 	out = append(out, "| | Verdict | Kind | Family | Canonical - definition |", "|---|---|---|---|---|")
 	for _, row := range sortedLeaderboard(c.Leaderboard) {
@@ -152,45 +118,6 @@ func (p *Payload) RenderDocIndex(stamp string) (string, error) {
 			pyStr(row.Kind), pyStr(row.Family), pyStr(row.Canonical), pyStr(row.Definition)))
 	}
 	out = append(out, "")
-	ru := c.Rollup
-	if len(ru.Abstractions) > 0 {
-		out = append(out, "## Concept roll-up (the namespace at its abstraction heads)", "")
-		out = append(out, "Most readers cannot hold every concept at once. The optional `parent` forest lets "+
-			"the catalog roll concepts up to the abstraction that HEADS them - and the roll-up is "+
-			"**weakest-link**: an abstraction reads as crystal only when *every* concept beneath it "+
-			"is. A single `defined` leaf keeps the whole head from rolling up to crystal, so the "+
-			"collapsed view can never hide fog it contains. `!` marks a head whose declared verdict "+
-			"reads clearer than its subtree supports.", "")
-		out = append(out, "```text", p.RollupText(), "```", "")
-		out = append(out, "| | Abstraction | Rolled | Head declares | Subtree | Debt | Weakest descendant |", "|---|---|---|---|---:|---:|---|")
-		for _, a := range ru.Abstractions {
-			if a.Depth != 0 {
-				continue
-			}
-			flag := ""
-			if a.Overclaim {
-				flag = "!"
-			}
-			out = append(out, fmt.Sprintf("| %s%s | **%s** (`%s`) | %s | %s | %d | %d | %s = %s |", markOf(a.RolledVerdict), flag,
-				pyStr(a.Canonical), a.ID, a.RolledVerdict, pyStr(a.DeclaredVerdict), a.SubtreeSize, a.SubtreeOwed,
-				a.Weakest.ID, pyStr(a.Weakest.Verdict)))
-		}
-		out = append(out, "")
-	}
-	out = append(out, "## Per-KPI (disambiguation-debt = clarity of the rows that exist)", "")
-	out = append(out, "| Group | KPI | Score | Debt | Detail |", "|---|---|---:|:--:|---|")
-	for _, b := range c.Breakdown {
-		out = append(out, fmt.Sprintf("| %s | `%s` | %d | %d | %s |", b.Group, b.Kpi, b.Score, b.Debt, b.Detail))
-	}
-	out = append(out, "")
-	if pf := cov.PerFamily; len(pf) > 0 {
-		out = append(out, "## Coverage by family (how much of each confusable space is positioned)", "")
-		out = append(out, "| Family | Positioned | Discovered | Unpositioned |", "|---|---:|---:|---:|")
-		for _, f := range sortedPerFamily(pf) {
-			out = append(out, fmt.Sprintf("| %s | %d | %d | %d |", pyStr(f.Family), f.Covered, f.Discovered, f.Discovered-f.Covered))
-		}
-		out = append(out, "")
-	}
 	return strings.Join(out, "\n"), nil
 }
 

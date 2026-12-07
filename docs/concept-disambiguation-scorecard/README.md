@@ -5,97 +5,17 @@ description: "Inward naming scorecard: each confusable fak concept positioned on
 
 # Concept-disambiguation scorecard - crystal clarity across similar-sounding names
 
-The sibling scorecards grade fak's code, docs, and competitive standing. This one asks the question that bites a reader as the system grows: **of the massive, growing set of similar-sounding names (cache, vCache, KV cache, cachemeta, the provider prompt-cache), is each distinct concept crystal-clear - one canonical name, a written definition, and an explicit line drawn against the siblings it is confused with?** Every number below is re-derived by `tools/concept_disambiguation_scorecard.py` and cross-checked against the real tree (the grounding token must appear in the production corpus; the glossary anchor must exist; a `distinct_from` reference must resolve). No verdict is hand-typed.
+The sibling scorecards grade fak's code, docs, and competitive standing. This one asks the question that bites a reader as the system grows: **of the massive, growing set of similar-sounding names (cache, vCache, KV cache, cachemeta, the provider prompt-cache), is each distinct concept crystal-clear - one canonical name, a written definition, and an explicit line drawn against the siblings it is confused with?** Every verdict below is derived from the catalog and cross-checked against the real tree (the grounding token must appear in the production corpus; the glossary anchor must exist; a `distinct_from` reference must resolve). No verdict is hand-typed.
 
 > Regenerate: `fak concept generate` (the canonical writer preserves classifications while refreshing every generated page).
 
 ## Headline
 
-The driver is the UNBOUNDED disambiguation-debt (drive it to 0) plus the positive counters that climb without a ceiling. The old bounded /100 score SATURATES near the top - it hides the real, still-open work - so it is demoted to a labeled legacy line below and is NOT the metric to optimize.
+Whole-tree totals - disambiguation-debt, coverage, undrawn twin-pairs, ambiguous lookup names, and the legacy bounded score - are deliberately NOT committed here. They are derived from a walk of the whole working tree, so they move with every commit that touches the Go sources and would make this page stale on each one. The live numbers belong in the generator's report, never in a committed file. What is committed is the catalog-derived provenance and the per-concept verdicts below.
 
-| Metric (primary = unbounded driver) | Value |
+| Field | Value |
 |---|---|
-| **Disambiguation-debt (drive to 0)** | **435** (clarity 30 + coverage 405) |
-| **Crystal-clear concepts (and climbing)** | **1783** crystal of 4271 positioned |
-| **Confusable tokens positioned (covered / discovered)** | **4233 / 4638** (91.3% of the discovered confusable space) |
-| **Undrawn twin-pairs (drive to 0)** | **3** of 324 confusable name-pairs |
-| **Ambiguous lookup names (drive to 0)** | **97** of 5629 indexed names |
 | As of | 2026-08-05 (fak 0.43.0) |
-| Legacy bounded score (saturates; not the driver) | 86.6/100 (grade B) |
-
-> **Read this right.** The metric to optimize is the UNBOUNDED disambiguation-debt (drive it toward 0) and the counters that climb without a ceiling (crystal concepts, confusable tokens positioned). The bounded /100 score SATURATES - once the catalogued namespace is clean it sits near 100 and can no longer tell you how much confusable space is still un-disambiguated - so it is kept only as a labeled legacy line, not the driver.
-
-## Standing at a glance
-
-```text
-concept-disambiguation chart - 4271 concepts - score 86.6/100 (grade B) - disambiguation-debt 435
-
-clarity ladder (count of concepts, best -> fog):
-  * crystal       ####################........ 1783
-  o defined       ############################ 2488
-  ~ drifting      ............................ 0
-  = entangled     ............................ 0
-  x colliding     ............................ 0
-  . undocumented  ............................ 0
-
-clarity mix by family (each cell = one concept):
-  attention        ******************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (249 concept(s); 102 crystal)
-  cache            **********************************************************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (425 concept(s); 178 crystal)
-  context-ctx      *******************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (320 concept(s); 115 crystal)
-  cross-cluster    **************     (14 concept(s); 14 crystal)
-  decision         ****************************************ooooooooooooooooooooooooo (65 concept(s); 40 crystal)
-  dev-tier         ****               (4 concept(s); 4 crystal)
-  evict            ****************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (92 concept(s); 28 crystal)
-  gateway-engine   ***************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (281 concept(s); 99 crystal)
-  guard-gate       ****************************************************************************************************************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (520 concept(s); 232 crystal)
-  layout           *************************************oooooooooooooooooooooooo (61 concept(s); 37 crystal)
-  loop             ***********************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (140 concept(s); 83 crystal)
-  plan             *********************************************************************************************************************************************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (607 concept(s); 261 crystal)
-  policy-capability ******************************************************************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (269 concept(s); 138 crystal)
-  pool             ***********************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (118 concept(s); 47 crystal)
-  render-materialize ****************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (239 concept(s); 52 crystal)
-  score-debt       ************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (126 concept(s); 36 crystal)
-  session-runtime  **************************************************************************************************************************************************oooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (376 concept(s); 146 crystal)
-  support-maturity *********************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (134 concept(s); 69 crystal)
-  trajectory-control *****              (5 concept(s); 5 crystal)
-  vfs              ******             (6 concept(s); 6 crystal)
-  witness-proof    *******************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (220 concept(s); 91 crystal)
-
-coverage by family (positioned / discovered):
-  session-runtime  ########################.... 384/451
-  plan             #########################... 672/738
-  context-ctx      ########################.... 335/390
-  gateway-engine   #########################... 315/357
-  cache            ##########################.. 455/484
-  attention        #########################... 231/259
-  pool             #######################..... 120/143
-  guard-gate       ###########################. 575/594
-  layout           ######################...... 56/71
-  support-maturity #########################... 146/161
-  loop             ##########################.. 146/159
-  policy-capability ###########################. 287/299
-  evict            ##########################.. 97/106
-  witness-proof    ###########################. 206/215
-  render-materialize ###########################. 256/264
-  decision         ##########################.. 67/71
-  score-debt       ###########################. 144/147
-  cross-cluster    ............................ 0/0
-  dev-tier         ............................ 0/0
-  trajectory-control ............................ 0/0
-  vfs              ............................ 0/0
-
-namespace coverage  [#############################...] 91.3%  (4233/4638 confusable tokens positioned)
-
-pairwise separation (of the name-pairs a reader cannot keep apart):
-  mutual       ############################ 321
-  one-sided    ............................ 0
-  undrawn      #........................... 3
-  pairs separated   [################################] 321/324
-
-name index: 5629 lookup name(s) -> 4271 concept(s), 97 ambiguous
-
-legend: * crystal   o defined   ~ drifting   = entangled   x colliding   . undocumented
-```
 
 ## The clarity ladder
 
@@ -112,25 +32,9 @@ legend: * crystal   o defined   ~ drifting   = entangled   x colliding   . undoc
 
 Per-concept clarity is not the same question as pairwise separation. A concept in a 250-member family satisfies `disambiguated` by naming **any one** sibling - while the twin its name is genuinely mistakable for goes undrawn. So the scorecard discovers, from the catalog's own names, the pairs a reader cannot keep apart - **permuted** (`witnessPath` / `PathWitness`: the same words in a different order) and **near** (`SessionRef` / `SessionRow`: a couple of edits apart) - and asks whether the line is drawn between *those two specifically*. Boundaries are directed, so for a confusable pair the line must be drawn from **both** sides: `A.distinct_from = [B]` does nothing for a reader who arrived at B. A concept that does not separate from its own twin is `entangled` - clean per row, still fog pairwise.
 
-| Separation metric | Value |
-|---|---|
-| Confusable name-pairs discovered | 324 |
-| **Separated from each other (drive to all)** | **321 / 324** (321 mutual, 0 one-sided) |
-| **Undrawn twin-pairs (drive to 0)** | **3** |
-| Entangled concepts (own twin undrawn) | 6 |
-| Boundaries drawn (mutual / total) | 3772 / 8199 |
-| Dangling `distinct_from` references (drive to 0) | 0 |
-
 ## Indexing - can a reader who meets a NAME find the concept?
 
 The catalog is organised by concept; a reader arrives with a **spelling**. [`INDEX.md`](INDEX.md) turns it around: every surface a name can arrive as - the canonical, every alias, the raw grounding token - is a lookup key pointing at the concept it denotes, carrying that concept's contrast set so *which one is this?* and *how is it not the other one?* are answered together. A key that lands on two concepts is an **index** defect the canonical names cannot show: both canonicals may be unique while one row quietly claims the other's name as an alias.
-
-| Index metric | Value |
-|---|---|
-| Lookup names indexed | 5629 over 4271 concepts |
-| Lookup names landing on several concepts | 97 |
-| **Shared names whose concepts stay unseparated (drive to 0)** | **0** |
-| Concepts carrying a contrast set | 4271 |
 
 ## The concepts (best verdict first)
 
@@ -4407,192 +4311,4 @@ The catalog is organised by concept; a reader arrives with a **spelling**. [`IND
 | o | defined | symbol | witness-proof | **WitnessVerdict (observer mutation-evidence verdict type)** - The observer closed-vocabulary type for mutation-evidence verification verdicts, whose members are WITNESS_DIFF_CONFIRMED and WITNESS_UNWITNESSED_CLAIM. |
 | o | defined | symbol | witness-proof | **WitnessOutcome** - The result of claim corroboration: Confirmed (evidence supports it), Refuted (evidence contradicts it), or Abstain (no definitive evidence). |
 | o | defined | symbol | witness-proof | **TrustEpoch** - A monotonically-increasing integrity clock that increments with each witness refutation, dual to WorldVersion (the consistency clock). |
-
-## Concept roll-up (the namespace at its abstraction heads)
-
-Most readers cannot hold every concept at once. The optional `parent` forest lets the catalog roll concepts up to the abstraction that HEADS them - and the roll-up is **weakest-link**: an abstraction reads as crystal only when *every* concept beneath it is. A single `defined` leaf keeps the whole head from rolling up to crystal, so the collapsed view can never hide fog it contains. `!` marks a head whose declared verdict reads clearer than its subtree supports.
-
-```text
-concept-disambiguation roll-up: 51 top-level abstraction(s), 62 head(s) total, max depth 3 (221 concepts in the forest)
-
-Each abstraction rolls up WEAKEST-LINK: only as crystal-clear as its foggiest
-descendant. '!' = the head verdict reads clearer than the subtree supports.
-
-     rolled       head         size debt  mix                  family / canonical
-  !o defined     crystal        17    4  **ooooooooooooooo    score-debt / scorecard
-  !o defined     crystal        30    0  *1 o29               score-debt / scorecard control pane
-  !o defined     crystal        11    0  ***oooooooo          session-runtime / Session
-  !o defined     crystal        10    0  ********oo           guard-gate / gate (decision point)
-  !o defined     crystal         7    0  *oooooo              cache / vCache
-  !o defined     crystal         6    0  *ooooo               context-ctx / CtxViewPlanner
-  !o defined     crystal         6    0  *ooooo               plan / Plan (planner)
-   o defined     defined         4    0  oooo                 guard-gate / guardDenyOverlay (deny-overlay schema)
-  !o defined     crystal         4    0  ***o                 guard-gate / guard (fak guard kernel)
-  !o defined     crystal         4    0  **oo                 cache / KV cache
-   o defined     defined         4    0  oooo                 context-ctx / CtxExpense (expense verdict)
-   o defined     defined         3    0  ooo                  attention / AttentionAccumulator
-  !o defined     crystal         3    0  **o                  policy-capability / capability floor
-   o defined     defined         3    0  ooo                  guard-gate / guardAllowOverlay (allow-overlay schema)
-  !o defined     crystal         3    0  **o                  gateway-engine / engine
-   o defined     defined         3    0  ooo                  policy-capability / adjudicationOutcomeSignal (gateway)
-  !o defined     crystal         3    0  *oo                  policy-capability / AuditIndependencePolicy (modelroute)
-   o defined     defined         3    0  ooo                  policy-capability / memPolicy (compute)
-  !o defined     crystal         3    0  *oo                  context-ctx / recall (session core dump)
-   o defined     defined         2    0  oo                   attention / Attended (span field)
-   o defined     defined         2    0  oo                   attention / AttentionIndex
-   o defined     defined         2    0  oo                   context-ctx / ContextChangeRequest
-   o defined     defined         2    0  oo                   guard-gate / guardAllowOverlayPaths (ordered read layers)
-   o defined     defined         2    0  oo                   guard-gate / saveGuardAllowOverlay (normalize + write)
-   o defined     defined         2    0  oo                   score-debt / negation_tax_debt (hot-path negation headline)
-   o defined     defined         2    0  oo                   cache / cachevalueStatus (cache-value status report)
-   o defined     defined         2    0  oo                   cache / ExpertCachePlan (routed-expert HBM residency plan)
-   o defined     defined         2    0  oo                   cache / ExpertCacheTrace (simulated expert hit/miss trace)
-  !o defined     crystal         2    0  *o                   loop / fak loop (loopmgr ledger + governor)
-  !o defined     crystal         2    0  *o                   policy-capability / ContainmentPolicy (toolprocgate)
-  !o defined     crystal         2    0  *o                   cache / Provider cache
-  !o defined     crystal         2    0  *o                   witness-proof / WitnessResolver
-   o defined     defined         2    0  oo                   context-ctx / compaction_ab (ablate A/B arm)
-   o defined     defined         2    0  oo                   context-ctx / CompactionReport (usage-ledger fold)
-   o defined     defined         2    0  oo                   context-ctx / ctxknobs (manual-overlay counter)
-   o defined     defined         2    0  oo                   context-ctx / CtxStore (recall's ctxplan.Store adapter)
-   o defined     defined         2    0  oo                   context-ctx / CtxValueReport
-   o defined     defined         2    0  *o                   plan / MemoryPlan (compute)
-   o defined     defined         2    0  oo                   cache / anthropic_cachebp (offensive cache-breakpoint placement module)
-   * crystal     crystal        24    0  ************************ loop / inkling2loop
-   * crystal     crystal         5    0  *****                trajectory-control / trajectory control (trajctl)
-   * crystal     crystal         4    0  ****                 cache / managed cache
-   * crystal     crystal         4    0  ****                 cache / Prompt cache
-   * crystal     crystal         3    0  ***                  policy-capability / abi.Verdict
-   * crystal     crystal         2    0  **                   context-ctx / compaction
-   * crystal     crystal         2    0  **                   plan / fitplan
-   * crystal     crystal         2    0  **                   guard-gate / gitgate (adjudicator)
-   * crystal     crystal         2    0  **                   cache / Hardware-aware cache
-   * crystal     crystal         2    0  **                   context-ctx / ProofContext (pending-admission execution identity)
-   * crystal     crystal         2    0  **                   policy-capability / serve execution policy
-   * crystal     crystal         2    0  **                   plan / landCandidateCapture (prepared-candidate receipt variant)
-
-abstraction overclaims (20) - head reads clearer than its subtree supports:
-  ! scorecard: abstraction declares 'crystal' but rolls up to 'defined' (weakest: agent-readiness-scorecard = defined)
-  ! control-pane: abstraction declares 'crystal' but rolls up to 'defined' (weakest: grade-debt = defined)
-  ! session: abstraction declares 'crystal' but rolls up to 'defined' (weakest: budget = defined)
-  ! gate: abstraction declares 'crystal' but rolls up to 'defined' (weakest: normgate = defined)
-  ! vcache: abstraction declares 'crystal' but rolls up to 'defined' (weakest: cov5304-vcache-context-join-report = defined)
-  ! ctxviewplanner: abstraction declares 'crystal' but rolls up to 'defined' (weakest: ctxview = defined)
-  ! plan-planner: abstraction declares 'crystal' but rolls up to 'defined' (weakest: x-plan-buildplanwithoptions = defined)
-  ! result-admitter: abstraction declares 'crystal' but rolls up to 'defined' (weakest: normgate = defined)
-  ! guard-kernel: abstraction declares 'crystal' but rolls up to 'defined' (weakest: tool-guard-posture = defined)
-  ! kv-cache: abstraction declares 'crystal' but rolls up to 'defined' (weakest: kvlayout = defined)
-  ! capability-floor: abstraction declares 'crystal' but rolls up to 'defined' (weakest: policy-loaded = defined)
-  ! engine: abstraction declares 'crystal' but rolls up to 'defined' (weakest: modelengine = defined)
-  ! policy-capability-audit-independence-policy: abstraction declares 'crystal' but rolls up to 'defined' (weakest: policy-capability-default-audit-independence-policy = defined)
-  ! recall: abstraction declares 'crystal' but rolls up to 'defined' (weakest: prove-recall = defined)
-  ! loopmgr: abstraction declares 'crystal' but rolls up to 'defined' (weakest: default-loop-policy = defined)
-  ! policy-capability-containment-policy: abstraction declares 'crystal' but rolls up to 'defined' (weakest: policy-capability-default-containment-policy = defined)
-  ! policy-manifest: abstraction declares 'crystal' but rolls up to 'defined' (weakest: policy-loaded = defined)
-  ! provider-cache: abstraction declares 'crystal' but rolls up to 'defined' (weakest: cov5304-responses-prompt-cache-key = defined)
-  ! turn: abstraction declares 'crystal' but rolls up to 'defined' (weakest: session-turn = defined)
-  ! witness-resolver: abstraction declares 'crystal' but rolls up to 'defined' (weakest: witness-outcome = defined)
-
-(weakest-link: one 'defined' leaf keeps its abstraction from rolling up to crystal - anchor the leaf, or accept the honest lower roll-up.)
-```
-
-| | Abstraction | Rolled | Head declares | Subtree | Debt | Weakest descendant |
-|---|---|---|---|---:|---:|---|
-| o! | **scorecard** (`scorecard`) | defined | crystal | 17 | 4 | agent-readiness-scorecard = defined |
-| o! | **scorecard control pane** (`control-pane`) | defined | crystal | 30 | 0 | grade-debt = defined |
-| o! | **Session** (`session`) | defined | crystal | 11 | 0 | budget = defined |
-| o! | **gate (decision point)** (`gate`) | defined | crystal | 10 | 0 | normgate = defined |
-| o! | **vCache** (`vcache`) | defined | crystal | 7 | 0 | cov5304-vcache-context-join-report = defined |
-| o! | **CtxViewPlanner** (`ctxviewplanner`) | defined | crystal | 6 | 0 | ctxview = defined |
-| o! | **Plan (planner)** (`plan-planner`) | defined | crystal | 6 | 0 | x-plan-buildplanwithoptions = defined |
-| o | **guardDenyOverlay (deny-overlay schema)** (`cov5300-guard-deny-overlay`) | defined | defined | 4 | 0 | cov5300-guard-apply-deny-overlay = defined |
-| o! | **guard (fak guard kernel)** (`guard-kernel`) | defined | crystal | 4 | 0 | tool-guard-posture = defined |
-| o! | **KV cache** (`kv-cache`) | defined | crystal | 4 | 0 | kvlayout = defined |
-| o | **CtxExpense (expense verdict)** (`x-context-ctx-ctxexpense`) | defined | defined | 4 | 0 | x-context-ctx-ctxexpense = defined |
-| o | **AttentionAccumulator** (`attention-accumulator`) | defined | defined | 3 | 0 | attention-accumulator = defined |
-| o! | **capability floor** (`capability-floor`) | defined | crystal | 3 | 0 | policy-loaded = defined |
-| o | **guardAllowOverlay (allow-overlay schema)** (`cov5300-guard-allow-overlay`) | defined | defined | 3 | 0 | cov5300-fak-guard-allow-overlay-env = defined |
-| o! | **engine** (`engine`) | defined | crystal | 3 | 0 | modelengine = defined |
-| o | **adjudicationOutcomeSignal (gateway)** (`policy-capability-adjoutcome-signal`) | defined | defined | 3 | 0 | policy-capability-adjoutcome-denyall = defined |
-| o! | **AuditIndependencePolicy (modelroute)** (`policy-capability-audit-independence-policy`) | defined | crystal | 3 | 0 | policy-capability-default-audit-independence-policy = defined |
-| o | **memPolicy (compute)** (`policy-capability-mempolicy`) | defined | defined | 3 | 0 | policy-capability-mempolicy = defined |
-| o! | **recall (session core dump)** (`recall`) | defined | crystal | 3 | 0 | prove-recall = defined |
-| o | **Attended (span field)** (`attended`) | defined | defined | 2 | 0 | attended = defined |
-| o | **AttentionIndex** (`attention-index`) | defined | defined | 2 | 0 | attention-index = defined |
-| o | **ContextChangeRequest** (`contextchangerequest`) | defined | defined | 2 | 0 | contextchange-apply = defined |
-| o | **guardAllowOverlayPaths (ordered read layers)** (`cov5300-guard-allow-overlay-paths`) | defined | defined | 2 | 0 | cov5300-guard-allow-overlay-layer-paths = defined |
-| o | **saveGuardAllowOverlay (normalize + write)** (`cov5300-save-guard-allow-overlay`) | defined | defined | 2 | 0 | cov5300-save-guard-allow-overlay = defined |
-| o | **negation_tax_debt (hot-path negation headline)** (`cov5302-negation-tax-debt`) | defined | defined | 2 | 0 | cov5302-negation-tax-debt = defined |
-| o | **cachevalueStatus (cache-value status report)** (`cov5304-cachevalue-status`) | defined | defined | 2 | 0 | cov5304-cachevalue-status = defined |
-| o | **ExpertCachePlan (routed-expert HBM residency plan)** (`cov5304-expert-cache-plan`) | defined | defined | 2 | 0 | cov5304-expert-cache-plan = defined |
-| o | **ExpertCacheTrace (simulated expert hit/miss trace)** (`cov5304-expert-cache-trace`) | defined | defined | 2 | 0 | cov5304-expert-cache-trace = defined |
-| o! | **fak loop (loopmgr ledger + governor)** (`loopmgr`) | defined | crystal | 2 | 0 | default-loop-policy = defined |
-| o! | **ContainmentPolicy (toolprocgate)** (`policy-capability-containment-policy`) | defined | crystal | 2 | 0 | policy-capability-default-containment-policy = defined |
-| o! | **Provider cache** (`provider-cache`) | defined | crystal | 2 | 0 | cov5304-responses-prompt-cache-key = defined |
-| o! | **WitnessResolver** (`witness-resolver`) | defined | crystal | 2 | 0 | witness-outcome = defined |
-| o | **compaction_ab (ablate A/B arm)** (`x-context-ctx-compactionab`) | defined | defined | 2 | 0 | x-context-ctx-compactionab = defined |
-| o | **CompactionReport (usage-ledger fold)** (`x-context-ctx-compactionreport`) | defined | defined | 2 | 0 | x-context-ctx-compactionreport = defined |
-| o | **ctxknobs (manual-overlay counter)** (`x-context-ctx-ctxknobs`) | defined | defined | 2 | 0 | x-context-ctx-ctxknobs = defined |
-| o | **CtxStore (recall's ctxplan.Store adapter)** (`x-context-ctx-ctxstore`) | defined | defined | 2 | 0 | x-context-ctx-ctxstore = defined |
-| o | **CtxValueReport** (`x-context-ctx-ctxvaluereport`) | defined | defined | 2 | 0 | x-context-ctx-ctxvaluereport = defined |
-| o | **MemoryPlan (compute)** (`x-plan-memoryplan`) | defined | defined | 2 | 0 | x-plan-memoryplan = defined |
-| o | **anthropic_cachebp (offensive cache-breakpoint placement module)** (`x4-cache-anthropiccachebp`) | defined | defined | 2 | 0 | x4-cache-anthropiccachebp = defined |
-| * | **inkling2loop** (`inkling2loop-model-family`) | crystal | crystal | 24 | 0 | inkling2-mixed-prefill-plan = crystal |
-| * | **trajectory control (trajctl)** (`trajctl-control-plane`) | crystal | crystal | 5 | 0 | trajctl-control-plane = crystal |
-| * | **managed cache** (`managed-cache`) | crystal | crystal | 4 | 0 | config-cachettl1h = crystal |
-| * | **Prompt cache** (`prompt-cache`) | crystal | crystal | 4 | 0 | cache-control = crystal |
-| * | **abi.Verdict** (`verdict`) | crystal | crystal | 3 | 0 | policy-capability-reason-policy-malformed = crystal |
-| * | **compaction** (`compaction`) | crystal | crystal | 2 | 0 | compaction = crystal |
-| * | **fitplan** (`fitplan-planner`) | crystal | crystal | 2 | 0 | fitplan-plan-split = crystal |
-| * | **gitgate (adjudicator)** (`gitgate`) | crystal | crystal | 2 | 0 | gitgate = crystal |
-| * | **Hardware-aware cache** (`hardware-aware-cache`) | crystal | crystal | 2 | 0 | hardware-aware-cache = crystal |
-| * | **ProofContext (pending-admission execution identity)** (`pendingadmission-proofcontext`) | crystal | crystal | 2 | 0 | pendingadmission-contextdigest = crystal |
-| * | **serve execution policy** (`serveexecutionpolicy`) | crystal | crystal | 2 | 0 | executionpolicyreport = crystal |
-| * | **landCandidateCapture (prepared-candidate receipt variant)** (`workerworktree-landcandidatecapture`) | crystal | crystal | 2 | 0 | workerworktree-landcandidatecapture = crystal |
-
-## Per-KPI (disambiguation-debt = clarity of the rows that exist)
-
-| Group | KPI | Score | Debt | Detail |
-|---|---|---:|:--:|---|
-| grounded | `grounded` | 0 | 16 | 16 ungrounded concept(s) |
-| honesty | `clarity_consistent` | 0 | 6 | 6 verdict overclaim(s) |
-| grounded | `alias_resolved` | 40 | 5 | 5 unresolvable alias(es) |
-| separation | `pair_separated` | 40 | 3 | 3 confusable pair(s) with no line drawn |
-| honesty | `kind_grounding_soft` | 60 | 0 | 31 kind/grounding mismatch |
-| honesty | `hierarchy_soft` | 70 | 0 | 34 hierarchy issue(s) |
-| separation | `mutuality_soft` | 80 | 0 | 4427/8199 boundaries drawn one-way only |
-| well-formed | `well_formed` | 100 | 0 | all 4271 rows well-formed |
-| distinctness | `canonical_unique` | 100 | 0 | every concept has a unique canonical name |
-| distinctness | `defined` | 100 | 0 | every concept has a definition |
-| distinctness | `disambiguated` | 100 | 0 | every confusable concept names what it is NOT |
-| separation | `reference_resolves` | 100 | 0 | every distinct_from reference resolves to a real concept |
-| separation | `pair_mutual` | 100 | 0 | every confusable pair draws its line from both sides |
-| grounded | `anchored` | 100 | 0 | every crystal concept's distinction is anchored on disk |
-| indexed | `index_resolves` | 100 | 0 | every one of 5629 lookup name(s) resolves - 97 land on several concepts, all separated |
-
-## Coverage by family (how much of each confusable space is positioned)
-
-| Family | Positioned | Discovered | Unpositioned |
-|---|---:|---:|---:|
-| session-runtime | 384 | 451 | 67 |
-| plan | 672 | 738 | 66 |
-| context-ctx | 335 | 390 | 55 |
-| gateway-engine | 315 | 357 | 42 |
-| cache | 455 | 484 | 29 |
-| attention | 231 | 259 | 28 |
-| pool | 120 | 143 | 23 |
-| guard-gate | 575 | 594 | 19 |
-| layout | 56 | 71 | 15 |
-| support-maturity | 146 | 161 | 15 |
-| loop | 146 | 159 | 13 |
-| policy-capability | 287 | 299 | 12 |
-| evict | 97 | 106 | 9 |
-| witness-proof | 206 | 215 | 9 |
-| render-materialize | 256 | 264 | 8 |
-| decision | 67 | 71 | 4 |
-| score-debt | 144 | 147 | 3 |
-| cross-cluster | 0 | 0 | 0 |
-| dev-tier | 0 | 0 | 0 |
-| trajectory-control | 0 | 0 | 0 |
-| vfs | 0 | 0 | 0 |
 

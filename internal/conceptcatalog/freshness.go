@@ -95,8 +95,7 @@ type InvariantResult struct {
 func RelevantPath(path string) bool {
 	p := filepath.ToSlash(path)
 	switch p {
-	case "tools/concept_disambiguation_scorecard.py", "docs/fak/concept-glossary.md",
-		GeneratedReadme, GeneratedIndex:
+	case "docs/fak/concept-glossary.md", GeneratedReadme, GeneratedIndex:
 		return true
 	}
 	if strings.HasPrefix(p, "tools/concept_disambiguation_scorecard.data/") {

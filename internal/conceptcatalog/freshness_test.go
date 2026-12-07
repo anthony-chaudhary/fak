@@ -619,7 +619,6 @@ func TestRelevantPathCoversEveryGeneratorInput(t *testing.T) {
 		"docs/fak/glossary-extra.md",
 		"README.md",
 		"CLAIMS.md",
-		"tools/concept_disambiguation_scorecard.py",
 		"tools/concept_disambiguation_scorecard.data/rows.json",
 		GeneratedIndex,
 	}
