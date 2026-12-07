@@ -1,0 +1,81 @@
+name: vulkan-compile
+
+# Push/PR compile gate for the cgo Vulkan backend. The tag-only release
+# workflows (release-vulkan.yml, release-artifacts.yml) are the only other
+# place these files compile, so a red Vulkan build used to ship with the tag
+# (v0.63.0). This job runs the same toolchain + shim generation as
+# release-vulkan.yml's linux-vulkan job, then vets and builds the
+# `vulkan`-tagged packages. It is path-filtered so unrelated pushes do not pay
+# for it. Budget: under 5 minutes (docs/UNIT-WALL-TIME-DOCTRINE.md).
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/vulkan-compile.yml
+      - internal/compute/**
+      - internal/model/**
+      - cmd/fak/**
+      - cmd/fak-dev/**
+      - go.mod
+      - go.sum
+  pull_request:
+    paths:
+      - .github/workflows/vulkan-compile.yml
+      - internal/compute/**
+      - internal/model/**
+      - cmd/fak/**
+      - cmd/fak-dev/**
+      - go.mod
+      - go.sum
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vulkan-compile-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  vulkan-vet-build:
+    name: vulkan · vet · build (linux amd64, cgo)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      GOTOOLCHAIN: auto
+      CGO_ENABLED: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26.11'
+          cache: false
+      - name: Cache Go build
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/go-build
+          key: ${{ runner.os }}-linux-amd64-vulkan-compile-gobuild-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: |
+            ${{ runner.os }}-linux-amd64-vulkan-compile-gobuild-
+      - name: Install Vulkan build tools (mirrors release-vulkan.yml)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y g++ libvulkan-dev glslc mesa-vulkan-drivers
+
+      - name: Build canonical shader bundle and static shim
+        run: |
+          set -euo pipefail
+          go run ./cmd/fak-dev build-vulkan shaders --smoke=false
+          go run ./cmd/fak-dev build-vulkan lib --smoke=false
+
+      - name: go vet (vulkan tag)
+        run: CGO_ENABLED=1 go vet -tags vulkan ./internal/compute/ ./cmd/fak
+
+      - name: go build (vulkan tag)
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=1 go build -tags vulkan -trimpath -o "$RUNNER_TEMP/fak-vulkan" ./cmd/fak
+          test -x "$RUNNER_TEMP/fak-vulkan"

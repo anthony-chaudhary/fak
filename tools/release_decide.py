@@ -449,7 +449,8 @@ def decide(payload: dict, *, min_substantive: int = 1, force: bool = False,
 
     if blockers:
         reason = _blocker_reason(blockers[0], last_tag, sig, min_substantive,
-                                 tag_drift, ci_source, age_seconds, min_interval_hours)
+                                 tag_drift, ci_source, age_seconds, min_interval_hours,
+                                 ci_signal=ci_signal)
 
     return {
         "decision": "hold" if blockers else "release",
@@ -495,14 +496,50 @@ def _fmt_age(age_seconds: float | int | None) -> str:
     return f"{secs}s"
 
 
+def _red_run_ref(ci_signal: dict | None) -> dict | None:
+    """Return the non-green run that decided a red CI signal, or None.
+
+    Looks at the trunk run the signal carries (``latest_trunk_ci``) and then the
+    runs on HEAD. Only rows with a URL and a non-success conclusion qualify, so a
+    missing or enriched-but-green row never names the wrong run.
+    """
+    if not isinstance(ci_signal, dict):
+        return None
+    candidates = [ci_signal.get("latest_trunk_ci")]
+    runs_on_head = ci_signal.get("runs_on_head")
+    if isinstance(runs_on_head, list):
+        candidates.extend(runs_on_head)
+    for row in candidates:
+        if (
+            isinstance(row, dict)
+            and row.get("url")
+            and row.get("conclusion") not in (None, "", "success")
+        ):
+            row = dict(row)
+            row.setdefault("workflow", ci_signal.get("workflow"))
+            return row
+    return None
+
+
 def _blocker_reason(blocker: str, last_tag: str | None, sig: dict,
                     min_substantive: int, tag_drift: dict,
                     ci_source: str = "whole",
                     age_seconds: float | int | None = None,
-                    min_interval_hours: float = 0.0) -> str:
+                    min_interval_hours: float = 0.0,
+                    ci_signal: dict | None = None) -> str:
     # Name the workflow whose conclusion actually decided the CI gate (#1374):
     # the fast subset (ci-fast.yml) when it was decisive, else the whole ci.yml.
     ci_label = f"{FAST_CI_WORKFLOW} (fast subset)" if ci_source == "fast" else "ci.yml"
+    # Point at the exact failing run (workflow + run URL) so the operator can open
+    # it directly instead of re-deriving it from the gate's label. The job name is
+    # not in the run-level signal; the run URL opens the job list.
+    red_run = _red_run_ref(ci_signal)
+    red_where = ""
+    if red_run is not None:
+        red_where = (
+            f" [failing run: {red_run.get('workflow') or ci_label}"
+            f" #{red_run.get('database_id') or '?'} {red_run.get('url')}]"
+        )
     reasons = {
         "NOTHING_TO_SHIP": f"no commits since {last_tag or '(no reachable tag)'} and no tag recovery pending",
         "BELOW_SIGNIFICANCE": (
@@ -524,7 +561,7 @@ def _blocker_reason(blocker: str, last_tag: str | None, sig: dict,
         "VERSION_DRIFT": "version markers disagree",
         "VERSION_BEHIND_REACHABLE_TAG": tag_drift.get("reason") or "VERSION is behind the reachable release tag",
         "CI_BASE_RED": (
-            f"latest decisive main {ci_label} run is red; run "
+            f"latest decisive main {ci_label} run is red{red_where}; run "
             f"`fak release status --json` to decompose that exact run into typed "
             f"stage/package/test work units. For a build-stage failure, then run "
             f"`fak trunk-build-probe` to check whether committed HEAD is missing a "
