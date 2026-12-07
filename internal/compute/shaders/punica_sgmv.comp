@@ -1,0 +1,53 @@
+#version 450
+
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+struct SGMVSegmentDesc {
+    int start;
+    int len;
+    int rank;
+    float scale;
+    uint a_offset;
+    uint b_offset;
+};
+
+layout(push_constant) uniform PushConstants {
+    int in_dim;
+    int out_dim;
+    int max_rank;
+    int num_segments;
+} pc;
+
+layout(std430, binding = 0) buffer YBuf { float y[]; };
+layout(std430, binding = 1) readonly buffer XBuf { float x[]; };
+layout(std430, binding = 2) readonly buffer ABuf { float a_pool[]; };
+layout(std430, binding = 3) readonly buffer BBuf { float b_pool[]; };
+layout(std430, binding = 4) readonly buffer SegBuf { SGMVSegmentDesc segments[]; };
+
+void main() {
+    uint seg_idx = gl_GlobalInvocationID.z;
+    if (int(seg_idx) >= pc.num_segments) {
+        return;
+    }
+    SGMVSegmentDesc seg = segments[seg_idx];
+    int local_row = int(gl_GlobalInvocationID.y);
+    int o = int(gl_GlobalInvocationID.x);
+    if (local_row >= seg.len || o >= pc.out_dim) {
+        return;
+    }
+    int row = seg.start + local_row;
+    int x_base = row * pc.in_dim;
+    uint a_base = seg.a_offset;
+    uint b_base = seg.b_offset + uint(o * seg.rank);
+
+    float acc = 0.0;
+    for (int r = 0; r < seg.rank; ++r) {
+        float dot_ax = 0.0;
+        uint a_row = a_base + uint(r * pc.in_dim);
+        for (int i = 0; i < pc.in_dim; ++i) {
+            dot_ax += a_pool[a_row + uint(i)] * x[x_base + i];
+        }
+        acc += b_pool[b_base + uint(r)] * (dot_ax * seg.scale);
+    }
+    y[row * pc.out_dim + o] += acc;
+}
