@@ -302,6 +302,9 @@ HEADERS += ("internal/compute/cuda_inkling2_prefill.h", "internal/compute/cuda_i
 HEADERS += ("internal/compute/cuda_inkling2_kernels.h",)
 # Cascade attention exports declare their C seam in a dedicated header included by the cascade CGo bindings.
 HEADERS += ("internal/compute/cuda_cascade_cgo.h",)
+# The pinned host-staging ring (cuda/async_upload.cuh) declares its C seam in a dedicated header
+# that cuda_async_upload.go includes; enroll the header rather than exempting its exports.
+HEADERS += ("internal/compute/cuda_pinned_ring.h",)
 HEADERS_LABEL = ", ".join(HEADERS)
 BINDINGS += ("internal/compute/cuda_inkling2.go", "internal/compute/cuda_inkling2_prefill.go",
              "internal/compute/cuda_inkling2_batch.go")

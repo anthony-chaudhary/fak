@@ -1,6 +1,9 @@
 #ifndef FAK_CUDA_PINNED_RING_H
 #define FAK_CUDA_PINNED_RING_H
 
+#include <stddef.h>
+#include <stdint.h>
+
 #include "cuda_backend.h"
 
 int fcuda_pinned_ring_configure(int slots, size_t slot_cap, int streams);

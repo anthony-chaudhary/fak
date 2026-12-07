@@ -1279,6 +1279,9 @@ enum {
   FCUDA_HR_GDN_SSM_DECODE = 14,
   FCUDA_HR_SLOT_COUNT = 15
 };
+uint32_t fcuda_hotreload_active_mask(void);
+uint64_t fcuda_hotreload_graph_generation(void);
+uint64_t fcuda_hotreload_slot_generation(int slot);
 int fcuda_hotreload_available(void);
 int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, const char *symbol,
                              int block_dim, int shared_mem_bytes, char *err_buf, int err_cap);
