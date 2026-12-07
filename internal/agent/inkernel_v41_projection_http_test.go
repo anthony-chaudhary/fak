@@ -10,6 +10,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
+	"github.com/anthony-chaudhary/fak/internal/engine"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 )
@@ -102,7 +103,7 @@ func TestV41PhaseAttributionProjectionOrdinaryHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	planner := agent.NewInKernelPlanner(m, tok, "native", false, nil, false)
-	srv, err := gateway.New(gateway.Config{EngineID: "mock", Model: "native", Logf: func(string, ...any) {}})
+	srv, err := gateway.New(gateway.Config{EngineID: engine.EchoEngineID, Model: "native", Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)
 	}
