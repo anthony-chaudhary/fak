@@ -35,7 +35,9 @@ permissions:
 
 concurrency:
   group: vulkan-compile-${{ github.ref }}
-  cancel-in-progress: true
+  # Cancel superseded runs only on PRs. A trunk (push to main) run is a verdict
+  # for its own commit; cancelling it when a newer push lands leaves no verdict.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   vulkan-vet-build:
