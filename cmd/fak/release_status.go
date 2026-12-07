@@ -555,6 +555,20 @@ func releaseStatusIsRelevantDirtyPath(path string) bool {
 	return false
 }
 
+// releaseStatusReleaseViewJSONFields is the --json field list for `gh release view`.
+// gh rejects unknown fields, so isLatest is not requested here; latest is
+// resolved separately via releaseStatusLatestTag.
+const releaseStatusReleaseViewJSONFields = "tagName,url,publishedAt,isDraft,isPrerelease,assets,targetCommitish"
+
+// releaseStatusLatestTag returns the tag GitHub marks as latest, or "" when unknown.
+func releaseStatusLatestTag(root string) string {
+	doc, err := releaseStatusRunExternalJSONObject(root, releaseStatusGHTimeout, "gh", "api", "repos/{owner}/{repo}/releases/latest")
+	if err != nil {
+		return ""
+	}
+	return releaseStatusString(doc["tag_name"])
+}
+
 func releaseStatusGitHubReleaseView(root, tag string, skip bool) map[string]any {
 	if skip {
 		return map[string]any{"status": "skipped", "tag": releaseStatusNilIfEmpty(tag)}
@@ -562,7 +576,7 @@ func releaseStatusGitHubReleaseView(root, tag string, skip bool) map[string]any 
 	if tag == "" {
 		return map[string]any{"status": "none", "tag": nil, "reason": "no rolling tag"}
 	}
-	doc, err := releaseStatusRunExternalJSONObject(root, releaseStatusGHTimeout, "gh", "release", "view", tag, "--json", "tagName,url,publishedAt,isDraft,isPrerelease,isLatest,assets,targetCommitish")
+	doc, err := releaseStatusRunExternalJSONObject(root, releaseStatusGHTimeout, "gh", "release", "view", tag, "--json", releaseStatusReleaseViewJSONFields)
 	if err == nil {
 		doc["status"] = "present"
 		return doc
@@ -1321,7 +1335,7 @@ func releaseStatusPublication(root, tag string, ghRelease map[string]any, skipGH
 		in.ReleasePresent = true
 		in.IsDraft = releaseStatusBool(ghRelease["isDraft"])
 		in.IsPrerelease = releaseStatusBool(ghRelease["isPrerelease"])
-		in.IsLatest = releaseStatusBool(ghRelease["isLatest"])
+		in.IsLatest = tag != "" && releaseStatusLatestTag(root) == tag
 		in.TargetSHA = releaseStatusFirstString(releaseStatusTagSHA(root, tag), releaseStatusString(ghRelease["targetCommitish"]))
 		if assets, ok := ghRelease["assets"].([]any); ok {
 			in.PresentAssets = len(assets)

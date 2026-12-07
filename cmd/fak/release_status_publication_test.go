@@ -27,6 +27,8 @@ func TestReleaseStatusPublicationLifecycleStates(t *testing.T) {
 		releaseStatusExternalJSON = func(_ string, _ time.Duration, name string, args ...string) (any, error) {
 			joined := name + " " + strings.Join(args, " ")
 			switch {
+			case strings.Contains(joined, "releases/latest"):
+				return map[string]any{"tag_name": "v0.63.0"}, nil
 			case strings.Contains(joined, "run list"):
 				return []any{
 					map[string]any{
@@ -55,7 +57,6 @@ func TestReleaseStatusPublicationLifecycleStates(t *testing.T) {
 			"targetCommitish": "deadbeef1234",
 			"isDraft":         false,
 			"isPrerelease":    false,
-			"isLatest":        true,
 			"assets":          assets,
 		}
 		pub := releaseStatusPublication(t.TempDir(), "v0.63.0", ghRel, false)
