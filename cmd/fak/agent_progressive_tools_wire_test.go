@@ -126,6 +126,10 @@ func newProgressiveWireServer(t *testing.T, provider string, eagerOnly bool) (*h
 	t.Helper()
 	cap := &wireCapture{}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet { // window lookup (/models) is not a completion turn
+			http.NotFound(w, r)
+			return
+		}
 		body, err := io.ReadAll(r.Body)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

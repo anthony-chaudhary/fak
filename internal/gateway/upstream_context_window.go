@@ -142,6 +142,36 @@ func (s *Server) upstreamWindowFor(model string) int {
 	return s.upstreamWindows.get(model)
 }
 
+// rosterAdvertisedWindow is the context window /v1/models advertises for a roster
+// binding. A single-member chain (no fallbacks) keeps the probed-only value it
+// has always advertised. For a multi-member fallback chain it advertises the
+// MINIMUM known positive window across the probed primary window and the declared
+// ContextTokens of every chain member (the primary's declared limit included), so
+// a prompt that fits the advertised window fits every hop failover can reach.
+// Unknown (0) values do not veto: 0 means "no declared limit", so they are skipped
+// rather than forcing the whole chain to unknown. If nothing is known the result is 0.
+func (s *Server) rosterAdvertisedWindow(id string) int {
+	probed := s.upstreamWindowFor(id)
+	if s == nil || s.roster == nil {
+		return probed
+	}
+	chain, err := s.roster.ResolveChain(id)
+	if err != nil || len(chain) <= 1 {
+		return probed
+	}
+	minKnown := 0
+	consider := func(w int) {
+		if w > 0 && (minKnown == 0 || w < minKnown) {
+			minKnown = w
+		}
+	}
+	consider(probed)
+	for _, tgt := range chain {
+		consider(tgt.ContextTokens)
+	}
+	return minKnown
+}
+
 // upstreamWindowTick is the supervised loop body: probe each due target and record it.
 func (s *Server) upstreamWindowTick(ctx context.Context) error {
 	if s.upstreamWindows == nil {

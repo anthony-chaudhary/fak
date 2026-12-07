@@ -106,7 +106,7 @@ func (s *Server) handleModels(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			seen[id] = struct{}{}
-			data = append(data, modelCatalogRow(id, "fak-route-accounts", s.upstreamWindowFor(id), ""))
+			data = append(data, modelCatalogRow(id, "fak-route-accounts", s.rosterAdvertisedWindow(id), ""))
 		}
 		sort.Slice(data, func(i, j int) bool {
 			return data[i]["id"].(string) < data[j]["id"].(string)

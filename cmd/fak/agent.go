@@ -715,7 +715,7 @@ func resolveAgentPlanner(af *agentFlags, exp agentExplicitFlags, plannerOverride
 		agentNoEndpointGuidance(os.Stderr, endpoint.routerProbed)
 		os.Exit(2)
 	}
-	key := resolveRouterAPIKey(*af.apiKeyEnv, exp.apiKey, false, effectiveBaseURL)
+	key := resolveAgentCredential(*af.apiKeyEnv, exp.apiKey, effectiveBaseURL)
 	if endpoint.routerProbed && !exp.apiKey {
 		key = endpoint.routerKey
 	}
@@ -728,6 +728,8 @@ func resolveAgentPlanner(af *agentFlags, exp agentExplicitFlags, plannerOverride
 	}
 	p, err := agent.NewProviderHTTPPlanner(*af.provider, effectiveBaseURL, *af.model, key)
 	must(err)
+	p.ContextWindow = advertisedModelWindow(effectiveBaseURL, key, *af.model)
+	logAgentWindow(os.Stderr, effectiveBaseURL, *af.model, p.ContextWindow)
 	if agent.IsLocalEndpoint(effectiveBaseURL) {
 		p.IdenticalRetryLimit = 1
 	}

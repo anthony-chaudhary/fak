@@ -426,7 +426,34 @@ func (p *failoverPlanner) checkResidency(cand failoverCandidate) error {
 	return nil
 }
 
-func candidateSampleOpts(cand failoverCandidate, opts []agent.SampleOpt, singleAttempt bool) []agent.SampleOpt {
+// clampHopMaxTokens re-clamps an explicit output-token ceiling for one failover
+// hop. When the prompt fits the hop's declared window but prompt + the requested
+// ceiling does not, the ceiling is reduced to the room left after the prompt
+// (floor 1) so the hop is not sent an oversize max_tokens. A nil ceiling is left
+// to the planner default, and a window <= 0 (unknown / no declared limit) leaves
+// the ceiling unchanged. A fresh pointer is assigned so the caller's value is
+// never mutated.
+func clampHopMaxTokens(params *agent.SampleParams, window, promptTokens int) {
+	if params == nil || params.MaxTokens == nil || *params.MaxTokens <= 0 || window <= 0 {
+		return
+	}
+	if promptTokens < 0 {
+		promptTokens = 0
+	}
+	if promptTokens+*params.MaxTokens <= window {
+		return
+	}
+	room := window - promptTokens
+	if room < 1 {
+		room = 1
+	}
+	params.MaxTokens = &room
+}
+
+// candidateSampleOpts builds the per-hop SampleOpts. It runs after the caller's
+// opts, so params.MaxTokens already holds the requested ceiling when the hop
+// clamp inspects it. promptTokens is the prompt estimate the hop was admitted on.
+func candidateSampleOpts(cand failoverCandidate, opts []agent.SampleOpt, singleAttempt bool, promptTokens int) []agent.SampleOpt {
 	out := make([]agent.SampleOpt, 0, len(opts)+1)
 	out = append(out, opts...)
 	out = append(out, func(params *agent.SampleParams) {
@@ -437,6 +464,7 @@ func candidateSampleOpts(cand failoverCandidate, opts []agent.SampleOpt, singleA
 		if singleAttempt {
 			params.MaxAttempts = 1
 		}
+		clampHopMaxTokens(params, cand.target.ContextTokens, promptTokens)
 	})
 	return out
 }
@@ -471,7 +499,7 @@ func (p *failoverPlanner) Complete(ctx context.Context, messages []agent.Message
 			}
 			overflowFrom = ""
 		}
-		comp, err := cand.planner.Complete(ctx, messages, tools, candidateSampleOpts(cand, opts, i+1 < len(ordered))...)
+		comp, err := cand.planner.Complete(ctx, messages, tools, candidateSampleOpts(cand, opts, i+1 < len(ordered), minContextTokens)...)
 		if err == nil {
 			if p.circuit != nil {
 				p.circuit.recordSuccess(cand.target.Account)
@@ -559,7 +587,7 @@ func (p *failoverPlanner) CompleteStream(ctx context.Context, sink agent.StreamS
 		}
 		if hedgeAfter := p.effectiveHedgeDelay(); hedgeAfter > 0 {
 			if sibling, hasSibling := p.warmHedgeSibling(ordered, i, minContextTokens); hasSibling {
-				comp, hedgedErr, shouldFailover := p.completeStreamHedged(ctx, sink, messages, tools, opts, cand, sibling, i+1 < len(ordered), hedgeAfter)
+				comp, hedgedErr, shouldFailover := p.completeStreamHedged(ctx, sink, messages, tools, opts, cand, sibling, i+1 < len(ordered), hedgeAfter, minContextTokens)
 				if hedgedErr == nil {
 					return comp, nil
 				}
@@ -581,7 +609,7 @@ func (p *failoverPlanner) CompleteStream(ctx context.Context, sink agent.StreamS
 			}
 		}
 		callCtx := agent.WithSerialStreamBoundary(ctx, func() { emitted.Store(true) })
-		comp, err := sp.CompleteStream(callCtx, wrappedSink, messages, tools, candidateSampleOpts(cand, opts, i+1 < len(ordered))...)
+		comp, err := sp.CompleteStream(callCtx, wrappedSink, messages, tools, candidateSampleOpts(cand, opts, i+1 < len(ordered), minContextTokens)...)
 		if err == nil {
 			if p.circuit != nil {
 				p.circuit.recordSuccess(cand.target.Account)
@@ -676,6 +704,7 @@ func (p *failoverPlanner) completeStreamHedged(
 	primary, sibling failoverCandidate,
 	singleAttempt bool,
 	hedgeAfter time.Duration,
+	promptTokens int,
 ) (*agent.Completion, error, bool) {
 	var winnerMu sync.Mutex
 	winner := -1
@@ -720,7 +749,7 @@ func (p *failoverPlanner) completeStreamHedged(
 			ttftOnce.Do(func() { ttft = time.Since(started) })
 			claimWin()
 		})
-		comp, err := sp.CompleteStream(callCtx, wrappedSink, messages, tools, candidateSampleOpts(cand, opts, singleAttempt)...)
+		comp, err := sp.CompleteStream(callCtx, wrappedSink, messages, tools, candidateSampleOpts(cand, opts, singleAttempt, promptTokens)...)
 		if err == nil {
 			claimWin()
 		}

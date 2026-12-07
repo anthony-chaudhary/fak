@@ -1130,3 +1130,126 @@ func TestChatRouteFailoverHedgePreservesTemplateRejectionNoCooldown(t *testing.T
 		t.Fatalf("CHAT_TEMPLATE_REQUEST_REJECTED must not cool acct-primary")
 	}
 }
+
+// newMaxTokensCaptureUpstream records the output-token ceiling each request carried on
+// the wire (max_tokens, or max_completion_tokens when that is the field sent).
+func newMaxTokensCaptureUpstream(t *testing.T, status int, lastMax *atomic.Int64) *httptest.Server {
+	t.Helper()
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body struct {
+			Model               string `json:"model"`
+			MaxTokens           int    `json:"max_tokens"`
+			MaxCompletionTokens int    `json:"max_completion_tokens"`
+		}
+		if raw, err := io.ReadAll(r.Body); err == nil {
+			_ = json.Unmarshal(raw, &body)
+		}
+		got := body.MaxTokens
+		if got == 0 {
+			got = body.MaxCompletionTokens
+		}
+		lastMax.Store(int64(got))
+		w.Header().Set("Content-Type", "application/json")
+		if status != http.StatusOK {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"error":{"message":"upstream failed"}}`))
+			return
+		}
+		_ = json.NewEncoder(w).Encode(map[string]any{
+			"id":      "chatcmpl-test",
+			"object":  "chat.completion",
+			"model":   body.Model,
+			"choices": []map[string]any{{"index": 0, "message": map[string]any{"role": "assistant", "content": "ok"}, "finish_reason": "stop"}},
+			"usage":   map[string]any{"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+		})
+	}))
+	t.Cleanup(ts.Close)
+	return ts
+}
+
+// runHopClampChain drives a two-hop failover chain with an explicit requested
+// ceiling and returns the max_tokens each hop actually received.
+func runHopClampChain(t *testing.T, primaryStatus, primaryWindow, fallbackWindow, requested int, msgs []agent.Message) (int64, int64, error) {
+	t.Helper()
+	var primaryMax, fallbackMax atomic.Int64
+	primary := newMaxTokensCaptureUpstream(t, primaryStatus, &primaryMax)
+	fallback := newMaxTokensCaptureUpstream(t, http.StatusOK, &fallbackMax)
+	p1, err := agent.NewProviderHTTPPlanner(string(agent.ProviderOpenAI), primary.URL+"/v1", "p-m", "")
+	if err != nil {
+		t.Fatalf("NewProviderHTTPPlanner primary: %v", err)
+	}
+	p2, err := agent.NewProviderHTTPPlanner(string(agent.ProviderOpenAI), fallback.URL+"/v1", "f-m", "")
+	if err != nil {
+		t.Fatalf("NewProviderHTTPPlanner fallback: %v", err)
+	}
+	fp := &failoverPlanner{
+		requestedModel: "chain",
+		candidates: []failoverCandidate{
+			{target: modelroute.Target{Account: "primary", Kind: modelroute.KindLocal, UpstreamModel: "p-m", ContextTokens: primaryWindow}, planner: p1, locality: localitySelfHosted},
+			{target: modelroute.Target{Account: "fallback", Kind: modelroute.KindLocal, UpstreamModel: "f-m", ContextTokens: fallbackWindow}, planner: p2, locality: localitySelfHosted},
+		},
+	}
+	ceiling := requested
+	_, err = fp.Complete(context.Background(), msgs, nil, func(p *agent.SampleParams) { p.MaxTokens = &ceiling })
+	if ceiling != requested {
+		t.Fatalf("caller's requested ceiling mutated: %d, want %d", ceiling, requested)
+	}
+	return primaryMax.Load(), fallbackMax.Load(), err
+}
+
+// fak-test:runtime fast est=50ms
+func TestChatRouteFailoverHopClampsMaxTokensToWindow(t *testing.T) {
+	msgs := []agent.Message{{Role: agent.RoleUser, Content: strings.Repeat("alpha ", 200)}}
+	prompt := estimatePromptTokens(msgs, nil)
+	if prompt <= 0 {
+		t.Fatalf("estimatePromptTokens=%d, want > 0", prompt)
+	}
+	const requested = 4096
+
+	t.Run("prompt_fits_hop_but_prompt_plus_max_does_not_clamps_hop", func(t *testing.T) {
+		// Primary fails over (503). The fallback declares a window that holds the prompt
+		// with 50 tokens to spare, so it must receive max_tokens=50, not the 4096 ceiling.
+		primaryMax, fallbackMax, err := runHopClampChain(t, http.StatusServiceUnavailable, 0, prompt+50, requested, msgs)
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if primaryMax != requested {
+			t.Fatalf("unknown-window primary got max_tokens=%d, want unchanged %d", primaryMax, requested)
+		}
+		if fallbackMax != 50 {
+			t.Fatalf("fallback hop got max_tokens=%d, want clamped 50 (window %d - prompt %d)", fallbackMax, prompt+50, prompt)
+		}
+	})
+
+	t.Run("unknown_window_leaves_ceiling_unchanged", func(t *testing.T) {
+		primaryMax, _, err := runHopClampChain(t, http.StatusOK, 0, 0, requested, msgs)
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if primaryMax != requested {
+			t.Fatalf("max_tokens=%d, want unchanged %d", primaryMax, requested)
+		}
+	})
+
+	t.Run("exact_fit_leaves_ceiling_unchanged", func(t *testing.T) {
+		primaryMax, _, err := runHopClampChain(t, http.StatusOK, prompt+requested, 0, requested, msgs)
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if primaryMax != requested {
+			t.Fatalf("max_tokens=%d, want unchanged %d (prompt+max fits exactly)", primaryMax, requested)
+		}
+	})
+
+	t.Run("prompt_filling_window_floors_ceiling_at_one", func(t *testing.T) {
+		// The prompt alone fills the hop's window: no room is left, so the ceiling is
+		// floored at 1 rather than sent oversize or zero.
+		primaryMax, _, err := runHopClampChain(t, http.StatusOK, prompt, 0, requested, msgs)
+		if err != nil {
+			t.Fatalf("Complete: %v", err)
+		}
+		if primaryMax != 1 {
+			t.Fatalf("max_tokens=%d, want floor 1", primaryMax)
+		}
+	})
+}
