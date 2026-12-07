@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/engine"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/ggufload"
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -68,6 +70,8 @@ func TestCheckpointResidencyHTTPReportsRealFileBackedCumulativeIO(t *testing.T) 
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Register the mock driver explicitly; this package does not import internal/engine, whose init registers it.
+	abi.RegisterEngine("mock", engine.MockEngine)
 	srv, err := gateway.New(gateway.Config{EngineID: "mock", Model: "native", Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)
@@ -319,6 +323,8 @@ func TestCheckpointResidencyHTTPReportsV41WithoutCheckpoint(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Register the mock driver explicitly; this package does not import internal/engine, whose init registers it.
+	abi.RegisterEngine("mock", engine.MockEngine)
 	srv, err := gateway.New(gateway.Config{EngineID: "mock", Model: "native", Logf: func(string, ...any) {}})
 	if err != nil {
 		t.Fatal(err)
