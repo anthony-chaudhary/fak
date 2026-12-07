@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from unittest import mock
 
 
 SCRIPT = Path(__file__).resolve().parent / "codex_dos_recent_audit.py"
@@ -1411,6 +1412,148 @@ class RecentCodexDosAuditTest(unittest.TestCase):
             self.assertIn("stale=1 markers/5 consecutive", rendered)
             self.assertIn("apply=`fak stopfailure reset-stale --apply`", rendered)
             self.assertIn("Codex-origin StopFailure (counts toward Codex health): 8 failures across 2 markers, 0 current-live active", rendered)
+
+    def test_shell_write_target_classifier_restores_verb_tables(self) -> None:
+        mod = load()
+        ws = Path("/work/ws")
+        cases = {
+            # delete / destination / write verbs: in-tree and scratch targets are not escapes
+            "rm -rf build/out": "shell_in_tree_or_safe_write_target",
+            "rm -rf /etc/passwd": "shell_out_of_tree_write_target",
+            "rm -rf ../other": "shell_out_of_tree_write_target",
+            "cp a.txt /tmp/b": "shell_in_tree_or_safe_write_target",
+            "cp a.txt /etc/b": "shell_out_of_tree_write_target",
+            "mv a /var/tmp/x": "shell_in_tree_or_safe_write_target",
+            "mv a ../x": "shell_out_of_tree_write_target",
+            "install -m 755 a /usr/local/bin/a": "shell_out_of_tree_write_target",
+            "rsync -a src/ /tmp/dst/": "shell_in_tree_or_safe_write_target",
+            "ln -s /x ../y": "shell_out_of_tree_write_target",
+            "tee out.txt": "shell_in_tree_or_safe_write_target",
+            "tee /etc/hosts": "shell_out_of_tree_write_target",
+            "truncate -s 0 log.txt": "shell_in_tree_or_safe_write_target",
+            # dd of= operand and shell redirects
+            "dd if=a of=out.bin": "shell_in_tree_or_safe_write_target",
+            "dd if=/dev/zero of=/dev/sda": "shell_out_of_tree_write_target",
+            "echo hi > /dev/null": "shell_in_tree_or_safe_write_target",
+            "echo hi >> out.log": "shell_in_tree_or_safe_write_target",
+            "echo hi >/tmp/x": "shell_in_tree_or_safe_write_target",
+            "echo hi > /etc/foo": "shell_out_of_tree_write_target",
+            # build output flags
+            "go build -o bin/fak ./cmd/fak": "shell_in_tree_or_safe_write_target",
+            "go test -o /tmp/t.test ./x": "shell_in_tree_or_safe_write_target",
+            "go build -o /usr/local/bin/fak ./cmd/fak": "shell_out_of_tree_write_target",
+            # read-only and non-write commands
+            "ls -la": "shell_no_write_target_detected",
+            "rm -- -weird": "shell_no_write_target_detected",
+        }
+        for command, expected in cases.items():
+            with self.subTest(command=command):
+                shape, _ops = mod.classify_shell_shape(command, ws)
+                self.assertEqual(shape, expected)
+
+        _shape, ops = mod.classify_shell_shape("go build -o bin/fak ./cmd/fak", ws)
+        self.assertEqual(ops, {"output-flag": 1})
+        _shape, ops = mod.classify_shell_shape("echo hi >> out.log", ws)
+        self.assertEqual(ops, {"redirect": 1})
+
+    def test_shell_write_target_classifier_honors_safe_roots(self) -> None:
+        mod = load()
+        ws = Path("/work/ws")
+        home = mod._shell_normalize(os.path.expanduser("~"))
+        scratch = "/var/scratch-w8"
+        env = {"TMPDIR": scratch, "TEMP": "", "TMP": ""}
+        with mock.patch.dict(os.environ, env):
+            # TMPDIR is a safe root only when exported; the companion <ws>-private is always safe
+            self.assertEqual(
+                mod.classify_shell_shape(f"cp a {scratch}/x", ws)[0],
+                "shell_in_tree_or_safe_write_target",
+            )
+            self.assertEqual(
+                mod.classify_shell_shape("cp a /work/ws-private/x", ws)[0],
+                "shell_in_tree_or_safe_write_target",
+            )
+            self.assertEqual(
+                mod.classify_shell_shape("cp a /work/ws/x", ws)[0],
+                "shell_in_tree_or_safe_write_target",
+            )
+            self.assertEqual(
+                mod.classify_shell_shape("cp a /work/other/x", ws)[0],
+                "shell_out_of_tree_write_target",
+            )
+        # home cache is safe; other home directories are not
+        self.assertEqual(
+            mod.classify_shell_shape(f"cp a {home}/.cache/y", ws)[0],
+            "shell_in_tree_or_safe_write_target",
+        )
+        self.assertEqual(
+            mod.classify_shell_shape(f"cp a {home}/Documents/y", ws)[0],
+            "shell_out_of_tree_write_target",
+        )
+        # an unexported TMPDIR gives no scratch exemption
+        with mock.patch.dict(os.environ, {"TMPDIR": "", "TEMP": "", "TMP": ""}):
+            self.assertEqual(
+                mod.classify_shell_shape(f"cp a {scratch}/x", ws)[0],
+                "shell_out_of_tree_write_target",
+            )
+
+    def test_actionable_gate_host_shell_opacity_only_when_clean(self) -> None:
+        mod = load()
+        clean = dict(
+            hook_fast_path={"status": "PASS"},
+            post_repair={"observations": 2, "delegate_count": 0},
+            delegate_total=0,
+            stop_total=0,
+            max_delegates=0,
+        )
+        # only undetected write targets, nothing else actionable: residual, not a WARN
+        gate = mod.actionable_gate(
+            command_shapes={
+                "status": "PASS",
+                "shell_shape_counts": {"shell_no_write_target_detected": 3},
+                "shell_family_counts": {"search_rg": 3},
+            },
+            **clean,
+        )
+        self.assertEqual(gate["status"], "PASS")
+        self.assertEqual(gate["residual"], ["HOST_SHELL_OPACITY"])
+        self.assertEqual(gate["reasons"], [])
+
+        # an out-of-tree write target is actionable and suppresses the opacity residual
+        gate = mod.actionable_gate(
+            command_shapes={
+                "status": "PASS",
+                "shell_shape_counts": {"shell_no_write_target_detected": 3, "shell_out_of_tree_write_target": 1},
+                "shell_family_counts": {"search_rg": 3},
+            },
+            **clean,
+        )
+        self.assertEqual(gate["status"], "WARN")
+        self.assertIn("post-repair shell command shapes include out-of-tree write targets", gate["reasons"])
+        self.assertNotIn("HOST_SHELL_OPACITY", gate["residual"])
+
+        # a mutating family is actionable and suppresses the opacity residual
+        gate = mod.actionable_gate(
+            command_shapes={
+                "status": "PASS",
+                "shell_shape_counts": {"shell_no_write_target_detected": 1},
+                "shell_family_counts": {"git_write": 1},
+            },
+            **clean,
+        )
+        self.assertEqual(gate["status"], "WARN")
+        self.assertNotIn("HOST_SHELL_OPACITY", gate["residual"])
+
+        # no undetected-target shells at all: no opacity residual
+        gate = mod.actionable_gate(
+            command_shapes={
+                "status": "PASS",
+                "shell_shape_counts": {"shell_in_tree_or_safe_write_target": 2},
+                "shell_family_counts": {"python_script": 2},
+            },
+            **clean,
+        )
+        self.assertEqual(gate["status"], "PASS")
+        self.assertNotIn("HOST_SHELL_OPACITY", gate["residual"])
 
 
 if __name__ == "__main__":
