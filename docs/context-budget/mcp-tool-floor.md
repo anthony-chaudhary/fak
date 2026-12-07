@@ -29,8 +29,12 @@ fak footprint --top 8    # just the heaviest N
 ## Baseline (measured)
 
 ```
-mcp-footprint: 24 tools · floor 5221 est. tokens (23496 bytes, ESTIMATED)
+mcp-footprint: 29 tools · floor 5810 est. tokens (26146 bytes, ESTIMATED)
 ```
+
+Re-pinned 24→29 tools (+589 est. tokens) for five `fak_*` tools registered after the
+24-tool pin (the 24-tool floor was 5221). The growth is deliberate and recorded here as a
+reviewable raise rather than trimmed; the tool-registration files are out of scope.
 
 Re-pinned 21→24 tools for the three hardware-in-the-loop tools 4820f4698 registered
 (`fak_hil_audit_comparison` 149, `fak_hil_microdose` 98, `fak_hil_probe` 49 = 296
@@ -44,11 +48,11 @@ Heaviest contributors (the cold-schema deferral targets for #3231/#3232):
 |-----:|------------:|------:|------|
 | 1 | 503 | 2264 | fak_trajquery |
 | 2 | 498 | 2242 | fak_memory_run |
-| 3 | 459 | 2068 | fak_memory_explain |
-| 4 | 428 | 1929 | fak_admit |
+| 3 | 435 | 1961 | fak_memory_explain |
+| 4 | 386 | 1737 | fak_admit |
 | 5 | 280 | 1264 | fak_context_restore |
 | 6 | 277 | 1247 | fak_context_change |
-| 7 | 272 | 1225 | fak_read |
+| 7 | 270 | 1217 | fak_read |
 | 8 | 244 | 1101 | fak_feature_query |
 
 The full 24-tool breakdown is what `fak footprint` prints; only the head is
@@ -58,7 +62,7 @@ pinned here so a drift is legible in review.
 
 Measuring the floor does not keep the core narrow — a number that cannot refuse a
 change is still just taste. `internal/mcpfootprint.CheckFloor` gates the measured
-floor against a committed ceiling, `FloorBudgetTokens` (currently **5221**), as a
+floor against a committed ceiling, `FloorBudgetTokens` (currently **5810**), as a
 one-way ratchet:
 
 | Direction | Reason | What it means |
@@ -93,8 +97,11 @@ through the same estimator (a description-only `ToolDef` carries no name or para
 bytes, so the number never drifts from `EstimateAnthropicTokens`).
 
 ```
-always-sent fak_* description floor: 1661 est. tokens across 24 tools
+always-sent fak_* description floor: 1790 est. tokens across 29 tools
 ```
+
+Re-pinned 24→29 tools (+129 est. tokens) for the five `fak_*` tools registered after the
+24-tool pin, recorded here as a deliberate raise rather than trimmed.
 
 Re-pinned 19→24 tools alongside the whole-schema floor: the three HIL tools from
 4820f4698 add 119 estimated description tokens (`fak_hil_audit_comparison` 45,
