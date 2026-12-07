@@ -79,8 +79,7 @@ floor `cudaQ8CosineMin = 0.999`).
 **Shipped & Measured.** `tools/gcp_bench.py` carries the **`fak-cuda-q8`** engine (`-lean -backend
 cuda`). Executed on a live GCP A3 spot VM (`a3-highgpu-1g`, NVIDIA H100 80GB HBM3, `sm_90`),
 measuring **111.94 tok/s** decode (vs 95.37 tok/s on f32, a **+17.4% speedup** on decode and
-+8.1% on prefill, 62.93 vs 58.21 tok/s) and verifying bit-accurate device execution on Hopper
-silicon (`experiments/benchmark/runs/by-machine/gcp-a3-high-h100-1g/20260905T163948Z-gcp/`).
++8.1% on prefill, 62.93 vs 58.21 tok/s) with a witness that checks decode ordering and ratio only (no numerical correctness check of the Q8 GEMV is recorded). The raw run dir `experiments/benchmark/runs/by-machine/gcp-a3-high-h100-1g/20260905T163948Z-gcp/` is gitignored and not in the tree; the committed raw is `docs/_witnesses/issue-10944-nvidia-gcp-overnight/gcp_h100_hopper_bench_raw.json` (corrected 2026-12-07).
 The remaining decode gap to llama.cpp Q8_0 (111.9 vs 362.7 tok/s, 2026-09-05) is hypothesised
 to be launch overhead (~600 launches per token, count unmeasured), motivating Lever 2. No
 per-kernel profile backs that attribution (corrected 2026-12-07).
@@ -90,7 +89,7 @@ for decode.
 
 ### Lever 2 — Reusable "replay-many" CUDA graph for decode  ·  projected +50–100% on top of Q8 (not measured)  ·  MED-HIGH  ·  tracked (#35/#3), GPU-gated
 
-**What.** A decode step issues **~500–700 kernel launches** (≈30 layers × {3–5 GEMVs,
+**What.** A decode step issues **~500–700 kernel launches (an estimate; no committed launch count)** (≈30 layers × {3–5 GEMVs,
 2 RMSNorm, RoPE, flash-attn, SwiGLU, 3–4 adds, 2 KV writes} + argmax). Capturing that op
 stream into a CUDA graph and **launching it once per token** collapses ~600 launches into
 1. The catch already learned in-tree: **per-token re-capture is a no-win** — re-recording
@@ -126,9 +125,9 @@ per-token-capture no-win on H100 (cheap, no code). Then implement device-residen
 and re-measure; success = decode tok/s rising materially above the Q8-only number with the
 forward still bit-faithful to cpuref.
 
-### Lever 3 — Fix the prefill amortization defect  ·  large (10–100× on prefill)  ·  MED  ·  needs a phase profile first
+### Lever 3 — Fix the prefill amortization defect  ·  projected large (10–100× on prefill, not measured)  ·  MED  ·  needs a phase profile first
 
-**What.** fak-cuda prefill (51 tok/s) being *slower per token than decode* (96) is a
+**What.** fak-cuda prefill (58.2 tok/s, 2026-09-05 H100) being *slower per token than decode* (95.4) is a
 structural defect: prefill should stream each weight once for all P=512 tokens. The GEMMs
 already use `cublasSgemm`/`cublasGemmEx` (`cuda_kernels.cu:210`, `:274`), so the defect is
 **not** GEMM quality. The likely culprits, in order: per-op overhead with **no prefill
@@ -184,12 +183,11 @@ moved.
 | Path | Levers | Compounded vs current f32 un-graphed fak-cuda |
 |---|---|--:|
 | **Decode** | Q8 (measured +17.4% decode) → reusable graph (projected, not measured) | not measured; the measured Q8 row is 111.9 tok/s vs llama.cpp Q8_0 362.7 tok/s (corrected 2026-12-07: the earlier 6–8× compound used an unmeasured 3.9 projection) |
-| **Prefill** | amortization fix + tensor-core/TF32 | **10–100×** (its own large, separate headroom) |
+| **Prefill** | amortization fix + tensor-core/TF32 | **10–100× projected, not measured** (its own large, separate headroom) |
 
 The 5–10× figure is a projection, not a measurement (corrected 2026-12-07: on one H100 on 2026-09-05, Q8 gave +17.4% decode and TF32 gave +0.3% prefill; the graph and amortization levers are unmeasured). The levers are: **decode** via Q8 + the replay-many graph;
 **prefill** via the amortization fix + tensor cores. None of it requires new silicon — it is
-the same "tuning, not architecture ceiling" boundary the CPU and 4070 head-to-heads already
-identified, now on Hopper.
+the same "tuning, not architecture ceiling" boundary the CPU and 4070 notes hypothesise, now on Hopper (not measured here).
 
 ## What shipped in this increment
 
@@ -208,8 +206,8 @@ identified, now on Hopper.
 
 The remaining levers are a **GPU-gated `not yet`**: the code paths exist or are scoped, but the
 measured Hopper number is the witness and this host has no NVIDIA GPU. The witnesses to collect,
-in order: Lever 1's `--engine llama,fak-cuda,fak-cuda-q8` (Q8 decode parity), Lever 4's
-`--engine llama,fak-cuda,fak-cuda-tf32` (TF32 prefill gain), Lever 3's `-phase-profile` (which
+in order: Lever 1's `--engine llama,fak-cuda,fak-cuda-q8` (Q8 decode parity; the 2026-09-05 run measured 111.94 vs 362.68 tok/s, no parity), Lever 4's
+`--engine llama,fak-cuda,fak-cuda-tf32` (TF32 prefill gain; measured flat on 2026-09-05), Lever 3's `-phase-profile` (which
 prefill phase dominates), then Lever 2 (device-resident `pos`/`nPos` for replay-many).
 
 ## Reproduce / drive the next run

@@ -57,7 +57,7 @@ Reading it honestly:
 - **fak-cuda is behind llama.cpp** (3.24× behind on Q8 decode: 111.9 vs 362.7 tok/s; the
   prefill gap is larger, consistent with the un-amortized launch overhead defect). The
   residual decode gap has not been profiled (corrected 2026-12-07: no profile or kernel-launch
-  count is in the raw artifacts). Launch overhead (estimated at roughly 500–700 launches per
+  count is in the raw artifacts). Launch overhead (an unmeasured estimate of roughly 500–700 launches per
   token) is the leading hypothesis, and the roadmap attributes the decode gap mainly to memory
   bandwidth. Reusable CUDA graph capture is Lever 2.
 - **Precision is disclosed, not hidden:** fak-cuda runs f32 and fak-cuda-q8 runs Q8_0
@@ -70,7 +70,7 @@ Reading it honestly:
 
 The prior reachable-GPU run was a GCP **L4** (`gcp-g2-l4`), where **fak-cuda
 failed**: the CUDA backend built cleanly (nvcc sm_89 + `go build -tags cuda` OK)
-but `modelbench-cuda` was **SIGKILLed** — an OOM on the L4 box's **32 GB host
+but `modelbench-cuda` was **SIGKILLed** — consistent with an OOM on the L4 box's **32 GB host
 RAM** (fak-cuda materializes f32 weights, ~12 GB, plus load-time spikes). The
 `a3-highgpu-1g` H100 shape carries **234 GB host RAM** (~7x), which clears the OOM
 and is exactly why fak-cuda completes here. This is now encoded in the tier's

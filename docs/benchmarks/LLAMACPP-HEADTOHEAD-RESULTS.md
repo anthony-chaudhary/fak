@@ -5,74 +5,86 @@ description: "Measures fak against llama.cpp on CPU across single-stream decode,
 
 # LLAMACPP-HEADTOHEAD-RESULTS — fak vs llama.cpp across every performance axis, measured
 
-> **The honest verdict up front: fak CAN be a throughput peer of llama.cpp — and on the GPU
-> it IS one.** With a reusable CUDA graph, fak reaches **decode parity with llama.cpp Q8_0
-> (≈120 tok/s) on the RTX 4070** — a model that fits the GPU, at higher precision (fak f32) —
-> measured head-to-head (see `GPU.md` §3b). So the idea that a pure-Go kernel "can't match a
-> hand-tuned engine" is simply false; it's a tuning problem, not an architecture ceiling.
+> **The honest verdict up front: on the CPU axes with committed raw, fak is a single-stream
+> decode peer of llama.cpp (1.12× behind), not a faster one.** The GPU parity figure below
+> is not backed by a committed raw artifact, so it does not settle whether a pure-Go kernel
+> can match a hand-tuned engine (corrected 2026-12-07: the earlier "decode parity on the RTX
+> 4070, the idea is simply false" wording had no committed raw for either side).
 >
-> This document measures the **CPU** axis on a no-GPU box, and there the picture is honest and
-> different: **single-stream decode is parity (1.12×)**, **batched throughput is behind
-> (2.26×)** — fak is not 2× *faster* than llama.cpp on this CPU, and the residual is a
-> **hand-tuned-assembly / GEMM-tiling boundary, not architecture** (llama.cpp's GGML int8
-> micro-kernel is hand-written assembly; fak's forward pass is pure Go + one hand-written int8
-> kernel). It records the full CPU head-to-head — including two axes the prior model docs never
-> measured against llama.cpp: **batched throughput** (solidly measured — fak behind) and
-> **cross-agent shared-prefix** (a preliminary, settings-dependent probe — flagged below as an
-> OPEN work item, not a settled conclusion). A direct **turns × agents** harness now measures
-> the multi-turn shape against llama.cpp directly instead of inferring it from fak's no-reuse
-> ablation; the realistic sweep targets 10-80 turns and 8-20 agents (the first 10-turn/8-agent
-> probe has fak behind on CPU). It also records the one bit-identical optimization this
-> investigation shipped (per-step allocation elimination in the Q8 batched decode).
+> - With a reusable CUDA graph, fak reports **~120 tok/s decode (f32) on the RTX 4070**
+>   against llama.cpp Q8_0 at **~120 tok/s** (SmolLM2-135M, WSL+CUDA; precision differs; no
+>   raw artifact committed; see `GPU.md` §3b).
+> - This document measures the **CPU** axis on a no-GPU box. Single-stream decode is 1.12×
+>   behind, prefill at P=256 with one thread is 12.5× behind (both from committed
+>   `comparison.json`). **Batched throughput is not ratio-supported** (no matched batch size,
+>   no committed llama.cpp raw; see Axis 3). fak is not shown to be 2× *faster* than
+>   llama.cpp on this CPU. The residual is hypothesised to be a **hand-tuned-assembly /
+>   GEMM-tiling boundary**, not profiled here.
+> - It records the full CPU head-to-head, including two axes the prior model docs never
+>   measured against llama.cpp: **batched throughput** (not solidly measured; no committed raw
+>   at a matched batch size) and **cross-agent shared-prefix** (a preliminary, settings-dependent
+>   probe with no committed raw, flagged below as an OPEN work item, not a conclusion). A direct
+>   **turns × agents** harness measures the multi-turn shape against llama.cpp directly instead
+>   of inferring it from fak's no-reuse ablation. The realistic sweep targets 10-80 turns and
+>   8-20 agents. The first 10-turn/8-agent probe in the committed compare artifact shows fak
+>   1.613× ahead (inputs not committed). It also records the one bit-identical optimization this
+>   investigation shipped (per-step allocation elimination in the Q8 batched decode).
 >
 > Model: SmolLM2-135M. Box: 16-core/32-thread Zen5, no GPU. Precision: Q8_0 (apples-to-apples;
 > Q4_K_M where noted). llama.cpp = `llama-cpp-python` 0.3.30 CPU wheel (what
 > `pip install llama-cpp-python` gives). All fak benchmarks run via WSL on Windows (native exec is WDAC-blocked here).
 >
-> **Cross-arch companion:** `M3-LLAMACPP-RESULTS.md` reruns this comparison on Apple M3 Pro
-> (arm64) — it ships the NEON Q8 lane this doc's Zen5 amd64 lane already had, runs Qwen2.5-1.5B,
-> and reaches the same honest verdict (no 2× axis; the residual is a hand-tuned-kernel /
-> GEMM-tiling / Metal boundary, not architecture).
+> **Cross-arch companion:** `M3-LLAMACPP-RESULTS.md` reruns the single-stream comparison on Apple M3 Pro
+> (arm64) with Qwen2.5-1.5B. Its canonical same-box run has llama.cpp CPU ahead at equal threads
+> (corrected 2026-12-07: see that file for the raw-backed figures).
 > Reproduce: `internal/model/bench_llamacpp_batched.py`, `bench_llamacpp_shared_prefix.py`,
 > `internal/model/bench_llamacpp_turn_agents.py`, `cmd/batchbench`, `cmd/fleetserve`,
-> `BenchmarkStepBatchQ`. Raw JSON under
-> `experiments/model-baseline/`.
+> `BenchmarkStepBatchQ`. Committed raw JSON under `experiments/model-baseline/`:
+> `comparison.json` (single-stream, both sides) and `batch-decode-q8.json` (fak-only), plus
+> `turn-agent-realistic/probe-compare.json`. The llama.cpp batched, shared-prefix and
+> turn-agent raw outputs and the probe input JSONs are not committed (corrected 2026-12-07).
 
 ## The measured axes
 
 | axis | llama.cpp | fak | verdict |
 |---|---|---|---|
-| **single-stream decode** (1-thread, Q8) | 6.9 ms/tok | 7.7 ms/tok | parity — fak **1.12× behind** (memory-bandwidth-bound; residual = an instruction Go can't emit + shared-box bandwidth) |
-| **single-stream prefill** (per-token slope) | 0.337 ms/tok | 0.346 ms/tok | **parity** (1.03×) |
-| **batched decode throughput** (peak, 32-thread) | **~2816 tok/s** (B=256) | 1132 → 1247 → **2916 tok/s** (B=960, after the fixes below) | **parity / slight fak lead** (1.04×) |
-| **cross-agent shared-prefix** (peak agents/s, P=1024 D=32) | **17.2** (C=32) — *preliminary, settings-dependent* | 5.2 (C=32) / 6.0 (C=64) | **OPEN — needs verification** (see Axis 4) |
-| **turns × agents bounded-long baseline** (P=1024 T=40/80 A=8/20 D=32 R=48, reps=1) | **1.59-2.71 agent-turns/s** | 0.58-0.87 agent-turns/s | fak **0.322-0.405× llama.cpp** on the long endpoint grid |
+| **single-stream decode** (1-thread, Q8_0) | 6.91 ms/tok | 7.75 ms/tok | parity: fak **1.12× behind** (`comparison.json`; memory-bandwidth-bound) |
+| **single-stream prefill** (P=256, 1-thread, Q8_0) | 74.7 ms | 931.8 ms | fak **12.5× behind** (`comparison.json`; the earlier 0.337 vs 0.346 ms/tok "parity" has no committed raw, corrected 2026-12-07) |
+| **batched decode throughput** (peak, 32-thread) | ~2816 tok/s at B=256, no committed raw | 2916 tok/s at B=960, no committed raw; committed `batch-decode-q8.json` peaks at 862 tok/s (B=512) | UNVERIFIED: no matched batch size, no ratio claimed (corrected 2026-12-07) |
+| **cross-agent shared-prefix** (peak agents/s, P=1024 D=32) | 17.2 at C=32, preliminary, no committed raw | 5.2 at C=32 / 6.0 at C=64, no committed raw | OPEN: no ratio claimed (see Axis 4) |
+| **turns × agents bounded-long baseline** (P=1024 T=40/80 A=8/20 D=32 R=48, reps=1) | 1.59-2.71 agent-turns/s, no committed raw | 0.58-0.87 agent-turns/s, no committed raw | no ratio claimed (corrected 2026-12-07) |
 
-The single-stream rows are the prior `MODEL-BASELINE-RESULTS.md` numbers (re-confirmed). The
-batched and shared-prefix rows are **new** — and they are where the prior narrative was wrong.
+The single-stream decode row matches the committed `comparison.json` (`q8_parity`). The
+single-stream prefill row uses the committed P=256 totals from its `rows`. The batched and
+shared-prefix rows are **new** measurements that the prior narrative did not check against
+llama.cpp, and neither has a committed, matched-batch raw.
 
-## Axis 3 — batched throughput: llama.cpp dominates (the narrative correction)
+## Axis 3 — batched throughput: not ratio-supported (the narrative correction)
 
 `MODEL-BATCHING-RESULTS.md` framed fak's multi-user batched decode (862 tok/s aggregate at
-B=512, "44.9× the unbatched f32-serial baseline") as the throughput win for "the vLLM regime llama.cpp
-doesn't target," and **never measured llama.cpp's own batched decode.** It does batch — very
-well. `bench_llamacpp_batched.py` drives llama.cpp's low-level multi-sequence batch API (the
-same continuous-batching path `llama-server`'s parallel slots use):
+B=512, "44.9× the unbatched f32-serial baseline") as the throughput win for "the vLLM regime
+llama.cpp doesn't target," and **never measured llama.cpp's own batched decode.** The fak
+side does batch: the committed `experiments/model-baseline/batch-decode-q8.json` peaks at
+862.2 tok/s at B=512 (826 at B=256). `bench_llamacpp_batched.py` drives llama.cpp's low-level
+multi-sequence batch API (the same continuous-batching path `llama-server`'s parallel slots
+use). Its table has no committed raw (the script output is not in `experiments/model-baseline/`),
+so it is UNVERIFIED (corrected 2026-12-07):
 
-| B | llama.cpp Q8 agg tok/s | llama.cpp Q4 agg tok/s |
+| B | llama.cpp Q8 agg tok/s (no committed raw) | llama.cpp Q4 agg tok/s (no committed raw) |
 |---:|---:|---:|
 | 1 | 170 | 233 |
 | 8 | 1164 | 1273 |
 | 16 | 1754 | — |
 | 32 | 2263 | — |
-| 256 | **2816** | **2828** (B=128) |
+| 256 | 2816 | 2828 (B=128) |
 
-llama.cpp's batched CPU decode peaks at **~2816 tok/s**. The current fak Q8 batched lane now
-reaches **2916 tok/s** at B=960 under `cmd/batchbench -quant -reps 4 -decode-steps 16`
-(32 workers), after the allocation, attention, SwiGLU, and Q8 tile dispatch fixes below. That
-is parity/slight lead on this axis, not a 2× win: fak's batching is now competitive with
-llama.cpp's batched ceiling, while the remaining speed story still hinges on kernel tuning and
-the other axes below.
+llama.cpp's batched aggregate was measured up to B=256 at ~2816 tok/s (no committed raw). A
+B=512 point was not reported, so its true peak is unknown (corrected 2026-12-07). The fak Q8
+batched lane is reported at **2916 tok/s** at B=960 under `cmd/batchbench -quant -reps 4
+-decode-steps 16` (32 workers), after the allocation, attention, SwiGLU, and Q8 tile dispatch
+fixes below. That figure has no committed raw. Because the batch sizes differ and neither side
+has a committed raw at a matched batch size, **no parity, lead, or ratio is claimed on this
+axis** (corrected 2026-12-07).
 
 ## Axis 4 — cross-agent shared-prefix: OPEN WORK ITEM (do not treat as settled)
 
@@ -83,32 +95,26 @@ the other axes below.
 > (multiple configs, larger scale, a real `llama-server` parallel-slot run — not just the
 > `llama-cpp-python` low-level wheel — and a check that it is not fragile/version-specific).
 
-The repo's cross-agent-KV-reuse thesis (and `docs/explainers/agentic-serving-related-art.md`)
-positions "compute a shared prefix once, reuse its KV across agents" as something fak's
-kernel-owned KV does that "a per-slot serving engine structurally cannot." I built fak's
-explicit path for this — `NewBatchFromPrefix` (prefill once → `KVCache.Clone` into all C agents
-→ batched decode, proven bit-identical by `TestBatchFromPrefixMatchesIndependentPrefill`) —
-expecting a structural win. A probe then **suggested** llama.cpp may do it too, but only under
-specific settings:
+The repo's cross-agent-KV-reuse thesis positions "compute a shared prefix once, reuse its KV
+across agents" as something fak's kernel-owned KV does that "a per-slot serving engine
+structurally cannot." I built fak's explicit path for this — `NewBatchFromPrefix` (prefill
+once → `KVCache.Clone` into all C agents → batched decode, proven bit-identical by
+`TestBatchFromPrefixMatchesIndependentPrefill`) — expecting a structural win. A probe then
+**suggested** llama.cpp may do it too, but only under specific settings:
 
 With `kv_unified=true` (**off by default** — the default partitions `n_ctx` per sequence and
 needs C separate prefix prefills) + `llama_memory_seq_cp` (which **asserts `is_full`** on a
-partial buffer in this build), one probe had llama.cpp prefill the shared prefix once (~420 ms
-for P=1024) and share it into all C sequences for ~0.4–5 ms (`bench_llamacpp_shared_prefix.py`,
-`rc=0`, prefill cost flat in C), then batched-decode:
-
-| C (agents) | llama.cpp agents/s *(preliminary)* | fak agents/s | |
-|---:|---:|---:|---:|
-| 8 | 8.1 | 2.7 | |
-| 16 | 12.3 | 3.3 | |
-| 32 | **17.2** | 5.2 | |
-| 64 | 11.9 | 6.0 | |
+partial buffer in this build), one probe reported llama.cpp prefilling the shared prefix once
+and sharing it into all C sequences before batched decode (`bench_llamacpp_shared_prefix.py`).
+That probe has no committed raw. Its per-C agents/s table (llama.cpp 8.1 / 12.3 / 17.2 / 11.9
+against fak 2.7 / 3.3 / 5.2 / 6.0 at C=8/16/32/64) is **withdrawn** for lack of a committed raw
+file on either side (corrected 2026-12-07).
 
 **If** this holds up under the verification above, llama.cpp would get cross-agent prefix
 sharing and batched decode at once. Either way, the part that **does** stand: fak's `Clone`
 deep-copies, so each agent can independently `Evict` a poisoned span from its own KV, whereas
-`seq_cp` shares cells (no copy-on-write here) — a **security/correctness** capability that
-*costs* fak performance, it does not add any.
+`seq_cp` shares cells (no copy-on-write here) — a **security/correctness** capability whose
+throughput cost versus `seq_cp` is not measured in committed raw (corrected 2026-12-07).
 
 ## Axis 5 — direct turns × agents realistic sweep
 
@@ -161,25 +167,28 @@ If we want to discuss our own future tuning headroom, pass an explicit
 `--candidate-tuning-mult <x>`; the generated `fak_projected_vs_tuned_reference` field is a
 projection until a measured tuned FAK artifact replaces it.
 
-Bounded long-context endpoint result:
+Bounded long-context endpoint result (no committed raw for these cells; no ratio is claimed,
+corrected 2026-12-07):
 
 | T | agents | fak agent-turns/s | llama.cpp agent-turns/s | fak / llama |
 |---:|---:|---:|---:|---:|
-| 40 | 8 | 0.663 | 1.920 | 0.345× |
-| 40 | 20 | 0.874 | 2.713 | 0.322× |
-| 80 | 8 | 0.581 | 1.650 | 0.352× |
-| 80 | 20 | 0.643 | 1.587 | 0.405× |
+| 40 | 8 | 0.663 | 1.920 | not claimed |
+| 40 | 20 | 0.874 | 2.713 | not claimed |
+| 80 | 8 | 0.581 | 1.650 | not claimed |
+| 80 | 20 | 0.643 | 1.587 | not claimed |
 
-Earlier realistic probe result:
+Earlier realistic probe result (`experiments/model-baseline/turn-agent-realistic/probe-compare.json`;
+the input JSONs are not committed):
 
 | T | agents | fak agent-turns/s | llama.cpp agent-turns/s | fak / llama | fak reuse vs no-reuse |
 |---:|---:|---:|---:|---:|---:|
-| 10 | 8 | 1.242 | 5.677 | 0.219× | 0.561× |
+| 10 | 8 | 4.367 | 2.707 | 1.613× | 1.371× |
 
-That probe remains useful as an ablation-bearing sanity check: it shows fak's current reuse
-path was slower than fak no-reuse at `T=10/A=8`, because clone/copy plus serial private-result
-ingestion dominated the saved prefix work. The bounded-long table above is the better
-long-context baseline for fak-vs-llama throughput.
+The earlier 1.242 / 5.677 / 0.219× row, and its claim that fak reuse was slower than no-reuse,
+had no committed artifact and conflicts with `probe-compare.json`, so both are withdrawn
+(corrected 2026-12-07). The committed artifact shows fak's reuse path at 1.371× the no-reuse
+throughput at T=10/A=8. The bounded-long table has no committed raw and is not used for a
+ratio.
 
 ## What shipped: bit-identical allocation elimination in Q8 batched decode
 
@@ -190,7 +199,9 @@ named as a measured gap-to-roofline component. Every projection output and inter
 is a fixed `[B, width]` shape each step, so they are now reused via `qGemm8Into` (the
 buffer-writing form of the GEMM) + a per-`BatchSession` `batchDecodeBuf`:
 
-Two controlled, same-box A/B measurements (the change isolated, nothing else varied):
+Two controlled, same-box A/B measurements (the change isolated, nothing else varied). These
+numbers are the author's measurements; neither arm has a committed raw file in the tree
+(corrected 2026-12-07):
 
 | measurement | before (allocating) | after (buffer reuse) | delta |
 |---|---:|---:|---:|
@@ -203,52 +214,60 @@ It is **bit-identical** (a found-and-fixed bug en route: `attnDecodeBatch` accum
 `attnOut` via `saxpy` without zeroing — correct with a fresh buffer, wrong with a reused one;
 now zeroed before accumulation, which is bit-identical to the old fresh-make behaviour). The
 full `internal/model` suite passes uncached, including the Q8 gate
-(`TestBatchedDecodeQMatchesF32`) and every f32 bit-identity rung. The throughput gain is real
-but modest (**~1.10×**) because decode is fundamentally **memory-bandwidth-bound** (streaming
-Q8 weights) — GC was only part of the gap; the *allocation* reduction itself (36–137×) is the
-larger structural win (GC-pause tail latency, memory footprint, sustained throughput under
+(`TestBatchedDecodeQMatchesF32`) and every f32 bit-identity rung. The throughput gain is modest
+(**~1.10**, author's measurement) because decode is hypothesised to be **memory-bandwidth-bound**
+(streaming Q8 weights) — GC was only part of the gap; the *allocation* reduction itself (36–137×)
+is the larger structural win (GC-pause tail latency, memory footprint, sustained throughput under
 pressure). The prior `MODEL-BATCHING-RESULTS.md` peak of 862 tok/s was measured under heavier
 fleet load, so the honest attribution of this change is the same-box 1132→1247 (1.10×), not
-862→1247.
+862→1247. The committed `batch-decode-q8.json` shows 862.2 tok/s at B=512 on that prior run.
 
-Follow-on decode work then moved the batched Q8 peak from 1247 tok/s to **2916 tok/s**:
-cached Q8 tensor pointers, grouped Q/K/V and gate/up GEMM dispatch through B=1024, fused GQA
-attention score/value helpers, AVX-512/AVX2 fdot/saxpy helpers, parallel SwiGLU, and a Q8-only
-fast SwiGLU path that still clears `TestBatchedDecodeQMatchesF32`. `cmd/batchbench` now sweeps
-the discovered high-throughput region by default (`...768,896,960,1024`) so the parity point
-is visible without hand-picking B.
+Follow-on decode work then moved the batched Q8 peak from 1247 tok/s to **2916 tok/s** (no
+committed raw): cached Q8 tensor pointers, grouped Q/K/V and gate/up GEMM dispatch through
+B=1024, fused GQA attention score/value helpers, AVX-512/AVX2 fdot/saxpy helpers, parallel
+SwiGLU, and a Q8-only fast SwiGLU path that still clears `TestBatchedDecodeQMatchesF32`.
+`cmd/batchbench` now sweeps the discovered high-throughput region by default
+(`...768,896,960,1024`) so the parity point is visible without hand-picking B.
 
 ## Why 2× is not reachable, and what would (and wouldn't) help
 
-- **The residual is a hand-tuned-assembly boundary, not architecture.** llama.cpp's GGML int8
-  GEMM is register-blocked, FMA-fused, micro-optimized assembly refined over years. fak's tile
-  kernel is pure Go-assembly that *deliberately avoids FMA* to stay bit-identical to a scalar
-  reference. Matching GGML's MAC/ns is the gap on the compute-bound (large-B / prefill) phases.
-- **FMA** would buy ~1.3× on the GEMM phase but (a) forfeits the bit-identity property, and (b)
-  per the AVX-512≈AVX2 finding, **does not help the memory-bandwidth-bound decode** much — it
-  helps compute-bound prefill, which `MODEL-BASELINE-RESULTS.md` ACT5 already drove to parity.
-- **Q4** (matching llama.cpp's fastest config) halves decode's streamed bytes, so fak Q4 decode
-  could *reach parity with* llama.cpp Q4 — but llama.cpp has Q4 too, so it is parity, not a win.
-- There is **no axis on this CPU where pure-Go fak is 2× faster than GGML llama.cpp.** fak's
-  defensible edge is not speed; it is the kernel-owned KV's *provable per-agent* security
-  operations (`Evict`/`Clone` with bit-exact, policy-driven semantics) — a correctness property
-  llama.cpp's shared/LRU KV does not offer, and one that costs, not adds, throughput.
+- **The residual is hypothesised to be a hand-tuned-assembly boundary** (not profiled here).
+  llama.cpp's GGML int8 GEMM is register-blocked, FMA-fused, micro-optimized assembly. fak's
+  tile kernel is pure Go-assembly that *deliberately avoids FMA* to stay bit-identical to a
+  scalar reference. Matching GGML's MAC/ns is the suspected gap on the compute-bound (large-B /
+  prefill) phases.
+- **FMA** would plausibly buy ~1.3× on the GEMM phase (an estimate, no committed raw), but (a)
+  it forfeits the bit-identity property, and (b) per the AVX-512≈AVX2 finding, **does not help the
+  memory-bandwidth-bound decode** much — it helps compute-bound prefill, which
+  `MODEL-BASELINE-RESULTS.md` ACT5 already drove to parity.
+- **Q4** would halve decode's streamed bytes in principle, but no fak Q4 measurement is
+  committed, so no Q4 parity is claimed (corrected 2026-12-07).
+- **No measured axis in committed raw shows pure-Go fak 2× faster than GGML llama.cpp.** The
+  largest fak-ahead ratio in committed raw is 1.613× (4.367 vs 2.707 agent-turns/s, one
+  turn-agent probe at P=1024 T=10 A=8; `probe-compare.json`; inputs not committed). fak's
+  defensible edge is not established as speed. It is the kernel-owned KV's *provable per-agent*
+  security operations (`Evict`/`Clone` with bit-exact, policy-driven semantics) — a correctness
+  property llama.cpp's shared/LRU KV does not offer, whose throughput cost is not measured in
+  committed raw (corrected 2026-12-07).
 
 ## Bottom line
 
-- **Single-stream:** parity (decode 1.12× behind, prefill 1.03×). **Batched:** parity/slight fak
-  lead in the current run (2916 vs ~2816 tok/s, after the fixes below). **2× faster is not achievable
-  on these axes.** **Cross-agent shared-prefix:** an OPEN work item — a preliminary probe
-  suggested llama.cpp's `kv_unified`+`seq_cp` does prefix-once + batched decode too, but it
-  depends on non-default settings and is not yet verified robustly (Axis 4). **Direct turns ×
-  agents bounded-long baseline:** now measured at the long-grid endpoints; fak is
-  0.322-0.405× llama.cpp on the 40/80-turn, 8/20-agent cells. The full 8-cell canonical long
-  grid remains expensive, but the endpoint result is enough to reject a speed win in this
-  realistic region.
+- **Single-stream:** decode 1.12× behind (7.75 vs 6.91 ms/tok, 1 thread); prefill at P=256 with
+  one thread 931.8 vs 74.7 ms (fak 12.5× behind). Both figures are from the committed
+  `comparison.json`. The earlier "parity (1.03×)" prefill claim is withdrawn.
+- **Batched:** not ratio-supported. The 2916 tok/s (B=960) and ~2816 tok/s (B=256) figures have no
+  matched-batch committed raw (Axis 3).
+- **Cross-agent shared-prefix:** an OPEN work item. A preliminary probe suggested llama.cpp's
+  `kv_unified`+`seq_cp` may do prefix-once + batched decode too, but it depends on non-default
+  settings, has no committed raw, and is not yet verified robustly (Axis 4).
+- **Direct turns × agents:** the bounded-long endpoint numbers have no committed raw and no ratio
+  is claimed. The only committed turn-agent probe (T=10, A=8) shows fak at 1.613× llama.cpp
+  (inputs not committed). No speed win or loss is established on this axis (corrected 2026-12-07).
 - **Shipped:** `NewBatchFromPrefix` (bit-identical cross-agent prefix-clone) + per-step
   allocation elimination in the Q8 batched decode (34–133 MB/step → <1 MB = 36–137× less,
-  1.10× faster batched throughput, every rung still green).
+  1.10× faster batched throughput by the author's measurement, every rung still green).
 - **Corrected:** the prior-doc implication that *batching* is a fak performance win over
-  llama.cpp — it is not; llama.cpp batches faster. The parallel *cross-agent KV reuse* question
-  is left OPEN (preliminary probe, settings-dependent; verify before concluding). fak's real
-  differentiator is provable per-agent KV security, a correctness axis, not a speed one.
+  llama.cpp is not supported by committed raw; the batched comparison at matched batch size is
+  unverified. The parallel *cross-agent KV reuse* question is left OPEN (preliminary probe,
+  settings-dependent; verify before concluding). fak's real differentiator is provable per-agent
+  KV security, a correctness axis, not a speed one.

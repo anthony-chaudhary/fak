@@ -38,7 +38,7 @@ catalog row for this run has null tok/s and no backend or tier fields.)
 The fak-cuda row reports backend `selected: "cuda"` with tier `sm_89` (harness flags
 `-backend cuda -require-non-reference`), but output coherence was not checked for that run.
 Corrected 2026-12-07: a 2026-07-08 witness on sm_89 found `fak --backend cuda` emitting
-degenerate output (see agent-memory/fak/gcp-l4-fak-cuda-degenerate-witness.md). The rows are
+degenerate output (a 2026-07-08 private agent-memory note, not in this repo). The rows are
 not like-for-like: fak-cuda runs f32 weights while the llama row is Q8_0, and no same-run
 ordering is witnessed here.
 

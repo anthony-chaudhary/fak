@@ -80,8 +80,7 @@ peer sessions), so ranges are given where seen.
 
 **At equal precision (f16), fak decode is within run-to-run variance of `llama.cpp`** (36.6 vs
 34.3 tok/s, neither side with a committed raw; no ahead or behind claim, corrected 2026-12-07).
-fak's f16 path uses cuBLAS GEMM; whether that explains the 1.5B result is not measured here. Decode stays flat as context grows: at **768 tokens** fak f16
-still decodes 36.5 tok/s.
+fak's f16 path uses cuBLAS GEMM; whether that explains the 1.5B result is not measured here. Decode stays flat as context grows: at **768 tokens** fak f16 still decodes 36.5 tok/s (no committed raw; corrected 2026-12-07).
 
 ### Qwen2.5-3B-Instruct (the 2.5–3B target)
 
@@ -109,7 +108,7 @@ establish that the cause is launches rather than the GEMV inner loop:
 
 - W8A8 `__dp4a` GEMV A/B: struck (corrected 2026-12-07: no committed raw for either arm, and
   the 15.8 baseline has no CUDA 1.5B raw; the claim that llama.cpp's technique was slower is not measured here).
-- **The CUDA graph that fixed this for the 135M model (12 → 120 tok/s) doesn't engage on the
+- **The CUDA graph that fixed this for the 135M model (12 → 120 tok/s; GPU.md §3b, no committed raw) doesn't engage on the
   large multi-layer graph**: capture hits a `cudaMalloc` mid-stream (`cuda_kernels.cu:67`,
   "operation not permitted when stream is capturing") and falls back to op-per-call. The
   pre-warm doesn't cover every transient buffer size the 28–36-layer graph allocates.
@@ -132,7 +131,7 @@ rotation — the bit-exact KV-quarantine security primitive), f32:
 1.5B KV = 28 layers × 2 kv_heads × 128 head_dim × (K+Kraw+V) × 4 B = 84 KiB / token
 ```
 
-So with Qwen2.5-1.5B f16 resident (~4.4 GiB measured incl. CUDA context + KV), the ~2.7 GiB
+So with Qwen2.5-1.5B f16 resident (~4.4 GiB, no committed raw, incl. CUDA context + KV), the ~2.7 GiB
 of remaining budget is **~32k tokens of context for one agent**, or **tens of concurrent
 agents** each holding a working set — and the kernel-owned KV makes the multi-agent regime
 *safe*: `cudaKV.Clone` deep-copies a shared prefix into each agent (cross-agent reuse) and

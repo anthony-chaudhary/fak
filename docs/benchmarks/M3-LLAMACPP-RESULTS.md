@@ -13,8 +13,9 @@ description: "Adds an arm64 NEON Q8 kernel, runs Qwen2.5-1.5B, and measures fak'
 > The canonical same-box run (equal 12-thread budget, `experiments/model-ladder/qwen25-1.5b-q8-cpu-parity-m3pro.json`)
 > puts fak decode at **38.1 tok/s** against llama.cpp CPU at **52.4 tok/s**, and fak prefill@256 at
 > **240.4 tok/s** against **412.5 tok/s**. It is **not at parity**: llama.cpp's hand-tuned ggml
-> kernels, Accelerate BLAS, and Metal backend remain ahead, exactly as `LLAMACPP-HEADTOHEAD-RESULTS.md`
-> found on Zen5. The residual is attributed to a hand-tuned-assembly / GEMM-tiling / GPU boundary; that attribution is not measured here.
+> kernels remain ahead on this run at equal threads (corrected 2026-12-07: the Metal and Accelerate
+> paths were not re-measured here). The residual is attributed to a hand-tuned-assembly / GEMM-tiling
+> boundary; that attribution is not measured here.
 > (corrected 2026-12-07: the int8-vs-f32 figures (17.68, 7.30 and 14.0 ms/tok; 126 and 631 tok/s prefill) and the
 > decode and prefill gap figures in the earlier version of this header had no raw artifact in the tree and are superseded by the canonical run; the SmolLM2 int8 table in section 1 is struck.)
 >
@@ -40,14 +41,14 @@ generic Llama/Qwen2 (GQA, RoPE θ, SwiGLU, tied embeddings, Qwen2 qkv-bias):
   lever for the *best possible* model on 36 GB: f32-resident load tops out ~3B; the lean load
   fits ~7B. Pinned bit-identical to a regular load+quantize (`TestLoadSafetensorsQuantMatchesRegular`).
   This is the same model→engine portability the HAL seam predicts
-  (`../docs/explainers/hardware-portability.md`): the arm64 NEON Q8 kernel is the seam's
+  (`../explainers/hardware-portability.md`): the arm64 NEON Q8 kernel is the seam's
   assumption-#3 (x86-only dispatch) closed on a real second ISA, and the lean loader is its
   residency lever — both arrive as added backends/loaders, not a fork of the proven f32/Q8 loops.
 
 | Qwen2.5-1.5B load (Apple M3 Pro) | peak RSS | load time | decode |
 |---|---:|---:|---:|
-| regular `-hf` (f32-resident) | 18.8 GB | 14.3 s | not restated (corrected 2026-12-07: the 28.9 tok/s figure has no raw artifact) |
-| `-lean` (quantize-at-load, f32 dropped) | **11.1 GB** | **4.9 s** | not restated (corrected 2026-12-07: canonical same-box decode is in section 3) |
+| regular `-hf` (f32-resident) | not restated (no committed raw) | not restated (no committed raw) | not restated (corrected 2026-12-07: the earlier 18.8 GB, 14.3 s and 28.9 tok/s figures had no raw artifact) |
+| `-lean` (quantize-at-load, f32 dropped) | not restated (no committed raw; corrected 2026-12-07) | **3.9 s** (`load_ms` 3939 in the model-ladder raw) | 38.1 tok/s at 12 threads (canonical, section 3) |
 
 ## 3. Head-to-head — Qwen2.5-1.5B-Instruct, Q8_0, same machine, 6 threads
 
@@ -116,7 +117,7 @@ canonical 2026-06-23 run), against llama.cpp CPU at 52.4 / 412.5 tok/s on the id
 + hand-tuned-kernel + Metal effort — the same honest boundary the Zen5 head-to-head reached — but
 the architecture gap (no NEON at all) is closed. For where this sits in the product story —
 local model + kernel matching the frontier on safety + cost while capability climbs the on-box
-size ladder — see `../docs/explainers/local-vs-frontier-parity.md`: the honest read there is that
+size ladder — see `../explainers/local-vs-frontier-parity.md`: the honest read there is that
 fak is the in-kernel *reference* runner and `llama-server` remains the speed-tuned serving engine
 for the 7-9B ramp.
 
