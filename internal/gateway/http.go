@@ -208,6 +208,18 @@ func (s *Server) ListenAndServe(ctx context.Context, addr string) error {
 }
 
 func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
+	return s.ServeWrapped(ctx, ln, nil)
+}
+
+// ServeWrapped is Serve with an optional handler decorator. The decorated
+// handler still runs through the gateway's own lifecycle (MarkReady, background
+// loops, drain on shutdown), so /readyz reflects real startup state. wrap may
+// be nil to serve the gateway handler unchanged.
+func (s *Server) ServeWrapped(ctx context.Context, ln net.Listener, wrap func(http.Handler) http.Handler) error {
+	handler := s.Handler()
+	if wrap != nil {
+		handler = wrap(handler)
+	}
 	writeTimeout := durEnv("FAK_HTTP_WRITE_TIMEOUT_S", serveWriteTimeoutDefault(plannerKind(s.planner)))
 	drainTimeout := s.httpDrainTimeout
 	if drainTimeout <= 0 {
@@ -218,7 +230,7 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		s.boundAddr.Store(&addr)
 	}
 	hs := &http.Server{
-		Handler:           s.Handler(),
+		Handler:           handler,
 		ReadHeaderTimeout: 10 * time.Second,
 		ReadTimeout:       durEnv("FAK_HTTP_READ_TIMEOUT_S", 30*time.Second),
 		WriteTimeout:      writeTimeout,

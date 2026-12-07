@@ -7,7 +7,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/engine"
 	fakmodel "github.com/anthony-chaudhary/fak/internal/model"
@@ -160,21 +159,9 @@ func (rt *serveRuntime) serveLoopsHTTP(ctx context.Context, addr string, ln net.
 			return err
 		}
 	}
-	srv := &http.Server{
-		Handler:           ServeLoopsHandler(rt.srv.Handler(), rt.ensureLoopsControlPlane()),
-		ReadHeaderTimeout: 30 * time.Second,
-	}
-	errCh := make(chan error, 1)
-	go func() {
-		errCh <- srv.Serve(ln)
-	}()
-	select {
-	case err := <-errCh:
-		return err
-	case <-ctx.Done():
-		shutCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutCtx)
-		return <-errCh
-	}
+	// Serve through the gateway's own lifecycle so MarkReady and the background
+	// loops run; a bare http.Server here left /readyz at 503 forever.
+	return rt.srv.ServeWrapped(ctx, ln, func(h http.Handler) http.Handler {
+		return ServeLoopsHandler(h, rt.ensureLoopsControlPlane())
+	})
 }
