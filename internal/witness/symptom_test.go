@@ -337,7 +337,7 @@ func TestSymptomGoTestArgvThreadsDerivedTags(t *testing.T) {
 	if containsArg(seen[0], "-tags") {
 		t.Fatalf("untagged argv = %v, want NO -tags flag", seen[0])
 	}
-	want := []string{"go", "test", "-count=1", "./internal/compute"}
+	want := []string{"go", "test", "-trimpath", "-buildvcs=false", "-count=1", "./internal/compute"}
 	if !reflect.DeepEqual(seen[0], want) {
 		t.Fatalf("untagged argv = %v, want %v", seen[0], want)
 	}
@@ -541,7 +541,7 @@ func TestMergeTagsUnionSemantics(t *testing.T) {
 func TestGoTestArgvTags(t *testing.T) {
 	t.Run("non-empty-emits-sorted-comma-joined-tags", func(t *testing.T) {
 		got := goTestArgv([]string{"./internal/compute"}, []string{"metal", "vulkan"})
-		want := []string{"go", "test", "-count=1", "./internal/compute", "-tags", "metal,vulkan"}
+		want := []string{"go", "test", "-trimpath", "-buildvcs=false", "-count=1", "./internal/compute", "-tags", "metal,vulkan"}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("goTestArgv = %v, want %v", got, want)
 		}
@@ -549,7 +549,7 @@ func TestGoTestArgvTags(t *testing.T) {
 
 	t.Run("nil-omits-tags", func(t *testing.T) {
 		got := goTestArgv([]string{"./internal/compute"}, nil)
-		want := []string{"go", "test", "-count=1", "./internal/compute"}
+		want := []string{"go", "test", "-trimpath", "-buildvcs=false", "-count=1", "./internal/compute"}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("goTestArgv(nil tags) = %v, want %v", got, want)
 		}
@@ -560,9 +560,17 @@ func TestGoTestArgvTags(t *testing.T) {
 
 	t.Run("empty-omits-tags", func(t *testing.T) {
 		got := goTestArgv([]string{"./internal/compute"}, []string{})
-		want := []string{"go", "test", "-count=1", "./internal/compute"}
+		want := []string{"go", "test", "-trimpath", "-buildvcs=false", "-count=1", "./internal/compute"}
 		if !reflect.DeepEqual(got, want) {
 			t.Fatalf("goTestArgv(empty tags) = %v, want %v", got, want)
+		}
+	})
+
+	t.Run("selected-includes-trimpath-and-buildvcs-false", func(t *testing.T) {
+		got := goTestArgvSelected([]string{"./internal/compute"}, []string{"vulkan"}, "^TestFoo$")
+		want := []string{"go", "test", "-trimpath", "-buildvcs=false", "-json", "-count=1", "-run", "^TestFoo$", "./internal/compute", "-tags", "vulkan"}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("goTestArgvSelected = %v, want %v", got, want)
 		}
 	})
 }
@@ -582,7 +590,7 @@ func TestSymptomGoTestArgvThreadsExplicitTags(t *testing.T) {
 	if len(seen) != 1 {
 		t.Fatalf("runner invoked %d times, want 1", len(seen))
 	}
-	wantTagged := []string{"go", "test", "-count=1", "./internal/compute", "-tags", "vulkan"}
+	wantTagged := []string{"go", "test", "-trimpath", "-buildvcs=false", "-count=1", "./internal/compute", "-tags", "vulkan"}
 	if !reflect.DeepEqual(seen[0], wantTagged) {
 		t.Fatalf("explicit-tagged argv = %v, want %v", seen[0], wantTagged)
 	}
@@ -595,7 +603,7 @@ func TestSymptomGoTestArgvThreadsExplicitTags(t *testing.T) {
 	if containsArg(seen[0], "-tags") {
 		t.Fatalf("nil-tags argv = %v, want NO -tags flag", seen[0])
 	}
-	wantUntagged := []string{"go", "test", "-count=1", "./internal/compute"}
+	wantUntagged := []string{"go", "test", "-trimpath", "-buildvcs=false", "-count=1", "./internal/compute"}
 	if !reflect.DeepEqual(seen[0], wantUntagged) {
 		t.Fatalf("nil-tags argv = %v, want %v", seen[0], wantUntagged)
 	}

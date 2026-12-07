@@ -601,6 +601,7 @@ func worktreeCommitSubject(wtPath, baseSHA, msgFile string) string {
 }
 
 var (
+	worktreeWorkerLandGoBuildVerify     = worktreeWorkerGoBuildVerify
 	worktreeWorkerPreparedGoBuildVerify = worktreeWorkerGoBuildVerify
 	worktreeWorkerPreparedSymptomVerify = verifyWorkerLandSymptom
 )
@@ -1086,12 +1087,19 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 		}
 	}
 
+	verifyExplicit := flagWasSet(fs, "verify")
+	effectiveVerify := *verify
 	var hook workerworktree.VerifyHook
 	switch strings.ToLower(strings.TrimSpace(*verify)) {
 	case "off", "none":
 		hook = nil
 	case "", "go-build", "gobuild", "build":
-		hook = worktreeWorkerGoBuildVerify
+		if !verifyExplicit && len(paths) > 0 && !workerworktree.PathsTouchGoBuild([]string(paths)) {
+			hook = nil
+			effectiveVerify = "off"
+		} else {
+			hook = worktreeWorkerLandGoBuildVerify
+		}
 	default:
 		fmt.Fprintf(stderr, "fak worktree worker land: unknown --verify %q (want off|go-build)\n", *verify)
 		return returnEarly(workerworktree.Result{OK: false, Reason: fmt.Sprintf("unknown --verify %q", *verify)}, 2)
@@ -1127,7 +1135,7 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 		if mode == "prepare-pending" || mode == "accept-pending" {
 			return runWorktreeWorkerPendingLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *pendingContextFile, *receiptID, *debtAckFile, *expectedRecipeDigest, *retainWorktree, opts, returnEarly)
 		}
-		return runWorktreeWorkerPreparedLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *verify, subj, requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *receiptID, *retainWorktree, hook, opts, returnEarly)
+		return runWorktreeWorkerPreparedLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), effectiveVerify, subj, requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *receiptID, *retainWorktree, hook, opts, returnEarly)
 	}
 	return executeLegacyWorktreeWorkerLand(stderr, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *retainWorktree, hook, opts)
 }

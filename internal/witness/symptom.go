@@ -1270,7 +1270,7 @@ func goTestPasses(ctx context.Context, run CommandRunner, dir string, pkgs []str
 // goTestArgv composes the `go test` argv. The -tags flag is appended only when a tag set was
 // derived, so an untagged change produces byte-identical argv to today (P1: preserved).
 func goTestArgv(pkgs, tags []string) []string {
-	argv := append([]string{"go", "test", "-count=1"}, pkgs...)
+	argv := append([]string{"go", "test", "-trimpath", "-buildvcs=false", "-count=1"}, pkgs...)
 	if len(tags) > 0 {
 		argv = append(argv, "-tags", strings.Join(tags, ","))
 	}
@@ -1278,7 +1278,7 @@ func goTestArgv(pkgs, tags []string) []string {
 }
 
 func goTestArgvSelected(pkgs, tags []string, selector string) []string {
-	argv := []string{"go", "test", "-json", "-count=1", "-run", selector}
+	argv := []string{"go", "test", "-trimpath", "-buildvcs=false", "-json", "-count=1", "-run", selector}
 	argv = append(argv, pkgs...)
 	if len(tags) > 0 {
 		argv = append(argv, "-tags", strings.Join(tags, ","))

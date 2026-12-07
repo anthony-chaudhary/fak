@@ -72,3 +72,98 @@ func prospectiveVerdictStillApplies(git GitRunner, root, verifiedBase, newBase s
 	}
 	return true
 }
+
+func PathsTouchGoBuild(paths []string) bool {
+	if len(paths) == 0 {
+		return true
+	}
+	for _, p := range paths {
+		if pathTouchesGoBuild(p) {
+			return true
+		}
+	}
+	return false
+}
+
+func pathTouchesGoBuild(p string) bool {
+	raw := strings.TrimSpace(p)
+	if raw == "" || strings.HasSuffix(raw, "/") || strings.HasSuffix(raw, "\\") {
+		return true
+	}
+	norm := filepath.ToSlash(filepath.Clean(raw))
+	norm = strings.TrimPrefix(norm, "./")
+	if norm == "" || norm == "." || norm == ".." || strings.HasPrefix(norm, "../") {
+		return true
+	}
+	lower := strings.ToLower(norm)
+	parts := strings.Split(lower, "/")
+	for _, seg := range parts[:len(parts)-1] {
+		switch seg {
+		case "testdata", "embed", "assets", "templates", "static", "fixtures":
+			return true
+		}
+	}
+	base := parts[len(parts)-1]
+	switch base {
+	case "go.mod", "go.sum", "go.work", "go.work.sum", "makefile", "gnumakefile", "cmakelists.txt":
+		return true
+	}
+	ext := filepath.Ext(base)
+	switch ext {
+	case ".go", ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".cu", ".cuh", ".m", ".mm", ".metal", ".s", ".syso", ".swig", ".swigcxx", ".asm":
+		return true
+	case ".md", ".markdown", ".rst", ".adoc":
+		return false
+	}
+	if len(parts) == 1 {
+		switch base {
+		case "license", "notice", "authors", "codeowners", ".gitignore", ".gitattributes":
+			return false
+		}
+		if ext == ".txt" {
+			return false
+		}
+	}
+	switch parts[0] {
+	case "docs", ".github", ".claude", ".agents":
+		switch ext {
+		case ".txt", ".json", ".yaml", ".yml", ".toml", ".png", ".jpg", ".jpeg", ".svg", ".gif", ".pdf":
+			return false
+		}
+	}
+	return true
+}
+
+func postMergeVerdictStillApplies(git GitRunner, root, verifiedBase, newBase string, closure []string) bool {
+	verifiedBase, newBase = strings.TrimSpace(verifiedBase), strings.TrimSpace(newBase)
+	if verifiedBase == "" || newBase == "" {
+		return false
+	}
+	if verifiedBase == newBase {
+		return true
+	}
+	rc, out := run(git, root, []string{"diff-tree", "-r", "--name-only", "--no-commit-id", verifiedBase, newBase})
+	if rc != 0 {
+		return false
+	}
+	var changed []string
+	for _, line := range strings.Split(out, "\n") {
+		if c := normalizeFenceGlob(line); c != "" {
+			changed = append(changed, c)
+		}
+	}
+	if len(changed) == 0 || !PathsTouchGoBuild(changed) {
+		return true
+	}
+	if len(closure) == 0 {
+		return false
+	}
+	for _, c := range changed {
+		for _, glob := range closure {
+			if matchFenceGlob(normalizeFenceGlob(glob), c) {
+				return false
+			}
+		}
+	}
+	return true
+}

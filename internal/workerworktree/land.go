@@ -488,7 +488,8 @@ func landPrepared(root, wtPath, baseSHA, commitMsgFile string, paths []string, v
 			}
 		}
 	}
-	if verify != nil {
+	willIsolate := prospectiveVerify != nil || (prepared == nil && isolatedLandEnabled() && len(paths) > 0)
+	if verify != nil && !willIsolate {
 		finishAdmission()
 		admissionActive = false
 		finishValidation := beginLandPhase(tracker, "prospective-validation", 0)
@@ -1234,16 +1235,26 @@ func landIsolatedProspectivePrepared(root, wtPath, diff, msgFile string, paths [
 		}
 
 		if prospectiveVerify == nil && verify != nil {
-			finishVerify := beginLandPhase(tracker, "post-merge-validation", attempt)
-			ok, detail := cand.verify(newCommit, "", verify)
-			finishVerify()
-			if !ok {
-				return isolatedLandReconciliationResult(wtPath, validationDeadlineResult(Result{
-					Reason:         "post-merge compilation verification failed, refusing CAS update: " + detail,
-					Detail:         detail,
-					RecoveryRef:    recoveryRef,
-					RemoteRecovery: remoteReceipt,
-				}, detail)), true
+			reusePostMerge := attempt > 1 && previousVerdictGreen &&
+				postMergeVerdictStillApplies(git, root, lastVerifiedBase, oldHEAD, cfg.verifyClosure)
+			if reusePostMerge {
+				if tracker != nil {
+					tracker.setCache("post-merge-verdict-reused", true)
+				}
+			} else {
+				finishVerify := beginLandPhase(tracker, "post-merge-validation", attempt)
+				ok, detail := cand.verify(newCommit, "", verify)
+				finishVerify()
+				if !ok {
+					return isolatedLandReconciliationResult(wtPath, validationDeadlineResult(Result{
+						Reason:         "post-merge compilation verification failed, refusing CAS update: " + detail,
+						Detail:         detail,
+						RecoveryRef:    recoveryRef,
+						RemoteRecovery: remoteReceipt,
+					}, detail)), true
+				}
+				lastVerifiedBase = oldHEAD
+				previousVerdictGreen = true
 			}
 		}
 

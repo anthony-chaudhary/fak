@@ -397,8 +397,8 @@ func TestLiveLandWithSiblingWorkspaceVerified(t *testing.T) {
 	if !landed.OK || !landed.Committed {
 		t.Fatalf("sibling-workspace land failed: %+v", landed)
 	}
-	if len(validatedCandidates) != 2 {
-		t.Fatalf("verified candidates = %v, want prospective and post-merge candidates", validatedCandidates)
+	if len(validatedCandidates) != 1 {
+		t.Fatalf("verified candidates = %v, want single post-merge candidate", validatedCandidates)
 	}
 	for _, candidate := range validatedCandidates {
 		if filepath.Clean(filepath.Dir(candidate)) != filepath.Clean(filepath.Dir(repo)) {
