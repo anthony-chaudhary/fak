@@ -671,7 +671,7 @@ func TestSymptomExplicitTagsReachExecutor(t *testing.T) {
 	}
 	// The composition claim: every recorded `go test` argv carries the explicit tag. The
 	// test file is untagged, so this tag could only have travelled from WithSymptomTags.
-	want := []string{"go", "test", "-json", "-count=1", "-run", "(?:^TestSignNegative$)", "./.", "-tags", "vulkan"}
+	want := []string{"go", "test", "-trimpath", "-buildvcs=false", "-json", "-count=1", "-run", "(?:^TestSignNegative$)", "./.", "-tags", "vulkan"}
 	found := false
 	for _, argv := range seen {
 		if !containsArg(argv, "-tags") || !containsArg(argv, "vulkan") {
@@ -854,9 +854,9 @@ func TestSymptomTestsEmptyPreservesDefaultExecutionArgv(t *testing.T) {
 		t.Fatalf("empty selector changed default state: %v", runSelected.symptomTests)
 	}
 	goTestPasses(context.Background(), run, "/tmp", []string{"./."}, nil)
-	want := []string{"go", "test", "-count=1", "./."}
+	want := []string{"go", "test", "-trimpath", "-buildvcs=false", "-count=1", "./."}
 	if !reflect.DeepEqual(seen, want) {
-		t.Fatalf("default argv=%v, want legacy %v", seen, want)
+		t.Fatalf("default argv=%v, want %v", seen, want)
 	}
 }
 
