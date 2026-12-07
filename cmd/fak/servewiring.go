@@ -138,6 +138,7 @@ var servewiringData = []wiringRow{
 	{"llamaslotaffinity", "--llama-slot-affinity", "LlamaSlotAffinity", verdictWired, "internal/agent/llama_slot_affinity.go (withLlamaSlotAffinity)", "advisory llama-server prompt-cache hint: carried onto every proxy planner (newConfiguredHTTPPlanner) and every self-hosted routed chat planner; the OpenAI-provider upstream is probed once at /props in the background and, only after it reports llama-server total_slots, requests carry cache_prompt=true with no hard id_slot pin (so concurrent same-prefix turns are not serialized). ON by default; a non-llama upstream (vLLM, SGLang, hosted, a downstream fak gateway) is never hinted. false disables the probe and the hint"},
 	{"llamasoftslot", "--llama-soft-slot", "LlamaSoftSlot", verdictWired, "internal/agent/llama_soft_slot.go (withLlamaSoftSlot)", "soft per-conversation llama-server slot choice: carried onto every proxy planner and every self-hosted routed chat planner; a turn names its conversation's previous slot only while GET /slots reports it idle, else the least recently used idle slot, else no id_slot. OFF by default"},
 	{"llamasoftslotpolicy", "--llama-soft-slot-policy", "LlamaSoftSlotPolicy", verdictWired, "internal/agent/llama_soft_slot.go (pick)", "soft slot policy when a conversation's own slot is busy: lru moves it to the least recently used idle slot, wait keeps it pinned to its own slot. Only read with --llama-soft-slot"},
+	{"outcomestore", "--outcome-store", "OutcomeStorePath", verdictOffByDefault, "internal/gateway/gateway.go:279", "durable JSONL path for bounded terminal request outcomes across restarts (#13719): the empty default keeps the outcome ring in memory only, and a non-empty path opens it through requestOutcomes.openDurable at gateway.New; OFF by default"},
 	{"liveintegrity", "--live-integrity", "LiveIntegrityMode", verdictWired, "internal/gateway/live_integrity.go:ParseLiveIntegrityMode", "bounded async execution_integrity observation on the gateway serving path (off|advisory|enforce; default advisory on serve and guard, pass --live-integrity off to disable)"},
 }
 
@@ -278,8 +279,6 @@ func scanFieldSet(src, startMarker, endMarker string, re *regexp.Regexp) map[str
 // RichDashboards.ApplianceProfile) from being flattened into fictitious gateway.Config fields.
 var assignRe = regexp.MustCompile(`(?m)^\t\t([A-Z][A-Za-z0-9]*):\s+`)
 
-// serveConfigAssignments returns the set of gateway.Config field names assigned inside the
-// gateway.New(gateway.Config{...}) literal in serve.go.
 // readServeEntrypointSources concatenates cmd/fak's non-test serve*.go sources in name order.
 // The serve wiring is split across siblings (flags in serve.go, the gateway.Config literal in
 // serve_gateway.go), so the drift check must read all of them.
@@ -303,9 +302,30 @@ func readServeEntrypointSources(root string) (string, error) {
 	return sb.String(), nil
 }
 
+// serveConfigAssignments returns the set of gateway.Config field names assigned inside every
+// multi-line gateway.Config{ literal in the merged serve sources. The literal moved out of
+// serve.go: buildGatewayConfig in serve_gateway.go returns it bare (return gateway.Config{ ...
+// }), while older trees wrapped it as gateway.New(gateway.Config{ ... }). Both forms open with
+// "gateway.Config{" and a line break, and close at the one-tab "}" line. The line break may be
+// CRLF because Windows worktrees materialize the sources with CRLF. A single-line literal
+// (gateway.HasProxyUpstream(gateway.Config{BaseURL: ...})) is skipped rather than scanned on to
+// an unrelated later brace.
 func serveConfigAssignments(src string) map[string]bool {
-	// The literal ends at the matching "})" that closes New(Config{...}.
-	return scanFieldSet(src, "gateway.New(gateway.Config{", "\n\t})", assignRe)
+	const marker = "gateway.Config{"
+	out := map[string]bool{}
+	for tail := src; ; {
+		i := strings.Index(tail, marker)
+		if i < 0 {
+			return out
+		}
+		after := tail[i+len(marker):]
+		if strings.HasPrefix(after, "\n") || strings.HasPrefix(after, "\r\n") {
+			for field := range scanFieldSet(tail[i:], marker, "\n\t}", assignRe) {
+				out[field] = true
+			}
+		}
+		tail = after
+	}
 }
 
 func verdictGlyph(v wiringVerdict) string {

@@ -16,6 +16,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -126,14 +127,16 @@ func TestServeSourceWiresStreamProgressTimeoutIntoGatewayNew(t *testing.T) {
 	}
 	src := merged.String()
 
-	for _, want := range []string{
-		// Defaulted from the constant, never a bare 300*time.Second literal.
-		`fs.Duration("stream-progress-timeout", agent.DefaultStreamProgressTimeout,`,
-		"StreamProgressTimeout: serveStreamProgressTimeout(*sf.streamProgressTimeout),",
-	} {
-		if !strings.Contains(src, want) {
-			t.Fatalf("serve*.go must contain %q — without it --stream-progress-timeout is parse-only", want)
-		}
+	// Defaulted from the constant, never a bare 300*time.Second literal.
+	if want := `fs.Duration("stream-progress-timeout", agent.DefaultStreamProgressTimeout,`; !strings.Contains(src, want) {
+		t.Fatalf("serve*.go must contain %q — without it --stream-progress-timeout is parse-only", want)
+	}
+	// The literal assignment is matched whitespace-insensitively: gofmt aligns the field's value
+	// column with the other gateway.Config fields, so the spacing after "StreamProgressTimeout:"
+	// varies with the widest key in the literal.
+	assignment := regexp.MustCompile(`StreamProgressTimeout:\s+serveStreamProgressTimeout\(\*sf\.streamProgressTimeout\),`)
+	if !assignment.MatchString(src) {
+		t.Fatal("serve*.go must assign StreamProgressTimeout: serveStreamProgressTimeout(*sf.streamProgressTimeout) — without it --stream-progress-timeout is parse-only")
 	}
 	if !serveConfigAssignments(src)["StreamProgressTimeout"] {
 		t.Fatal("serve*.go's gateway.New(gateway.Config{...}) literal must set StreamProgressTimeout; without it newConfiguredHTTPPlanner gets a zero and the flag is dropped on the floor")

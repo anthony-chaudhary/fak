@@ -73,6 +73,14 @@ func TestServeLiveIntegrityUnknownFlagFailsLoud(t *testing.T) {
 	}
 }
 
+// isServeGatewayBuildFunc reports whether a serve function may hold the gateway.Config literal
+// that these wiring seams inspect. The literal lived in buildGateway; it now sits in
+// buildGatewayConfig (serve_gateway.go), which buildGateway returns from, so either name is the
+// seam. Matching both keeps the assertions bound to the real literal wherever it lives.
+func isServeGatewayBuildFunc(name string) bool {
+	return name == "buildGateway" || name == "buildGatewayConfig"
+}
+
 // fak-test:runtime fast est=1s
 func TestServeLiveIntegrityBuildGatewaySeam(t *testing.T) {
 	file, err := parseServeMerged()
@@ -82,7 +90,7 @@ func TestServeLiveIntegrityBuildGatewaySeam(t *testing.T) {
 	var wired bool
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "buildGateway" {
+		if !ok || !isServeGatewayBuildFunc(fn.Name.Name) {
 			continue
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {

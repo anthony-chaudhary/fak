@@ -88,7 +88,7 @@ func TestServeWorkspaceAdmissionPermissiveBuildGatewaySeam(t *testing.T) {
 	var wired, modeWired bool
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if !ok || fn.Name.Name != "buildGateway" {
+		if !ok || !isServeGatewayBuildFunc(fn.Name.Name) {
 			continue
 		}
 		ast.Inspect(fn.Body, func(node ast.Node) bool {

@@ -158,6 +158,8 @@ func TestServeSourceWiresKeyPrincipalsIntoGatewayNew(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read serve sources: %v", err)
 	}
+	// Worktrees materialize the sources with CRLF; the multi-line matchers below are written in LF.
+	src = strings.ReplaceAll(src, "\r\n", "\n")
 
 	for _, want := range []string{
 		`fs.Var(&sf.keyPrincipal, "key-principal"`,

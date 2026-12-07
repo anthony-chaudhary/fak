@@ -36,14 +36,27 @@ func TestServeSessionStateRestorePrecedesExpensiveBoot(t *testing.T) {
 		}
 		return ""
 	}
+	// cmdServe is the boot owner in serve.go, but its startup stages live in the serve*.go
+	// siblings (serve_compute.go, serve_llamacpp.go, serve_gateway.go, ...), so the helper
+	// index spans every non-test serve source rather than serve.go alone.
+	serveNames, err := filepath.Glob(filepath.Join(root, "cmd", "fak", "serve*.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	var boot *ast.FuncDecl
 	helpers := map[string]*ast.FuncDecl{}
-	for _, decl := range parse("serve.go").Decls {
-		if fn, ok := decl.(*ast.FuncDecl); ok {
-			if fn.Name.Name == "cmdServe" {
-				boot = fn
-			} else if fn.Body != nil {
-				helpers[fn.Name.Name] = fn
+	for _, full := range serveNames {
+		name := filepath.Base(full)
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		for _, decl := range parse(name).Decls {
+			if fn, ok := decl.(*ast.FuncDecl); ok {
+				if fn.Name.Name == "cmdServe" {
+					boot = fn
+				} else if fn.Body != nil {
+					helpers[fn.Name.Name] = fn
+				}
 			}
 		}
 	}
@@ -123,7 +136,7 @@ func TestServeSessionStateRestorePrecedesExpensiveBoot(t *testing.T) {
 			}
 		}
 	}
-	for _, name := range []string{"maybeStartQwen38Delegation", "resolveCompute", "loadServeModelWithVulkanLease", "loadModel", "resolveSessionPlane", "buildGateway"} {
+	for _, name := range []string{"maybeStartQwen38Delegation", "resolveComputeWithEnv", "loadServeModelWithVulkanLease", "loadModel", "resolveSessionPlane", "buildGateway"} {
 		if len(calls[name]) == 0 {
 			t.Fatalf("expensive/later boundary %s missing", name)
 		}

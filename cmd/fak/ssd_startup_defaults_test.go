@@ -173,36 +173,40 @@ func TestServeWarmDiskModelIdentityCallerWiring(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse serve sources: %v", err)
 	}
-	var build *ast.FuncDecl
+	// The identity is assigned in buildGateway and handed to the planner through the
+	// gateway.Config literal, which buildGatewayConfig now returns; both bodies make up the
+	// buildGateway seam, so each is inspected for its half of the wiring.
+	var builds []*ast.FuncDecl
 	for _, decl := range file.Decls {
 		fn, ok := decl.(*ast.FuncDecl)
-		if ok && fn.Name.Name == "buildGateway" {
-			build = fn
-			break
+		if ok && isServeGatewayBuildFunc(fn.Name.Name) {
+			builds = append(builds, fn)
 		}
 	}
-	if build == nil {
+	if len(builds) == 0 {
 		t.Fatal("serveRuntime.buildGateway not found")
 	}
 	assignedIdentity := false
 	passedPlannerConfig := false
-	ast.Inspect(build.Body, func(node ast.Node) bool {
-		switch n := node.(type) {
-		case *ast.AssignStmt:
-			for i, lhs := range n.Lhs {
-				if i < len(n.Rhs) && selectorPath(lhs) == "nativePlannerConfig.WarmDiskModelIdentity" && selectorPath(n.Rhs[i]) == "rt.warmDiskModelIdentity" {
-					assignedIdentity = true
+	for _, build := range builds {
+		ast.Inspect(build.Body, func(node ast.Node) bool {
+			switch n := node.(type) {
+			case *ast.AssignStmt:
+				for i, lhs := range n.Lhs {
+					if i < len(n.Rhs) && selectorPath(lhs) == "nativePlannerConfig.WarmDiskModelIdentity" && selectorPath(n.Rhs[i]) == "rt.warmDiskModelIdentity" {
+						assignedIdentity = true
+					}
+				}
+			case *ast.KeyValueExpr:
+				key, _ := n.Key.(*ast.Ident)
+				value, _ := n.Value.(*ast.Ident)
+				if key != nil && value != nil && key.Name == "InKernelPlanner" && value.Name == "nativePlannerConfig" {
+					passedPlannerConfig = true
 				}
 			}
-		case *ast.KeyValueExpr:
-			key, _ := n.Key.(*ast.Ident)
-			value, _ := n.Value.(*ast.Ident)
-			if key != nil && value != nil && key.Name == "InKernelPlanner" && value.Name == "nativePlannerConfig" {
-				passedPlannerConfig = true
-			}
-		}
-		return true
-	})
+			return true
+		})
+	}
 	if !assignedIdentity || !passedPlannerConfig {
 		t.Fatalf("buildGateway identity assignment=%t planner config handoff=%t, want both", assignedIdentity, passedPlannerConfig)
 	}
