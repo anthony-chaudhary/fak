@@ -200,3 +200,46 @@ func TestStorageManagerCheckDiskSpace(t *testing.T) {
 		t.Errorf("expected refuse 1GB: free=%d w=%v r=%v err=%v", free, w, r, err)
 	}
 }
+
+func TestStorageManagerReclaimsStaleRunsScratch(t *testing.T) {
+	repoRoot := t.TempDir()
+	staleFile := filepath.Join(repoRoot, ".fak", "runs", "stale-run-ops", "scratch", "junk.bin")
+	if err := os.MkdirAll(filepath.Dir(staleFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := []byte("stale run scratch payload")
+	if err := os.WriteFile(staleFile, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldTime := time.Now().Add(-48 * time.Hour)
+	if err := os.Chtimes(staleFile, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg := DefaultConfig()
+	cfg.ScratchTTL = 1 * time.Hour
+	sm := NewStorageManager(repoRoot, cfg)
+	sm.ProcessAlive = func(int) bool { return false }
+
+	dryRes, err := sm.ReclaimCascade(context.Background(), true)
+	if err != nil {
+		t.Fatalf("ReclaimCascade dryRun: %v", err)
+	}
+	if dryRes.Tier1Bytes != int64(len(payload)) || dryRes.TotalBytes != int64(len(payload)) {
+		t.Fatalf("dryRun result = %+v, want Tier1Bytes=TotalBytes=%d", dryRes, len(payload))
+	}
+	if _, err := os.Stat(staleFile); err != nil {
+		t.Fatalf("dryRun deleted stale run scratch: %v", err)
+	}
+
+	applyRes, err := sm.ReclaimCascade(context.Background(), false)
+	if err != nil {
+		t.Fatalf("ReclaimCascade apply: %v", err)
+	}
+	if applyRes.Tier1Bytes != int64(len(payload)) || applyRes.TotalBytes != int64(len(payload)) {
+		t.Fatalf("apply result = %+v, want Tier1Bytes=TotalBytes=%d", applyRes, len(payload))
+	}
+	if _, err := os.Stat(staleFile); !os.IsNotExist(err) {
+		t.Fatalf("expected stale run scratch deleted, err=%v", err)
+	}
+}

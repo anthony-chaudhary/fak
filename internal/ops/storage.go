@@ -360,45 +360,58 @@ func (sm *StorageManager) reclaimTier1(ctx context.Context, dryRun bool) (int64,
 		return 0, 0, nil, nil
 	}
 
-	scratchDir := filepath.Join(sm.RepoRoot, "_scratch")
-	entries, err := os.ReadDir(scratchDir)
-	if err != nil {
-		return 0, 0, nil, nil
-	}
-
 	ttl := sm.Config.ScratchTTL
 	if ttl <= 0 {
 		ttl = 24 * time.Hour
 	}
 	now := time.Now()
 
-	for _, e := range entries {
-		if !e.IsDir() || e.Name() == "go-tmp" || e.Name() == "gotmp" || strings.HasPrefix(e.Name(), "fak-worker-wt") {
-			continue
-		}
-		info, err := e.Info()
-		if err != nil {
-			continue
-		}
-
-		// Reclaim if older than TTL and not actively locked or in use
-		if now.Sub(info.ModTime()) > ttl {
-			p := filepath.Join(scratchDir, e.Name())
-			if sm.isScratchDirActive(p, now) {
+	scratchDir := filepath.Join(sm.RepoRoot, "_scratch")
+	if entries, err := os.ReadDir(scratchDir); err == nil {
+		for _, e := range entries {
+			if !e.IsDir() || e.Name() == "go-tmp" || e.Name() == "gotmp" || strings.HasPrefix(e.Name(), "fak-worker-wt") {
 				continue
 			}
-			sz := dirSize(p)
-			if !dryRun {
-				if err := os.RemoveAll(p); err == nil {
+			info, err := e.Info()
+			if err != nil {
+				continue
+			}
+
+			if now.Sub(info.ModTime()) > ttl {
+				p := filepath.Join(scratchDir, e.Name())
+				if sm.isScratchDirActive(p, now) {
+					continue
+				}
+				sz := dirSize(p)
+				if !dryRun {
+					if err := os.RemoveAll(p); err == nil {
+						bytesReclaimed += sz
+						count++
+						actions = append(actions, fmt.Sprintf("pruned expired scratch %s (%d bytes)", e.Name(), sz))
+					}
+				} else {
 					bytesReclaimed += sz
 					count++
-					actions = append(actions, fmt.Sprintf("pruned expired scratch %s (%d bytes)", e.Name(), sz))
+					actions = append(actions, fmt.Sprintf("dry-run: would prune expired scratch %s (%d bytes)", e.Name(), sz))
 				}
-			} else {
-				bytesReclaimed += sz
-				count++
-				actions = append(actions, fmt.Sprintf("dry-run: would prune expired scratch %s (%d bytes)", e.Name(), sz))
 			}
+		}
+	}
+
+	runsRep := treedoctor.SweepRuns(treedoctor.RunsOptions{
+		Context:      ctx,
+		RepoRoot:     sm.RepoRoot,
+		MinAge:       ttl,
+		Now:          now,
+		ProcessAlive: sm.ProcessAlive,
+	}, !dryRun)
+	if runsRep.ReapedBytes > 0 || len(runsRep.Reaped) > 0 {
+		bytesReclaimed += runsRep.ReapedBytes
+		count += runsRep.ReapedFiles
+		if dryRun {
+			actions = append(actions, fmt.Sprintf("dry-run: would prune .fak/runs (%d entries, %d bytes)", len(runsRep.Reaped), runsRep.ReapedBytes))
+		} else {
+			actions = append(actions, fmt.Sprintf("pruned .fak/runs (%d entries, %d bytes)", len(runsRep.Reaped), runsRep.ReapedBytes))
 		}
 	}
 

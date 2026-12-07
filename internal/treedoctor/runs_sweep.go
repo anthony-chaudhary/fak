@@ -1,6 +1,7 @@
 package treedoctor
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io/fs"
@@ -50,12 +51,14 @@ const (
 	RunsReasonReparsePoint             = "reparse-point"
 	RunsReasonOutsideRoot              = "outside-root"
 	RunsReasonWalkLimit                = "walk-limit"
+	RunsReasonCanceled                 = "canceled"
 	RunsReasonScanFailed               = "scan-failed"
 	RunsReasonProcessEnumerationFailed = "process-enumeration-failed"
 	RunsReasonMalformedReceipt         = "malformed-receipt"
 )
 
 type RunsOptions struct {
+	Context        context.Context
 	RepoRoot       string
 	MinAge         time.Duration
 	Now            time.Time
@@ -140,6 +143,10 @@ func DiagnoseRuns(opts RunsOptions) RunsReport {
 }
 
 func SweepRuns(opts RunsOptions, apply bool) RunsReport {
+	ctx := opts.Context
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	now := opts.Now
 	if now.IsZero() {
 		now = time.Now()
@@ -168,6 +175,10 @@ func SweepRuns(opts RunsOptions, apply bool) RunsReport {
 		Entries:   []RunsEntry{},
 	}
 	if strings.TrimSpace(opts.RepoRoot) == "" {
+		return rep
+	}
+	if err := ctx.Err(); err != nil {
+		rep.Error = err.Error()
 		return rep
 	}
 
@@ -206,25 +217,45 @@ func SweepRuns(opts RunsOptions, apply bool) RunsReport {
 		return rep
 	}
 
+	if err := ctx.Err(); err != nil {
+		rep.Error = err.Error()
+		return rep
+	}
 	procs, procErr := runsProcessSnapshot(opts)
 	if procErr == nil {
 		rep.ProcessSnapshots = 1
 	}
 
 	for _, de := range dirEntries {
+		if err := ctx.Err(); err != nil {
+			rep.Error = err.Error()
+			return rep
+		}
 		name := de.Name()
 		childPath := filepath.Join(runsDir, name)
 		if name == runsReexecDirName {
-			reexecEntries := evaluateReexecDir(realRuns, childPath, minAge, now, procAlive, apply)
+			reexecEntries := evaluateReexecDir(ctx, realRuns, childPath, minAge, now, procAlive, apply)
 			for _, e := range reexecEntries {
 				recordRunsEntry(&rep, e, apply)
+			}
+			if err := ctx.Err(); err != nil {
+				rep.Error = err.Error()
+				return rep
 			}
 			continue
 		}
 
-		e := evaluateRunDir(opts.RepoRoot, realRuns, name, childPath, minAge, now, maxWalk, procAlive, wtExists, procs, procErr)
+		e := evaluateRunDir(ctx, opts.RepoRoot, realRuns, name, childPath, minAge, now, maxWalk, procAlive, wtExists, procs, procErr)
+		if err := ctx.Err(); err != nil {
+			rep.Error = err.Error()
+			return rep
+		}
 		if apply && e.Verdict == RunsVerdictReap {
-			applyRunScratchReap(&e, opts, realRuns, name, minAge, now, procAlive, wtExists, &rep)
+			applyRunScratchReap(ctx, &e, opts, realRuns, name, minAge, now, procAlive, wtExists, &rep)
+			if err := ctx.Err(); err != nil {
+				rep.Error = err.Error()
+				return rep
+			}
 		}
 		recordRunsEntry(&rep, e, apply)
 	}
@@ -254,7 +285,7 @@ func runsProcessSnapshot(opts RunsOptions) ([]GoTmpProcess, error) {
 	return listGoTmpProcesses()
 }
 
-func evaluateReexecDir(realRuns, dir string, minAge time.Duration, now time.Time, procAlive func(int) bool, apply bool) []RunsEntry {
+func evaluateReexecDir(ctx context.Context, realRuns, dir string, minAge time.Duration, now time.Time, procAlive func(int) bool, apply bool) []RunsEntry {
 	info, err := os.Lstat(dir)
 	if err != nil || !info.IsDir() {
 		return nil
@@ -291,6 +322,9 @@ func evaluateReexecDir(realRuns, dir string, minAge time.Duration, now time.Time
 	sort.Slice(items, func(i, j int) bool { return items[i].Name() < items[j].Name() })
 	var out []RunsEntry
 	for _, it := range items {
+		if ctx.Err() != nil {
+			return out
+		}
 		name := it.Name()
 		if !strings.HasPrefix(name, "reexec-") || !strings.HasSuffix(name, ".json") {
 			continue
@@ -298,9 +332,14 @@ func evaluateReexecDir(realRuns, dir string, minAge time.Duration, now time.Time
 		p := filepath.Join(dir, name)
 		e := evaluateReexecFile(realRuns, name, p, minAge, now, procAlive)
 		if apply && e.Verdict == RunsVerdictReap {
+			if ctx.Err() != nil {
+				return out
+			}
 			recheck := evaluateReexecFile(realRuns, name, p, minAge, now, procAlive)
 			if recheck.Verdict != RunsVerdictReap {
 				e = recheck
+			} else if ctx.Err() != nil {
+				return out
 			} else if err := os.Remove(p); err != nil && !os.IsNotExist(err) {
 				e.Error = err.Error()
 			} else {
@@ -393,6 +432,7 @@ func evaluateReexecFile(realRuns, name, path string, minAge time.Duration, now t
 }
 
 func evaluateRunDir(
+	ctx context.Context,
 	repoRoot, realRuns, name, runPath string,
 	minAge time.Duration,
 	now time.Time,
@@ -455,7 +495,7 @@ func evaluateRunDir(
 		return e
 	}
 
-	newest, totalBytes, fileCount, walkReason, walkErr := walkRunScratchTree(scratchPath, scratchInfo.ModTime(), maxWalk)
+	newest, totalBytes, fileCount, walkReason, walkErr := walkRunScratchTree(ctx, scratchPath, scratchInfo.ModTime(), maxWalk)
 	e.Bytes = totalBytes
 	e.Files = fileCount
 	age := now.Sub(newest)
@@ -562,6 +602,7 @@ func classifyReceiptOnlyRunDir(runPath, name string, now time.Time, procAlive fu
 }
 
 func applyRunScratchReap(
+	ctx context.Context,
 	e *RunsEntry,
 	opts RunsOptions,
 	realRuns, name string,
@@ -571,6 +612,12 @@ func applyRunScratchReap(
 	wtExists func(string, string) bool,
 	rep *RunsReport,
 ) {
+	if err := ctx.Err(); err != nil {
+		e.Verdict = RunsVerdictKeepIndeterminate
+		e.Reason = RunsReasonCanceled
+		e.Error = err.Error()
+		return
+	}
 	runPath := e.Path
 	scratchPath := e.TargetPath
 	if wtExists(opts.RepoRoot, name) {
@@ -613,6 +660,12 @@ func applyRunScratchReap(
 		e.ReferencedBy = refs
 		return
 	}
+	if err := ctx.Err(); err != nil {
+		e.Verdict = RunsVerdictKeepIndeterminate
+		e.Reason = RunsReasonCanceled
+		e.Error = err.Error()
+		return
+	}
 	if err := scratchdir.RemoveAll(scratchPath); err != nil {
 		e.Error = err.Error()
 		return
@@ -627,7 +680,7 @@ func applyRunScratchReap(
 	}
 }
 
-func walkRunScratchTree(scratchPath string, fallbackModTime time.Time, maxWalk int) (time.Time, int64, int, string, error) {
+func walkRunScratchTree(ctx context.Context, scratchPath string, fallbackModTime time.Time, maxWalk int) (time.Time, int64, int, string, error) {
 	var (
 		newest     time.Time
 		totalBytes int64
@@ -637,6 +690,11 @@ func walkRunScratchTree(scratchPath string, fallbackModTime time.Time, maxWalk i
 		stopErr    error
 	)
 	_ = filepath.WalkDir(scratchPath, func(p string, d fs.DirEntry, walkErr error) error {
+		if err := ctx.Err(); err != nil {
+			stopReason = RunsReasonCanceled
+			stopErr = err
+			return fs.SkipAll
+		}
 		if walkErr != nil {
 			stopReason = RunsReasonScanFailed
 			stopErr = walkErr

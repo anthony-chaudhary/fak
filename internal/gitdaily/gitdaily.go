@@ -170,6 +170,7 @@ type Options struct {
 	// GoCacheDir names the resolved Go build cache. Empty disables this lifecycle.
 	GoCacheDir     string
 	GoCacheOptions treedoctor.GoCacheOptions
+	RunsOptions    treedoctor.RunsOptions
 }
 
 // LockSweep is the lock half's outcome: the ghost lease locks and the treedoctor reaps.
@@ -249,8 +250,10 @@ type Result struct {
 	Maint      gitgate.MaintResult `json:"maint"`
 	// GoTmp is the orphaned-WORK-dir reap (#6207). Zero-valued when Options.GoTmpDir is
 	// empty, which is the rung's disabled state.
-	GoTmp   treedoctor.GoTmpReport   `json:"go_tmp"`
-	GoCache treedoctor.GoCacheReport `json:"go_cache"`
+	GoTmp              treedoctor.GoTmpReport   `json:"go_tmp"`
+	GoCache            treedoctor.GoCacheReport `json:"go_cache"`
+	RunsReaped         int                      `json:"runs_reaped,omitempty"`
+	RunsReclaimedBytes int64                    `json:"runs_reclaimed_bytes,omitempty"`
 	// Incident is true for gitgate posture drift or a lock-cleanup failure. Both need an
 	// operator: the tick never edits .git/config, and a lock it could not remove can keep
 	// the maintenance wedge in place.
@@ -287,6 +290,8 @@ type Row struct {
 	// the dirs the filesystem actually gave up, never from the plan's intent.
 	GoTmpReaped         int   `json:"gotmp_reaped,omitempty"`
 	GoTmpReclaimedBytes int64 `json:"gotmp_reclaimed_bytes,omitempty"`
+	RunsReaped          int   `json:"runs_reaped,omitempty"`
+	RunsReclaimedBytes  int64 `json:"runs_reclaimed_bytes,omitempty"`
 	// GoCache records a bounded lifecycle receipt in the same scheduled ledger. Candidate
 	// paths stay in the immediate Result rather than inflating the long-lived JSONL row.
 	GoCache  GoCacheLedgerReceipt `json:"go_cache,omitempty"`
@@ -405,6 +410,14 @@ func Run(ctx context.Context, run Runner, opts Options) Result {
 	cacheOpts.Now = now
 	res.GoCache = treedoctor.SweepGoCache(cacheOpts, opts.Apply)
 
+	runsOpts := opts.RunsOptions
+	runsOpts.Context = ctx
+	runsOpts.RepoRoot = opts.RepoRoot
+	runsOpts.Now = now
+	runsRep := treedoctor.SweepRuns(runsOpts, opts.Apply)
+	res.RunsReaped = len(runsRep.Reaped)
+	res.RunsReclaimedBytes = runsRep.ReapedBytes
+
 	res.Maint = gitgate.RunMaint(ctx, gitgate.MaintRunner(run), gitgate.MaintOptions{
 		RepoRoot:     opts.RepoRoot,
 		GitCommonDir: opts.GitCommonDir,
@@ -478,6 +491,8 @@ func (r Result) row() Row {
 
 		GoTmpReaped:         r.GoTmp.ReapCount(),
 		GoTmpReclaimedBytes: r.GoTmp.ReapedBytes,
+		RunsReaped:          r.RunsReaped,
+		RunsReclaimedBytes:  r.RunsReclaimedBytes,
 		GoCache:             goCacheLedgerReceipt(r.GoCache),
 
 		Incident: r.Incident,

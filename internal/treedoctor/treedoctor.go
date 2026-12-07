@@ -345,6 +345,7 @@ func Sweep(ctx context.Context, run Runner, opts Options, apply bool) (Report, [
 	}
 	if !opts.LocksOnly && strings.TrimSpace(opts.RepoRoot) != "" {
 		runsRep := SweepRuns(RunsOptions{
+			Context:      ctx,
 			RepoRoot:     opts.RepoRoot,
 			Now:          opts.Now,
 			ProcessAlive: opts.ProcessAlive,

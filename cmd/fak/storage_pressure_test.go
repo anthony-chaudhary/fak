@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -54,7 +55,7 @@ func TestRunStoragePressureAggregatesDryRunOwnerReceipts(t *testing.T) {
 		},
 		goCache: func(opts treedoctor.GoCacheOptions, apply bool) treedoctor.GoCacheReport {
 			goCacheApply = apply
-			if opts.Root != "/cache/go-build" || !opts.Now.Equal(now) {
+			if opts.Root != filepath.Join("/cache", "go-build") || !opts.Now.Equal(now) {
 				t.Fatalf("GOCACHE options = root %q now %v", opts.Root, opts.Now)
 			}
 			return treedoctor.GoCacheReport{BytesBefore: 300, CandidateBytes: 60, ScanComplete: true}
@@ -137,5 +138,73 @@ func TestRunStoragePressureUsesSharedThresholdDefaults(t *testing.T) {
 	}
 	if !report.Filesystem.Warning || report.Filesystem.Refuse {
 		t.Fatalf("default verdict = warning %v refuse %v, want true/false", report.Filesystem.Warning, report.Filesystem.Refuse)
+	}
+}
+
+func TestRunStoragePressureReportsRunsReclaimableBytes(t *testing.T) {
+	root := t.TempDir()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stale := now.Add(-5 * 24 * time.Hour)
+	scratchFile := filepath.Join(root, ".fak", "runs", "stale-run-1", "scratch", "blob.bin")
+	if err := os.MkdirAll(filepath.Dir(scratchFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(scratchFile, []byte("0123456789abcdef"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(scratchFile, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	deps := storagePressureDeps{
+		now:      func() time.Time { return now },
+		repoRoot: func() string { return root },
+		diskInfo: func(string) (int64, int64, bool) {
+			return 100 << 30, 50 << 30, true
+		},
+		leaseOracle: func(string, time.Time) workerworktree.LeaseLiveFn {
+			return func(string) bool { return false }
+		},
+		worktrees: func(string, workerworktree.GitRunner, time.Time, time.Duration, workerworktree.LeaseLiveFn, workerworktree.ColdReapOptions) []workerworktree.ColdWorktree {
+			return nil
+		},
+		goTmp: func(treedoctor.GoTmpOptions, bool) treedoctor.GoTmpReport { return treedoctor.GoTmpReport{} },
+		goCache: func(treedoctor.GoCacheOptions, bool) treedoctor.GoCacheReport {
+			return treedoctor.GoCacheReport{ScanComplete: true}
+		},
+		runs: func(opts treedoctor.RunsOptions) treedoctor.RunsReport {
+			opts.ProcessAlive = func(int) bool { return false }
+			opts.Processes = func() ([]treedoctor.GoTmpProcess, error) { return nil, nil }
+			return treedoctor.DiagnoseRuns(opts)
+		},
+		lookupEnv: func(string) string { return "" },
+		userCache: func() (string, error) { return t.TempDir(), nil },
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := runStoragePressureWith(&stdout, &stderr, []string{"--json"}, deps); code != 0 {
+		t.Fatalf("exit = %d, stderr = %q", code, stderr.String())
+	}
+	var report storagepressure.Report
+	if err := json.Unmarshal(stdout.Bytes(), &report); err != nil {
+		t.Fatalf("decode report: %v\n%s", err, stdout.String())
+	}
+	var found bool
+	for _, c := range report.Contributors {
+		if c.Name == "managed_runs" {
+			found = true
+			if c.ObservedBytes != 16 || c.ReclaimableBytes != 16 || !c.ObservedBytesComplete || !c.ReclaimableBytesComplete {
+				t.Fatalf("managed_runs contributor = %+v", c)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("managed_runs contributor missing from %+v", report.Contributors)
+	}
+	if report.ObservedBytes != 16 || report.ReclaimableBytes != 16 {
+		t.Fatalf("report totals = observed %d reclaimable %d, want 16/16", report.ObservedBytes, report.ReclaimableBytes)
+	}
+	if _, err := os.Stat(scratchFile); err != nil {
+		t.Fatalf("storage-pressure mutated .fak/runs: %v", err)
 	}
 }

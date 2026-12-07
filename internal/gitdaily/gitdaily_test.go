@@ -426,3 +426,51 @@ func TestRunInvokesGoCacheLifecycleAndReturnsReceipt(t *testing.T) {
 		t.Fatalf("dry-run caller mutated cache: %v", err)
 	}
 }
+
+func TestRunReclaimsStaleRunsScratchWithDefaultPruneWorktreesFalse(t *testing.T) {
+	opts := fakeRepo(t)
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stale := now.Add(-5 * 24 * time.Hour)
+	opts.Now = now
+	opts.PruneWorktrees = false
+	opts.RunsOptions = treedoctor.RunsOptions{
+		MinAge:       24 * time.Hour,
+		ProcessAlive: func(int) bool { return false },
+		Processes:    func() ([]treedoctor.GoTmpProcess, error) { return nil, nil },
+	}
+
+	scratchFile := filepath.Join(opts.RepoRoot, ".fak", "runs", "stale-run-1", "scratch", "artifact.bin")
+	if err := os.MkdirAll(filepath.Dir(scratchFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	payload := strings.Repeat("z", 1024)
+	if err := os.WriteFile(scratchFile, []byte(payload), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(scratchFile, stale, stale); err != nil {
+		t.Fatal(err)
+	}
+
+	var dryCalls []string
+	dry := Run(context.Background(), recordingRunner(&dryCalls), opts)
+	if dry.RunsReaped != 1 || dry.RunsReclaimedBytes != int64(len(payload)) {
+		t.Fatalf("dry-run runs = (%d, %d), want (1, %d)", dry.RunsReaped, dry.RunsReclaimedBytes, len(payload))
+	}
+	if _, err := os.Stat(scratchFile); err != nil {
+		t.Fatalf("dry-run removed stale run scratch: %v", err)
+	}
+
+	opts.Apply = true
+	var applyCalls []string
+	applied := Run(context.Background(), recordingRunner(&applyCalls), opts)
+	if applied.RunsReaped != 1 || applied.RunsReclaimedBytes != int64(len(payload)) {
+		t.Fatalf("apply runs = (%d, %d), want (1, %d)", applied.RunsReaped, applied.RunsReclaimedBytes, len(payload))
+	}
+	if _, err := os.Stat(scratchFile); !os.IsNotExist(err) {
+		t.Fatalf("expected stale run scratch removed, err=%v", err)
+	}
+	rows := Status(applied.LedgerPath, 1)
+	if len(rows) != 1 || rows[0].RunsReaped != 1 || rows[0].RunsReclaimedBytes != int64(len(payload)) {
+		t.Fatalf("ledger row = %+v, want runs_reaped=1 runs_reclaimed_bytes=%d", rows, len(payload))
+	}
+}

@@ -319,3 +319,70 @@ func TestSweepRunsWiredIntoTreeDoctorSweepRespectsLocksOnly(t *testing.T) {
 		t.Fatalf("expected stale run dir removed by Sweep, err=%v", err)
 	}
 }
+
+func TestSweepRunsHonorsCanceledContext(t *testing.T) {
+	repo := t.TempDir()
+	now := time.Date(2026, 12, 6, 12, 0, 0, 0, time.UTC)
+	stale := now.Add(-5 * 24 * time.Hour)
+	runA := filepath.Join(repo, ".fak", "runs", "stale-a")
+	runB := filepath.Join(repo, ".fak", "runs", "stale-b")
+	fileA := filepath.Join(runA, "scratch", "a.bin")
+	fileB := filepath.Join(runB, "scratch", "b.bin")
+	plantRunFile(t, fileA, "aaaa", stale)
+	plantRunFile(t, fileB, "bbbb", stale)
+
+	preCanceled, cancelPre := context.WithCancel(context.Background())
+	cancelPre()
+	repPre := SweepRuns(RunsOptions{
+		Context:      preCanceled,
+		RepoRoot:     repo,
+		MinAge:       24 * time.Hour,
+		Now:          now,
+		ProcessAlive: func(int) bool { return false },
+		Processes:    func() ([]GoTmpProcess, error) { return nil, nil },
+	}, true)
+	if !repPre.Failed() || len(repPre.Reaped) != 0 {
+		t.Fatalf("pre-canceled SweepRuns = %+v, want failed with 0 reaped", repPre)
+	}
+	if _, err := os.Stat(fileA); err != nil {
+		t.Fatalf("pre-canceled SweepRuns removed %s: %v", fileA, err)
+	}
+
+	midCtx, cancelMid := context.WithCancel(context.Background())
+	calls := 0
+	repMid := SweepRuns(RunsOptions{
+		Context:      midCtx,
+		RepoRoot:     repo,
+		MinAge:       24 * time.Hour,
+		Now:          now,
+		ProcessAlive: func(int) bool { return false },
+		Processes: func() ([]GoTmpProcess, error) {
+			calls++
+			if calls == 2 {
+				cancelMid()
+			}
+			return nil, nil
+		},
+	}, true)
+	if !repMid.Failed() || len(repMid.Reaped) != 0 {
+		t.Fatalf("mid-sweep canceled SweepRuns = %+v, want failed with 0 reaped", repMid)
+	}
+	for _, p := range []string{fileA, fileB} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("mid-sweep canceled SweepRuns removed %s: %v", p, err)
+		}
+	}
+
+	f := &fakeGit{listOut: listPorcelain([2]string{repo, "aaaa"})}
+	_, actions := Sweep(preCanceled, f.run, Options{
+		RepoRoot:     repo,
+		Now:          now,
+		ProcessAlive: func(int) bool { return false },
+	}, true)
+	if len(actions) != 0 {
+		t.Fatalf("canceled Sweep reported actions = %v", actions)
+	}
+	if _, err := os.Stat(fileA); err != nil {
+		t.Fatalf("canceled Sweep removed %s: %v", fileA, err)
+	}
+}

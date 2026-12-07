@@ -24,6 +24,7 @@ type storagePressureDeps struct {
 	worktrees   func(string, workerworktree.GitRunner, time.Time, time.Duration, workerworktree.LeaseLiveFn, workerworktree.ColdReapOptions) []workerworktree.ColdWorktree
 	goTmp       func(treedoctor.GoTmpOptions, bool) treedoctor.GoTmpReport
 	goCache     func(treedoctor.GoCacheOptions, bool) treedoctor.GoCacheReport
+	runs        func(treedoctor.RunsOptions) treedoctor.RunsReport
 	lookupEnv   func(string) string
 	userCache   func() (string, error)
 }
@@ -37,6 +38,7 @@ func defaultStoragePressureDeps() storagePressureDeps {
 		worktrees:   workerworktree.ColdReapListWithOptions,
 		goTmp:       treedoctor.SweepGoTmp,
 		goCache:     treedoctor.SweepGoCache,
+		runs:        treedoctor.DiagnoseRuns,
 		lookupEnv:   os.Getenv,
 		userCache:   os.UserCacheDir,
 	}
@@ -115,12 +117,21 @@ func runStoragePressureWith(stdout, stderr io.Writer, argv []string, deps storag
 		Root: goCacheRoot, Now: now,
 	}, false)
 
+	runsFn := deps.runs
+	if runsFn == nil {
+		runsFn = treedoctor.DiagnoseRuns
+	}
+	runs := runsFn(treedoctor.RunsOptions{
+		RepoRoot: repoRoot, Now: now,
+	})
+
 	report := storagepressure.New(
 		now,
 		filesystem,
 		storagepressure.Worktrees(worktrees),
 		storagepressure.GoTmp(goTmp),
 		storagepressure.GoCache(goCache),
+		runsStorageContributor(runs),
 	)
 	enc := json.NewEncoder(stdout)
 	enc.SetIndent("", "  ")
@@ -129,4 +140,51 @@ func runStoragePressureWith(stdout, stderr io.Writer, argv []string, deps storag
 		return 1
 	}
 	return 0
+}
+
+func runsStorageContributor(report treedoctor.RunsReport) storagepressure.Contributor {
+	c := storagepressure.Contributor{
+		Name:                     "managed_runs",
+		OwnerCommand:             "fak tree-doctor --json",
+		ObservedBytes:            report.TotalBytes,
+		ObservedBytesComplete:    true,
+		ReclaimableBytesComplete: true,
+	}
+	addReason := func(reason string) {
+		if reason == "" {
+			reason = "eligibility unknown"
+		}
+		for _, existing := range c.Reasons {
+			if existing == reason {
+				return
+			}
+		}
+		c.Reasons = append(c.Reasons, reason)
+	}
+	markUnknown := func(reason string) {
+		c.UnknownEntries++
+		c.ReclaimableBytesComplete = false
+		addReason(reason)
+	}
+	if report.Error != "" {
+		c.ObservedBytesComplete = false
+		markUnknown(report.Error)
+	}
+	for _, entry := range report.Entries {
+		switch {
+		case entry.Error != "":
+			c.ObservedBytesComplete = false
+			markUnknown(entry.Error)
+		case entry.Reason == treedoctor.RunsReasonWalkLimit || entry.Reason == treedoctor.RunsReasonScanFailed:
+			c.ObservedBytesComplete = false
+			markUnknown(entry.Reason)
+		case entry.Verdict == treedoctor.RunsVerdictReap && report.Error == "":
+			c.ReclaimableBytes += entry.Bytes
+		case entry.Verdict == treedoctor.RunsVerdictReap:
+			markUnknown("runs scan incomplete: " + entry.Path)
+		case entry.Verdict == treedoctor.RunsVerdictKeepLive || entry.Verdict == treedoctor.RunsVerdictKeepIndeterminate:
+			markUnknown(entry.Reason)
+		}
+	}
+	return c
 }
