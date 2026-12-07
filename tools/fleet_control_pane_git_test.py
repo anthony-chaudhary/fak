@@ -66,39 +66,19 @@ class FleetControlPaneGitTest(unittest.TestCase):
         self.assertEqual(got["counts"]["renamed"], 1)
         self.assertEqual(got["entries"][3]["old_path"], "src.txt")
 
-    def test_collect_worktree_doctor_summarizes_prune_and_blocked_state(self) -> None:
+    def test_collect_worktree_doctor_reports_retired_python_backend(self) -> None:
         config = pane.normalize_config(pane.default_config(self.root), self.root)
-        fake_doctor = mock.Mock()
-        sigs = [
-            {"path": str(self.root), "branch": "master"},
-            {"path": str(self.root / "wt-old"), "branch": None},
-        ]
-        fake_doctor.collect.return_value = sigs
-        fake_doctor.make_plan.return_value = {
-            "converged": False,
-            "needs_human": True,
-            "primary_offtrack": False,
-            "keeper": str(self.root),
-            "prune": [{"path": str(self.root / "wt-old"), "branch": None}],
-            "blocked": [{"path": str(self.root / "wt-dirty"), "branch": None, "reasons": ["uncommitted changes"]}],
-            "retained": [],
-        }
 
-        with mock.patch.dict(sys.modules, {"worktree_doctor": fake_doctor}):
+        # The worktree doctor was ported to Go (fak worktree); the Python inspector must
+        # report itself unavailable and must not import a Python doctor module.
+        with mock.patch.dict(sys.modules, {"worktree_doctor": None}):
             got = pane.collect_worktree_doctor(config)
 
-        self.assertTrue(got["available"])
-        self.assertEqual(got["total"], 2)
-        self.assertEqual(got["prune_count"], 1)
-        self.assertEqual(got["blocked_count"], 1)
-        fake_doctor.collect.assert_called_once_with(str(self.root), "origin/master", fetch=False)
-        fake_doctor.make_plan.assert_called_once_with(
-            sigs,
-            "origin/master",
-            allow_branches=["fak-v0.1"],
-        )
-        self.assertIn("--prune", got["commands"]["prune"])
-        self.assertIn("--allow-branch fak-v0.1", got["commands"]["inspect"])
+        self.assertFalse(got["available"])
+        self.assertEqual(got["reason"], "worktree doctor retired: ported to Go")
+        self.assertEqual(got["master_ref"], pane.DEFAULT_WORKTREE_MASTER_REF)
+        self.assertIn("worktree", got["commands"]["inspect"])
+        self.assertNotIn("prune_count", got)
 
     def test_dirty_commit_plan_blocks_unmerged_groups(self) -> None:
         plan = pane.dirty_commit_plan(
