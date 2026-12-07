@@ -16,6 +16,16 @@ You can also generate this setup (or `local-only` / `multi-cloud` profiles) into
 fak route init --profile hybrid --out-dir .fak-router
 ```
 
+## One-Command Run
+
+Offline check that the committed roster and manifest parse and bind (uses
+`fak serve --mock`, so no local model server, API keys, or network). The
+captured output is in [EXAMPLE-OUTPUT.md](EXAMPLE-OUTPUT.md):
+
+```bash
+bash examples/local-router/run.sh
+```
+
 ## 3-Step Run
 
 1. Export credentials for the cloud fallback/frontier accounts (and ensure your local OpenAI-compatible server is listening on `127.0.0.1:8080`):
@@ -71,3 +81,13 @@ server and on the cloud fallbacks.
   change as upstreams fail and recover, and that state is in memory only, so a
   restart resets it. Completions themselves come from the upstream models and are
   not deterministic.
+
+## Honest Scope
+
+- This example does not claim a production gateway. `run.sh` uses `--mock`, so
+  it shows the routing table is valid and bound, not that a real model answers.
+- It does not prove failover under load. The `failovers` and `cooldown` fields
+  stay at zero until requests flow through an unhealthy primary.
+- The `local-gpu` account assumes an OpenAI-compatible server on `127.0.0.1:8080`.
+  If that server is absent, `run.sh` still passes; live requests to `default`
+  then fall back to the cloud account, and `private` fails closed.

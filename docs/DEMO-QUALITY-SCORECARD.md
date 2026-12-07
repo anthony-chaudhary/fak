@@ -1,6 +1,6 @@
 ---
 title: "fak Demo-Quality Scorecard: Demos a Skeptic Can Run"
-description: "fak's demo-quality scorecard grades 113 demos on five deterministic axes into a demo-score (0-100, A-F) and a re-derivable demo-debt count."
+description: "fak's demo-quality scorecard grades 115 demos on five deterministic axes into a demo-score (0-100, A-F) and a re-derivable demo-debt count."
 ---
 
 # Demo-quality scorecard
@@ -16,11 +16,11 @@ description: "fak's demo-quality scorecard grades 113 demos on five deterministi
 
 | Metric | Value |
 |---|---|
-| Demos scored | 113 |
+| Demos scored | 115 |
 | **Demo-debt (total defects)** | **0** |
 | Mean score | 98.8/100 |
 | Median / min / max | 100.0 / 89.0 / 100.0 |
-| Grade distribution | A:112 B:1 C:0 D:0 F:0 |
+| Grade distribution | A:114 B:1 C:0 D:0 F:0 |
 
 ## Per-demo scores
 
@@ -32,7 +32,6 @@ Five axes, each 0–100 (runnable · reproducible · honest_scope · self_contai
 | 91.0 | A | 0 | 86 | 100 | 100 | 88 | 78 | `examples/mobile-ffi` |
 | 93.1 | A | 0 | 86 | 100 | 100 | 100 | 78 | `examples/playground` |
 | 93.1 | A | 0 | 86 | 100 | 100 | 100 | 78 | `examples/trace-authoring` |
-| 93.2 | A | 0 | 100 | 86 | 100 | 88 | 90 | `examples/serve-receipt` |
 | 94.2 | A | 0 | 100 | 100 | 90 | 88 | 90 | `examples/grammar-repair-demo` |
 | 94.2 | A | 0 | 100 | 100 | 90 | 88 | 90 | `cmd/dropindemo` |
 | 94.7 | A | 0 | 86 | 100 | 100 | 100 | 88 | `examples/grammar-repair` |
@@ -42,7 +41,9 @@ Five axes, each 0–100 (runnable · reproducible · honest_scope · self_contai
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/autogen-groupchat` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/crewai-crew` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/fanbench` |
+| 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/multi-agent-prefix-fusion` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/plan-cfi` |
+| 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/serve-receipt` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `cmd/extseamsdemo` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `cmd/piidemo` |
 | 96.4 | A | 0 | 100 | 100 | 90 | 100 | 90 | `examples/normgate-evasion` |
@@ -56,6 +57,7 @@ Five axes, each 0–100 (runnable · reproducible · honest_scope · self_contai
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/fleet-reuse-demo` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/frontierswe-harbor-shim` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/loader-properties` |
+| 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/local-router` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/openai-agents-guardrail` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/policy-loader-properties` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/radixattention` |
@@ -171,11 +173,6 @@ No demo-debt: every demo runs, reproduces, scopes itself, and cleans up. 🎉
 - documented: no run/usage section and no visible run command — hard to find how to start
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
 
-### `examples/serve-receipt`
-- reproducible: no exit-code / determinism statement — the demo doesn't say how to tell pass from fail (a CI gate needs this)
-- self_contained: no stated prerequisites — a cold runner can't tell what to install first
-- documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
-
 ### `examples/grammar-repair-demo`
 - honest_scope: no link to a deeper doc (CLAIMS / STATUS / an explainer) to back the claim
 - self_contained: no stated prerequisites — a cold runner can't tell what to install first
@@ -214,7 +211,15 @@ No demo-debt: every demo runs, reproduces, scopes itself, and cleans up. 🎉
 - self_contained: no stated prerequisites — a cold runner can't tell what to install first
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
 
+### `examples/multi-agent-prefix-fusion`
+- self_contained: no stated prerequisites — a cold runner can't tell what to install first
+- documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
+
 ### `examples/plan-cfi`
+- self_contained: no stated prerequisites — a cold runner can't tell what to install first
+- documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
+
+### `examples/serve-receipt`
 - self_contained: no stated prerequisites — a cold runner can't tell what to install first
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
 
@@ -258,6 +263,9 @@ No demo-debt: every demo runs, reproduces, scopes itself, and cleans up. 🎉
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
 
 ### `examples/loader-properties`
+- documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
+
+### `examples/local-router`
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
 
 ### `examples/openai-agents-guardrail`

@@ -62,7 +62,6 @@ QUARANTINE_REASONS = {
 QUARANTINE: dict[str, str] = {
     # --- needs pytest / a third-party import the hermetic CI box lacks ---
     "claude_account_backup_test.py": "pytest",
-    "fleet_compare_test.py": "pytest",  # imports numpy/matplotlib; green only on plotting-equipped hosts
     "fleet_resume_watchdog_test.py": "pytest",
     "gcp_accel_test.py": "pytest",
     "glm52_serve_preflight_test.py": "pytest",
@@ -72,7 +71,6 @@ QUARANTINE: dict[str, str] = {
     "visual_gen_bench_test.py": "pytest",
     "visual_gen_grade_test.py": "pytest",
     # --- shells out to a binary/host absent on the hermetic box ---
-    "extend_preflight_test.py": "needs-binary",
     "fak_laptop_test.py": "needs-binary",
     "fak_laptop_test_test.py": "needs-binary",
     # --- requires a GPU serving node / its run artifacts ---
@@ -82,7 +80,6 @@ QUARANTINE: dict[str, str] = {
     "api_host_bridge_gate_test.py": "red",
     "api_host_bridge_matrix_test.py": "red",
     "bench_dx_scorecard_test.py": "red",  # registry omits three shipped bench command directories
-    "cuda_arch_matrix_test.py": "red",  # direct-script import path misses the tools package
     "dispatch_caps_lowyield_test.py": "red",  # fixture drift in worker-name and CLI output contracts
     "dispatch_worker_glm_guard_test.py": "red",  # environment-dependent base URL changes guard command fixtures
     "fleet_accounts_test.py": "red",  # fixture mocks lag the cap-observation roster fold
@@ -90,7 +87,6 @@ QUARANTINE: dict[str, str] = {
     "persona_readiness_scorecard_test.py": "red",  # live scorecard has one docs coverage debt
     "popularization_readiness_scorecard_test.py": "red",  # live scorecard has one docs coverage debt
     "tier_launch_test.py": "red",  # launch fixture mocks lag current repository wiring
-    "concept_disambiguation_scorecard_test.py": "red",  # live tree has disambiguation coverage debt
     "fleet_bottleneck_test.py": "red",  # reads fleet infra fixtures (grafana dashboards) absent here
     "gen_llms_full_test.py": "red",  # reads the live working tree; non-deterministic in the shared trunk
     "intent_literal_scorecard_test.py": "red",  # live docs scorecard has literal/intent disclosure debt
