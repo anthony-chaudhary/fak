@@ -442,6 +442,7 @@ func (bt *Inkling2LoopCohorts) acquireFor(C, ctx, longest int) (*inkling2Batch, 
 		}
 	}
 	if bt.reuses(C, ctx) && want <= bt.b.capT {
+		bt.b.syncHotReloadGraphGen()
 		if bt.b.graphReady && bt.b.graphC == C && ctx <= bt.b.graphCtx && bt.b.graphCtx <= bt.b.capCtx {
 			// Preserve the captured graph's ctx and prefill chunk width when the
 			// cached state already covers this cohort, avoiding a Reset() on

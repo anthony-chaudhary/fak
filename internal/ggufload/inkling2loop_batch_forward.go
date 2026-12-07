@@ -521,6 +521,7 @@ func (b *inkling2Batch) step(tokens []int) ([]int, error) {
 	}
 	s.fail(s.dev.Ink2Write(b.in, rows))
 	s.fail(s.dev.Ink2Write(b.meta, meta))
+	b.syncHotReloadGraphGen()
 	switch {
 	case s.err != nil:
 	case b.graphReady:
@@ -538,6 +539,7 @@ func (b *inkling2Batch) step(tokens []int) ([]int, error) {
 			break
 		}
 		b.graphReady = true
+		b.graphGen = compute.CUDAHotReloadGraphGeneration()
 		b.graphC, b.graphCtx, b.graphScoreStride = b.C, b.ctx, b.scoreStride
 		b.graphCaps = slices.Clone(b.caps)
 		b.graphFewRows, b.graphGrouped = b.p.fewRows, b.p.grouped

@@ -117,6 +117,7 @@ type ink2DeviceDraft struct {
 	in, pos, idx, logits, scr ink2Ref
 	scrFloats, off            int
 	warm, ready               bool
+	graphGen                  uint64
 	rows                      []float32
 
 	// Markov head: shortlist M of base logits per row (0 = base argmax only), steps
@@ -490,6 +491,11 @@ func (d *ink2DeviceDraft) propose(anchor, pos, k int) ([]int, error) {
 		s.fail(s.dev.Ink2Write(d.anchor, []float32{intBits(anchor)}))
 	}
 	vd := s.be.(compute.Inkling2VerifyDevice)
+	s.syncHotReloadGraphGen()
+	if gen := compute.CUDAHotReloadGraphGeneration(); d.graphGen != gen {
+		d.graphGen = gen
+		d.ready = false
+	}
 	switch {
 	case d.ready:
 		s.fail(vd.Ink2GraphLaunchSlot(inkling2DraftSlot))
@@ -501,6 +507,7 @@ func (d *ink2DeviceDraft) propose(anchor, pos, k int) ([]int, error) {
 		d.forward()
 		s.fail(vd.Ink2GraphEndSlot(inkling2DraftSlot))
 		d.ready = s.err == nil
+		d.graphGen = compute.CUDAHotReloadGraphGeneration()
 		s.fail(vd.Ink2GraphLaunchSlot(inkling2DraftSlot))
 	default:
 		d.forward()

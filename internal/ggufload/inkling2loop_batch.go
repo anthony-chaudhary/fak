@@ -49,6 +49,7 @@ type inkling2Batch struct {
 	in, meta, argIdx ink2Ref
 
 	graph, graphReady, warm bool
+	graphGen                uint64
 	graphC, graphCtx        int
 	graphScoreStride        int
 	graphCaps               []int
@@ -479,6 +480,7 @@ func (b *inkling2Batch) begin(C, ctx int) error {
 		maxCap = max(maxCap, c)
 	}
 	b.scoreStride = 2 * hp.Heads * maxCap
+	b.syncHotReloadGraphGen()
 	b.graph = inkling2BatchGraph() && inkling2DefaultOn(s.be, "FAK_INKLING2_GRAPH", os.LookupEnv)
 	sameGraph := b.graphReady && b.graph &&
 		b.graphC == C && b.graphCtx == ctx &&
@@ -503,6 +505,18 @@ func (b *inkling2Batch) begin(C, ctx int) error {
 		}
 	}
 	return nil
+}
+
+func (b *inkling2Batch) syncHotReloadGraphGen() {
+	gen := compute.CUDAHotReloadGraphGeneration()
+	if b.graphGen == gen {
+		return
+	}
+	if b.graphReady && b.s != nil && b.s.dev != nil {
+		b.s.dev.Ink2GraphReset()
+	}
+	b.graphGen = gen
+	b.graphReady = false
 }
 
 // resetRow readies finished row i for a new sequence at position 0. Its KV needs no

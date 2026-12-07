@@ -177,6 +177,7 @@ type inkling2Resident struct {
 
 	graph       bool
 	graphReady  bool
+	graphGen    uint64
 	hostRouting bool // an expert dtype has no indexed kernel: ids are read back per layer
 
 	warm                               bool // one eager token has run since the last batched prefill
@@ -1409,6 +1410,25 @@ func inkling2SlotLayer(hp model.Inkling2LoopHParams, slot int) int {
 	}
 	core := hp.CoreEnd - hp.CoreStart
 	return hp.CoreStart + (slot-hp.Layers)%core
+}
+
+func (s *inkling2Resident) syncHotReloadGraphGen() {
+	gen := compute.CUDAHotReloadGraphGeneration()
+	if s.graphGen == gen {
+		return
+	}
+	if s.hasAnyCapture() && s.dev != nil {
+		s.dev.Ink2GraphReset()
+	}
+	s.graphGen = gen
+	s.graphReady = false
+	s.verifyReady = false
+	s.keepReady = false
+	clear(s.tailReady[:])
+	clear(s.tailKeepReady[:])
+	if s.draft != nil {
+		s.draft.dropCaptures()
+	}
 }
 
 func (s *inkling2Resident) hasAnyCapture() bool {

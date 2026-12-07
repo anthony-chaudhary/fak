@@ -275,6 +275,7 @@ func (s *inkling2Resident) verify(tokens []int) ([]int, error) {
 		slot, _ = inkling2TailSlots(T)
 		ready, warm = &s.tailReady[T], &s.tailWarm[T]
 	}
+	s.syncHotReloadGraphGen()
 	switch {
 	case *ready:
 		s.fail(vd.Ink2GraphLaunchSlot(slot))
@@ -292,6 +293,7 @@ func (s *inkling2Resident) verify(tokens []int) ([]int, error) {
 		build()
 		s.fail(vd.Ink2GraphEndSlot(slot))
 		*ready = s.err == nil
+		s.graphGen = compute.CUDAHotReloadGraphGeneration()
 		s.fail(vd.Ink2GraphLaunchSlot(slot))
 	default:
 		build()
@@ -338,6 +340,7 @@ func (s *inkling2Resident) commitVerify(T, keep int) error {
 			_, gslot = inkling2TailSlots(T)
 			ready = &s.tailKeepReady[T]
 		}
+		s.syncHotReloadGraphGen()
 		s.fail(s.dev.Ink2Write(s.verifyKeep, []float32{intBits(keep)}))
 		if !*ready && s.verifyGraphEligible() {
 			if err := s.dev.Ink2GraphBegin(); err == nil {
@@ -346,6 +349,7 @@ func (s *inkling2Resident) commitVerify(T, keep int) error {
 				}
 				s.fail(vd.Ink2GraphEndSlot(gslot))
 				*ready = s.err == nil
+				s.graphGen = compute.CUDAHotReloadGraphGeneration()
 			}
 		}
 		if *ready {
@@ -958,6 +962,7 @@ func (s *inkling2Resident) commitVerifyDevice(T int) error {
 		_, gslot = inkling2TailSlots(T)
 		ready = &s.tailKeepReady[T]
 	}
+	s.syncHotReloadGraphGen()
 	if !*ready && s.verifyGraphEligible() {
 		if err := s.dev.Ink2GraphBegin(); err == nil {
 			for slot := range s.hist {
@@ -965,6 +970,7 @@ func (s *inkling2Resident) commitVerifyDevice(T int) error {
 			}
 			s.fail(vd.Ink2GraphEndSlot(gslot))
 			*ready = s.err == nil
+			s.graphGen = compute.CUDAHotReloadGraphGeneration()
 		}
 	}
 	if *ready {

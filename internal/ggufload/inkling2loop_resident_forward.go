@@ -407,6 +407,7 @@ func (s *inkling2Resident) step(token int) (int, error) {
 		return next, err
 	}
 	s.embedHost(token)
+	s.syncHotReloadGraphGen()
 	switch {
 	case s.graphReady:
 		s.fail(s.dev.Ink2GraphLaunch())
@@ -423,6 +424,7 @@ func (s *inkling2Resident) step(token int) (int, error) {
 			break
 		}
 		s.graphReady = true
+		s.graphGen = compute.CUDAHotReloadGraphGeneration()
 		s.fail(s.dev.Ink2GraphLaunch())
 	default:
 		s.forward()
