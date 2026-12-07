@@ -133,8 +133,9 @@ func (t *Toolset) bash(ctx context.Context, body []byte) ([]byte, bool) {
 	// gateway key variable names never reach it; writable Go paths are injected
 	// explicitly rather than widening the inherited environment.
 	childEnv := enforceGoTmpEnv(envchild.ChildEnv(os.Environ(), envchild.Options{Protected: t.protectedEnv}), gotmpDir)
-	if runtime.GOOS == "windows" && isGoCommand(execCommand) {
+	if runtime.GOOS == "windows" {
 		childEnv = enforceGoCacheEnv(childEnv, t.ensureWindowsGoCacheDir())
+		childEnv = enforceLocalAppDataEnv(childEnv, t.ensureWindowsLocalAppDataDir())
 	}
 	cmd.Env = noCwdExecutableEnv(childEnv)
 	if isGitCommand(a.Command) {

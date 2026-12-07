@@ -39,36 +39,60 @@ func (t *Toolset) ensureWindowsGoCacheDir() string {
 			return gocache
 		}
 	}
+	if gocache := strings.TrimSpace(os.Getenv("GOCACHE")); gocache != "" && filepath.IsAbs(gocache) {
+		if err := os.MkdirAll(gocache, 0o755); err == nil {
+			return filepath.Clean(gocache)
+		}
+	}
 	fallback := filepath.Join(t.root, "_scratch", "gocache")
 	_ = os.MkdirAll(fallback, 0o755)
 	return fallback
 }
 
-// enforceGoTmpEnv ensures GOTMPDIR is set in the environment slice.
-func enforceGoTmpEnv(base []string, gotmpDir string) []string {
+func (t *Toolset) ensureWindowsLocalAppDataDir() string {
+	if runtime.GOOS != "windows" {
+		return ""
+	}
+	if localAppData := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); localAppData != "" && filepath.IsAbs(localAppData) {
+		if err := os.MkdirAll(localAppData, 0o755); err == nil {
+			return filepath.Clean(localAppData)
+		}
+	}
+	if userProfile := strings.TrimSpace(os.Getenv("USERPROFILE")); userProfile != "" && filepath.IsAbs(userProfile) {
+		localAppData := filepath.Join(filepath.Clean(userProfile), "AppData", "Local")
+		if err := os.MkdirAll(localAppData, 0o755); err == nil {
+			return localAppData
+		}
+	}
+	fallback := filepath.Join(t.root, "_scratch", "localappdata")
+	_ = os.MkdirAll(fallback, 0o755)
+	return fallback
+}
+
+func enforceEnvVar(base []string, name, value string) []string {
 	out := make([]string, 0, len(base)+1)
 	for _, entry := range base {
 		key, _, _ := strings.Cut(entry, "=")
-		if strings.EqualFold(key, "GOTMPDIR") {
+		if strings.EqualFold(key, name) {
 			continue
 		}
 		out = append(out, entry)
 	}
-	out = append(out, "GOTMPDIR="+gotmpDir)
+	out = append(out, name+"="+value)
 	return out
 }
 
+// enforceGoTmpEnv ensures GOTMPDIR is set in the environment slice.
+func enforceGoTmpEnv(base []string, gotmpDir string) []string {
+	return enforceEnvVar(base, "GOTMPDIR", gotmpDir)
+}
+
 func enforceGoCacheEnv(base []string, gocacheDir string) []string {
-	out := make([]string, 0, len(base)+1)
-	for _, entry := range base {
-		key, _, _ := strings.Cut(entry, "=")
-		if strings.EqualFold(key, "GOCACHE") {
-			continue
-		}
-		out = append(out, entry)
-	}
-	out = append(out, "GOCACHE="+gocacheDir)
-	return out
+	return enforceEnvVar(base, "GOCACHE", gocacheDir)
+}
+
+func enforceLocalAppDataEnv(base []string, localAppDataDir string) []string {
+	return enforceEnvVar(base, "LOCALAPPDATA", localAppDataDir)
 }
 
 type commandPart struct {
