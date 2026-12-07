@@ -13,7 +13,7 @@ func TestKVGeometryDerivedFromModelShape(t *testing.T) {
 		NumKVHeads: 4,
 		HeadDim:    96,
 	}
-	poolCfg := KVPoolConfigFromShape(gqaShape)
+	poolCfg := kvPoolConfigFromShape(gqaShape)
 	if poolCfg.Topology != KVTopologyGQA || poolCfg.NumLayers != 40 || poolCfg.NumKVHeads != 4 || poolCfg.HeadDim != 96 {
 		t.Fatalf("unexpected GQA pool config: %+v", poolCfg)
 	}
@@ -25,7 +25,7 @@ func TestKVGeometryDerivedFromModelShape(t *testing.T) {
 		t.Fatalf("GQA PageBytes = %d, want %d", got, wantGQAPage)
 	}
 
-	contigGQA := KVContigConfigFromShape(gqaShape)
+	contigGQA := kvContigConfigFromShape(gqaShape)
 	if contigGQA.NumHeads != 4 || contigGQA.HeadDim != 96 || contigGQA.BlockSizeTokens != ContigBlockSizeTokens || contigGQA.SubChannels != LPDDR5XSubChannels {
 		t.Fatalf("unexpected GQA contig config: %+v", contigGQA)
 	}
@@ -36,7 +36,7 @@ func TestKVGeometryDerivedFromModelShape(t *testing.T) {
 		KVLoraRank:    512,
 		QKRopeHeadDim: 64,
 	}
-	mlaPoolCfg := KVPoolConfigFromShape(mlaShape)
+	mlaPoolCfg := kvPoolConfigFromShape(mlaShape)
 	if mlaPoolCfg.Topology != KVTopologyMLA || mlaPoolCfg.NumLayers != 61 || mlaPoolCfg.KVLoraRank != 512 || mlaPoolCfg.QKRopeHeadDim != 64 {
 		t.Fatalf("unexpected MLA pool config: %+v", mlaPoolCfg)
 	}
@@ -45,12 +45,12 @@ func TestKVGeometryDerivedFromModelShape(t *testing.T) {
 		t.Fatalf("MLA PageBytes = %d, want %d", got, wantMLAPage)
 	}
 
-	contigMLA := KVContigConfigFromShape(mlaShape)
+	contigMLA := kvContigConfigFromShape(mlaShape)
 	if contigMLA.NumHeads != 1 || contigMLA.HeadDim != 576 {
 		t.Fatalf("unexpected MLA contig config: %+v", contigMLA)
 	}
 
-	zeroPoolCfg := KVPoolConfigFromShape(kvbudget.Shape{})
+	zeroPoolCfg := kvPoolConfigFromShape(kvbudget.Shape{})
 	if zeroPoolCfg.Topology != KVTopologyGQA || zeroPoolCfg.NumLayers != DefaultKVNumLayers || zeroPoolCfg.NumKVHeads != DefaultGQAHeads || zeroPoolCfg.HeadDim != DefaultGQAHeadDim {
 		t.Fatalf("unexpected zero-shape fallback: %+v", zeroPoolCfg)
 	}

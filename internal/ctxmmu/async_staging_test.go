@@ -13,10 +13,10 @@ import (
 )
 
 func TestBlake3ReferenceVectorsAndStreamingParity(t *testing.T) {
-	if got := Blake3Hex(nil); got != "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" {
+	if got := blake3Hex(nil); got != "af1349b9f5f9a1a6a0404dea36dcc9499bcb25c9adc112b7cc9a93cae41f3262" {
 		t.Fatalf("empty Blake3Hex = %s", got)
 	}
-	if got := Blake3Hex([]byte("abc")); got != "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85" {
+	if got := blake3Hex([]byte("abc")); got != "6437b3ac38465133ffb63b75273a8db548c558465d79db03fd359c6cd5bd9d85" {
 		t.Fatalf("abc Blake3Hex = %s", got)
 	}
 
@@ -24,7 +24,7 @@ func TestBlake3ReferenceVectorsAndStreamingParity(t *testing.T) {
 	for i := range multi {
 		multi[i] = byte(i % 251)
 	}
-	want := Blake3Hex(multi)
+	want := blake3Hex(multi)
 
 	for _, step := range []int{1, 7, 64, 257, 1024, 1500} {
 		h := NewBlake3Hasher()
@@ -106,8 +106,8 @@ func TestAsyncStagingPipelineShadowPromotionAndSplitSecretQuarantine(t *testing.
 		if !receipt.ShadowPromoted || receipt.Quarantined {
 			t.Fatalf("receipt = %+v, want ShadowPromoted=true Quarantined=false", receipt)
 		}
-		if receipt.Blake3Digest != Blake3Hex(full) {
-			t.Fatalf("Blake3Digest = %q, want %q", receipt.Blake3Digest, Blake3Hex(full))
+		if receipt.Blake3Digest != blake3Hex(full) {
+			t.Fatalf("Blake3Digest = %q, want %q", receipt.Blake3Digest, blake3Hex(full))
 		}
 		wantTokens := fallbackTokens(full)
 		if receipt.Tokens != len(wantTokens) {

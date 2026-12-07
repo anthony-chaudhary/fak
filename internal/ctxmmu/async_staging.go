@@ -335,7 +335,7 @@ func Blake3Sum256(b []byte) [blake3OutBytes]byte {
 	return h.Sum256()
 }
 
-func Blake3Hex(b []byte) string {
+func blake3Hex(b []byte) string {
 	sum := Blake3Sum256(b)
 	return hex.EncodeToString(sum[:])
 }
@@ -712,10 +712,6 @@ func (m *MMU) NewAsyncStagingPipeline(cfg AsyncStagingConfig) *AsyncStagingPipel
 }
 
 var defaultShadowRadixTree = NewShadowRadixTree(NewPromptTrie())
-
-func DefaultShadowRadixTree() *ShadowRadixTree {
-	return defaultShadowRadixTree
-}
 
 func (p *AsyncStagingPipeline) OfferChunk(chunk []byte) bool {
 	if p == nil || p.closed.Load() {

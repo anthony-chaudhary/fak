@@ -54,7 +54,7 @@ type KVContigConfig struct {
 	SubChannels     int `json:"sub_channels"`
 }
 
-func KVContigConfigFromShape(shape kvbudget.Shape) KVContigConfig {
+func kvContigConfigFromShape(shape kvbudget.Shape) KVContigConfig {
 	cfg := KVContigConfig{
 		BlockSizeTokens: ContigBlockSizeTokens,
 		SubChannels:     LPDDR5XSubChannels,

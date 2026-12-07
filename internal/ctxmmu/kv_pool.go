@@ -95,7 +95,7 @@ type KVPoolConfig struct {
 	EnableTransferChecksum bool               `json:"enable_transfer_checksum,omitempty"`
 }
 
-func KVPoolConfigFromShape(shape kvbudget.Shape) KVPoolConfig {
+func kvPoolConfigFromShape(shape kvbudget.Shape) KVPoolConfig {
 	cfg := KVPoolConfig{
 		TokensPerPage: DefaultTokensPerPage,
 		TotalPages:    DefaultKVPoolPages,
