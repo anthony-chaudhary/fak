@@ -182,7 +182,9 @@ func extractRawMessageString(expr ast.Expr) (string, bool) {
 	return str, true
 }
 
-// extractMCPSchemas reads internal/gateway/mcp.go (and any sibling variable declarations),
+// extractMCPSchemas reads the MCP tool descriptor source (internal/gateway/mcpdesc/mcpdesc.go
+// since d51f00ef1e moved the static descriptors out of internal/gateway/mcp.go), plus any
+// sibling variable declarations in the same package directory,
 // extracts tool names and their inputSchema raw JSON blocks, and parses them into JSON objects.
 func extractMCPSchemas(t *testing.T, mcpGoPath string) map[string]map[string]any {
 	t.Helper()
@@ -324,7 +326,7 @@ func locateInternalDir(t *testing.T) string {
 }
 
 func TestToolSchemaContract(t *testing.T) {
-	mcpPath := filepath.Join(locateInternalDir(t), "gateway", "mcp.go")
+	mcpPath := filepath.Join(locateInternalDir(t), "gateway", "mcpdesc", "mcpdesc.go")
 	schemas := extractMCPSchemas(t, mcpPath)
 
 	if len(schemas) < 5 {
