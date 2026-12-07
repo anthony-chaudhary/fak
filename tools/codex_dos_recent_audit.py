@@ -18,8 +18,9 @@ import hashlib
 import importlib.util
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
+import shlex
 import subprocess
 import sys
 from typing import Any
@@ -1487,13 +1488,163 @@ def parse_arguments(value: Any) -> dict[str, Any] | None:
     return None
 
 
+# Inlined minimal port of the retired tools/repo_guard.py write-target classifier (deleted in
+# f146b57347 when the guard moved to Go). Same verb tables, same workspace / safe-root decision,
+# without the sleep and interactive checks this shape does not use. Pure string work plus
+# environment-derived safe roots (scratch dirs, agent state dirs, the <ws>-private companion).
+_SHELL_DELETE_VERBS = frozenset({"rm", "rmdir", "unlink", "shred", "trash", "trash-put"})
+_SHELL_DEST_VERBS = frozenset({"cp", "mv", "install", "rsync", "ln"})
+_SHELL_WRITE_VERBS = frozenset({"tee", "truncate"})
+_SHELL_OUTPUT_FLAGS = frozenset({"--output", "-out"})
+_SHELL_BUILD_VERBS = frozenset({"go", "gcc", "g++", "cc", "clang", "clang++", "ld", "rustc", "gccgo", "tcc", "zig"})
+_SHELL_NULL_DEVICES = frozenset({
+    "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom",
+    "/dev/stdout", "/dev/stderr", "/dev/tty",
+})
+_SHELL_HEREDOC_RE = re.compile(r"<<-?\s*['\"]?([A-Za-z_][A-Za-z0-9_]*)['\"]?")
+
+
+def _shell_normalize(path: str) -> str:
+    p = path.strip().strip('"').strip("'").replace("\\", "/")
+    if len(p) >= 3 and p[0] == "/" and p[2] == "/" and p[1].isalpha():
+        p = p[1].upper() + ":" + p[2:]
+    if len(p) >= 2 and p[1] == ":" and p[0].isalpha():
+        p = p[0].upper() + p[1:]
+    return p
+
+
+def _shell_to_abs(raw: str, base: str) -> str | None:
+    if not raw or any(ch in raw for ch in ("$", "*", "?", "`", "~")):
+        return None
+    n = _shell_normalize(raw)
+    base = _shell_normalize(base)
+    absolute = n.startswith("/") or (len(n) >= 2 and n[1] == ":" and n[0].isalpha())
+    joined = n if absolute else f"{base.rstrip('/')}/{n}"
+    parts: list[str] = []
+    for seg in joined.split("/"):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if parts and parts[-1] != "..":
+                parts.pop()
+            continue
+        parts.append(seg)
+    if not parts:
+        return None
+    if joined[1:2] == ":":
+        return parts[0] + "/" + "/".join(parts[1:]) if len(parts) > 1 else parts[0] + "/"
+    return "/" + "/".join(parts)
+
+
+def _shell_is_under(child: str, parent: str) -> bool:
+    if not child or not parent:
+        return False
+    c = PurePosixPath(child)
+    p = PurePosixPath(parent)
+    return c == p or p in c.parents
+
+
+def _shell_strip_heredoc_bodies(command: str) -> str:
+    out: list[str] = []
+    pending: list[str] = []
+    for line in command.splitlines(keepends=True):
+        body = line.rstrip("\r\n")
+        if pending:
+            if body.strip() == pending[0]:
+                pending.pop(0)
+            continue
+        out.append(line)
+        pending.extend(m.group(1) for m in _SHELL_HEREDOC_RE.finditer(body))
+    return "".join(out)
+
+
+def _shell_write_targets(command: str) -> list[tuple[str, str]]:
+    """Return a list of (op, raw_path) pairs: the write/delete targets a shell command acts on."""
+    targets: list[tuple[str, str]] = []
+    segments = re.split(r"&&|\|\||[;|&\n]", _shell_strip_heredoc_bodies(command))
+    for seg in (s for s in segments if s.strip()):
+        raw_tokens = seg.split()
+        for j, t in enumerate(raw_tokens):
+            if t in (">", ">>") and j + 1 < len(raw_tokens):
+                targets.append(("redirect", raw_tokens[j + 1]))
+            elif t.startswith(">") and len(t) > 1 and not t.startswith(">&"):
+                targets.append(("redirect", t.lstrip(">")))
+        try:
+            toks = shlex.split(seg, posix=True)
+        except ValueError:
+            toks = raw_tokens
+        if not toks:
+            continue
+        verb = os.path.basename(toks[0])
+        operands = toks[1:]
+        for k, t in enumerate(operands):
+            if t in _SHELL_OUTPUT_FLAGS and k + 1 < len(operands):
+                targets.append(("output-flag", operands[k + 1]))
+            elif t == "-o" and verb in _SHELL_BUILD_VERBS and k + 1 < len(operands):
+                targets.append(("output-flag", operands[k + 1]))
+            elif t.startswith("--output="):
+                targets.append(("output-flag", t.split("=", 1)[1]))
+            elif t.startswith("of=") and verb == "dd":
+                targets.append(("dd", t.split("=", 1)[1]))
+        non_flags = [t for t in operands if not t.startswith("-")]
+        if verb in _SHELL_DELETE_VERBS or verb in _SHELL_WRITE_VERBS:
+            targets += [(verb, t) for t in non_flags]
+        elif verb in _SHELL_DEST_VERBS and non_flags:
+            targets.append((verb, non_flags[-1]))
+    return targets
+
+
+def _shell_safe_roots(repo_root: str) -> tuple[str, ...]:
+    home = _shell_normalize(os.path.expanduser("~"))
+    roots = ["/tmp", "/var/tmp", f"{home}/.cache", f"{home}/Downloads", f"{home}/.claude"]
+    try:
+        entries = sorted(os.listdir(home))
+    except OSError:
+        entries = []
+    roots += [f"{home}/{n}" for n in entries if n.startswith(".claude-") or n.startswith(".claude.")]
+    for var in ("TMPDIR", "TEMP", "TMP"):
+        v = os.environ.get(var)
+        if v:
+            roots.append(_shell_normalize(v))
+    ws = _shell_normalize(repo_root).rstrip("/")
+    if ws and not PurePosixPath(ws).name.endswith("-private"):
+        roots.append(ws + "-private")
+    return tuple(dict.fromkeys(roots))
+
+
+def _shell_out_of_tree_ops(targets: list[tuple[str, str]], repo_root: str) -> list[str]:
+    ws = _shell_normalize(repo_root)
+    safe = _shell_safe_roots(repo_root)
+    escaped: list[str] = []
+    for op, raw in targets:
+        target = _shell_to_abs(raw, ws)
+        if target is None:
+            # Unresolvable (variable, glob, ~): only a literal parent or absolute escape counts.
+            n = _shell_normalize(raw)
+            if n.startswith("../") or "/../" in n or n.startswith("/") or (len(n) >= 2 and n[1] == ":"):
+                escaped.append(op)
+            continue
+        if _shell_is_under(target, ws) or target in _SHELL_NULL_DEVICES:
+            continue
+        if any(_shell_is_under(target, s) for s in safe):
+            continue
+        escaped.append(op)
+    return escaped
+
+
 def classify_shell_shape(command: str, repo_root: Path) -> tuple[str, Counter[str]]:
-    # The write-target classifier was tools/repo_guard.py, deleted when the guard moved
-    # to Go (cmd/repoguard, `repoguard --check <cmd> --json`). That CLI reports violations
-    # but not the parsed targets this shape needs, so no Python shape is derived here.
-    # Report the retirement explicitly instead of loading a missing module (the old path
-    # swallowed the ImportError and mislabelled every shell command as a classifier error).
-    return "shell_classifier_retired", Counter()
+    try:
+        targets = _shell_write_targets(command)
+        escaped = _shell_out_of_tree_ops(targets, str(repo_root))
+    except Exception:  # noqa: BLE001 - diagnostic should fail closed to unknown category, not leak.
+        return "shell_classifier_error", Counter()
+
+    ops = Counter(str(op) for op, _raw in targets)
+    if escaped:
+        return "shell_out_of_tree_write_target", ops
+    if targets:
+        return "shell_in_tree_or_safe_write_target", ops
+    return "shell_no_write_target_detected", ops
 
 
 def shell_command_family(command: str) -> str:
@@ -1824,8 +1975,7 @@ def actionable_gate(
     if command_shapes.get("status") == "UNKNOWN":
         unknown.append("post-repair command-shape evidence is missing")
 
-    # An unclassifiable shell command (shell_classifier_retired) is host opacity too.
-    if (shape_counts.get("shell_no_write_target_detected") or shape_counts.get("shell_classifier_retired")) and not reasons:
+    if shape_counts.get("shell_no_write_target_detected") and not reasons:
         residual.append("HOST_SHELL_OPACITY")
     if post_repair.get("unknown_tree_admission_warnings") and not reasons:
         residual.append("UNKNOWN_TREE_WARNINGS")
