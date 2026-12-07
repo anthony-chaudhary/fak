@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net"
@@ -25,6 +26,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/modelreg"
 	"github.com/anthony-chaudhary/fak/internal/pathutil"
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
+)
+
+const (
+	defaultTurnkeyReadHeaderTimeout = 10 * time.Second
+	defaultTurnkeyShutdownTimeout   = 5 * time.Second
 )
 
 var upTurnkeyListen = net.Listen
@@ -155,10 +161,11 @@ func (s *turnkeyServer) Shutdown(ctx context.Context) error {
 	s.mu.Unlock()
 	idleExit.close()
 	memGuard.close()
-	err := s.httpServer.Shutdown(ctx)
-	if err == nil {
-		s.requestResidencyRelease()
+	var err error
+	if s.httpServer != nil {
+		err = s.httpServer.Shutdown(ctx)
 	}
+	s.requestResidencyRelease()
 	s.releaseTurnkeyAgentWarm()
 	return err
 }
@@ -171,10 +178,11 @@ func (s *turnkeyServer) Close() error {
 	s.mu.Unlock()
 	idleExit.close()
 	memGuard.close()
-	err := s.httpServer.Close()
-	if err == nil {
-		s.requestResidencyRelease()
+	var err error
+	if s.httpServer != nil {
+		err = s.httpServer.Close()
 	}
+	s.requestResidencyRelease()
 	s.releaseTurnkeyAgentWarm()
 	return err
 }
@@ -337,9 +345,11 @@ func startTurnkeyServerWithTopology(ctx context.Context, plan macfit.TurnkeyProf
 	}
 	ts.stop = func() {
 		ts.stopOnce.Do(func() {
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), defaultTurnkeyShutdownTimeout)
 			defer cancel()
-			_ = ts.Shutdown(shutdownCtx)
+			if err := ts.Shutdown(shutdownCtx); err != nil {
+				_ = ts.Close()
+			}
 			close(ts.done)
 		})
 	}
@@ -358,11 +368,15 @@ func startTurnkeyServerWithTopology(ctx context.Context, plan macfit.TurnkeyProf
 	mux.HandleFunc("/v1/fak/tokenize", ts.handleTokenize)
 
 	ts.httpServer = &http.Server{
-		Handler: mux,
+		Handler:           mux,
+		ReadHeaderTimeout: defaultTurnkeyReadHeaderTimeout,
 	}
 
 	go func() {
-		_ = ts.httpServer.Serve(ln)
+		if err := ts.httpServer.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			fmt.Fprintf(os.Stderr, "turnkey server serve error: %v\n", err)
+			ts.stop()
+		}
 	}()
 
 	return ts, nil
