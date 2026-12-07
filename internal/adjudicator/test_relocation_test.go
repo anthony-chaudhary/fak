@@ -32,6 +32,18 @@ func writeRelocationFile(t *testing.T, dir, name, content string) string {
 	return p
 }
 
+// relocationTempDir returns t.TempDir with every symlink resolved. The authorship
+// ledger refuses any directory reached through a link (fail-closed), and on macOS
+// $TMPDIR lives under /var, which is a symlink to /private/var.
+func relocationTempDir(t *testing.T) string {
+	t.Helper()
+	dir, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatalf("resolve temp dir: %v", err)
+	}
+	return dir
+}
+
 func deleteEditArgs(oldText, newText string) map[string]any {
 	return map[string]any{"file_path": "deepseek_limits_test.go", "old_string": oldText, "new_string": newText}
 }
@@ -432,7 +444,7 @@ func TestRelocatedCopyRefusesGutByAuthorAfterForeignMove(t *testing.T) {
 // copy must be refused afterwards.
 func TestRelocationBindsAuthorTraceAcrossMove(t *testing.T) {
 	a := New(testImmunityBasePolicy())
-	dir := t.TempDir()
+	dir := relocationTempDir(t)
 	copyContent := "package x\n\nimport \"testing\"\n\n" + relocatedTestBody
 	copyPath := writeRelocationFile(t, dir, "zz_lookup_test.go", copyContent)
 	author := &abi.ToolCall{Tool: "Write", TraceID: "trace-copy-author"}
