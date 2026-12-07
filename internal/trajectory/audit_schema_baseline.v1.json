@@ -3,91 +3,903 @@
   "events": [
     {
       "source": "claude",
-      "event_type": "assistant",
+      "event_type": "agent-name",
+      "optional": true,
       "builds": [
-        {"provider": "anthropic", "provider_build": "messages-v1", "harness": "claude", "harness_build": "1.0.0-fixture"}
+        {"harness": "claude", "harness_build": "2.1.335"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.agentName", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "api-request",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
+        {"path": "$.base", "types": ["string"], "optional": true},
+        {"path": "$.cacheControl", "types": ["array"], "optional": true},
+        {"path": "$.echoWireToolInputs", "types": ["boolean"], "optional": true},
+        {"path": "$.id", "types": ["string"], "optional": true},
+        {"path": "$.keep", "types": ["number"], "optional": true},
+        {"path": "$.params", "types": ["object"], "optional": true},
+        {"path": "$.params.betas", "types": ["array"], "optional": true},
+        {"path": "$.params.context_management", "types": ["null", "object"], "optional": true},
+        {"path": "$.params.context_management.edits", "types": ["array"], "optional": true},
+        {"path": "$.params.max_tokens", "types": ["number"], "optional": true},
+        {"path": "$.params.model", "types": ["string"], "optional": true},
+        {"path": "$.params.output_config", "types": ["object"], "optional": true},
+        {"path": "$.params.output_config.effort", "types": ["string"], "optional": true},
+        {"path": "$.params.thinking", "types": ["object"], "optional": true},
+        {"path": "$.params.thinking.display", "types": ["string"], "optional": true},
+        {"path": "$.params.thinking.type", "types": ["string"], "optional": true},
+        {"path": "$.querySource", "types": ["string"], "optional": true},
+        {"path": "$.requestDigest", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.shapeHash", "types": ["string"], "optional": true},
+        {"path": "$.tail", "types": ["array"], "optional": true},
+        {"path": "$.thread", "types": ["object"], "optional": true},
+        {"path": "$.thread.type", "types": ["string"], "optional": true},
+        {"path": "$.timestamp", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]},
+        {"path": "$.version", "types": ["string"], "optional": true}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "api-request-blob",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
+        {"path": "$.hash", "types": ["string"], "optional": true},
+        {"path": "$.message", "types": ["object"], "optional": true},
+        {"path": "$.message.content", "types": ["array", "string"], "optional": true},
+        {"path": "$.message.output_config", "types": ["object"], "optional": true},
+        {"path": "$.message.output_config.effort", "types": ["string"], "optional": true},
+        {"path": "$.message.role", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "api-request-shape",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.shape", "types": ["object"], "optional": true},
+        {"path": "$.shape.system", "types": ["array"], "optional": true},
+        {"path": "$.shape.tools", "types": ["array"], "optional": true},
+        {"path": "$.shapeHash", "types": ["string"], "optional": true},
+        {"path": "$.timestamp", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]},
+        {"path": "$.version", "types": ["string"], "optional": true}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "assistant",
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
+        {"path": "$.apiBlockIndex", "types": ["number"], "optional": true},
+        {"path": "$.attributionAgent", "types": ["string"], "optional": true},
+        {"path": "$.attributionMcpServer", "types": ["string"], "optional": true},
+        {"path": "$.attributionMcpTool", "types": ["string"], "optional": true},
+        {"path": "$.attributionSkill", "types": ["string"], "optional": true},
+        {"path": "$.cwd", "types": ["string"], "optional": true},
+        {"path": "$.effort", "types": ["string"], "optional": true},
+        {"path": "$.entrypoint", "types": ["string"], "optional": true},
+        {"path": "$.error", "types": ["string"], "optional": true},
+        {"path": "$.failedResponseHadNoToolCall", "types": ["boolean"], "optional": true},
+        {"path": "$.gitBranch", "types": ["string"], "optional": true},
+        {"path": "$.isApiErrorMessage", "types": ["boolean"], "optional": true},
+        {"path": "$.isSidechain", "types": ["boolean"], "optional": true},
+        {"path": "$.madeBy", "types": ["string"], "optional": true},
         {"path": "$.message", "types": ["object"]},
+        {"path": "$.message.container", "types": ["null", "object"], "optional": true},
         {"path": "$.message.content", "types": ["array"]},
+        {"path": "$.message.context_management", "types": ["null", "object"], "optional": true},
+        {"path": "$.message.diagnostics", "types": ["null", "object"], "optional": true},
+        {"path": "$.message.diagnostics.cache_miss_reason", "types": ["null", "object"], "optional": true},
+        {"path": "$.message.diagnostics.cache_miss_reason.type", "types": ["string"], "optional": true},
         {"path": "$.message.id", "types": ["string"]},
+        {"path": "$.message.input_transformations", "types": ["array", "null"], "optional": true},
         {"path": "$.message.model", "types": ["string"]},
+        {"path": "$.message.role", "types": ["string"], "optional": true},
+        {"path": "$.message.stop_details", "types": ["null", "object"], "optional": true},
+        {"path": "$.message.stop_reason", "types": ["null", "string"], "optional": true},
+        {"path": "$.message.stop_sequence", "types": ["null", "string"], "optional": true},
+        {"path": "$.message.type", "types": ["string"], "optional": true},
         {"path": "$.message.usage", "types": ["object"]},
+        {"path": "$.message.usage.cache_creation", "types": ["null", "object"], "optional": true},
+        {"path": "$.message.usage.cache_creation.ephemeral_1h_input_tokens", "types": ["number"], "optional": true},
+        {"path": "$.message.usage.cache_creation.ephemeral_5m_input_tokens", "types": ["number"], "optional": true},
         {"path": "$.message.usage.cache_creation_input_tokens", "types": ["number"]},
         {"path": "$.message.usage.cache_read_input_tokens", "types": ["number"]},
+        {"path": "$.message.usage.fallback_credit", "types": ["null", "number", "object"], "optional": true},
+        {"path": "$.message.usage.inference_geo", "types": ["null", "string"], "optional": true},
         {"path": "$.message.usage.input_tokens", "types": ["number"]},
+        {"path": "$.message.usage.iterations", "types": ["array", "null"], "optional": true},
         {"path": "$.message.usage.output_tokens", "types": ["number"]},
-        {"path": "$.provider", "types": ["string"]},
-        {"path": "$.provider_version", "types": ["string"]},
+        {"path": "$.message.usage.output_tokens_details", "types": ["null", "object"], "optional": true},
+        {"path": "$.message.usage.output_tokens_details.thinking_tokens", "types": ["number"], "optional": true},
+        {"path": "$.message.usage.server_tool_use", "types": ["null", "object"], "optional": true},
+        {"path": "$.message.usage.server_tool_use.web_fetch_requests", "types": ["number"], "optional": true},
+        {"path": "$.message.usage.server_tool_use.web_search_requests", "types": ["number"], "optional": true},
+        {"path": "$.message.usage.service_tier", "types": ["null", "string"], "optional": true},
+        {"path": "$.message.usage.speed", "types": ["null", "string"], "optional": true},
+        {"path": "$.parentUuid", "types": ["null", "string"], "optional": true},
+        {"path": "$.perTurnEffort", "types": ["string"], "optional": true},
+        {"path": "$.promptCacheRequested", "types": ["string"], "optional": true},
+        {"path": "$.provider", "types": ["string"], "optional": true},
+        {"path": "$.provider_version", "types": ["string"], "optional": true},
+        {"path": "$.requestId", "types": ["string"], "optional": true},
+        {"path": "$.requestRef", "types": ["string"], "optional": true},
+        {"path": "$.requestedModel", "types": ["string"], "optional": true},
         {"path": "$.sessionId", "types": ["string"]},
+        {"path": "$.slug", "types": ["string"], "optional": true},
+        {"path": "$.thinkingDisplay", "types": ["string"], "optional": true},
+        {"path": "$.thinkingDurationMs", "types": ["number"], "optional": true},
         {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.toolInputStreamMs", "types": ["number"], "optional": true},
         {"path": "$.type", "types": ["string"]},
-        {"path": "$.version", "types": ["string"]}
+        {"path": "$.userType", "types": ["string"], "optional": true},
+        {"path": "$.uuid", "types": ["string"], "optional": true},
+        {"path": "$.version", "types": ["string"], "optional": true},
+        {"path": "$.wireIngestContext", "types": ["object"], "optional": true}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "atis-latch",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.atis", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
       ]
     },
     {
       "source": "claude",
       "event_type": "attachment",
+      "optional": true,
       "builds": [
-        {"provider": "anthropic", "provider_build": "messages-v1", "harness": "claude", "harness_build": "1.0.0-fixture"}
+        {"harness": "claude", "harness_build": "2.1.335"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
         {"path": "$.attachment", "types": ["object"]},
-        {"path": "$.attachment.durationMs", "types": ["number"]},
-        {"path": "$.attachment.hookEvent", "types": ["string"]},
+        {"path": "$.attachment.addedBlocks", "types": ["array"], "optional": true},
+        {"path": "$.attachment.addedLines", "types": ["array"], "optional": true},
+        {"path": "$.attachment.addedNames", "types": ["array"], "optional": true},
+        {"path": "$.attachment.addedTypes", "types": ["array"], "optional": true},
+        {"path": "$.attachment.allowedTools", "types": ["array"], "optional": true},
+        {"path": "$.attachment.autoModeConsentFlow", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.bashFirst", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.bashFirstSteer", "types": ["string"], "optional": true},
+        {"path": "$.attachment.blockingError", "types": ["object"], "optional": true},
+        {"path": "$.attachment.blockingError.blockingError", "types": ["string"], "optional": true},
+        {"path": "$.attachment.blockingError.command", "types": ["string"], "optional": true},
+        {"path": "$.attachment.builtInPluginTypes", "types": ["array"], "optional": true},
+        {"path": "$.attachment.builtInTypes", "types": ["array"], "optional": true},
+        {"path": "$.attachment.bypass", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.causeNeutral", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.changed", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.changes", "types": ["array"], "optional": true},
+        {"path": "$.attachment.cliPrefix", "types": ["string"], "optional": true},
+        {"path": "$.attachment.command", "types": ["string"], "optional": true},
+        {"path": "$.attachment.commandMode", "types": ["string"], "optional": true},
+        {"path": "$.attachment.condition", "types": ["string"], "optional": true},
+        {"path": "$.attachment.content", "types": ["array", "object", "string"], "optional": true},
+        {"path": "$.attachment.context", "types": ["object"], "optional": true},
+        {"path": "$.attachment.context.gitStatus", "types": ["string"], "optional": true},
+        {"path": "$.attachment.context.userEmail", "types": ["string"], "optional": true},
+        {"path": "$.attachment.contextRendering", "types": ["string"], "optional": true},
+        {"path": "$.attachment.cutAtBoundary", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.data", "types": ["object"], "optional": true},
+        {"path": "$.attachment.date", "types": ["string"], "optional": true},
+        {"path": "$.attachment.delivery_id", "types": ["string"], "optional": true},
+        {"path": "$.attachment.deltaSummary", "types": ["null", "object", "string"], "optional": true},
+        {"path": "$.attachment.description", "types": ["string"], "optional": true},
+        {"path": "$.attachment.digests", "types": ["array"], "optional": true},
+        {"path": "$.attachment.displayPath", "types": ["string"], "optional": true},
+        {"path": "$.attachment.durationMs", "types": ["number"], "optional": true},
+        {"path": "$.attachment.echoWireToolInputs", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.entries", "types": ["array"], "optional": true},
+        {"path": "$.attachment.exitCode", "types": ["number"], "optional": true},
+        {"path": "$.attachment.failedMcpServers", "types": ["array"], "optional": true},
+        {"path": "$.attachment.filename", "types": ["string"], "optional": true},
+        {"path": "$.attachment.files", "types": ["array"], "optional": true},
+        {"path": "$.attachment.finishExposedWork", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.hookEvent", "types": ["string"], "optional": true},
+        {"path": "$.attachment.hookName", "types": ["string"], "optional": true},
+        {"path": "$.attachment.humanTurn", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.identity", "types": ["object"], "optional": true},
+        {"path": "$.attachment.identity.knowledgeCutoff", "types": ["string"], "optional": true},
+        {"path": "$.attachment.identity.marketingName", "types": ["string"], "optional": true},
+        {"path": "$.attachment.identity.modelId", "types": ["string"], "optional": true},
+        {"path": "$.attachment.inlineTools", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.isInitial", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.isMeta", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.iterations", "types": ["number"], "optional": true},
+        {"path": "$.attachment.keptReminders", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.met", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.names", "types": ["array"], "optional": true},
+        {"path": "$.attachment.needsAuthMcpServers", "types": ["array"], "optional": true},
+        {"path": "$.attachment.organizationUuid", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin", "types": ["object"], "optional": true},
+        {"path": "$.attachment.origin.body", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin.from", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin.fromMode", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin.fromSession", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin.fullHopChain", "types": ["array"], "optional": true},
+        {"path": "$.attachment.origin.hopChain", "types": ["array"], "optional": true},
+        {"path": "$.attachment.origin.kind", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin.msg_id", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin.name", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin.producer", "types": ["string"], "optional": true},
+        {"path": "$.attachment.origin.verifiedLocal", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.outputFilePath", "types": ["string"], "optional": true},
+        {"path": "$.attachment.pendingMcpServers", "types": ["array"], "optional": true},
+        {"path": "$.attachment.prompt", "types": ["string"], "optional": true},
+        {"path": "$.attachment.readdedNames", "types": ["array"], "optional": true},
+        {"path": "$.attachment.reason", "types": ["string"], "optional": true},
+        {"path": "$.attachment.reminderFold", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.reminderType", "types": ["string"], "optional": true},
+        {"path": "$.attachment.removedNames", "types": ["array"], "optional": true},
+        {"path": "$.attachment.removedTypes", "types": ["array"], "optional": true},
+        {"path": "$.attachment.rereadEntry", "types": ["object"], "optional": true},
+        {"path": "$.attachment.rereadEntry.contentHash", "types": ["string"], "optional": true},
+        {"path": "$.attachment.rereadEntry.contentLength", "types": ["number"], "optional": true},
+        {"path": "$.attachment.rereadEntry.timestamp", "types": ["number"], "optional": true},
+        {"path": "$.attachment.rowSource", "types": ["string"], "optional": true},
+        {"path": "$.attachment.runId", "types": ["string"], "optional": true},
+        {"path": "$.attachment.savedCopyFraming", "types": ["object"], "optional": true},
+        {"path": "$.attachment.savedCopyFraming.enveloped", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.sentinel", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.shell", "types": ["object"], "optional": true},
+        {"path": "$.attachment.shell.command", "types": ["string"], "optional": true},
+        {"path": "$.attachment.shell.kind", "types": ["string"], "optional": true},
+        {"path": "$.attachment.shell.toolUseId", "types": ["string"], "optional": true},
+        {"path": "$.attachment.showConcurrencyNote", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.skillCount", "types": ["number"], "optional": true},
+        {"path": "$.attachment.skills", "types": ["array"], "optional": true},
+        {"path": "$.attachment.snapshot", "types": ["object"], "optional": true},
+        {"path": "$.attachment.snapshot.additionalWorkingDirectories", "types": ["array"], "optional": true},
+        {"path": "$.attachment.snapshot.isGitRepo", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.snapshot.isWorktree", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.snapshot.osVersion", "types": ["string"], "optional": true},
+        {"path": "$.attachment.snapshot.platform", "types": ["string"], "optional": true},
+        {"path": "$.attachment.snapshot.shell", "types": ["string"], "optional": true},
+        {"path": "$.attachment.snapshot.workingDirectory", "types": ["string"], "optional": true},
+        {"path": "$.attachment.snippet", "types": ["string"], "optional": true},
+        {"path": "$.attachment.source_uuid", "types": ["string"], "optional": true},
+        {"path": "$.attachment.status", "types": ["string"], "optional": true},
+        {"path": "$.attachment.stderr", "types": ["string"], "optional": true},
+        {"path": "$.attachment.stdout", "types": ["string"], "optional": true},
+        {"path": "$.attachment.steerOnly", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.style", "types": ["object", "string"], "optional": true},
+        {"path": "$.attachment.style.name", "types": ["string"], "optional": true},
+        {"path": "$.attachment.style.prompt", "types": ["string"], "optional": true},
+        {"path": "$.attachment.systemPrompt", "types": ["array"], "optional": true},
+        {"path": "$.attachment.systemTurns", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.taskId", "types": ["string"], "optional": true},
+        {"path": "$.attachment.taskType", "types": ["string"], "optional": true},
+        {"path": "$.attachment.text", "types": ["string"], "optional": true},
+        {"path": "$.attachment.timedOut", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.timeoutMs", "types": ["number"], "optional": true},
+        {"path": "$.attachment.timestamp", "types": ["string"], "optional": true},
+        {"path": "$.attachment.tokens", "types": ["number"], "optional": true},
+        {"path": "$.attachment.toolChangeHeader", "types": ["boolean"], "optional": true},
+        {"path": "$.attachment.toolUseID", "types": ["string"], "optional": true},
+        {"path": "$.attachment.tools", "types": ["array"], "optional": true},
+        {"path": "$.attachment.toolsUsedDelta", "types": ["array"], "optional": true},
         {"path": "$.attachment.type", "types": ["string"]},
-        {"path": "$.provider", "types": ["string"]},
-        {"path": "$.provider_version", "types": ["string"]},
+        {"path": "$.attachment.usage", "types": ["object"], "optional": true},
+        {"path": "$.attachment.usage.durationMs", "types": ["number"], "optional": true},
+        {"path": "$.attachment.usage.toolUses", "types": ["number"], "optional": true},
+        {"path": "$.attachment.usage.totalTokens", "types": ["number"], "optional": true},
+        {"path": "$.attachment.wireHiddenNames", "types": ["array"], "optional": true},
+        {"path": "$.cwd", "types": ["string"], "optional": true},
+        {"path": "$.entrypoint", "types": ["string"], "optional": true},
+        {"path": "$.gitBranch", "types": ["string"], "optional": true},
+        {"path": "$.isSidechain", "types": ["boolean"], "optional": true},
+        {"path": "$.parentUuid", "types": ["null", "string"], "optional": true},
+        {"path": "$.provider", "types": ["string"], "optional": true},
+        {"path": "$.provider_version", "types": ["string"], "optional": true},
+        {"path": "$.rendered", "types": ["array"], "optional": true},
+        {"path": "$.renderedInHumanTurn", "types": ["array"], "optional": true},
+        {"path": "$.renderedRole", "types": ["string"], "optional": true},
         {"path": "$.sessionId", "types": ["string"]},
+        {"path": "$.slug", "types": ["string"], "optional": true},
         {"path": "$.timestamp", "types": ["string"]},
         {"path": "$.type", "types": ["string"]},
-        {"path": "$.version", "types": ["string"]}
+        {"path": "$.userType", "types": ["string"], "optional": true},
+        {"path": "$.uuid", "types": ["string"], "optional": true},
+        {"path": "$.version", "types": ["string"], "optional": true}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "cost-state",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.hasUnknownModelCost", "types": ["boolean"], "optional": true},
+        {"path": "$.modelUsage", "types": ["object"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.startTime", "types": ["number"], "optional": true},
+        {"path": "$.totalAPIDuration", "types": ["number"], "optional": true},
+        {"path": "$.totalAPIDurationWithoutRetries", "types": ["number"], "optional": true},
+        {"path": "$.totalCostUSD", "types": ["number"], "optional": true},
+        {"path": "$.totalDuration", "types": ["number"], "optional": true},
+        {"path": "$.totalLinesAdded", "types": ["number"], "optional": true},
+        {"path": "$.totalLinesRemoved", "types": ["number"], "optional": true},
+        {"path": "$.totalToolDuration", "types": ["number"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "custom-title",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.customTitle", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "failed",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
+        {"path": "$.error", "types": ["object", "string"], "optional": true},
+        {"path": "$.key", "types": ["string"], "optional": true},
+        {"path": "$.reason", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "file-history-delta",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.backup", "types": ["object"], "optional": true},
+        {"path": "$.backup.backupFileName", "types": ["null", "string"], "optional": true},
+        {"path": "$.backup.backupTime", "types": ["string"], "optional": true},
+        {"path": "$.backup.realParentDir", "types": ["string"], "optional": true},
+        {"path": "$.backup.version", "types": ["number"], "optional": true},
+        {"path": "$.messageId", "types": ["string"], "optional": true},
+        {"path": "$.snapshotMessageId", "types": ["string"], "optional": true},
+        {"path": "$.timestamp", "types": ["string"], "optional": true},
+        {"path": "$.trackingPath", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "file-history-snapshot",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.isSnapshotUpdate", "types": ["boolean"], "optional": true},
+        {"path": "$.messageId", "types": ["string"], "optional": true},
+        {"path": "$.snapshot", "types": ["object"], "optional": true},
+        {"path": "$.snapshot.messageId", "types": ["string"], "optional": true},
+        {"path": "$.snapshot.timestamp", "types": ["string"], "optional": true},
+        {"path": "$.snapshot.trackedFileBackups", "types": ["object"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "last-prompt",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.lastPrompt", "types": ["string"], "optional": true},
+        {"path": "$.leafUuid", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "launched",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "mode",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.mode", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "queue-operation",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.commandUuid", "types": ["string"], "optional": true},
+        {"path": "$.content", "types": ["string"], "optional": true},
+        {"path": "$.deliveryId", "types": ["string"], "optional": true},
+        {"path": "$.operation", "types": ["string"], "optional": true},
+        {"path": "$.reason", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.timestamp", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "result",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
+        {"path": "$.key", "types": ["string"], "optional": true},
+        {"path": "$.remoteControlDeviceReport", "types": ["boolean"], "optional": true},
+        {"path": "$.result", "types": ["object", "string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.toolsUsed", "types": ["array"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "session-owner",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.accountUuid", "types": ["string"], "optional": true},
+        {"path": "$.organizationUuid", "types": ["string"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "started",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
+        {"path": "$.key", "types": ["string"], "optional": true},
+        {"path": "$.label", "types": ["string"], "optional": true},
+        {"path": "$.phase", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "system",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.commandRun", "types": ["object"], "optional": true},
+        {"path": "$.commandRun.args", "types": ["string"], "optional": true},
+        {"path": "$.commandRun.command", "types": ["string"], "optional": true},
+        {"path": "$.compactMetadata", "types": ["object"], "optional": true},
+        {"path": "$.compactMetadata.cumulativeDroppedTokens", "types": ["number"], "optional": true},
+        {"path": "$.compactMetadata.durationMs", "types": ["number"], "optional": true},
+        {"path": "$.compactMetadata.postTokens", "types": ["number"], "optional": true},
+        {"path": "$.compactMetadata.preCompactDiscoveredTools", "types": ["array"], "optional": true},
+        {"path": "$.compactMetadata.preCompactOrganizations", "types": ["array"], "optional": true},
+        {"path": "$.compactMetadata.preCompactOrganizationsCoverStart", "types": ["boolean"], "optional": true},
+        {"path": "$.compactMetadata.preTokens", "types": ["number"], "optional": true},
+        {"path": "$.compactMetadata.precomputed", "types": ["boolean"], "optional": true},
+        {"path": "$.compactMetadata.preservedMessages", "types": ["object"], "optional": true},
+        {"path": "$.compactMetadata.preservedMessages.allUuids", "types": ["array"], "optional": true},
+        {"path": "$.compactMetadata.preservedMessages.anchorUuid", "types": ["string"], "optional": true},
+        {"path": "$.compactMetadata.preservedMessages.uuids", "types": ["array"], "optional": true},
+        {"path": "$.compactMetadata.preservedSegment", "types": ["object"], "optional": true},
+        {"path": "$.compactMetadata.preservedSegment.anchorUuid", "types": ["string"], "optional": true},
+        {"path": "$.compactMetadata.preservedSegment.headUuid", "types": ["string"], "optional": true},
+        {"path": "$.compactMetadata.preservedSegment.tailUuid", "types": ["string"], "optional": true},
+        {"path": "$.compactMetadata.runningTurnPrompt", "types": ["object"], "optional": true},
+        {"path": "$.compactMetadata.runningTurnPrompt.clientPlatform", "types": ["string"], "optional": true},
+        {"path": "$.compactMetadata.runningTurnSends", "types": ["object"], "optional": true},
+        {"path": "$.compactMetadata.runningTurnSends.openerUuid", "types": ["string"], "optional": true},
+        {"path": "$.compactMetadata.runningTurnSends.summarisedOnly", "types": ["array"], "optional": true},
+        {"path": "$.compactMetadata.runningTurnSends.uuids", "types": ["array"], "optional": true},
+        {"path": "$.compactMetadata.trigger", "types": ["string"], "optional": true},
+        {"path": "$.content", "types": ["string"], "optional": true},
+        {"path": "$.cwd", "types": ["string"], "optional": true},
+        {"path": "$.entrypoint", "types": ["string"], "optional": true},
+        {"path": "$.error", "types": ["object", "string"], "optional": true},
+        {"path": "$.error.connection", "types": ["object"], "optional": true},
+        {"path": "$.error.connection.code", "types": ["string"], "optional": true},
+        {"path": "$.error.connection.isSSLError", "types": ["boolean"], "optional": true},
+        {"path": "$.error.connection.message", "types": ["string"], "optional": true},
+        {"path": "$.error.formatted", "types": ["string"], "optional": true},
+        {"path": "$.error.isNetworkDown", "types": ["boolean"], "optional": true},
+        {"path": "$.error.message", "types": ["string"], "optional": true},
+        {"path": "$.error.noResponse", "types": ["boolean", "null"], "optional": true},
+        {"path": "$.error.rateLimits", "types": ["null", "object"], "optional": true},
+        {"path": "$.failedHookErrorIndexes", "types": ["array"], "optional": true},
+        {"path": "$.gitBranch", "types": ["string"], "optional": true},
+        {"path": "$.hasOutput", "types": ["boolean"], "optional": true},
+        {"path": "$.hookAdditionalContext", "types": ["array"], "optional": true},
+        {"path": "$.hookCount", "types": ["number"], "optional": true},
+        {"path": "$.hookErrors", "types": ["array"], "optional": true},
+        {"path": "$.hookInfos", "types": ["array"], "optional": true},
+        {"path": "$.isMeta", "types": ["boolean"], "optional": true},
+        {"path": "$.isSidechain", "types": ["boolean"], "optional": true},
+        {"path": "$.level", "types": ["string"], "optional": true},
+        {"path": "$.logicalParentUuid", "types": ["string"], "optional": true},
+        {"path": "$.maxRetries", "types": ["number"], "optional": true},
+        {"path": "$.parentUuid", "types": ["null", "string"], "optional": true},
+        {"path": "$.preventedContinuation", "types": ["boolean"], "optional": true},
+        {"path": "$.retryAttempt", "types": ["number"], "optional": true},
+        {"path": "$.retryInMs", "types": ["number"], "optional": true},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.slug", "types": ["string"], "optional": true},
+        {"path": "$.source", "types": ["string"], "optional": true},
+        {"path": "$.stopReason", "types": ["string"], "optional": true},
+        {"path": "$.subtype", "types": ["string"], "optional": true},
+        {"path": "$.tag", "types": ["string"], "optional": true},
+        {"path": "$.timestamp", "types": ["string"], "optional": true},
+        {"path": "$.toolUseID", "types": ["string"], "optional": true},
+        {"path": "$.type", "types": ["string"]},
+        {"path": "$.userType", "types": ["string"], "optional": true},
+        {"path": "$.uuid", "types": ["string"], "optional": true},
+        {"path": "$.version", "types": ["string"], "optional": true}
+      ]
+    },
+    {
+      "source": "claude",
+      "event_type": "tools-used",
+      "optional": true,
+      "builds": [
+        {"harness": "claude", "harness_build": "2.1.335"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.sessionId", "types": ["string"], "optional": true},
+        {"path": "$.tools", "types": ["array"], "optional": true},
+        {"path": "$.type", "types": ["string"]}
       ]
     },
     {
       "source": "claude",
       "event_type": "user",
       "builds": [
-        {"provider": "anthropic", "provider_build": "messages-v1", "harness": "claude", "harness_build": "1.0.0-fixture"}
+        {"harness": "claude", "harness_build": "2.1.335"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.agentId", "types": ["string"], "optional": true},
+        {"path": "$.clientPlatform", "types": ["string"], "optional": true},
+        {"path": "$.cwd", "types": ["string"], "optional": true},
+        {"path": "$.entrypoint", "types": ["string"], "optional": true},
+        {"path": "$.gitBranch", "types": ["string"], "optional": true},
+        {"path": "$.hookText", "types": ["boolean"], "optional": true},
+        {"path": "$.hookTextLead", "types": ["string"], "optional": true},
+        {"path": "$.isCompactSummary", "types": ["boolean"], "optional": true},
+        {"path": "$.isMeta", "types": ["boolean"], "optional": true},
+        {"path": "$.isSidechain", "types": ["boolean"], "optional": true},
+        {"path": "$.isVisibleInTranscriptOnly", "types": ["boolean"], "optional": true},
+        {"path": "$.joinedNoticeLengths", "types": ["array"], "optional": true},
+        {"path": "$.joinedNoticeOwn", "types": ["array"], "optional": true},
+        {"path": "$.joinedNoticeRunIds", "types": ["array"], "optional": true},
+        {"path": "$.mcpCallNotReadOnly", "types": ["string"], "optional": true},
+        {"path": "$.mcpMeta", "types": ["object"], "optional": true},
+        {"path": "$.mcpMeta._meta", "types": ["object"], "optional": true},
+        {"path": "$.mcpMeta._meta.ccdToolStamp", "types": ["object"], "optional": true},
+        {"path": "$.mcpMeta._meta.ccdToolStamp.outcome", "types": ["string"], "optional": true},
+        {"path": "$.mcpMeta._meta.ccdToolStamp.total", "types": ["number"], "optional": true},
         {"path": "$.message", "types": ["object"]},
         {"path": "$.message.content", "types": ["array", "string"]},
-        {"path": "$.provider", "types": ["string"]},
-        {"path": "$.provider_version", "types": ["string"]},
+        {"path": "$.message.role", "types": ["string"], "optional": true},
+        {"path": "$.origin", "types": ["object"], "optional": true},
+        {"path": "$.origin.body", "types": ["string"], "optional": true},
+        {"path": "$.origin.from", "types": ["string"], "optional": true},
+        {"path": "$.origin.fromMode", "types": ["string"], "optional": true},
+        {"path": "$.origin.fromSession", "types": ["string"], "optional": true},
+        {"path": "$.origin.hostInjected", "types": ["boolean"], "optional": true},
+        {"path": "$.origin.kind", "types": ["string"], "optional": true},
+        {"path": "$.origin.msg_id", "types": ["string"], "optional": true},
+        {"path": "$.origin.name", "types": ["string"], "optional": true},
+        {"path": "$.origin.producer", "types": ["string"], "optional": true},
+        {"path": "$.origin.runId", "types": ["string"], "optional": true},
+        {"path": "$.origin.verifiedLocal", "types": ["boolean"], "optional": true},
+        {"path": "$.parentUuid", "types": ["null", "string"], "optional": true},
+        {"path": "$.permissionDecision", "types": ["object"], "optional": true},
+        {"path": "$.permissionDecision.decision", "types": ["string"], "optional": true},
+        {"path": "$.permissionDecision.grantScope", "types": ["string"], "optional": true},
+        {"path": "$.permissionDecision.reasonCode", "types": ["string"], "optional": true},
+        {"path": "$.permissionDecision.reasonType", "types": ["string"], "optional": true},
+        {"path": "$.permissionDecision.ruleSource", "types": ["string"], "optional": true},
+        {"path": "$.permissionDecision.source", "types": ["string"], "optional": true},
+        {"path": "$.permissionMode", "types": ["string"], "optional": true},
+        {"path": "$.promptId", "types": ["string"], "optional": true},
+        {"path": "$.promptSource", "types": ["string"], "optional": true},
+        {"path": "$.provider", "types": ["string"], "optional": true},
+        {"path": "$.provider_version", "types": ["string"], "optional": true},
+        {"path": "$.queueSkipAttachments", "types": ["boolean"], "optional": true},
+        {"path": "$.queueSkipSlashCommands", "types": ["boolean"], "optional": true},
+        {"path": "$.queueTranscriptOnly", "types": ["boolean"], "optional": true},
+        {"path": "$.rowSource", "types": ["string"], "optional": true},
+        {"path": "$.sandboxed", "types": ["boolean"], "optional": true},
+        {"path": "$.sentAtMs", "types": ["number"], "optional": true},
         {"path": "$.sessionId", "types": ["string"]},
+        {"path": "$.slug", "types": ["string"], "optional": true},
+        {"path": "$.sourceToolAssistantUUID", "types": ["string"], "optional": true},
+        {"path": "$.sourceToolUseID", "types": ["string"], "optional": true},
+        {"path": "$.summarizedTurnPromptUuids", "types": ["array"], "optional": true},
         {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.toolDenialKind", "types": ["string"], "optional": true},
+        {"path": "$.toolEndsTurn", "types": ["boolean"], "optional": true},
+        {"path": "$.toolResultFileRefusal", "types": ["object"], "optional": true},
+        {"path": "$.toolResultFileRefusal.reason", "types": ["string"], "optional": true},
+        {"path": "$.toolResultRemedy", "types": ["object"], "optional": true},
+        {"path": "$.toolResultRemedy.kind", "types": ["string"], "optional": true},
+        {"path": "$.toolResultRemedy.long_sleep", "types": ["boolean"], "optional": true},
+        {"path": "$.toolResultScreened", "types": ["boolean"], "optional": true},
+        {"path": "$.toolUseResult", "types": ["array", "object", "string"], "optional": true},
+        {"path": "$.turnAttributionKey", "types": ["string"], "optional": true},
+        {"path": "$.turnCompanion", "types": ["boolean"], "optional": true},
+        {"path": "$.turnOrigin", "types": ["string"], "optional": true},
+        {"path": "$.turnPosition", "types": ["object"], "optional": true},
+        {"path": "$.turnPosition.promptIndex", "types": ["number"], "optional": true},
+        {"path": "$.turnPosition.turnIndex", "types": ["number"], "optional": true},
+        {"path": "$.turnPromptId", "types": ["string"], "optional": true},
         {"path": "$.type", "types": ["string"]},
-        {"path": "$.version", "types": ["string"]}
+        {"path": "$.userType", "types": ["string"], "optional": true},
+        {"path": "$.uuid", "types": ["string"], "optional": true},
+        {"path": "$.version", "types": ["string"], "optional": true}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "event_msg:agent_message",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.message", "types": ["string"], "optional": true},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "event_msg:agent_reasoning",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.text", "types": ["string"], "optional": true},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "event_msg:item_completed",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.completed_at_ms", "types": ["number"], "optional": true},
+        {"path": "$.payload.item", "types": ["object"], "optional": true},
+        {"path": "$.payload.item.content", "types": ["array", "string"], "optional": true},
+        {"path": "$.payload.item.id", "types": ["string"], "optional": true},
+        {"path": "$.payload.item.type", "types": ["string"], "optional": true},
+        {"path": "$.payload.started_at_ms", "types": ["number"], "optional": true},
+        {"path": "$.payload.thread_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.turn_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "event_msg:item_started",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.item", "types": ["object"], "optional": true},
+        {"path": "$.payload.item.id", "types": ["string"], "optional": true},
+        {"path": "$.payload.item.type", "types": ["string"], "optional": true},
+        {"path": "$.payload.started_at_ms", "types": ["number"], "optional": true},
+        {"path": "$.payload.thread_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.turn_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "event_msg:task_complete",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.completed_at", "types": ["number"], "optional": true},
+        {"path": "$.payload.duration_ms", "types": ["number"], "optional": true},
+        {"path": "$.payload.error", "types": ["null", "object", "string"], "optional": true},
+        {"path": "$.payload.error.codex_error_info", "types": ["null", "object", "string"], "optional": true},
+        {"path": "$.payload.error.message", "types": ["string"], "optional": true},
+        {"path": "$.payload.last_agent_message", "types": ["null", "string"], "optional": true},
+        {"path": "$.payload.started_at", "types": ["number"], "optional": true},
+        {"path": "$.payload.turn_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "event_msg:task_started",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.collaboration_mode_kind", "types": ["string"], "optional": true},
+        {"path": "$.payload.model_context_window", "types": ["number"], "optional": true},
+        {"path": "$.payload.root_turn_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.started_at", "types": ["number"], "optional": true},
+        {"path": "$.payload.turn_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
       ]
     },
     {
       "source": "codex",
       "event_type": "event_msg:token_count",
+      "optional": true,
       "builds": [
-        {"provider": "openai", "provider_build": "responses-v1", "harness": "codex", "harness_build": "1.0.0-fixture"}
+        {"harness": "codex", "harness_build": "0.159.2"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
         {"path": "$.payload", "types": ["object"]},
-        {"path": "$.payload.info", "types": ["object"]},
-        {"path": "$.payload.info.last_token_usage", "types": ["object"]},
-        {"path": "$.payload.info.last_token_usage.cache_write_input_tokens", "types": ["number"]},
+        {"path": "$.payload.info", "types": ["null", "object"]},
+        {"path": "$.payload.info.last_token_usage", "types": ["null", "object"]},
+        {"path": "$.payload.info.last_token_usage.cache_write_input_tokens", "types": ["number"], "optional": true},
         {"path": "$.payload.info.last_token_usage.cached_input_tokens", "types": ["number"]},
         {"path": "$.payload.info.last_token_usage.input_tokens", "types": ["number"]},
         {"path": "$.payload.info.last_token_usage.output_tokens", "types": ["number"]},
         {"path": "$.payload.info.last_token_usage.reasoning_output_tokens", "types": ["number"]},
         {"path": "$.payload.info.last_token_usage.total_tokens", "types": ["number"]},
+        {"path": "$.payload.info.model_context_window", "types": ["number"], "optional": true},
         {"path": "$.payload.info.total_token_usage", "types": ["object"]},
-        {"path": "$.payload.info.total_token_usage.cache_write_input_tokens", "types": ["number"]},
+        {"path": "$.payload.info.total_token_usage.cache_write_input_tokens", "types": ["number"], "optional": true},
         {"path": "$.payload.info.total_token_usage.cached_input_tokens", "types": ["number"]},
         {"path": "$.payload.info.total_token_usage.input_tokens", "types": ["number"]},
         {"path": "$.payload.info.total_token_usage.output_tokens", "types": ["number"]},
         {"path": "$.payload.info.total_token_usage.reasoning_output_tokens", "types": ["number"]},
         {"path": "$.payload.info.total_token_usage.total_tokens", "types": ["number"]},
+        {"path": "$.payload.rate_limits", "types": ["null", "object"], "optional": true},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "event_msg:user_message",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.message", "types": ["string"], "optional": true},
         {"path": "$.payload.type", "types": ["string"]},
         {"path": "$.timestamp", "types": ["string"]},
         {"path": "$.type", "types": ["string"]}
@@ -96,16 +908,18 @@
     {
       "source": "codex",
       "event_type": "response_item:custom_tool_call",
+      "optional": true,
       "builds": [
-        {"provider": "openai", "provider_build": "responses-v1", "harness": "codex", "harness_build": "1.0.0-fixture"}
+        {"harness": "codex", "harness_build": "0.159.2"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
         {"path": "$.payload", "types": ["object"]},
         {"path": "$.payload.call_id", "types": ["string"]},
         {"path": "$.payload.input", "types": ["string"]},
         {"path": "$.payload.name", "types": ["string"]},
-        {"path": "$.payload.status", "types": ["string"]},
+        {"path": "$.payload.status", "types": ["string"], "optional": true},
         {"path": "$.payload.type", "types": ["string"]},
         {"path": "$.timestamp", "types": ["string"]},
         {"path": "$.type", "types": ["string"]}
@@ -114,14 +928,16 @@
     {
       "source": "codex",
       "event_type": "response_item:custom_tool_call_output",
+      "optional": true,
       "builds": [
-        {"provider": "openai", "provider_build": "responses-v1", "harness": "codex", "harness_build": "1.0.0-fixture"}
+        {"harness": "codex", "harness_build": "0.159.2"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
         {"path": "$.payload", "types": ["object"]},
         {"path": "$.payload.call_id", "types": ["string"]},
-        {"path": "$.payload.output", "types": ["array"]},
+        {"path": "$.payload.output", "types": ["array", "string"]},
         {"path": "$.payload.type", "types": ["string"]},
         {"path": "$.timestamp", "types": ["string"]},
         {"path": "$.type", "types": ["string"]}
@@ -130,11 +946,13 @@
     {
       "source": "codex",
       "event_type": "response_item:function_call",
+      "optional": true,
       "builds": [
-        {"provider": "openai", "provider_build": "responses-v1", "harness": "codex", "harness_build": "1.0.0-fixture"}
+        {"harness": "codex", "harness_build": "0.159.2"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
         {"path": "$.payload", "types": ["object"]},
         {"path": "$.payload.arguments", "types": ["string"]},
         {"path": "$.payload.call_id", "types": ["string"]},
@@ -147,14 +965,89 @@
     {
       "source": "codex",
       "event_type": "response_item:function_call_output",
+      "optional": true,
       "builds": [
-        {"provider": "openai", "provider_build": "responses-v1", "harness": "codex", "harness_build": "1.0.0-fixture"}
+        {"harness": "codex", "harness_build": "0.159.2"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
         {"path": "$.payload", "types": ["object"]},
         {"path": "$.payload.call_id", "types": ["string"]},
-        {"path": "$.payload.output", "types": ["string"]},
+        {"path": "$.payload.output", "types": ["array", "string"]},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "response_item:message",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.metadata", "types": ["object"], "optional": true},
+        {"path": "$.metadata.client_authored", "types": ["boolean"], "optional": true},
+        {"path": "$.metadata.mcp_attribution", "types": ["object"], "optional": true},
+        {"path": "$.metadata.mcp_attribution.status", "types": ["string"], "optional": true},
+        {"path": "$.metadata.retained_source", "types": ["object"], "optional": true},
+        {"path": "$.metadata.retained_source.complete", "types": ["boolean"], "optional": true},
+        {"path": "$.metadata.retained_source.id", "types": ["object"], "optional": true},
+        {"path": "$.metadata.retained_source.id.message_id", "types": ["string"], "optional": true},
+        {"path": "$.metadata.retained_source.id.role", "types": ["string"], "optional": true},
+        {"path": "$.metadata.retained_source.id.turn_id", "types": ["string"], "optional": true},
+        {"path": "$.metadata.retained_source.revision", "types": ["string"], "optional": true},
+        {"path": "$.metadata.user_input_order", "types": ["number"], "optional": true},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.content", "types": ["array", "string"]},
+        {"path": "$.payload.id", "types": ["string"], "optional": true},
+        {"path": "$.payload.internal_chat_message_metadata_passthrough", "types": ["object"], "optional": true},
+        {"path": "$.payload.internal_chat_message_metadata_passthrough.content_item_kinds", "types": ["array"], "optional": true},
+        {"path": "$.payload.internal_chat_message_metadata_passthrough.create_time", "types": ["number"], "optional": true},
+        {"path": "$.payload.internal_chat_message_metadata_passthrough.turn_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.role", "types": ["string"]},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "response_item:reasoning",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.content", "types": ["array", "null", "string"], "optional": true},
+        {"path": "$.payload.encrypted_content", "types": ["null", "string"], "optional": true},
+        {"path": "$.payload.summary", "types": ["array", "null", "string"], "optional": true},
+        {"path": "$.payload.type", "types": ["string"]},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "response_item:web_search_call",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.action", "types": ["object"], "optional": true},
+        {"path": "$.payload.call_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.status", "types": ["string"], "optional": true},
         {"path": "$.payload.type", "types": ["string"]},
         {"path": "$.timestamp", "types": ["string"]},
         {"path": "$.type", "types": ["string"]}
@@ -164,15 +1057,36 @@
       "source": "codex",
       "event_type": "session_meta",
       "builds": [
-        {"provider": "openai", "provider_build": "responses-v1", "harness": "codex", "harness_build": "1.0.0-fixture"}
+        {"harness": "codex", "harness_build": "0.159.2"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
         {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.base_instructions", "types": ["object"], "optional": true},
+        {"path": "$.payload.base_instructions.provenance", "types": ["object"], "optional": true},
+        {"path": "$.payload.base_instructions.provenance.model", "types": ["string"], "optional": true},
+        {"path": "$.payload.base_instructions.provenance.type", "types": ["string"], "optional": true},
+        {"path": "$.payload.base_instructions.text", "types": ["string"], "optional": true},
         {"path": "$.payload.cli_version", "types": ["string"]},
+        {"path": "$.payload.context_window", "types": ["object"], "optional": true},
+        {"path": "$.payload.context_window.window_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.creator_account_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.creator_user_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.cwd", "types": ["string"], "optional": true},
+        {"path": "$.payload.git", "types": ["object"], "optional": true},
+        {"path": "$.payload.git.commit_hash", "types": ["string"], "optional": true},
+        {"path": "$.payload.git.repository_url", "types": ["string"], "optional": true},
+        {"path": "$.payload.history_mode", "types": ["string"], "optional": true},
         {"path": "$.payload.id", "types": ["string"]},
         {"path": "$.payload.model_provider", "types": ["string"]},
-        {"path": "$.payload.provider_version", "types": ["string"]},
+        {"path": "$.payload.originator", "types": ["string"], "optional": true},
+        {"path": "$.payload.provider_version", "types": ["string"], "optional": true},
+        {"path": "$.payload.runtime_workspace_roots", "types": ["array"], "optional": true},
+        {"path": "$.payload.session_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.source", "types": ["object", "string"], "optional": true},
+        {"path": "$.payload.thread_source", "types": ["string"], "optional": true},
+        {"path": "$.payload.timestamp", "types": ["string"], "optional": true},
         {"path": "$.timestamp", "types": ["string"]},
         {"path": "$.type", "types": ["string"]}
       ]
@@ -181,13 +1095,98 @@
       "source": "codex",
       "event_type": "turn_context",
       "builds": [
-        {"provider": "openai", "provider_build": "responses-v1", "harness": "codex", "harness_build": "1.0.0-fixture"}
+        {"harness": "codex", "harness_build": "0.159.2"}
       ],
       "fields": [
         {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
         {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.approval_policy", "types": ["string"], "optional": true},
+        {"path": "$.payload.approvals_reviewer", "types": ["string"], "optional": true},
+        {"path": "$.payload.collaboration_mode", "types": ["object"], "optional": true},
+        {"path": "$.payload.collaboration_mode.mode", "types": ["string"], "optional": true},
+        {"path": "$.payload.collaboration_mode.settings", "types": ["object"], "optional": true},
+        {"path": "$.payload.collaboration_mode.settings.developer_instructions", "types": ["null", "string"], "optional": true},
+        {"path": "$.payload.collaboration_mode.settings.model", "types": ["string"], "optional": true},
+        {"path": "$.payload.collaboration_mode.settings.reasoning_effort", "types": ["string"], "optional": true},
+        {"path": "$.payload.comp_hash", "types": ["string"], "optional": true},
+        {"path": "$.payload.current_date", "types": ["string"], "optional": true},
+        {"path": "$.payload.cwd", "types": ["string"], "optional": true},
+        {"path": "$.payload.disabled_plugin_ids", "types": ["array"], "optional": true},
+        {"path": "$.payload.effort", "types": ["string"], "optional": true},
         {"path": "$.payload.model", "types": ["string"]},
+        {"path": "$.payload.multi_agent_version", "types": ["string"], "optional": true},
+        {"path": "$.payload.permission_profile", "types": ["object"], "optional": true},
+        {"path": "$.payload.permission_profile.file_system", "types": ["object"], "optional": true},
+        {"path": "$.payload.permission_profile.file_system.entries", "types": ["array"], "optional": true},
+        {"path": "$.payload.permission_profile.file_system.type", "types": ["string"], "optional": true},
+        {"path": "$.payload.permission_profile.network", "types": ["string"], "optional": true},
+        {"path": "$.payload.permission_profile.type", "types": ["string"], "optional": true},
+        {"path": "$.payload.personality", "types": ["string"], "optional": true},
+        {"path": "$.payload.realtime_active", "types": ["boolean"], "optional": true},
+        {"path": "$.payload.reasoning_effort", "types": ["string"], "optional": true},
+        {"path": "$.payload.root_turn_id", "types": ["string"], "optional": true},
+        {"path": "$.payload.sandbox_policy", "types": ["object"], "optional": true},
+        {"path": "$.payload.sandbox_policy.type", "types": ["string"], "optional": true},
+        {"path": "$.payload.summary", "types": ["string"], "optional": true},
+        {"path": "$.payload.timezone", "types": ["string"], "optional": true},
         {"path": "$.payload.turn_id", "types": ["string"]},
+        {"path": "$.payload.workspace_roots", "types": ["array"], "optional": true},
+        {"path": "$.timestamp", "types": ["string"]},
+        {"path": "$.type", "types": ["string"]}
+      ]
+    },
+    {
+      "source": "codex",
+      "event_type": "world_state",
+      "optional": true,
+      "builds": [
+        {"harness": "codex", "harness_build": "0.159.2"}
+      ],
+      "fields": [
+        {"path": "$", "types": ["object"]},
+        {"path": "$.ordinal", "types": ["number"], "optional": true},
+        {"path": "$.payload", "types": ["object"]},
+        {"path": "$.payload.full", "types": ["boolean"], "optional": true},
+        {"path": "$.payload.state", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.agents_md", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.agents_md.directory", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.agents_md.text", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.apps_instructions", "types": ["boolean"], "optional": true},
+        {"path": "$.payload.state.collaboration_mode", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.collaboration_mode.instructions", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.collaboration_mode.mode", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.collaboration_mode.model", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.context_window_guidance", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.environments", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.environments.current_date", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.environments.environments", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.environments.environments.local", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.environments.environments.local.cwd", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.environments.environments.local.shell", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.environments.environments.local.status", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.environments.filesystem", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.environments.timezone", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.environments_instructions", "types": ["boolean"], "optional": true},
+        {"path": "$.payload.state.git_attribution", "types": ["boolean"], "optional": true},
+        {"path": "$.payload.state.host_skills", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.host_skills.body", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.host_skills.includeInstructions", "types": ["boolean"], "optional": true},
+        {"path": "$.payload.state.managed_developer_instructions", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.model", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.multi_agent_mode", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.multi_agent_mode.mode", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.multi_agent_mode.usage_hint_hash", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.multi_agent_usage_hint", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.permissions", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.permissions.approved_command_prefixes", "types": ["array"], "optional": true},
+        {"path": "$.payload.state.permissions.instructions", "types": ["string"], "optional": true},
+        {"path": "$.payload.state.persistent_mode", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.plugins_instructions", "types": ["boolean"], "optional": true},
+        {"path": "$.payload.state.realtime", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.realtime.active", "types": ["boolean"], "optional": true},
+        {"path": "$.payload.state.skills", "types": ["object"], "optional": true},
+        {"path": "$.payload.state.skills.includeInstructions", "types": ["boolean"], "optional": true},
         {"path": "$.timestamp", "types": ["string"]},
         {"path": "$.type", "types": ["string"]}
       ]

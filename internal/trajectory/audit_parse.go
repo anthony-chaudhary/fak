@@ -243,6 +243,9 @@ func parseClaudeAuditRecord(record map[string]any, line int, rel string, state *
 		state.row.TranscriptID = id
 	}
 	recordType, _ := record["type"].(string)
+	if isClaudeAuditBookkeepingRecord(recordType) {
+		return
+	}
 	if _, supported := auditClaudeRowSubtypes[recordType]; !supported {
 		return
 	}
@@ -386,11 +389,25 @@ func parseClaudeAuditHook(record map[string]any, state *auditParseState) {
 	}
 }
 
+func isClaudeAuditBookkeepingRecord(recordType string) bool {
+	switch recordType {
+	case "agent-name", "api-request", "api-request-blob", "api-request-shape",
+		"atis-latch", "cost-state", "custom-title", "failed", "file-history-delta",
+		"file-history-snapshot", "last-prompt", "launched", "mode",
+		"queue-operation", "result", "session-owner", "started", "system", "tools-used":
+		return true
+	default:
+		return false
+	}
+}
+
 func parseCodexAuditRecord(record map[string]any, line int, rel string, state *auditParseState, refusals *[]AuditRefusalRow) {
 	state.compaction.observe(record, line, &state.row)
 	recordType, _ := record["type"].(string)
-	if _, supported := auditCodexRowSubtypes[recordType]; !supported {
-		return
+	if recordType != "world_state" {
+		if _, supported := auditCodexRowSubtypes[recordType]; !supported {
+			return
+		}
 	}
 	payload, _ := record["payload"].(map[string]any)
 	if rawTS, ok := record["timestamp"].(string); ok && rawTS != "" {
@@ -405,6 +422,8 @@ func parseCodexAuditRecord(record map[string]any, line int, rel string, state *a
 		}
 	}
 	switch recordType {
+	case "world_state":
+		return
 	case "session_meta":
 		// Subagent rollouts embed their parent transcript history after the
 		// file-local metadata row. Only the first session_meta names this

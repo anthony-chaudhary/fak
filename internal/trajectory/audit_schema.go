@@ -30,14 +30,16 @@ type AuditBuildIdentity struct {
 // that path. Arbitrary prompt/tool payloads are opaque leaves so user data does
 // not masquerade as provider schema.
 type AuditShapeField struct {
-	Path  string   `json:"path"`
-	Types []string `json:"types"`
+	Path     string   `json:"path"`
+	Types    []string `json:"types"`
+	Optional bool     `json:"optional,omitempty"`
 }
 
 // AuditSchemaEvent is the normalized shape of one transcript event type.
 type AuditSchemaEvent struct {
 	Source    string               `json:"source"`
 	EventType string               `json:"event_type"`
+	Optional  bool                 `json:"optional,omitempty"`
 	Builds    []AuditBuildIdentity `json:"builds"`
 	Fields    []AuditShapeField    `json:"fields"`
 }
@@ -201,7 +203,7 @@ func auditWalkShape(path string, value any, shape auditShapeSet) {
 			shape[childPath] = childTypes
 		}
 		childTypes[childType] = struct{}{}
-		if !auditOpaqueShapeField(key) {
+		if !auditOpaqueShapeField(childPath, key) {
 			if _, nested := child.(map[string]any); nested {
 				auditWalkShape(childPath, child, shape)
 			}
@@ -209,13 +211,13 @@ func auditWalkShape(path string, value any, shape auditShapeSet) {
 	}
 }
 
-func auditOpaqueShapeField(key string) bool {
+func auditOpaqueShapeField(path, key string) bool {
 	switch key {
-	case "arguments", "content", "input", "output", "result", "text":
+	case "arguments", "content", "input", "output", "result", "text",
+		"trackedFileBackups", "wireIngestContext", "modelUsage", "toolUseResult":
 		return true
-	default:
-		return false
 	}
+	return path == "$.attachment.data"
 }
 
 func auditJSONType(value any) string {
@@ -305,6 +307,9 @@ func compareAuditSchema(current []AuditSchemaEvent, baseline AuditSchemaBaseline
 			row.Compatibility = "breaking"
 			row.BreakingChanges = []string{"event type is not mapped by the checked-in baseline"}
 		case !currentOK:
+			if baselineEvent.Optional {
+				continue
+			}
 			row.Change = "removed_event"
 			row.Compatibility = "breaking"
 			row.BreakingChanges = []string{"baseline event type was not observed in the selected corpus"}
@@ -341,27 +346,30 @@ func auditSchemaBaselineForPresentSources(baseline AuditSchemaBaseline, denomina
 
 func auditCompareShapeFields(current, baseline []AuditShapeField) ([]string, []string) {
 	currentByPath := make(map[string][]string, len(current))
-	baselineByPath := make(map[string][]string, len(baseline))
+	baselineByPath := make(map[string]AuditShapeField, len(baseline))
 	for _, field := range current {
 		currentByPath[field.Path] = field.Types
 	}
 	for _, field := range baseline {
-		baselineByPath[field.Path] = field.Types
+		baselineByPath[field.Path] = field
 	}
 	var additive, breaking []string
 	for path, currentTypes := range currentByPath {
-		baselineTypes, exists := baselineByPath[path]
+		baselineField, exists := baselineByPath[path]
 		if !exists {
 			additive = append(additive, fmt.Sprintf("%s (%s)", path, strings.Join(currentTypes, "|")))
 			continue
 		}
-		if !auditStringSubset(currentTypes, baselineTypes) {
-			breaking = append(breaking, fmt.Sprintf("%s type %s, baseline %s", path, strings.Join(currentTypes, "|"), strings.Join(baselineTypes, "|")))
+		if !auditStringSubset(currentTypes, baselineField.Types) {
+			breaking = append(breaking, fmt.Sprintf("%s type %s, baseline %s", path, strings.Join(currentTypes, "|"), strings.Join(baselineField.Types, "|")))
 		}
 	}
-	for path, baselineTypes := range baselineByPath {
+	for path, baselineField := range baselineByPath {
+		if baselineField.Optional {
+			continue
+		}
 		if _, exists := currentByPath[path]; !exists {
-			breaking = append(breaking, fmt.Sprintf("removed %s (%s)", path, strings.Join(baselineTypes, "|")))
+			breaking = append(breaking, fmt.Sprintf("removed %s (%s)", path, strings.Join(baselineField.Types, "|")))
 		}
 	}
 	sort.Strings(additive)
