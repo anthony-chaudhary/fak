@@ -78,13 +78,31 @@ func reserveLoopbackAddr(t *testing.T) string {
 	return addr
 }
 
+// hermeticServeEnv returns the parent environment with every remote-KV
+// selector removed. A developer or CI shell that exports FAK_REMOTE_KV_* or
+// FAK_BLOB_HTTP_* would otherwise make the child `fak serve` run the optional
+// remote-KV preflight, which fails closed on an incomplete or unreachable
+// config and exits before readiness. These tests exercise control ingress,
+// not remote KV, so the child must not inherit that configuration.
+func hermeticServeEnv() []string {
+	var out []string
+	for _, kv := range os.Environ() {
+		name, _, _ := strings.Cut(kv, "=")
+		if strings.HasPrefix(name, "FAK_REMOTE_KV_") || strings.HasPrefix(name, "FAK_BLOB_HTTP_") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return out
+}
+
 func startLiveServe(t *testing.T, args []string, env ...string) *liveServeProcess {
 	t.Helper()
 	addr := reserveLoopbackAddr(t)
 	argv := append([]string{"-test.run=^TestControlIngressLiveServeHelper$", "--", "--addr", addr}, args...)
 	p := &liveServeProcess{base: "http://" + addr}
 	p.cmd = exec.Command(os.Args[0], argv...)
-	p.cmd.Env = append(os.Environ(), append([]string{controlIngressLiveHelperEnv + "=1"}, env...)...)
+	p.cmd.Env = append(hermeticServeEnv(), append([]string{controlIngressLiveHelperEnv + "=1"}, env...)...)
 	p.cmd.Stdout, p.cmd.Stderr = &p.output, &p.output
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("start fak serve helper: %v", err)
@@ -399,7 +417,7 @@ func TestControlIngressLiveServeProvisionFailureRefusesStartup(t *testing.T) {
 			missing := filepath.Join(t.TempDir(), "missing-control.jsonl")
 			cmd := exec.Command(os.Args[0], "-test.run=^TestControlIngressLiveServeHelper$", "--",
 				"--addr", reserveLoopbackAddr(t), "--mock", "--require-key-env", "FAK_TEST_CONTROL_KEY")
-			cmd.Env = append(os.Environ(), controlIngressLiveHelperEnv+"=1", "FAK_TEST_CONTROL_KEY=bootstrap-secret",
+			cmd.Env = append(hermeticServeEnv(), controlIngressLiveHelperEnv+"=1", "FAK_TEST_CONTROL_KEY=bootstrap-secret",
 				serveControlIngressJournalEnv+"="+missing)
 			raw, err := cmd.CombinedOutput()
 			if err == nil || !bytes.Contains(raw, []byte(windowsJournalProvisionReason)) {
@@ -414,7 +432,7 @@ func TestControlIngressLiveServeProvisionFailureRefusesStartup(t *testing.T) {
 		}
 		cmd := exec.Command(os.Args[0], "-test.run=^TestControlIngressLiveServeHelper$", "--",
 			"--addr", reserveLoopbackAddr(t), "--mock", "--require-key-env", "FAK_TEST_CONTROL_KEY")
-		cmd.Env = append(os.Environ(), controlIngressLiveHelperEnv+"=1", "FAK_TEST_CONTROL_KEY=bootstrap-secret",
+		cmd.Env = append(hermeticServeEnv(), controlIngressLiveHelperEnv+"=1", "FAK_TEST_CONTROL_KEY=bootstrap-secret",
 			serveControlIngressJournalEnv+"="+nonregular)
 		raw, err := cmd.CombinedOutput()
 		if err == nil || !bytes.Contains(raw, []byte("regular non-symlink file")) {
@@ -429,7 +447,7 @@ func TestControlIngressLiveServeProvisionFailureRefusesStartup(t *testing.T) {
 	addr := reserveLoopbackAddr(t)
 	cmd := exec.Command(os.Args[0], "-test.run=^TestControlIngressLiveServeHelper$", "--",
 		"--addr", addr, "--mock", "--require-key-env", "FAK_TEST_CONTROL_KEY")
-	cmd.Env = append(os.Environ(), controlIngressLiveHelperEnv+"=1", "FAK_TEST_CONTROL_KEY=bootstrap-secret",
+	cmd.Env = append(hermeticServeEnv(), controlIngressLiveHelperEnv+"=1", "FAK_TEST_CONTROL_KEY=bootstrap-secret",
 		serveControlIngressJournalEnv+"="+filepath.Join(blocker, "control.jsonl"))
 	raw, err := cmd.CombinedOutput()
 	if err == nil {
