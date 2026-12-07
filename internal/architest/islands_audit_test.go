@@ -78,7 +78,7 @@ func TestFeatureIslandsWiredAudit(t *testing.T) {
 		{3, "agent/goal_anchor", agentDir, "runArm", "NewGoalAnchor"},
 		{4, "adjudicator/recovery_audit", adjDir, "New", "NewRecoveryAuditLedger"},
 		{5, "adjudicator/heredoc_target", adjDir, "commandWriteTargetsWithSpecs", "ExtractHeredocTargets"},
-		{6, "adjudicator/shell_edit_nudge", adjDir, "Adjudicate", "CheckShellEditNudge"},
+		{6, "adjudicator/shell_edit_nudge", adjDir, "evaluateDenials", "CheckShellEditNudge"},
 		{7, "adjudicator/shell_ast_parser", adjDir, "commandWriteTargetsWithSpecs", "ParseBashWriteTargets"},
 		{8, "policy/decouple_tiers", policyDir, "NewTieredEvaluator", "NewTieredEvaluator"},
 		{9, "ctxmmu/compactor", ctxmmuDir, "Compactor", "NewCompactorWithMMU"},
