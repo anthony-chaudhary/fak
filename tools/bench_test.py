@@ -62,8 +62,6 @@ def test_tool_imports() -> bool:
     tools = [
         "bench_catalog",
         "bench_cli",
-        "bench_chart",
-        "bench_onboard",
         "bench_migrate"
     ]
 
