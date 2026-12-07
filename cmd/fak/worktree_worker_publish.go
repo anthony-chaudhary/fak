@@ -99,6 +99,10 @@ func worktreeWorkerGoBuildVerify(wtPath string) (bool, string) {
 	cmd.Dir = wtPath
 	windowgate.ConfigureBackgroundCommand(cmd)
 	cmd.Env = lease.ApplyEnv(worktreeWorkerGoBuildVerifyEnv(os.Environ(), env, os.UserCacheDir, worktreeWorkerSharedGoCache, worktreeWorkerPathInCheckout))
+	if pinned, releasePinned := worktreeWorkerPinnedGoWork(wtPath, cmd.Env); pinned != "" {
+		defer releasePinned()
+		cmd.Env = append(cmd.Env, "GOWORK="+pinned)
+	}
 	out, err := cmd.CombinedOutput()
 	if err == nil {
 		return true, ""
