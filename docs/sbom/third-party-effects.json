@@ -420,7 +420,7 @@
       "digest": "",
       "license_record": "none",
       "enforcement": "internal/architest/effects_register_test.go (inventory only: a new effect must be registered; no version or digest drift check)",
-      "note": "CI OpenAPI schema-validator step. Version-pinned but not hash-pinned. The same `pip install` also fetches openapi-spec-validator==0.7.2, which the single-distribution pip extractor does not yet record."
+      "note": "CI OpenAPI schema-validator step. Version-pinned but not hash-pinned. The same `pip install` also fetches openapi-spec-validator==0.7.2, registered as its own row."
     },
     {
       "class": "package_runner",
@@ -454,6 +454,66 @@
       ],
       "status": "used",
       "pin": "unresolved",
+      "digest": "",
+      "license_record": "none",
+      "enforcement": "internal/architest/effects_register_test.go (inventory only: a new effect must be registered; no version or digest drift check)"
+    },
+    {
+      "class": "package_runner",
+      "reference": "pip:matplotlib==3.10.5",
+      "consumer_domains": [
+        ".github/workflows"
+      ],
+      "status": "used",
+      "pin": "immutable",
+      "digest": "",
+      "license_record": "none",
+      "enforcement": "internal/architest/effects_register_test.go (inventory only: a new effect must be registered; no version or digest drift check)"
+    },
+    {
+      "class": "package_runner",
+      "reference": "pip:numpy==2.2.6",
+      "consumer_domains": [
+        ".github/workflows"
+      ],
+      "status": "used",
+      "pin": "immutable",
+      "digest": "",
+      "license_record": "none",
+      "enforcement": "internal/architest/effects_register_test.go (inventory only: a new effect must be registered; no version or digest drift check)"
+    },
+    {
+      "class": "package_runner",
+      "reference": "pip:openapi-spec-validator==0.7.2",
+      "consumer_domains": [
+        ".github/workflows"
+      ],
+      "status": "used",
+      "pin": "immutable",
+      "digest": "",
+      "license_record": "none",
+      "enforcement": "internal/architest/effects_register_test.go (inventory only: a new effect must be registered; no version or digest drift check)"
+    },
+    {
+      "class": "package_runner",
+      "reference": "pip:pillow==11.3.0",
+      "consumer_domains": [
+        ".github/workflows"
+      ],
+      "status": "used",
+      "pin": "immutable",
+      "digest": "",
+      "license_record": "none",
+      "enforcement": "internal/architest/effects_register_test.go (inventory only: a new effect must be registered; no version or digest drift check)"
+    },
+    {
+      "class": "package_runner",
+      "reference": "pip:scipy==1.16.1",
+      "consumer_domains": [
+        ".github/workflows"
+      ],
+      "status": "used",
+      "pin": "immutable",
       "digest": "",
       "license_record": "none",
       "enforcement": "internal/architest/effects_register_test.go (inventory only: a new effect must be registered; no version or digest drift check)"

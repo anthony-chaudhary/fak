@@ -291,29 +291,38 @@ var (
 	rePipInstall = regexp.MustCompile(`pip install\s+([^\n\r#;&|]+)`)
 )
 
-// pipPackage picks the installed distribution out of a `pip install` argument list. Flags,
-// the `-r requirements.txt` form and index-url values are not packages; an interpolated
-// argument cannot be resolved. Every one of those is recorded as a skip, not dropped.
-func pipPackage(args string) (pkg, skipReason string) {
+// pipPackages returns every distribution a `pip install` argument list names, in order. One
+// install line may fetch several (`pip install numpy==2.2.6 scipy==1.16.1`), and each is its
+// own effect: returning only the first would leave the rest a blind spot. Flags, the
+// `-r requirements.txt` form and index-url values are not packages; an interpolated argument
+// cannot be resolved; a shell redirection (`>/dev/null`, `2>&1`) ends the argument list. Every
+// one of those is recorded as a skip, not dropped.
+func pipPackages(args string) (pkgs []string, skipReason string) {
 	fields := strings.Fields(args)
+scan:
 	for i := 0; i < len(fields); i++ {
 		// Shell/PowerShell quoting is presentation, not identity: `"huggingface_hub[hf_xet]"`
 		// and `huggingface_hub[hf_xet]` are the same distribution and must dedupe to one row.
 		f := strings.Trim(fields[i], `"'`)
 		switch {
+		case strings.ContainsAny(f, "<>"):
+			break scan // shell redirection: the package list is over
 		case f == "-r", f == "--requirement":
-			return "", "pip install -r <file>: the package set lives in a requirements file"
+			return nil, "pip install -r <file>: the package set lives in a requirements file"
 		case f == "--index-url", f == "--extra-index-url", f == "-i", f == "-f", f == "--find-links":
 			i++ // consume the value
 		case strings.HasPrefix(f, "-"):
 			// a bare flag
 		case strings.ContainsAny(f, "$%"):
-			return "", "interpolated package argument"
+			return nil, "interpolated package argument"
 		default:
-			return f, ""
+			pkgs = append(pkgs, f)
 		}
 	}
-	return "", "no package argument found"
+	if len(pkgs) == 0 {
+		return nil, "no package argument found"
+	}
+	return pkgs, ""
 }
 
 func (c *collector) scanPackageRunners(path, text string) {
@@ -332,12 +341,14 @@ func (c *collector) scanPackageRunners(path, text string) {
 		c.add(classPackageRunner, "go:"+normalizeVars(target), path)
 	}
 	for _, m := range rePipInstall.FindAllStringSubmatch(text, -1) {
-		pkg, reason := pipPackage(m[1])
-		if pkg == "" {
+		pkgs, reason := pipPackages(m[1])
+		if len(pkgs) == 0 {
 			c.skip(path, classPackageRunner, reason, strings.TrimSpace(m[1]))
 			continue
 		}
-		c.add(classPackageRunner, "pip:"+pkg, path)
+		for _, pkg := range pkgs {
+			c.add(classPackageRunner, "pip:"+pkg, path)
+		}
 	}
 }
 
