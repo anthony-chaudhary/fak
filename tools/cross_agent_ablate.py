@@ -40,7 +40,6 @@ from __future__ import annotations
 import argparse
 import contextlib
 import glob
-import importlib.util
 import json
 import math
 import os
@@ -67,39 +66,67 @@ ARM_CLAUDE_FAK = "claude_code+fak"
 # session_audit adapter — emit the unified, DECOMPOSED token vector from a transcript.
 # --------------------------------------------------------------------------------------
 
-def _load_session_audit():
-    """Import the sibling tools/session_audit.py as a module (the transcript oracle)."""
-    here = Path(__file__).resolve().parent
-    spec = importlib.util.spec_from_file_location("session_audit", here / "session_audit.py")
-    if not (spec and spec.loader):  # pragma: no cover - defensive
-        raise RuntimeError("cross_agent_ablate: cannot load tools/session_audit.py")
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
+def _fold_transcript(path):
+    """Fold a Claude transcript JSONL into billed-turn usage, self-contained (the Python
+    session_audit oracle was retired; `fak trajectory audit` is the Go verb of record).
+
+    Claude Code writes several lines per billed turn that share one `message.id`; usage is
+    counted once per id (first line wins), so a streamed duplicate never doubles the tokens.
+    Assistant rows with no `message.id` are each counted as their own turn. Returns the four
+    token buckets (kept separate, never summed), the billed-turn count, and a model histogram.
+    """
+    seen = set()
+    tok = {"input": 0, "output": 0, "cache_read": 0, "cache_create": 0}
+    turns = 0
+    models = {}
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        for line in fh:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                r = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if r.get("type") != "assistant":
+                continue
+            msg = r.get("message") or {}
+            usage = msg.get("usage")
+            if not isinstance(usage, dict):
+                continue
+            mid = msg.get("id")
+            if mid:
+                if mid in seen:
+                    continue
+                seen.add(mid)
+            turns += 1
+            tok["input"] += int(usage.get("input_tokens", 0) or 0)
+            tok["output"] += int(usage.get("output_tokens", 0) or 0)
+            tok["cache_read"] += int(usage.get("cache_read_input_tokens", 0) or 0)
+            tok["cache_create"] += int(usage.get("cache_creation_input_tokens", 0) or 0)
+            model = msg.get("model")
+            if model:
+                models[model] = models.get(model, 0) + 1
+    return {"tokens": tok, "turns": turns, "models": models}
 
 
 def audit_transcript(path):
-    """The `session_audit` ADAPTER: run session_audit.analyze on a Claude transcript JSONL
-    and project it onto the unified shape — tokens DECOMPOSED (never summed), turns, tools,
-    the primary model named. This is the canonical token source for a measured rep; it folds
-    each billed turn exactly once (session_audit keys on message.id), so the numbers match
-    the provider's own accounting.
+    """The `session_audit` ADAPTER (now self-contained): fold a Claude transcript JSONL onto
+    the unified shape — tokens DECOMPOSED (never summed), turns, tools, the primary model
+    named. This is the canonical token source for a measured rep; it folds each billed turn
+    exactly once (keyed on message.id), so the numbers match the provider's own accounting.
 
-    The TOOL histogram is counted SEPARATELY (`_tools_from_transcript`), NOT taken from
-    session_audit: Claude Code splits one billed turn across multiple transcript lines that
-    share a `message.id` (the streamed text on one line, the `tool_use` on the next), and
-    session_audit's id de-dup — correct for not double-counting USAGE — skips the later lines
-    and so loses their tool_use blocks. Counting DISTINCT `tool_use` ids across every line
+    The TOOL histogram is counted SEPARATELY (`_tools_from_transcript`): Claude Code splits one
+    billed turn across multiple transcript lines that share a `message.id` (the streamed text
+    on one line, the `tool_use` on the next), and the usage de-dup skips the later lines and so
+    would lose their tool_use blocks. Counting DISTINCT `tool_use` ids across every line
     recovers the true tool mix without re-inflating the token totals.
     """
-    sa = _load_session_audit()
-    a = sa.analyze(path)
-    if "error" in a:
-        raise RuntimeError(f"cross_agent_ablate: session_audit failed on {path}: {a['error']}")
+    a = _fold_transcript(path)
     tok = a["tokens"]
     return {
         "tokens": _token_vector(tok["input"], tok["output"], tok["cache_read"], tok["cache_create"]),
-        "turns": int(a["assistant_turns"]),
+        "turns": int(a["turns"]),
         "tools": _tools_from_transcript(path),
         "model": _primary_model(a.get("models", {})),
         "transcript": os.path.basename(path),
