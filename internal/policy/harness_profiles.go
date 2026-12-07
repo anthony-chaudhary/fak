@@ -187,7 +187,11 @@ type compiledHarnessProfiles struct {
 	posixRules     []ArgRule
 	windowsPreds   []adjudicator.ArgPredicate
 	posixPreds     []adjudicator.ArgPredicate
-	err            error
+	// compileErrs records shell-danger rule sets that failed to compile. A
+	// non-empty list means some inherited danger predicates are absent; the
+	// regression test asserts it stays empty.
+	compileErrs []error
+	err         error
 }
 
 type compiledCodexSchema struct {
@@ -206,29 +210,40 @@ var (
 	lintHarnessCache   = make(map[[32]byte][]string)
 )
 
-func buildCompiledRulesAndPreds(doc harnessProfilesDoc, tool string, sets []string, alias harnessShellAlias, declared bool) ([]ArgRule, []adjudicator.ArgPredicate, bool) {
+// shellRulePlaceholderTool names the tool carried by danger predicates compiled
+// for the shared (unaliased) windows/posix rule sets. compileArgRules requires a
+// non-empty tool, and every consumer (AttachShellDangerRules, ShellDangerRulesFor)
+// overrides Tool with the concrete tool name, so the placeholder never reaches
+// the adjudicator as-is.
+const shellRulePlaceholderTool = "shell_danger_placeholder"
+
+func buildCompiledRulesAndPreds(doc harnessProfilesDoc, tool string, sets []string, alias harnessShellAlias, declared bool) ([]ArgRule, []adjudicator.ArgPredicate, error) {
+	ruleTool := tool
+	if strings.TrimSpace(ruleTool) == "" {
+		ruleTool = shellRulePlaceholderTool
+	}
 	var rules []ArgRule
 	for _, setName := range sets {
 		set, ok := doc.ShellRuleSets[setName]
 		if !ok {
-			return nil, nil, false
+			return nil, nil, fmt.Errorf("shell rule set %q is not defined in harness profiles", setName)
 		}
 		arg := set.Arg
 		if declared {
 			arg = shellRuleArg(alias, set)
 		}
 		for _, entry := range set.Rules {
-			rules = append(rules, ArgRule{Tool: tool, Arg: arg, DenyRegex: entry.DenyRegex})
+			rules = append(rules, ArgRule{Tool: ruleTool, Arg: arg, DenyRegex: entry.DenyRegex})
 		}
 	}
 	if len(rules) == 0 {
-		return nil, nil, false
+		return nil, nil, nil
 	}
 	preds, err := compileArgRules(rules)
 	if err != nil {
-		return rules, nil, true
+		return rules, nil, fmt.Errorf("compile shell danger rules for %q: %w", tool, err)
 	}
-	return rules, preds, true
+	return rules, preds, nil
 }
 
 func getCompiledHarnessProfiles() *compiledHarnessProfiles {
@@ -243,7 +258,10 @@ func getCompiledHarnessProfiles() *compiledHarnessProfiles {
 		compiledProfilesData.aliasesByExact = make(map[string]harnessShellAlias, len(prof.ShellAliases))
 		for _, alias := range prof.ShellAliases {
 			compiledProfilesData.aliasesByExact[alias.Name] = alias
-			rules, preds, _ := buildCompiledRulesAndPreds(prof, alias.Name, alias.Inherits, alias, true)
+			rules, preds, err := buildCompiledRulesAndPreds(prof, alias.Name, alias.Inherits, alias, true)
+			if err != nil {
+				compiledProfilesData.compileErrs = append(compiledProfilesData.compileErrs, err)
+			}
 			compiledProfilesData.aliasesByLower[strings.ToLower(alias.Name)] = compiledShellAlias{
 				nameExact:  alias.Name,
 				inherits:   slices.Clone(alias.Inherits),
@@ -253,8 +271,15 @@ func getCompiledHarnessProfiles() *compiledHarnessProfiles {
 		}
 		compiledProfilesData.windowsSets = []string{"windows_shell"}
 		compiledProfilesData.posixSets = []string{"posix_shell"}
-		compiledProfilesData.windowsRules, compiledProfilesData.windowsPreds, _ = buildCompiledRulesAndPreds(prof, "", compiledProfilesData.windowsSets, harnessShellAlias{}, false)
-		compiledProfilesData.posixRules, compiledProfilesData.posixPreds, _ = buildCompiledRulesAndPreds(prof, "", compiledProfilesData.posixSets, harnessShellAlias{}, false)
+		var err error
+		compiledProfilesData.windowsRules, compiledProfilesData.windowsPreds, err = buildCompiledRulesAndPreds(prof, "", compiledProfilesData.windowsSets, harnessShellAlias{}, false)
+		if err != nil {
+			compiledProfilesData.compileErrs = append(compiledProfilesData.compileErrs, err)
+		}
+		compiledProfilesData.posixRules, compiledProfilesData.posixPreds, err = buildCompiledRulesAndPreds(prof, "", compiledProfilesData.posixSets, harnessShellAlias{}, false)
+		if err != nil {
+			compiledProfilesData.compileErrs = append(compiledProfilesData.compileErrs, err)
+		}
 	})
 	return &compiledProfilesData
 }

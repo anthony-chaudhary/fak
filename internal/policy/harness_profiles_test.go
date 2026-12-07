@@ -5,6 +5,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/internal/adjudicator"
 )
 
 // realFloor reads the committed embedded guard floor the lint is meant to
@@ -463,5 +465,45 @@ func TestCodexProfile_SteeringAndGuidance(t *testing.T) {
 		if !stringSliceContains(codex.CoordinationGuidance.RecommendedTools, want) {
 			t.Errorf("codex CoordinationGuidance.RecommendedTools missing %q", want)
 		}
+	}
+}
+
+// TestShellDangerPredicatesAttachForSharedShellRules is the regression for the
+// swallowed compile error: the shared posix/windows rule sets were compiled
+// with an empty tool, compileArgRules rejected it, and AttachShellDangerRules
+// silently attached nothing, so `rm -rf /` on an inherited shell alias fell
+// through to REQUIRE_WITNESS instead of POLICY_BLOCK.
+func TestShellDangerPredicatesAttachForSharedShellRules(t *testing.T) {
+	if errs := getCompiledHarnessProfiles().compileErrs; len(errs) != 0 {
+		t.Fatalf("shell danger rule sets failed to compile: %v", errs)
+	}
+	cases := []struct {
+		tool    string
+		command string
+	}{
+		{"opencode.bash", "rm -rf /"},
+		{"mcp__x__bash", "rm -rf /"},
+		{"mcp__x__pwsh", "Remove-Item -Recurse -Force C:\\"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.tool, func(t *testing.T) {
+			rt := &Runtime{}
+			sets := AttachShellDangerRules(rt, tc.tool)
+			if len(sets) == 0 {
+				t.Fatalf("AttachShellDangerRules(%q) attached no rule sets", tc.tool)
+			}
+			matched := false
+			for _, p := range rt.Adjudicator.ArgPredicates {
+				if p.Tool != tc.tool {
+					t.Fatalf("predicate tool = %q, want %q (placeholder leaked): %+v", p.Tool, tc.tool, p)
+				}
+				if p.Kind == adjudicator.ArgDenyRegex && p.Re != nil && p.Re.MatchString(tc.command) {
+					matched = true
+				}
+			}
+			if !matched {
+				t.Fatalf("no deny predicate for %q matches %q; predicates=%d", tc.tool, tc.command, len(rt.Adjudicator.ArgPredicates))
+			}
+		})
 	}
 }
