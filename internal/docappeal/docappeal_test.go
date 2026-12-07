@@ -185,17 +185,21 @@ func TestCollectRenderAndReadmeParity(t *testing.T) {
 		if p.Doc.AppealDebt != 0 {
 			t.Fatalf("README appeal_debt = %d, want 0 (defects: %v)", p.Doc.AppealDebt, p.Doc.Defects)
 		}
-		if p.Doc.AppealScore != 99.2 || p.Doc.Grade != "A" {
-			t.Fatalf("README score = %.1f (%s), want 99.2 (A)", p.Doc.AppealScore, p.Doc.Grade)
+		// Pins follow the 2026-12-07 README clarity rewrite (appeal-debt 16 -> 0):
+		// overlong and run-on sentences split, lead condensed under a "What you get"
+		// section break, bold lead-ins cut to budget. The stats are a snapshot of the
+		// committed front page and move with any README rewrite.
+		if p.Doc.AppealScore != 100.0 || p.Doc.Grade != "A" {
+			t.Fatalf("README score = %.1f (%s), want 100.0 (A)", p.Doc.AppealScore, p.Doc.Grade)
 		}
-		if p.Doc.Stats.Sentences != 63 || p.Doc.Stats.ProseWords != 868 {
-			t.Fatalf("README stats = %+v, want sentences=63 prose_words=868", p.Doc.Stats)
+		if p.Doc.Stats.Sentences != 71 || p.Doc.Stats.ProseWords != 764 {
+			t.Fatalf("README stats = %+v, want sentences=71 prose_words=764", p.Doc.Stats)
 		}
-		if !strings.Contains(Render(p), "APPEAL 99.2/100 (A)") {
+		if !strings.Contains(Render(p), "APPEAL 100.0/100 (A)") {
 			t.Fatalf("unexpected Render output:\n%s", Render(p))
 		}
 		md := RenderMarkdown(p, "2026-12-04")
-		if !strings.Contains(md, "doc-appeal-scorecard: 2026-12-04") || !strings.Contains(md, "**99.2/100 (A)**") {
+		if !strings.Contains(md, "doc-appeal-scorecard: 2026-12-04") || !strings.Contains(md, "**100.0/100 (A)**") {
 			t.Fatalf("unexpected RenderMarkdown output:\n%s", md)
 		}
 	})
