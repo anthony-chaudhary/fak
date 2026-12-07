@@ -90,12 +90,14 @@ type PrefixStats struct {
 }
 
 type prefixHitInfo struct {
-	matched    int
-	rawMatched int // token-exact match before page-aligned truncation
-	boundary   *radixkv.Node
-	ownerTree  *radixkv.Tree // tree that acquired boundary, independent of later setters
-	fullHit    bool          // raw match covered the entire prompt
-	applied    bool
+	matched        int
+	rawMatched     int // token-exact match before page-aligned truncation
+	boundary       *radixkv.Node
+	ownerTree      *radixkv.Tree // tree that acquired boundary, independent of later setters
+	fullHit        bool          // raw match covered the entire prompt
+	applied        bool
+	weightEpoch    model.WeightEpochStamp
+	hasWeightEpoch bool
 }
 
 type nativePrefixState struct {
@@ -112,6 +114,7 @@ type nativePrefixState struct {
 	chunkedPrefixReuses   uint64
 	holderLookups         map[*model.Session]*prefixHitInfo
 	laneLookups           map[*schedLane]*prefixHitInfo
+	boundaryEpochs        map[*radixkv.Node]model.WeightEpochStamp
 }
 
 func (s *NativeScheduler) getPrefixState() *nativePrefixState {
@@ -132,8 +135,9 @@ func (s *NativeScheduler) getOrCreatePrefixState() *nativePrefixState {
 	st := s.prefixState
 	if st == nil {
 		st = &nativePrefixState{
-			holderLookups: make(map[*model.Session]*prefixHitInfo),
-			laneLookups:   make(map[*schedLane]*prefixHitInfo),
+			holderLookups:  make(map[*model.Session]*prefixHitInfo),
+			laneLookups:    make(map[*schedLane]*prefixHitInfo),
+			boundaryEpochs: make(map[*radixkv.Node]model.WeightEpochStamp),
 		}
 		s.prefixState = st
 	}
@@ -320,6 +324,16 @@ func (s *NativeScheduler) lookupPrefix(prompt []int) (int, *radixkv.Node, *radix
 	defer st.mu.Unlock()
 	if st.tree != nil {
 		boundary, matched := st.tree.Lookup(prompt)
+		if matched > 0 {
+			if stamped, ok := st.boundaryEpochs[boundary]; ok {
+				if err := s.checkSpanEpoch(stamped); err != nil {
+					st.stats.Lookups++
+					st.stats.Misses++
+					st.tree.Done(boundary)
+					return 0, nil, nil
+				}
+			}
+		}
 		st.stats.Lookups++
 		if matched > 0 {
 			st.stats.Hits++
@@ -389,12 +403,19 @@ func (s *NativeScheduler) recordPrefixLookup(sess *model.Session, prompt []int, 
 	}
 	st.mu.Lock()
 	defer st.mu.Unlock()
+	stamped, hasEpoch := st.boundaryEpochs[boundary]
+	if !hasEpoch && (s.wds.Load() != nil || s.m != nil) {
+		stamped = s.WeightEpoch()
+		hasEpoch = true
+	}
 	info := &prefixHitInfo{
-		matched:    matched,
-		rawMatched: rawMatched,
-		boundary:   boundary,
-		ownerTree:  ownerTree,
-		fullHit:    rawMatched == len(prompt),
+		matched:        matched,
+		rawMatched:     rawMatched,
+		boundary:       boundary,
+		ownerTree:      ownerTree,
+		fullHit:        rawMatched == len(prompt),
+		weightEpoch:    stamped,
+		hasWeightEpoch: hasEpoch,
 	}
 	st.holderLookups[sess] = info
 }
@@ -451,14 +472,25 @@ func (s *NativeScheduler) maybeInsertRadixKV(prompt []int, sess *model.Session, 
 	if st.tree == nil || st.deterministic {
 		return
 	}
+	stamp := s.WeightEpoch()
+	hasEpoch := s.wds.Load() != nil || s.m != nil
+	if st.boundaryEpochs == nil {
+		st.boundaryEpochs = make(map[*radixkv.Node]model.WeightEpochStamp)
+	}
 	boundary, matched := st.tree.Lookup(prompt)
 	if matched < len(prompt) {
 		leaf := st.tree.InsertWithLogits(boundary, prompt[matched:], sess.Cache, logits)
+		if hasEpoch && leaf != nil {
+			st.boundaryEpochs[leaf] = stamp
+		}
 		st.tree.Done(leaf)
 	} else if len(logits) > 0 && boundary != nil && boundary.KV() != nil && boundary.KV().Len() == len(prompt) && len(boundary.Logits()) == 0 {
 		// Complete a state-only boundary after bounded replay so subsequent
 		// exact hits reuse its terminal logits rather than replaying again.
 		leaf := st.tree.InsertWithLogits(boundary, nil, sess.Cache, logits)
+		if hasEpoch && leaf != nil {
+			st.boundaryEpochs[leaf] = stamp
+		}
 		st.tree.Done(leaf)
 	} else {
 		st.tree.Done(boundary)
@@ -607,6 +639,14 @@ func (s *NativeScheduler) applyPrefixHitsLocked() {
 		}
 		info := s.getPrefixHitInfo(ln)
 		if info == nil || info.applied {
+			continue
+		}
+		if info.hasWeightEpoch && s.checkSpanEpoch(info.weightEpoch) != nil {
+			info.applied = true
+			if info.boundary != nil && info.ownerTree != nil {
+				info.ownerTree.Done(info.boundary)
+				info.boundary = nil
+			}
 			continue
 		}
 		depth := installPrefixHitLocked(ln, info)

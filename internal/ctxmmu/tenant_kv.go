@@ -120,11 +120,11 @@ func (c *TieredPromptCache) deleteFromTrieLocked(entry *PromptEntry) {
 		return
 	}
 	if entry.TenantRef == "" {
-		c.trie.Delete(entry.Tokens)
+		c.trie.DeleteForEpoch(entry.EpochKey(), entry.Tokens)
 		return
 	}
 	if tr := c.tenantTries[entry.TenantRef]; tr != nil {
-		tr.Delete(entry.Tokens)
+		tr.DeleteForEpoch(entry.EpochKey(), entry.Tokens)
 		if tr.Size() == 0 {
 			delete(c.tenantTries, entry.TenantRef)
 		}

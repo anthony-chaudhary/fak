@@ -134,18 +134,33 @@ func (b *CacheBuffer) ByteSize() int64 {
 
 // PromptEntry represents a cached prompt sequence with associated role, tokens, and KV buffer.
 type PromptEntry struct {
-	ID          string       `json:"id"`
-	TenantRef   string       `json:"tenant_ref,omitempty"`
-	IdentityKey string       `json:"identity_key,omitempty"`
-	Role        PromptRole   `json:"role"`
-	Tokens      []int        `json:"tokens"`
-	Buffer      *CacheBuffer `json:"buffer,omitempty"`
-	CreatedAt   time.Time    `json:"created_at"`
-	LastAccess  time.Time    `json:"last_access"`
-	AccessCount int64        `json:"access_count"`
-	bytesPerTok int          `json:"-"`
-	node        *TrieNode    `json:"-"`
-	anchors     []int        `json:"-"` // lengths of resident strict-prefix entries (reusable-depth ladder)
+	ID           string       `json:"id"`
+	TenantRef    string       `json:"tenant_ref,omitempty"`
+	IdentityKey  string       `json:"identity_key,omitempty"`
+	ModelRev     string       `json:"model_rev,omitempty"`
+	AdapterID    string       `json:"adapter_id,omitempty"`
+	AdapterEpoch uint64       `json:"adapter_epoch,omitempty"`
+	Role         PromptRole   `json:"role"`
+	Tokens       []int        `json:"tokens"`
+	Buffer       *CacheBuffer `json:"buffer,omitempty"`
+	CreatedAt    time.Time    `json:"created_at"`
+	LastAccess   time.Time    `json:"last_access"`
+	AccessCount  int64        `json:"access_count"`
+	bytesPerTok  int          `json:"-"`
+	node         *TrieNode    `json:"-"`
+	anchors      []int        `json:"-"` // lengths of resident strict-prefix entries (reusable-depth ladder)
+}
+
+// EpochKey returns the (model_rev, adapter_id, adapter_epoch) key for this entry.
+func (e *PromptEntry) EpochKey() PromptEpochKey {
+	if e == nil {
+		return PromptEpochKey{}
+	}
+	return PromptEpochKey{
+		ModelRev:     e.ModelRev,
+		AdapterID:    e.AdapterID,
+		AdapterEpoch: e.AdapterEpoch,
+	}
 }
 
 // Len returns the number of tokens in the prompt entry.
@@ -497,7 +512,7 @@ func (c *TieredPromptCache) deleteEntryLocked(entry *PromptEntry) {
 	if entry == nil {
 		return
 	}
-	if tr := c.trieForTenantLocked(entry.TenantRef); tr != nil && tr.ExactMatch(entry.Tokens) == entry {
+	if tr := c.trieForTenantLocked(entry.TenantRef); tr != nil && tr.ExactMatchForEpoch(entry.EpochKey(), entry.Tokens) == entry {
 		c.deleteFromTrieLocked(entry)
 	}
 	delete(c.entries, entry.ID)
@@ -545,6 +560,17 @@ func (c *TieredPromptCache) Put(role PromptRole, tokens []int, buffer *CacheBuff
 func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, buffer *CacheBuffer) (*PromptEntry, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	return c.putWithEpochLocked(id, role, PromptEpochKey{}, tokens, buffer)
+}
+
+// PutForEpoch inserts a prompt sequence scoped by (model_rev, adapter_id, adapter_epoch).
+func (c *TieredPromptCache) PutForEpoch(id string, role PromptRole, key PromptEpochKey, tokens []int, buffer *CacheBuffer) (*PromptEntry, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.putWithEpochLocked(id, role, key, tokens, buffer)
+}
+
+func (c *TieredPromptCache) putWithEpochLocked(id string, role PromptRole, key PromptEpochKey, tokens []int, buffer *CacheBuffer) (*PromptEntry, error) {
 
 	if len(tokens) == 0 {
 		return nil, errors.New("ctxmmu: cannot cache empty prompt tokens")
@@ -599,7 +625,7 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 	} else {
 		c.purgeSpillByIDLocked(id)
 	}
-	if existing := c.trie.ExactMatch(tokens); existing != nil {
+	if existing := c.trie.ExactMatchForEpoch(key, tokens); existing != nil {
 		c.deleteAndPurgeEntryLocked(existing)
 	}
 
@@ -610,19 +636,22 @@ func (c *TieredPromptCache) PutWithID(id string, role PromptRole, tokens []int, 
 	copy(tokensCopy, tokens)
 
 	entry := &PromptEntry{
-		ID:          id,
-		Role:        role,
-		Tokens:      tokensCopy,
-		Buffer:      buffer,
-		CreatedAt:   time.Now(),
-		LastAccess:  time.Now(),
-		AccessCount: 1,
-		bytesPerTok: c.config.BytesPerTok,
+		ID:           id,
+		ModelRev:     key.ModelRev,
+		AdapterID:    key.AdapterID,
+		AdapterEpoch: key.AdapterEpoch,
+		Role:         role,
+		Tokens:       tokensCopy,
+		Buffer:       buffer,
+		CreatedAt:    time.Now(),
+		LastAccess:   time.Now(),
+		AccessCount:  1,
+		bytesPerTok:  c.config.BytesPerTok,
 	}
 
 	entry.anchors = c.ladderAnchorsLocked(entry.Tokens)
 	c.entries[id] = entry
-	c.trie.Insert(entry.Tokens, entry)
+	c.trie.InsertForEpoch(key, entry.Tokens, entry)
 	c.totalTokens += tokenCount
 	c.totalBytes += byteSize
 
@@ -723,12 +752,35 @@ func (c *TieredPromptCache) ContainsID(id string) bool {
 	return found && entry.TenantRef == ""
 }
 
-// GetLongestPrefix searches for the longest cached prefix matching the given tokens.
-func (c *TieredPromptCache) GetLongestPrefix(tokens []int) (*PromptEntry, int, bool) {
+// GetForEpoch returns a cached entry only if it matches the exact (model_rev, adapter_id, adapter_epoch).
+func (c *TieredPromptCache) GetForEpoch(key PromptEpochKey, tokens []int) (*PromptEntry, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	entry, matchLen := c.trie.LongestPrefix(tokens)
+	if os.Getenv("FAK_KV_SURROGATE_IMAGE") == "1" && c.config.ImagePadID > 0 && len(c.config.ImagePayloads) > 0 {
+		tokens = SurrogateImageTokenIds(tokens, c.config.ImagePadID, c.config.ImagePayloads)
+	}
+	entry := c.trie.ExactMatchForEpoch(key, tokens)
+	if entry != nil {
+		c.touchEntryLocked(entry)
+		c.hits++
+		return entry, true
+	}
+	c.misses++
+	return nil, false
+}
+
+// GetLongestPrefix searches for the longest cached prefix matching the given tokens.
+func (c *TieredPromptCache) GetLongestPrefix(tokens []int) (*PromptEntry, int, bool) {
+	return c.GetLongestPrefixForEpoch(PromptEpochKey{}, tokens)
+}
+
+// GetLongestPrefixForEpoch searches for the longest cached prefix scoped to key.
+func (c *TieredPromptCache) GetLongestPrefixForEpoch(key PromptEpochKey, tokens []int) (*PromptEntry, int, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	entry, matchLen := c.trie.LongestPrefixForEpoch(key, tokens)
 	if entry != nil && matchLen > 0 {
 		c.touchEntryLocked(entry)
 		c.hits++
@@ -736,6 +788,31 @@ func (c *TieredPromptCache) GetLongestPrefix(tokens []int) (*PromptEntry, int, b
 	}
 	c.misses++
 	return nil, 0, false
+}
+
+// InvalidateEpoch removes all cached entries scoped to key.
+func (c *TieredPromptCache) InvalidateEpoch(key PromptEpochKey) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	evicted := c.trie.InvalidateEpoch(key)
+	for _, entry := range evicted {
+		c.deleteAndPurgeEntryLocked(entry)
+	}
+	return len(evicted)
+}
+
+// InvalidateStaleAdapterEpochs removes all cached entries for (modelRev, adapterID)
+// whose epoch differs from activeEpoch.
+func (c *TieredPromptCache) InvalidateStaleAdapterEpochs(modelRev, adapterID string, activeEpoch uint64) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	evicted := c.trie.InvalidateStaleAdapterEpochs(modelRev, adapterID, activeEpoch)
+	for _, entry := range evicted {
+		c.deleteAndPurgeEntryLocked(entry)
+	}
+	return len(evicted)
 }
 
 func (c *TieredPromptCache) LookupTrimmable(tokens []int) (entry *PromptEntry, matchedLen int, trimLen int, ok bool) {

@@ -23,12 +23,14 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/cachemeta"
 	"github.com/anthony-chaudhary/fak/internal/dispatchtick"
 	"github.com/anthony-chaudhary/fak/internal/enginestep"
+	"github.com/anthony-chaudhary/fak/internal/kvmmu"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/modelperfobs"
 	"github.com/anthony-chaudhary/fak/internal/radixkv"
@@ -325,6 +327,7 @@ type NativeScheduler struct {
 	// cold-prefill under the new adapters instead of consuming stale KV.
 	loraAdapters   []string
 	loraGeneration uint64
+	wds            atomic.Pointer[model.WeightDeltaSource]
 
 	prefixFlights     *radixkv.PrefixFlightGroup
 	prefixFlightsMu   sync.Mutex
@@ -660,6 +663,125 @@ func (s *NativeScheduler) SetLoRAAdapters(adapters []string) {
 	s.mu.Unlock()
 	if changed {
 		s.invalidateRecordedPrefixHits()
+	}
+}
+
+// ErrNoWeightDeltaSource is returned when ApplyWeightDelta or RevertWeightDelta
+// is called on a scheduler without an attached WeightDeltaSource.
+var ErrNoWeightDeltaSource = errors.New("modelengine: no weight delta source attached")
+
+// SetWeightDeltaSource attaches wds to the scheduler and underlying model and
+// invalidates any recorded prefix hits that fail CheckSpanEpoch under the new source.
+func (s *NativeScheduler) SetWeightDeltaSource(wds *model.WeightDeltaSource) {
+	if s == nil {
+		return
+	}
+	s.wds.Store(wds)
+	if s.m != nil {
+		s.m.SetWeightDeltaSource(wds)
+	}
+	s.invalidateStalePrefixHitsByEpoch()
+}
+
+// WeightDeltaSource returns the attached WeightDeltaSource, if any.
+func (s *NativeScheduler) WeightDeltaSource() *model.WeightDeltaSource {
+	if s == nil {
+		return nil
+	}
+	return s.wds.Load()
+}
+
+// WeightEpoch returns the live weight-epoch stamp from the attached
+// WeightDeltaSource, or the model's base weight epoch when no delta source is set.
+func (s *NativeScheduler) WeightEpoch() model.WeightEpochStamp {
+	if s == nil {
+		return model.WeightEpochStamp{}
+	}
+	if wds := s.wds.Load(); wds != nil {
+		return wds.Stamp()
+	}
+	if s.m != nil {
+		return s.m.WeightEpoch()
+	}
+	return model.WeightEpochStamp{}
+}
+
+func (s *NativeScheduler) checkSpanEpoch(stamped model.WeightEpochStamp) error {
+	if s == nil {
+		return nil
+	}
+	if wds := s.wds.Load(); wds != nil {
+		return kvmmu.CheckSpanEpoch(stamped, wds.Stamp(), wds.DeclarationsSince(stamped.Generation))
+	}
+	if s.m != nil && stamped != (model.WeightEpochStamp{}) {
+		return kvmmu.CheckSpanEpoch(stamped, s.m.WeightEpoch(), nil)
+	}
+	return nil
+}
+
+// ApplyWeightDelta applies d to the attached WeightDeltaSource and invalidates
+// any recorded prefix hits whose stamped epoch is no longer compatible.
+func (s *NativeScheduler) ApplyWeightDelta(d model.WeightDelta) (model.WeightDeltaReceipt, error) {
+	wds := s.wds.Load()
+	if wds == nil {
+		return model.WeightDeltaReceipt{}, ErrNoWeightDeltaSource
+	}
+	rec, err := wds.Apply(d)
+	if err != nil {
+		return rec, err
+	}
+	s.invalidateStalePrefixHitsByEpoch()
+	return rec, nil
+}
+
+// RevertWeightDelta reverts the most recent delta on the attached WeightDeltaSource
+// and invalidates any recorded prefix hits that fail CheckSpanEpoch.
+func (s *NativeScheduler) RevertWeightDelta() (model.WeightDeltaReceipt, error) {
+	wds := s.wds.Load()
+	if wds == nil {
+		return model.WeightDeltaReceipt{}, ErrNoWeightDeltaSource
+	}
+	rec, err := wds.Revert()
+	if err != nil {
+		return rec, err
+	}
+	s.invalidateStalePrefixHitsByEpoch()
+	return rec, nil
+}
+
+func (s *NativeScheduler) invalidateStalePrefixHitsByEpoch() {
+	st := s.getPrefixState()
+	if st == nil {
+		return
+	}
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	released := make(map[*prefixHitInfo]struct{})
+	releaseIfStale := func(info *prefixHitInfo) bool {
+		if info == nil || !info.hasWeightEpoch {
+			return false
+		}
+		if err := s.checkSpanEpoch(info.weightEpoch); err == nil {
+			return false
+		}
+		if _, seen := released[info]; !seen {
+			released[info] = struct{}{}
+			if info.boundary != nil && info.ownerTree != nil {
+				info.ownerTree.Done(info.boundary)
+				info.boundary = nil
+			}
+		}
+		return true
+	}
+	for sess, info := range st.holderLookups {
+		if releaseIfStale(info) {
+			delete(st.holderLookups, sess)
+		}
+	}
+	for ln, info := range st.laneLookups {
+		if releaseIfStale(info) {
+			delete(st.laneLookups, ln)
+		}
 	}
 }
 
