@@ -221,7 +221,7 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	prevState := r.state
 	prevStep := r.step
 	prevComps := cloneComponentStates(r.components)
-	var prevSlotRollbacks map[string]func() error
+	var prevSlotRollbacks map[string]slotRollbackEntry
 	if n := len(r.snapshots); n > 0 {
 		prevSlotRollbacks = maps.Clone(r.snapshots[n-1].slotRollbacks)
 	}
@@ -430,9 +430,9 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	newSlotRollbacks := maps.Clone(prevSlotRollbacks)
 	if loadedSlotName != "" && loadedRollback != nil {
 		if newSlotRollbacks == nil {
-			newSlotRollbacks = make(map[string]func() error, 1)
+			newSlotRollbacks = make(map[string]slotRollbackEntry, 1)
 		}
-		newSlotRollbacks[loadedSlotName] = loadedRollback
+		newSlotRollbacks[loadedSlotName] = slotRollbackEntry{generation: newGen, fn: loadedRollback}
 	}
 	newSnap := runnerSnapshot{
 		generation:    newGen,
@@ -440,6 +440,7 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		hooks:         candidateHooks,
 		components:    cloneComponentStates(newComps),
 		slotRollbacks: newSlotRollbacks,
+		loadedClose:   loadedClose,
 	}
 
 	receipt.Status = HotReloadApplied
@@ -457,15 +458,19 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 	}
 
 	timing.TotalMs = elapsedMs(totalStart)
+	var evictedCloses []func() error
 	r.mu.Lock()
 	r.engine = candidateEngine
 	r.hooks = candidateHooks
 	r.generation = newGen
 	r.components = newComps
-	r.snapshots = appendSnapshotRing(r.snapshots, newSnap)
+	r.snapshots, evictedCloses = appendSnapshotRing(r.snapshots, newSnap)
 	r.history = appendHistoryRing(r.history, receipt)
 	clear(r.baselineCache)
 	r.mu.Unlock()
+	for _, fn := range evictedCloses {
+		closeLoaded(fn)
+	}
 
 	return receipt, nil
 }
@@ -478,7 +483,6 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 	defer r.reloadMu.Unlock()
 
 	r.mu.Lock()
-	defer r.mu.Unlock()
 
 	prevGen := r.generation
 	prevEng := r.engine
@@ -487,6 +491,7 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 		target = prevGen - 1
 	}
 	if target <= 0 || target >= prevGen {
+		r.mu.Unlock()
 		return HotReloadReceipt{}, &Error{
 			Code: CodeInvalid,
 			Op:   "rollback",
@@ -503,6 +508,7 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 		}
 	}
 	if found == nil {
+		r.mu.Unlock()
 		return HotReloadReceipt{}, &Error{
 			Code: CodeInvalid,
 			Op:   "rollback",
@@ -516,13 +522,12 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 	r.components = cloneComponentStates(found.components)
 	clear(r.baselineCache)
 
-	var curSlotRollbacks map[string]func() error
+	var disarms []func() error
 	if n := len(r.snapshots); n > 0 {
-		curSlotRollbacks = r.snapshots[n-1].slotRollbacks
-	}
-	for slotName, disarm := range curSlotRollbacks {
-		if disarm != nil && found.slotRollbacks[slotName] == nil {
-			_ = disarm()
+		for _, entry := range r.snapshots[n-1].slotRollbacks {
+			if entry.fn != nil && entry.generation > found.generation {
+				disarms = append(disarms, entry.fn)
+			}
 		}
 	}
 
@@ -531,6 +536,12 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 		if s.generation > target {
 			trimIdx = i
 			break
+		}
+	}
+	var closers []func() error
+	for _, s := range r.snapshots[trimIdx:] {
+		if s.loadedClose != nil {
+			closers = append(closers, s.loadedClose)
 		}
 	}
 	r.snapshots = r.snapshots[:trimIdx]
@@ -548,6 +559,14 @@ func (r *Runner) Rollback(ctx context.Context, targetGeneration int) (HotReloadR
 		Reason:             fmt.Sprintf("rolled back from generation %d to %d", prevGen, found.generation),
 	}
 	r.history = appendHistoryRing(r.history, receipt)
+	r.mu.Unlock()
+
+	for _, disarm := range disarms {
+		_ = disarm()
+	}
+	for _, closeFn := range closers {
+		closeLoaded(closeFn)
+	}
 	return receipt, nil
 }
 
@@ -654,7 +673,7 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 	prevState := r.state
 	prevStep := r.step
 	prevComps := cloneComponentStates(r.components)
-	var prevSlotRollbacks map[string]func() error
+	var prevSlotRollbacks map[string]slotRollbackEntry
 	if n := len(r.snapshots); n > 0 {
 		prevSlotRollbacks = maps.Clone(r.snapshots[n-1].slotRollbacks)
 	}
@@ -955,6 +974,7 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 	}
 
 	if (req.ContinueOnError || firstErr == nil) && winnerIdx >= 0 && states[winnerIdx] != nil {
+		winnerClose := loadedCloses[winnerIdx]
 		loadedCloses[winnerIdx] = nil
 		win := states[winnerIdx]
 		newGen := prevGen + 1
@@ -962,9 +982,9 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 		newSlotRollbacks := maps.Clone(prevSlotRollbacks)
 		if win.slotName != "" && win.rollback != nil {
 			if newSlotRollbacks == nil {
-				newSlotRollbacks = make(map[string]func() error, 1)
+				newSlotRollbacks = make(map[string]slotRollbackEntry, 1)
 			}
-			newSlotRollbacks[win.slotName] = win.rollback
+			newSlotRollbacks[win.slotName] = slotRollbackEntry{generation: newGen, fn: win.rollback}
 		}
 		newSnap := runnerSnapshot{
 			generation:    newGen,
@@ -972,6 +992,7 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 			hooks:         win.hooks,
 			components:    cloneComponentStates(newComps),
 			slotRollbacks: newSlotRollbacks,
+			loadedClose:   winnerClose,
 		}
 
 		report.Results[winnerIdx].Receipt.Status = HotReloadApplied
@@ -980,15 +1001,19 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 		report.WinnerIndex = winnerIdx
 		report.WinnerGeneration = newGen
 
+		var evictedCloses []func() error
 		r.mu.Lock()
 		r.engine = win.engine
 		r.hooks = win.hooks
 		r.generation = newGen
 		r.components = newComps
-		r.snapshots = appendSnapshotRing(r.snapshots, newSnap)
+		r.snapshots, evictedCloses = appendSnapshotRing(r.snapshots, newSnap)
 		r.history = appendHistoryRing(r.history, report.Results[winnerIdx].Receipt)
 		clear(r.baselineCache)
 		r.mu.Unlock()
+		for _, fn := range evictedCloses {
+			closeLoaded(fn)
+		}
 	}
 
 	for i := range report.Results {
@@ -1357,12 +1382,19 @@ func appendHistoryRing(history []HotReloadReceipt, receipt HotReloadReceipt) []H
 	return history
 }
 
-func appendSnapshotRing(snapshots []runnerSnapshot, snap runnerSnapshot) []runnerSnapshot {
+func appendSnapshotRing(snapshots []runnerSnapshot, snap runnerSnapshot) ([]runnerSnapshot, []func() error) {
 	snapshots = append(snapshots, snap)
+	var evicted []func() error
 	if len(snapshots) > maxRunnerSnapshots {
-		snapshots = slices.Clone(snapshots[len(snapshots)-maxRunnerSnapshots:])
+		drop := len(snapshots) - maxRunnerSnapshots
+		for _, s := range snapshots[:drop] {
+			if s.loadedClose != nil {
+				evicted = append(evicted, s.loadedClose)
+			}
+		}
+		snapshots = slices.Clone(snapshots[drop:])
 	}
-	return snapshots
+	return snapshots, evicted
 }
 
 func closeLoaded(fn func() error) {

@@ -391,3 +391,58 @@ func cmdManageBody(t *testing.T) string {
 	}
 	return body
 }
+
+func TestGuardAllowWatcherReloadDoesNotHoldMuAcrossCallbacks(t *testing.T) {
+	var w *guardAllowWatcher
+	lockCheck := func() {
+		w.mu.Lock()
+		w.mu.Unlock()
+	}
+	w = &guardAllowWatcher{
+		signature: func() (string, error) {
+			lockCheck()
+			return "sig-1", nil
+		},
+		reload: func(context.Context) (gateway.PolicyReloadResponse, error) {
+			lockCheck()
+			return gateway.PolicyReloadResponse{Reloaded: true}, nil
+		},
+		onEvent: func(guardAllowWatchEvent) {
+			lockCheck()
+		},
+	}
+
+	done := make(chan guardAllowWatchEvent, 1)
+	go func() {
+		done <- w.Reload(context.Background())
+	}()
+	select {
+	case ev := <-done:
+		if !ev.Reloaded || ev.Rejected {
+			t.Fatalf("Reload() = %+v, want Reloaded=true", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload() deadlocked while acquiring w.mu in callback")
+	}
+
+	w.signature = func() (string, error) {
+		lockCheck()
+		return "", errors.New("boom")
+	}
+	w.onSignatureError = func(context.Context) error {
+		lockCheck()
+		return nil
+	}
+	doneErr := make(chan guardAllowWatchEvent, 1)
+	go func() {
+		doneErr <- w.Reload(context.Background())
+	}()
+	select {
+	case ev := <-doneErr:
+		if !ev.Rejected {
+			t.Fatalf("Reload() on signature error = %+v, want Rejected=true", ev)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Reload() deadlocked while acquiring w.mu in error callback")
+	}
+}

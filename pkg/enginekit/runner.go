@@ -104,12 +104,18 @@ type Hooks struct {
 	BillingSink  BillingSink
 }
 
+type slotRollbackEntry struct {
+	generation int
+	fn         func() error
+}
+
 type runnerSnapshot struct {
 	generation    int
 	engine        Engine
 	hooks         Hooks
 	components    []ComponentState
-	slotRollbacks map[string]func() error
+	slotRollbacks map[string]slotRollbackEntry
+	loadedClose   func() error
 }
 
 // Runner executes turns and offline selfchecks against an immutable Engine.

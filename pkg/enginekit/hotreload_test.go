@@ -656,3 +656,83 @@ func TestHotReloadBatchCommitRollbackKernelParityAndZeroTau(t *testing.T) {
 		t.Fatalf("expected slot rollback called for fast, got %v", loader.rollback)
 	}
 }
+
+func TestRollbackMultiReloadSlotDisarmsAndCloses(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("ok", 10.0))
+	loader := &stagedMockLoader{}
+	r.RegisterLoader(PlaneDecoding, loader)
+	ctx := context.Background()
+
+	rec2, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID: "decode-v2",
+		Plane:       PlaneDecoding,
+		SourcePath:  "v2",
+	})
+	if err != nil || rec2.Status != HotReloadApplied || rec2.Generation != 2 {
+		t.Fatalf("gen2 reload: rec=%+v err=%v", rec2, err)
+	}
+
+	rec3, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID: "decode-v3",
+		Plane:       PlaneDecoding,
+		SourcePath:  "v3",
+	})
+	if err != nil || rec3.Status != HotReloadApplied || rec3.Generation != 3 {
+		t.Fatalf("gen3 reload: rec=%+v err=%v", rec3, err)
+	}
+
+	if _, err := r.Rollback(ctx, 2); err != nil {
+		t.Fatalf("Rollback(2): %v", err)
+	}
+	if len(loader.rollback) != 1 || loader.rollback[0] != "v3" {
+		t.Fatalf("expected gen3 slot disarm [v3], got %v", loader.rollback)
+	}
+	if len(loader.closes) != 1 || loader.closes[0] != "v3" {
+		t.Fatalf("expected gen3 close [v3], got %v", loader.closes)
+	}
+
+	if _, err := r.Rollback(ctx, 1); err != nil {
+		t.Fatalf("Rollback(1): %v", err)
+	}
+	if len(loader.rollback) != 2 || loader.rollback[1] != "v2" {
+		t.Fatalf("expected gen2 slot disarm [v3 v2], got %v", loader.rollback)
+	}
+	if len(loader.closes) != 2 || loader.closes[1] != "v2" {
+		t.Fatalf("expected gen2 close [v3 v2], got %v", loader.closes)
+	}
+}
+
+func TestHotReloadClosesEvictedSnapshots(t *testing.T) {
+	eng := testHotReloadEngine(t, false)
+	r := NewRunner(eng, *makeDecodeHook("ok", 10.0))
+	loader := &stagedMockLoader{}
+	r.RegisterLoader(PlaneDecoding, loader)
+	ctx := context.Background()
+
+	for i := 0; i < maxRunnerSnapshots; i++ {
+		rec, err := r.HotReload(ctx, HotReloadRequest{
+			ComponentID: "decode-v",
+			Plane:       PlaneDecoding,
+			SourcePath:  "evict-check",
+		})
+		if err != nil || rec.Status != HotReloadApplied {
+			t.Fatalf("reload %d: rec=%+v err=%v", i, rec, err)
+		}
+	}
+	if len(loader.closes) != 0 {
+		t.Fatalf("expected 0 closes before eviction, got %v", loader.closes)
+	}
+
+	rec, err := r.HotReload(ctx, HotReloadRequest{
+		ComponentID: "decode-v",
+		Plane:       PlaneDecoding,
+		SourcePath:  "evict-check-overflow",
+	})
+	if err != nil || rec.Status != HotReloadApplied {
+		t.Fatalf("overflow reload: rec=%+v err=%v", rec, err)
+	}
+	if len(loader.closes) != 1 || loader.closes[0] != "evict-check" {
+		t.Fatalf("expected evicted snapshot close [evict-check], got %v", loader.closes)
+	}
+}

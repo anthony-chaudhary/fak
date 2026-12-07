@@ -28,6 +28,7 @@ type guardAllowWatcher struct {
 	signature        func() (string, error)
 	onSignatureError func(context.Context) error
 
+	reloadMu        sync.Mutex
 	mu              sync.Mutex
 	lastGood        string
 	signatureFailed bool
@@ -118,8 +119,9 @@ func (w *guardAllowWatcher) Refresh(ctx context.Context) guardAllowWatchEvent {
 }
 
 func (w *guardAllowWatcher) reloadIfChanged(ctx context.Context, force bool) guardAllowWatchEvent {
-	w.mu.Lock()
-	defer w.mu.Unlock()
+	w.reloadMu.Lock()
+	defer w.reloadMu.Unlock()
+
 	sig, err := w.signature()
 	if err != nil {
 		detail := err.Error()
@@ -128,13 +130,19 @@ func (w *guardAllowWatcher) reloadIfChanged(ctx context.Context, force bool) gua
 				detail += "; fail-closed approval clear rejected: " + clearErr.Error()
 			}
 		}
+		w.mu.Lock()
 		w.signatureFailed = true
+		w.mu.Unlock()
 		e := guardAllowWatchEvent{Rejected: true, Detail: detail}
 		w.emit(e)
 		return e
 	}
+
+	w.mu.Lock()
 	force = force || w.signatureFailed
-	if !force && sig == w.lastGood {
+	unchanged := !force && sig == w.lastGood
+	w.mu.Unlock()
+	if unchanged {
 		return guardAllowWatchEvent{}
 	}
 	if w.reload == nil {
@@ -147,8 +155,10 @@ func (w *guardAllowWatcher) reloadIfChanged(ctx context.Context, force bool) gua
 		w.emit(e)
 		return e
 	}
+	w.mu.Lock()
 	w.signatureFailed = false
 	w.lastGood = sig
+	w.mu.Unlock()
 	e := guardAllowWatchEvent{Reloaded: true, Detail: "operator allow overlay reloaded"}
 	w.emit(e)
 	return e
