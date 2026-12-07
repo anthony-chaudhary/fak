@@ -57,7 +57,7 @@ Metal 7B forward actually delivers.
 | **5** | 392.1 | **47.2** | 9.4 |
 
 Decode batching is real but **sub-linear**: 5 agents share one weight-read per step, so aggregate
-throughput rises 17.4 → 47.2 t/s (**2.71×**, not the ideal 5×) — the weights are re-read once for
+throughput rises 17.4 → 47.2 t/s (**2.71×**, not the ideal 5×; the 17.4 denominator has no committed log, so only the 47.24 t/s side is backed by `experiments/session/macbook-m3pro-7b-batched-ctx.log:171`) — the weights are re-read once for
 five tokens until attention/compute catch up. Across the fleet's growing context the 5-way rate
 eases from **47.2 t/s @ 2k → 44.4 @ 5k → 41.9 @ 8k** (context sweep, same harness), so we use the
 context-averaged **~44 t/s** for the fleet decode floor below. (Measuring beat guessing here: a
@@ -109,9 +109,7 @@ harness `internal/model/bench_llamacpp_turn_agents.py --gguf <7b> --prefix 2048 
 
 ## What the fak kernel actually contributes (honest scoping — read before quoting)
 
-- **The 8.2 minutes is a *batching* result, not a fak-throughput miracle.** A tuned multi-tenant
-  server (`llama-server --parallel 5`, vLLM, SGLang) batches too and would hit the same ~8 min
-  (corrected 2026-12-07: no such run exists here, so that is struck; only llama-batched-bench B=5 was measured).
+- **The 8.2 minutes is a *batching* result, not a fak-throughput miracle.** (corrected 2026-12-07: the earlier sentence that a tuned multi-tenant server, such as `llama-server --parallel 5`, vLLM, or SGLang, would also hit the ~8 min figure is struck; no such run exists here, and only llama-batched-bench B=5 was measured).
   **fak is not faster than llama.cpp on raw t/s** (fak CPU decode 8.68 tok/s on a 16-token prompt vs
   llama.cpp Metal 17.41 tok/s at PP2048/TG512 on build 8200; placement, prompt length and build differ,
   so no ratio is claimed; `QWEN25-7B-RESULTS.md`). What fak adds is delivering the batched-fleet pattern **in one kernel,
