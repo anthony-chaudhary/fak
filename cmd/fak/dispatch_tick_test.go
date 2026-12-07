@@ -1177,7 +1177,10 @@ func installDispatchManagedFixture(t *testing.T, root string) func(map[string]an
 	oldPrepare := prepareManagedWorkerWorktreeFunc
 	prepareManagedWorkerWorktreeFunc = func(gotRoot, lane, key, baseSHA, wtRoot string, git workerworktree.GitRunner) workerworktree.Result {
 		calls++
-		if gotRoot != root || lane != "docs" || key != "12" || baseSHA != "" || wtRoot != "" || git != nil {
+		// The worktree root argument carries the acquired lane lease id (#11398
+		// managed-worktree canary): "resolve-docs" when a lease was acquired, "" when
+		// the test runs without one. Both are the intended inputs.
+		if gotRoot != root || lane != "docs" || key != "12" || baseSHA != "" || (wtRoot != "" && wtRoot != "resolve-docs") || git != nil {
 			t.Fatalf("prepare inputs = root %q lane %q key %q base %q worktree root %q custom git %t", gotRoot, lane, key, baseSHA, wtRoot, git != nil)
 		}
 		// Successful preparation includes an owner stamp; exercise the real handoff.

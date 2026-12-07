@@ -195,7 +195,10 @@ func TestRunOpencodeSessionFlags(t *testing.T) {
 		if code != 0 {
 			t.Fatalf("runOpencode exit = %d, stderr = %q", code, stderr.String())
 		}
-		want := []string{"opencode", "run", "--session", opencodeResumeTestSessionID, "status"}
+		// A bare direct launch binds the local model (3c4cbf061e), so the child gets a
+		// --model pin right after the resume flags. The operator passthrough after `--`
+		// must still reach the child verbatim at the tail.
+		want := []string{"opencode", "run", "--session", opencodeResumeTestSessionID, "--model", "fak/qwen-2.5-coder-32b-instruct", "status"}
 		if !slices.Equal(argv, want) {
 			t.Fatalf("child argv = %q, want %q", argv, want)
 		}
