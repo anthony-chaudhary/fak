@@ -10,6 +10,10 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/gateway"
+
+	// Registers the engine drivers (echo + the legacy "mock" alias) with the ABI.
+	// gateway.New(EngineID:"mock") fails without this link.
+	_ "github.com/anthony-chaudhary/fak/internal/engine"
 )
 
 const schema = "fak.dashboarddemo-selfcheck/1"
