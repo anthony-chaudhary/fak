@@ -3,6 +3,7 @@
 package devhandoff
 
 var Commands = []Command{
+	{Name: "agx-occupancy", Owner: "dev", Handler: "devcmd.RunAGXOccupancy", SourceOrigin: "internal/devcmd/agx_tools.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "allocation-check", Owner: "dev", Handler: "runAllocationCheck", SourceOrigin: "cmd/fak-dev/allocation_check.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "amd-gotchas", Owner: "dev", Handler: "devcmd.RunAMDGotchas", SourceOrigin: "internal/devcmd/amd_gotchas.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "amd-gpu-facts", Owner: "dev", Handler: "devcmd.RunAMDGPUFacts", SourceOrigin: "internal/devcmd/amd_gpu_facts.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
@@ -38,6 +39,7 @@ var Commands = []Command{
 	{Name: "cuda-gpudirect", Owner: "dev", Handler: "devcmd.RunCUDAGPUDirect", SourceOrigin: "internal/devcmd/cuda_gpudirect.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "customization-index", Owner: "dev", Handler: "devcmd.RunCustomizationIndex", SourceOrigin: "internal/devcmd/customization_index.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "decode-anatomy", Owner: "dev", Handler: "devcmd.RunDecodeAnatomy", SourceOrigin: "internal/devcmd/decode_anatomy.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
+	{Name: "extend-preflight", Owner: "dev", Handler: "devcmd.RunExtendPreflight", SourceOrigin: "internal/devcmd/extend_preflight.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "factory-migrate", Aliases: []string{"factorymigrate"}, Owner: "dev", Handler: "devcmd.RunFactoryMigrate", SourceOrigin: "internal/devcmd/factory_migrate.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "feature", Owner: "dev", Handler: "devcmd.RunFeature", SourceOrigin: "internal/devcmd/selfquery_commands.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "fleetcap", Owner: "dev", Handler: "devcmd.RunFleetcap", SourceOrigin: "internal/devcmd/fleetcap.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
@@ -51,6 +53,7 @@ var Commands = []Command{
 	{Name: "hostregress", Owner: "dev", Handler: "runHostRegress", SourceOrigin: "cmd/fak-dev/hostregress.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "hostsetup-bench", Owner: "dev", Handler: "devcmd.RunHostSetupBench", SourceOrigin: "internal/devcmd/hostsetup_bench.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "hostshare", Owner: "dev", Handler: "runHostShare", SourceOrigin: "cmd/fak-dev/hostshare.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
+	{Name: "hotpath-check", Owner: "dev", Handler: "runHotpathCheck", SourceOrigin: "cmd/fak-dev/hotpath_check.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "idea-scout", Owner: "dev", Handler: "devcmd.RunIdeaScout", SourceOrigin: "internal/devcmd/ideascout.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "index", Aliases: []string{"devindex"}, Owner: "dev", Handler: "devcmd.RunIndex", SourceOrigin: "internal/devcmd/index.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "inference-topology", Owner: "dev", Handler: "devcmd.RunInferenceTopology", SourceOrigin: "internal/devcmd/inference_topology.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
@@ -59,6 +62,7 @@ var Commands = []Command{
 	{Name: "kernel-oracle", Owner: "dev", Handler: "runKernelOracle", SourceOrigin: "cmd/fak-dev/kernel_oracle.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "launch-census", Owner: "dev", Handler: "devcmd.RunLaunchCensus", SourceOrigin: "internal/devcmd/launch_census.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "layoutcontract", Owner: "dev", Handler: "runLayoutContract", SourceOrigin: "cmd/fak-dev/layout_contract.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
+	{Name: "msl-audit", Owner: "dev", Handler: "devcmd.RunMSLAudit", SourceOrigin: "internal/devcmd/agx_tools.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "orient", Owner: "dev", Handler: "devcmd.RunOrient", SourceOrigin: "internal/devcmd/orient.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "packing-matrix", Owner: "dev", Handler: "runPackingMatrix", SourceOrigin: "cmd/fak-dev/packing_matrix.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "papers", Owner: "dev", Handler: "devcmd.RunPapers", SourceOrigin: "internal/devcmd/papers.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
@@ -72,6 +76,7 @@ var Commands = []Command{
 	{Name: "remote-launch", Owner: "dev", Handler: "runRemoteLaunch", SourceOrigin: "cmd/fak-dev/remote_launch.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "runtime-mem", Owner: "dev", Handler: "runRuntimeMem", SourceOrigin: "cmd/fak-dev/runtime_mem.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "sass-audit", Owner: "dev", Handler: "devcmd.RunSASSAudit", SourceOrigin: "internal/devcmd/sass_tools.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
+	{Name: "sass-corpus", Owner: "dev", Handler: "runSassCorpus", SourceOrigin: "cmd/fak-dev/sass_corpus.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "sass-gen-tables", Owner: "dev", Handler: "devcmd.RunSASSGenTables", SourceOrigin: "internal/devcmd/sass_tools.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "sass-probe", Owner: "dev", Handler: "devcmd.RunSASSProbe", SourceOrigin: "internal/devcmd/sass_tools.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},
 	{Name: "sessiondiag", Owner: "dev", Handler: "devcmd.RunSessionDiag", SourceOrigin: "internal/devcmd/sessiondiag.go", DispatchTarget: "fak-dev", SourceClass: "dev-only"},

@@ -103,6 +103,15 @@ var verbTiers = map[string]VerbTier{
 	"hook":               TierHidden,
 
 	// ---- dev: everything else — spelled `fak dev <verb>` once C2 lands ----
+	// Verbs newly dispatched without a tier row (C10 of the ci-fast triage):
+	// classified DEV per the default-to-dev rule above.
+	"actions":               TierDev,
+	"agx-occupancy":         TierDev,
+	"extend-preflight":      TierDev,
+	"hotpath-check":         TierDev,
+	"msl-audit":             TierDev,
+	"request-outcome":       TierDev,
+	"wavefuel":              TierDev,
 	"agents":                TierDev,
 	"architecture":          TierDev,
 	"audit-leak":            TierDev,

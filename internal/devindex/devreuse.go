@@ -46,6 +46,13 @@ var maintainerDevCommands = []string{
 	"agent-queue",
 	"agents",
 	"ailuminate",
+	"actions",
+	"agx-occupancy",
+	"extend-preflight",
+	"hotpath-check",
+	"msl-audit",
+	"request-outcome",
+	"wavefuel",
 	"internal",
 	// Host-only GGUF-vs-RCO-sidecar tensor audit (#14091): fak's own weight
 	// machinery, not a portable adopter pattern.
