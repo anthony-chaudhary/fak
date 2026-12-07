@@ -116,6 +116,18 @@ a pointer to its ladder. Adding a rung means adding a **real, citable** mileston
 invent a rung to flatter fak's position; the `OpSlug` cross-reference is unit-tested against
 the matrix so a ladder cannot claim a fak rung the tree does not back.
 
+## Generalized runtime seams
+
+Before writing model-specific optimization code, check existing verified model-agnostic runtime seams (`G-INF-01`..`G-INF-15`, `G-INF-17`, including Cascade Attention, `ExpertSlotPool`, VMM weight-keeper, `KVPageSnapshotStore`, low-bit KV dtypes, speculative verifier/governor, and live CUDA PTX kernel hot reload):
+
+```bash
+fak sota seams
+fak sota seams "cascade attention" --json
+fak sota seams internal/ggufload/kv_dtype.go
+```
+
+For measuring and retiring singular model/backend coupling, see [`docs/GENERALIZATION-DEBT-SCORECARD.md`](../GENERALIZATION-DEBT-SCORECARD.md) (`fak score generalization --json`).
+
 ## The rule the matrix encodes
 
 **Borrow a kernel only after the witness for the current path exists.** The reference is

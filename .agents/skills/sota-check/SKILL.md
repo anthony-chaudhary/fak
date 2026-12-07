@@ -34,7 +34,11 @@ as `internal/benchcatalog`). The human front door is
    ```bash
    fak sota <slug> --json > sota-<slug>.json
    fak sota <the-file-you-are-about-to-edit> --json > sota-path.json
+   fak sota seams <topic-or-file> --json > sota-seams.json
    ```
+   `fak sota seams` (or `fak sota seams` with no argument) surfaces verified model-agnostic
+   runtime seams (`G-INF-01`..`G-INF-15`, `G-INF-17`, including live CUDA PTX hot reload) so you reuse
+   existing generalized primitives instead of writing model-specific perf code.
    It reports the SOTA stack, `PrimaryLink`, chosen route, oracle, and named papers. `fak sota
    list` enumerates every operation. If the operation is NOT in the matrix, that is itself the
    finding - go to step 5. Persist a generated study note only through the separate explicit

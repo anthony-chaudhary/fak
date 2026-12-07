@@ -37,6 +37,8 @@ func runSota(stdout, stderr io.Writer, argv []string) int {
 		return sotaList(stdout, stderr, argv[1:])
 	case "milestones", "milestone", "ladder", "ladders":
 		return sotaMilestones(stdout, stderr, argv[1:])
+	case "seams", "seam", "generalized":
+		return sotaSeams(stdout, stderr, argv[1:])
 	case "-h", "--help", "help":
 		sotaUsage(stdout)
 		return 0
@@ -53,7 +55,10 @@ usage:
   fak sota <slug>            the full reference for one op (slug from the list)
   fak sota <file>            the op(s) whose kernel files match a path
   fak sota milestones [axis] the SOTA baseline milestone ladders (attention,
-                             batching, quantization, …) and which rung fak is on
+                             batching, quantization, ...) and which rung fak is on
+  fak sota seams [query|id|path] [--json]
+                             verified generalized runtime/perf seams to reuse
+                             before writing model-specific code
 
 Run this before hand-rolling a contraction  -  almost no op should be written
 from scratch. Each row's route says how to relate to the reference:
@@ -106,13 +111,14 @@ func sotaLookup(stdout, stderr io.Writer, arg string) int {
 	}
 
 	matches := sotaMatchPath(arg)
-	if len(matches) == 0 {
+	seams := sotamatrix.SeamsForPath(arg)
+	if len(matches) == 0 && len(seams) == 0 {
 		fmt.Fprintf(stderr, "fak sota: %q is not a known op slug and matches no kernel file.\n\n", arg)
 		fmt.Fprintln(stderr, "Available operations:")
 		for _, o := range sotamatrix.Operations() {
 			fmt.Fprintf(stderr, "  %s\n", o.Slug)
 		}
-		fmt.Fprintln(stderr, "\nRun `fak sota list` for the table, or `fak sota <slug>` for one op.")
+		fmt.Fprintln(stderr, "\nRun `fak sota list` for the table, `fak sota <slug>` for one op, or `fak sota seams` for generalized runtime seams.")
 		return 1
 	}
 
@@ -121,6 +127,17 @@ func sotaLookup(stdout, stderr io.Writer, arg string) int {
 			fmt.Fprintln(stdout)
 		}
 		sotaDetail(stdout, op)
+	}
+	if len(seams) > 0 {
+		if len(matches) > 0 {
+			fmt.Fprintln(stdout, "\nGeneralized runtime seams to reuse:")
+		}
+		for i, s := range seams {
+			if i > 0 || len(matches) > 0 {
+				fmt.Fprintln(stdout)
+			}
+			sotaSeamDetail(stdout, s)
+		}
 	}
 	return 0
 }
@@ -288,4 +305,80 @@ func sotaLadderDetail(w io.Writer, l sotamatrix.Ladder) {
 		fmt.Fprintf(w, "        ref: %s\n", r.Ref)
 	}
 	fmt.Fprintf(w, "\n  =>  fak is here    ->  next milestone to target\n")
+}
+
+func sotaSeams(stdout, stderr io.Writer, argv []string) int {
+	asJSON := false
+	var queryParts []string
+	for _, a := range argv {
+		switch {
+		case a == "--json" || a == "-json":
+			asJSON = true
+		case a == "-h" || a == "--help" || a == "help":
+			fmt.Fprintln(stdout, "usage: fak sota seams [query|id|path] [--json]")
+			return 0
+		case strings.HasPrefix(a, "-"):
+			fmt.Fprintf(stderr, "fak sota seams: unknown flag %q\n", a)
+			return 2
+		default:
+			queryParts = append(queryParts, a)
+		}
+	}
+
+	query := strings.TrimSpace(strings.Join(queryParts, " "))
+	if query == "" {
+		seams := sotamatrix.Seams()
+		if asJSON {
+			_ = writeIndentedJSONNoEscape(stdout, seams)
+			return 0
+		}
+		fmt.Fprintf(stdout, "%d generalized runtime seams - reuse before writing model-specific perf code.\n", len(seams))
+		fmt.Fprintln(stdout, "Tip: `fak sota seams <query|id|path>` for anchors, symbols, and reuse guidance.")
+		fmt.Fprintln(stdout)
+		tw := tabwriter.NewWriter(stdout, 0, 2, 2, ' ', 0)
+		fmt.Fprintln(tw, "ID\tSLUG\tRUNG\tCATEGORY\tSYMBOLS")
+		for _, s := range seams {
+			fmt.Fprintf(tw, "%s\t%s\t%s\t%s\t%s\n", s.ID, s.Slug, s.Rung, s.Category, truncate(strings.Join(s.Symbols, ", "), 52))
+		}
+		_ = tw.Flush()
+		return 0
+	}
+
+	if exact, ok := sotamatrix.SeamByKey(query); ok {
+		if asJSON {
+			_ = writeIndentedJSONNoEscape(stdout, []sotamatrix.GeneralizedSeam{exact})
+			return 0
+		}
+		sotaSeamDetail(stdout, exact)
+		return 0
+	}
+
+	matches := sotamatrix.MatchSeams(query)
+	if len(matches) == 0 {
+		fmt.Fprintf(stderr, "fak sota seams: no generalized seam matched %q.\n", query)
+		fmt.Fprintln(stderr, "Run `fak sota seams` to list all generalized runtime seams.")
+		return 1
+	}
+	if asJSON {
+		_ = writeIndentedJSONNoEscape(stdout, matches)
+		return 0
+	}
+	for i, s := range matches {
+		if i > 0 {
+			fmt.Fprintln(stdout)
+		}
+		sotaSeamDetail(stdout, s)
+	}
+	return 0
+}
+
+func sotaSeamDetail(w io.Writer, s sotamatrix.GeneralizedSeam) {
+	fmt.Fprintf(w, "%s  [%s / %s]\n", s.Title, s.ID, s.Slug)
+	fmt.Fprintf(w, "  category:  %s  (rung=%s)\n", s.Category, s.Rung)
+	fmt.Fprintf(w, "  symbols:   %s\n", strings.Join(s.Symbols, ", "))
+	fmt.Fprintf(w, "  anchors:   %s\n", strings.Join(s.Anchors, ", "))
+	fmt.Fprintf(w, "  reuse:     %s\n", s.WhenToReuse)
+	if len(s.OpSlugs) > 0 {
+		fmt.Fprintf(w, "  sota ops:  %s\n", strings.Join(s.OpSlugs, ", "))
+	}
 }
