@@ -2,6 +2,10 @@ package main
 
 import "os"
 
+// dispatchWindowlessHelperEnv gates the windowless spawn helper. It lives in this untagged
+// file because dispatchTestSubprocessHelpers references it on every GOOS.
+const dispatchWindowlessHelperEnv = "FAK_DISPATCH_WINDOWLESS_HELPER"
+
 func dispatchTestSubprocessHelpers() {
 	switch {
 	case os.Getenv("GO_WANT_ACCOUNTS_REG_HELPER") == "1":

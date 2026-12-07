@@ -51,7 +51,6 @@ const (
 	dispatchWindowlessStdoutMarker  = "fak-3597-worker-stdout"
 	dispatchWindowlessStderrMarker  = "fak-3597-worker-stderr"
 	dispatchWindowlessConsoleMarker = "fak-3597-worker-console="
-	dispatchWindowlessHelperEnv     = "FAK_DISPATCH_WINDOWLESS_HELPER"
 	dispatchWindowlessReleaseEnv    = "FAK_DISPATCH_WINDOWLESS_RELEASE"
 	dispatchCodexConsoleRoleEnv     = "FAK_DISPATCH_CODEX_CONSOLE_ROLE"
 	dispatchCodexConsoleLabelEnv    = "FAK_DISPATCH_CODEX_CONSOLE_LABEL"
