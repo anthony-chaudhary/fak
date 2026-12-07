@@ -74,7 +74,7 @@ func (a *Adjudicator) noteTestAuthorshipWithContext(ctx context.Context, p Polic
 	if a == nil || c == nil {
 		return
 	}
-	ticketLane := resolveTicketLane(ctx, p, c, a)
+	ticketLane := authorshipScope(ctx, p, c, a)
 	if c.TraceID == "" && ticketLane == "" {
 		return
 	}
@@ -102,22 +102,40 @@ func (a *Adjudicator) noteTestAuthorshipWithContext(ctx context.Context, p Polic
 	pathKey := testAuthorshipPathKey(resolved)
 	digest := testContentDigest(content)
 	entry := testAuthorship{dir: dir, digests: [2][sha256.Size]byte{digest, digest}}
-	storeKey := func(key testAuthorshipKey) {
+	storeKey := func(key testAuthorshipKey) bool {
 		if _, exists := a.testAuthored.Load(key); !exists {
 			if a.testAuthoredCount.Load() >= testAuthorshipLimit {
-				return
+				return false
 			}
 			a.testAuthoredCount.Add(1)
 		}
 		a.testAuthored.Store(key, entry)
+		return true
 	}
 	if c.TraceID != "" {
 		storeKey(testAuthorshipKey{trace: c.TraceID, path: pathKey})
 	}
 	if ticketLane != "" {
-		storeKey(testAuthorshipKey{ticketLane: ticketLane, path: pathKey})
-		storeTicketAuthorship(resolved, ticketLane, pathKey, entry.digests)
+		stored := storeKey(testAuthorshipKey{ticketLane: ticketLane, path: pathKey})
+		if stored || !strings.HasPrefix(ticketLane, laneScopePrefix) {
+			storeTicketAuthorship(resolved, ticketLane, pathKey, entry.digests)
+		}
 	}
+}
+
+const laneScopePrefix = "lane:"
+
+func authorshipScope(ctx context.Context, p Policy, c *abi.ToolCall, a *Adjudicator) string {
+	if t := resolveTicketLane(ctx, p, c, a); t != "" {
+		return t
+	}
+	if c == nil || c.TraceID == "" {
+		return ""
+	}
+	if lane := strings.ToLower(strings.TrimSpace(resolveLane(ctx, p, c, nil, a))); lane != "" {
+		return laneScopePrefix + lane
+	}
+	return ""
 }
 
 func (a *Adjudicator) retireTestAuthorship(key testAuthorshipKey) {
@@ -140,6 +158,9 @@ func (a *Adjudicator) bindRelocationCopies(c *abi.ToolCall, copies []string) {
 	for _, copyPath := range copies {
 		wanted[testAuthorshipPathKey(copyPath)] = true
 	}
+	for _, copyPath := range copies {
+		retireAllAuthorshipForPath(copyPath, testAuthorshipPathKey(copyPath))
+	}
 	a.testAuthored.Range(func(k, v any) bool {
 		key, keyOK := k.(testAuthorshipKey)
 		if !keyOK || !wanted[key.path] {
@@ -161,6 +182,9 @@ func (a *Adjudicator) bindRelocationCopies(c *abi.ToolCall, copies []string) {
 func (a *Adjudicator) resetTestAuthorship() {
 	a.testAuthored.Range(func(k, _ any) bool {
 		if key, ok := k.(testAuthorshipKey); ok {
+			if strings.HasPrefix(key.ticketLane, laneScopePrefix) {
+				retireTicketAuthorship(key.path, key.ticketLane, key.path)
+			}
 			a.retireTestAuthorship(key)
 		} else {
 			a.testAuthored.Delete(k)
@@ -200,7 +224,7 @@ func (a *Adjudicator) sessionAuthoredTestEditExemptWithContext(ctx context.Conte
 	if a == nil || c == nil {
 		return false
 	}
-	ticketLane := resolveTicketLane(ctx, p, c, a)
+	ticketLane := authorshipScope(ctx, p, c, a)
 	if c.TraceID == "" && ticketLane == "" {
 		return false
 	}
@@ -389,6 +413,29 @@ func loadTicketAuthorship(resolved, ticketLane, pathKey string) (testAuthorship,
 		copy(out.digests[i][:], b)
 	}
 	return out, true
+}
+
+func retireAllAuthorshipForPath(resolved, pathKey string) {
+	gitDir, ok := enclosingGitDir(resolved)
+	if !ok {
+		return
+	}
+	dir := filepath.Join(gitDir, "fak-test-authorship")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		recPath := filepath.Join(dir, e.Name())
+		data, err := os.ReadFile(recPath)
+		if err != nil {
+			continue
+		}
+		var rec ticketAuthorshipRecord
+		if json.Unmarshal(data, &rec) == nil && rec.Path == pathKey {
+			_ = os.Remove(recPath)
+		}
+	}
 }
 
 func retireTicketAuthorship(resolved, ticketLane, pathKey string) {

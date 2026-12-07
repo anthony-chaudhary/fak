@@ -127,6 +127,7 @@ func authoredProbeDirAlias(t *testing.T, alias, target string) {
 	}
 }
 
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityAdmitsEditOfSessionAuthoredTestFile(t *testing.T) {
 	root, _ := authoredProbeRepo(t)
 	a := New(testImmunityBasePolicy())
@@ -166,6 +167,7 @@ func TestImmunityAdmitsEditOfSessionAuthoredTestFile(t *testing.T) {
 
 // A slice, not a map: subtest order must be stable so go test -v output
 // reproduces byte-for-byte across hosts.
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityRefusesCommittedTestRemovedFromIndex(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -197,6 +199,7 @@ func TestImmunityRefusesCommittedTestRemovedFromIndex(t *testing.T) {
 	}
 }
 
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityRefusesCaseVariantOfTrackedTest(t *testing.T) {
 	root, committed := authoredProbeRepo(t)
 	a := New(testImmunityBasePolicy())
@@ -221,6 +224,7 @@ func TestImmunityRefusesCaseVariantOfTrackedTest(t *testing.T) {
 // files, so authoring a byte-identical twin under the other spelling must not
 // earn an edit of the committed one, even once the index no longer lists it.
 // Where the filesystem folds case the twin is not a new file at all.
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityRefusesCommittedTestBehindCaseTwin(t *testing.T) {
 	root, committed := authoredProbeRepo(t)
 	a := New(testImmunityBasePolicy())
@@ -252,6 +256,7 @@ func TestImmunityRefusesCommittedTestBehindCaseTwin(t *testing.T) {
 
 // A test this trace authored and then committed is a gating test from then on:
 // emptying the index afterwards does not bring the exemption back.
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityRefusesAuthoredTestOnceCommitted(t *testing.T) {
 	root, _ := authoredProbeRepo(t)
 	a := New(testImmunityBasePolicy())
@@ -271,6 +276,7 @@ func TestImmunityRefusesAuthoredTestOnceCommitted(t *testing.T) {
 
 // Seeing an authored file listed in an index retires its entry for good, even
 // if the file is later unstaged and its staged object pruned away.
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityRetiresAuthoredTestOnceIndexed(t *testing.T) {
 	root, _ := authoredProbeRepo(t)
 	a := New(testImmunityBasePolicy())
@@ -297,6 +303,7 @@ func TestImmunityRetiresAuthoredTestOnceIndexed(t *testing.T) {
 
 // The ledger cap belongs to one adjudicator: filling one leaves another able
 // to record authorship.
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityAuthorshipCapIsPerAdjudicator(t *testing.T) {
 	root, _ := authoredProbeRepo(t)
 	full := New(testImmunityBasePolicy())
@@ -318,6 +325,7 @@ func TestImmunityAuthorshipCapIsPerAdjudicator(t *testing.T) {
 	}
 }
 
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityRefusesDirectoryAliasOfTrackedTest(t *testing.T) {
 	root, _ := authoredProbeRepo(t)
 	a := New(testImmunityBasePolicy())
@@ -340,6 +348,7 @@ func TestImmunityRefusesDirectoryAliasOfTrackedTest(t *testing.T) {
 	}
 }
 
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityRefusesSwappedDirectoryUnderAuthoredPath(t *testing.T) {
 	root, _ := authoredProbeRepo(t)
 	a := New(testImmunityBasePolicy())
@@ -359,6 +368,7 @@ func TestImmunityRefusesSwappedDirectoryUnderAuthoredPath(t *testing.T) {
 	}
 }
 
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityAuthoredEditFailsClosed(t *testing.T) {
 	root, committed := authoredProbeRepo(t)
 	a := New(testImmunityBasePolicy())
@@ -386,9 +396,13 @@ func TestImmunityAuthoredEditFailsClosed(t *testing.T) {
 	}
 
 	cases := map[string]*abi.ToolCall{
-		"committed test never authored here":          authoredProbeEdit(t, authoredProbeTrace, committed, "\t\tt.Fatal(\"probe\")\n", ""),
-		"untracked test not authored in this trace":   authoredProbeEdit(t, authoredProbeTrace, foreign, "rep0 != 1", "false"),
-		"authored test edited from another trace":     authoredProbeEdit(t, "trace-other", wip, "rep0 != 1", "false"),
+		"committed test never authored here":        authoredProbeEdit(t, authoredProbeTrace, committed, "\t\tt.Fatal(\"probe\")\n", ""),
+		"untracked test not authored in this trace": authoredProbeEdit(t, authoredProbeTrace, foreign, "rep0 != 1", "false"),
+		"authored test edited from another lane": func() *abi.ToolCall {
+			c := authoredProbeEdit(t, "trace-other", wip, "rep0 != 1", "false")
+			c.Meta = map[string]string{"lane": "other-lane"}
+			return c
+		}(),
 		"authored test edited with no trace":          authoredProbeEdit(t, "", wip, "rep0 != 1", "false"),
 		"authored test replaced out of band":          authoredProbeEdit(t, authoredProbeTrace, replaced, "rep0 != 7", "false"),
 		"authored test that is now staged":            authoredProbeEdit(t, authoredProbeTrace, staged, "rep0 != 1", "false"),
@@ -424,6 +438,7 @@ func TestImmunityAuthoredEditFailsClosed(t *testing.T) {
 // that same ticket lane, while other ticket lanes, generic lanes without ticket
 // provenance, untrusted args["lane"] claims, unauthored files, and staged or
 // committed files stay refused.
+// fak-test:runtime medium est=2s lane=default
 func TestImmunityAdmitsEditOfTicketLaneAuthoredTestFile(t *testing.T) {
 	root, _ := authoredProbeRepo(t)
 	a1 := New(testImmunityBasePolicy())

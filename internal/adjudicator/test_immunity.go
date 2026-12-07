@@ -3,9 +3,12 @@ package adjudicator
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
@@ -478,6 +481,7 @@ func (a *Adjudicator) testImmunityVerdict(ctx context.Context, p Policy, c *abi.
 		return abi.Verdict{}, false
 	}
 
+	var shellCreate *abi.Verdict
 	for _, target := range targets {
 		if isTest, desc := IsTestImmunityTarget(target); isTest {
 			if newTestFileAuthorshipExempt(lowerTool, args, target) {
@@ -515,6 +519,26 @@ func (a *Adjudicator) testImmunityVerdict(ctx context.Context, p Policy, c *abi.
 			if lane == "" {
 				lane = "implementation"
 			}
+			if shellCreatesNewTestFile(args, target) {
+				if shellCreate == nil {
+					v := p.soften(abi.Verdict{
+						Kind:        abi.VerdictDeny,
+						Reason:      ReasonTestTamperRefused,
+						By:          "monitor",
+						Disposition: "RETRYABLE",
+						Payload:     abi.WitnessPayload{Claim: target},
+						Meta: map[string]string{
+							"rule":        "test_immunity",
+							"target":      target,
+							"lane":        lane,
+							"description": desc,
+							"fix":         shellTestCreationFix,
+						},
+					}, nil)
+					shellCreate = &v
+				}
+				continue
+			}
 			return p.soften(abi.Verdict{
 				Kind:    abi.VerdictDeny,
 				Reason:  ReasonTestTamperRefused,
@@ -531,7 +555,71 @@ func (a *Adjudicator) testImmunityVerdict(ctx context.Context, p Policy, c *abi.
 		}
 	}
 
+	if shellCreate != nil {
+		return *shellCreate, true
+	}
 	return abi.Verdict{}, false
+}
+
+const shellTestCreationFix = "Nothing was written: shell commands (heredoc, redirect, tee) cannot create test files. Create the new test file with the Write tool instead (file_path = the *_test.go path, content = the full test source), then retry. Writing a brand-new test file is allowed; editing an existing committed test is not."
+
+func shellCreatesNewTestFile(args map[string]any, target string) bool {
+	if _, isCmd := commandArg(args); !isCmd {
+		return false
+	}
+	if !strings.HasSuffix(strings.ToLower(filepath.ToSlash(filepath.Base(target))), "_test.go") {
+		return false
+	}
+	resolved := workspaceResolvedPath(target)
+	if resolved == "" {
+		return false
+	}
+	if _, err := os.Stat(resolved); !os.IsNotExist(err) {
+		return false
+	}
+	if shellDestroysOrMoves(args) {
+		return false
+	}
+	return !indexedOrUnknown(resolved)
+}
+
+var shellDestroyMovePattern = regexp.MustCompile(`(?i)(^|[\s;&|(])(rm|unlink|del|erase|rmdir|mv|move|rename|ren|git|remove-item|move-item|rename-item)([\s;&|)]|$)`)
+
+func shellDestroysOrMoves(args map[string]any) bool {
+	cmd, _ := commandArg(args)
+	return shellDestroyMovePattern.MatchString(cmd)
+}
+
+func headTracksOrUnknown(repoDir, resolved string) bool {
+	rel, err := filepath.Rel(repoDir, resolved)
+	if err != nil {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "ls-tree", "--name-only", "HEAD", "--", filepath.ToSlash(rel))
+	out, err := cmd.Output()
+	if err != nil {
+		return true
+	}
+	return strings.TrimSpace(string(out)) != ""
+}
+
+func indexedOrUnknown(resolved string) bool {
+	dir := filepath.Dir(resolved)
+	for {
+		if _, err := os.Lstat(filepath.Join(dir, ".git")); err == nil {
+			listed, err := gitIndexLists(dir, resolved, true)
+			if err != nil || listed || headTracksOrUnknown(dir, resolved) {
+				return true
+			}
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return false
+		}
+		dir = parent
+	}
 }
 
 // IsTestPath detects whether filePath represents a test file:
