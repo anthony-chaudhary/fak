@@ -53,13 +53,15 @@ func TestHotPathNext100Bug92_Dequantize1DFP4Bounds(t *testing.T) {
 		t.Fatalf("Dequantize1DFP4(n=17, codes=8) returned len=%d, want nil", len(got))
 	}
 
-	got17 := Dequantize1DFP4(codes[:9], scales, 17, 16)
-	if len(got17) != 17 {
-		t.Fatalf("Dequantize1DFP4(n=17, codes=9) len=%d, want 17", len(got17))
+	const n17 = 17
+	got17 := Dequantize1DFP4(codes[:9], scales, n17, 16)
+	if len(got17) != n17 {
+		t.Fatalf("Dequantize1DFP4(n=17, codes=9) len=%d, want %d", len(got17), n17)
 	}
-	got32 := Dequantize1DFP4(codes, scales, 32, 16)
-	if len(got32) != 32 {
-		t.Fatalf("Dequantize1DFP4(n=32) len=%d, want 32", len(got32))
+	const n32 = 32
+	got32 := Dequantize1DFP4(codes, scales, n32, 16)
+	if len(got32) != n32 {
+		t.Fatalf("Dequantize1DFP4(n=32) len=%d, want %d", len(got32), n32)
 	}
 	for i := range src {
 		if math.Abs(float64(got32[i]-src[i])) > 0.35 {

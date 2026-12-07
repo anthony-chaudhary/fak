@@ -842,7 +842,7 @@ func TestDefaultRequestTimeoutIsConservative(t *testing.T) {
 func TestSubjectIdentityDeduplicatesBytesAcrossCampaigns(t *testing.T) {
 	campaignA, campaignB := validCampaignPackets()
 	receipt := BindCampaignArms(campaignB, campaignA)
-	if !receipt.Accepted || receipt.Refusal != nil || len(receipt.Bindings) != 6 {
+	if !receipt.Accepted || receipt.Refusal != nil || len(receipt.Bindings) != len(campaignA.Arms)+len(campaignB.Arms) {
 		t.Fatalf("accepted binding receipt malformed: %+v", receipt)
 	}
 	for i, name := range []string{"fak-native", "llama.cpp", "mlx"} {

@@ -17,7 +17,7 @@ func TestV41Q8KeysByLayerOrderAndShape(t *testing.T) {
 	if fmt.Sprint(got[3]) != fmt.Sprint(want) {
 		t.Fatalf("layer 3 keys=%v want %v", got[3], want)
 	}
-	if len(got[7]) != 6 || got[7][5] != "l7.e1.p2" {
+	if len(got[7]) != len(want) || got[7][5] != "l7.e1.p2" {
 		t.Fatalf("layer 7 keys=%v", got[7])
 	}
 	if empty := v41Q8KeysByLayer(nil, 4, keyOf); len(empty) != 0 {

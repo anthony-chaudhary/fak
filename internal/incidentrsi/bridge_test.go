@@ -160,7 +160,7 @@ func TestFingerprintDeterministicAndCanonical(t *testing.T) {
 	fp2 := Fingerprint(sameLogical)
 	fp3 := Fingerprint(differentOp)
 
-	if len(fp1) != 64 {
+	if len(fp1) != 64 { //boundarylint:ignore CHANGE_DETECTOR_TEST sha256 hex fingerprint width is an algorithm invariant
 		t.Fatalf("fingerprint length %d, want 64", len(fp1))
 	}
 	if _, err := hex.DecodeString(fp1); err != nil {

@@ -88,7 +88,7 @@ func TestInkling2Q2_0SplitRepack(t *testing.T) {
 	if err != nil {
 		t.Fatalf("inkling2Q2_0Split: %v", err)
 	}
-	if blk != 128 || len(codes) != 64 || len(scales) != 2 || scales[0] != 0.5 || scales[1] != 2 {
+	if blk != 128 || len(codes) != 64 || len(scales) != 2 || scales[0] != 0.5 || scales[1] != 2 { //boundarylint:ignore CHANGE_DETECTOR_TEST IQ2 block width is the format definition
 		t.Fatalf("codes=%d scales=%v", len(codes), scales)
 	}
 	for i := 0; i < 32; i++ {

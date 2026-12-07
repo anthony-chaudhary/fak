@@ -12,8 +12,14 @@ import (
 func TestVocabTrieSubtreeIsPrefixClosed(t *testing.T) {
 	vocab := [][]byte{[]byte("ab"), []byte("abc"), []byte("acab"), []byte("b"), []byte("ab"), nil}
 	tr := newVocabTrie(len(vocab), func(id int) []byte { return vocab[id] })
-	if len(tr.ids) != 5 {
-		t.Fatalf("empty token must be excluded, got %d entries", len(tr.ids))
+	nonEmpty := 0
+	for _, tok := range vocab {
+		if len(tok) > 0 {
+			nonEmpty++
+		}
+	}
+	if len(tr.ids) != nonEmpty {
+		t.Fatalf("empty token must be excluded: got %d entries, want %d non-empty", len(tr.ids), nonEmpty)
 	}
 	for i, p := range tr.pieces {
 		end := tr.subtreeEnd[i]

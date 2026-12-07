@@ -36,7 +36,8 @@ func BenchmarkCanonical(b *testing.B) {
 
 func BenchmarkSearch(b *testing.B) {
 	store := b.TempDir()
-	for i := 0; i < 64; i++ {
+	const seeded = 64
+	for i := 0; i < seeded; i++ {
 		rec := Record{
 			Schema:   Schema,
 			Title:    fmt.Sprintf("receiptstore seed record %02d", i),
@@ -60,8 +61,8 @@ func BenchmarkSearch(b *testing.B) {
 		if err != nil {
 			b.Fatal(err)
 		}
-		if len(m) != 64 {
-			b.Fatalf("expected 64 matches, got %d", len(m))
+		if len(m) != seeded {
+			b.Fatalf("expected %d matches, got %d", seeded, len(m))
 		}
 	}
 }

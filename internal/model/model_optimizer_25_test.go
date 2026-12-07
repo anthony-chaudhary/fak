@@ -65,7 +65,7 @@ func TestNVFP4FP8BlockQDQ_Block16TwoLevelScale(t *testing.T) {
 	if err != nil {
 		t.Fatalf("QuantizeNVFP4Block16: %v", err)
 	}
-	if len(tensor.BlockScales) != 2 || len(tensor.PackedData) != 16 {
+	if len(tensor.BlockScales) != len(input)/16 || len(tensor.PackedData) != len(input)/2 {
 		t.Fatalf("unexpected packed lengths: scales=%d data=%d", len(tensor.BlockScales), len(tensor.PackedData))
 	}
 

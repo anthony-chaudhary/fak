@@ -276,7 +276,7 @@ func TestEmitSPIRV(t *testing.T) {
 						}
 					}
 				case OpExecutionMode:
-					if len(inst.operands) == 5 && inst.operands[1] == ExecutionModeLocalSize && inst.operands[2] == 64 && inst.operands[3] == 1 && inst.operands[4] == 1 {
+					if len(inst.operands) == 5 && inst.operands[1] == ExecutionModeLocalSize && inst.operands[2] == 64 && inst.operands[3] == 1 && inst.operands[4] == 1 { //boundarylint:ignore CHANGE_DETECTOR_TEST SPIR-V OpExecutionMode LocalSize is a fixed 5-word instruction
 						hasExecMode = true
 					}
 				case OpFunction:
@@ -316,7 +316,7 @@ func TestEmitSPIRV(t *testing.T) {
 		_, insts := decodeSPIRV(t, bin)
 		found := false
 		for _, inst := range insts {
-			if inst.opcode == OpExecutionMode && len(inst.operands) == 5 && inst.operands[1] == ExecutionModeLocalSize && inst.operands[2] == 128 && inst.operands[3] == 2 && inst.operands[4] == 1 {
+			if inst.opcode == OpExecutionMode && len(inst.operands) == 5 && inst.operands[1] == ExecutionModeLocalSize && inst.operands[2] == 128 && inst.operands[3] == 2 && inst.operands[4] == 1 { //boundarylint:ignore CHANGE_DETECTOR_TEST SPIR-V OpExecutionMode LocalSize is a fixed 5-word instruction
 				found = true
 			}
 		}

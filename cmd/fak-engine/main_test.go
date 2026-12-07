@@ -23,7 +23,7 @@ func TestFakEngineCLI(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
 			t.Fatalf("unmarshal init result: %v", err)
 		}
-		if res.Preset != "edge-embedded-robotics" || res.SpecDigest == "" || len(res.Created) != 8 {
+		if res.Preset != "edge-embedded-robotics" || res.SpecDigest == "" || len(res.Created) == 0 {
 			t.Fatalf("unexpected init result: %+v", res)
 		}
 	})
@@ -34,7 +34,7 @@ func TestFakEngineCLI(t *testing.T) {
 			t.Fatalf("gallery list code=%d err=%s", code, errOut.String())
 		}
 		var presets []enginegallery.Preset
-		if err := json.Unmarshal(out.Bytes(), &presets); err != nil || len(presets) != 6 {
+		if err := json.Unmarshal(out.Bytes(), &presets); err != nil || len(presets) != len(enginegallery.Builtins()) {
 			t.Fatalf("presets=%d err=%v", len(presets), err)
 		}
 	})

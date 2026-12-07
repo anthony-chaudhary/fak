@@ -76,7 +76,7 @@ func TestV41DeviceQ8RunStagedSerializesCalls(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			out, err := v41DeviceQ8RunStaged(&mu, stage, call, launch)
-			if err != nil || len(out) != 256 {
+			if err != nil || len(out) != call.Hidden {
 				t.Errorf("run: len=%d err=%v", len(out), err)
 			}
 		}()

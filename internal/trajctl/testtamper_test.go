@@ -57,11 +57,11 @@ diff --git a/keep_test.go b/keep_test.go
 -func TestDeletedFunc(t *testing.T) {}
 `
 	bad := AnalyzeDiffForTestTampering(tamperDiff)
-	if bad.Clean || len(bad.Findings) != 6 {
+	if bad.Clean || len(bad.Findings) != 4+1+1 {
 		t.Fatalf("expected 6 findings (4 skips + 1 deleted file + 1 deleted func), got %d: %+v", len(bad.Findings), bad.Findings)
 	}
 	badRow := TamperScoreRow("obj-1", bad, 200)
-	if badRow.Value != 0.0 || len(badRow.Evidence) != 6 {
+	if badRow.Value != 0.0 || len(badRow.Evidence) != len(bad.Findings) {
 		t.Fatalf("expected clamped 0.0 score with 6 evidence refs, got %+v", badRow)
 	}
 }

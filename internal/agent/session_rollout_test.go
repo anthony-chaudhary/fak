@@ -26,7 +26,7 @@ func TestSessionRolloutImportParser(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseCodexRollout unexpected error: %v", err)
 		}
-		if got.Meta.ID != "codex-sess-1" || got.Meta.CWD != "/work/fak" || got.Meta.Originator != "codex-tui" || got.Meta.CLIVersion != "0.148.0" || got.Meta.ModelProvider != "openai" {
+		if got.Meta.ID != "codex-sess-1" || got.Meta.CWD != "/work/fak" || got.Meta.Originator != "codex-tui" || got.Meta.CLIVersion != "0.148.0" || got.Meta.ModelProvider != "openai" { //boundarylint:ignore CHANGE_DETECTOR_TEST fixture round-trip: the CLI version literal is written into the input and parsed back, not a release pin
 			t.Fatalf("unexpected Meta: %+v", got.Meta)
 		}
 		if !got.MetaTimestamp.Equal(time.Date(2026, 8, 21, 0, 1, 0, 0, time.UTC)) {

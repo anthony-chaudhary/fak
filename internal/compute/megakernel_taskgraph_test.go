@@ -128,7 +128,7 @@ func TestMegakernelTaskgraph(t *testing.T) {
 	})
 	t.Run("DescriptorLayoutIs32Int32", func(t *testing.T) {
 		d := mkBuild(mkOpScale, 1, 2, 3, 4, 5, 6, 7)
-		if len(d) != 32 || d[0] != mkOpScale || d[7] != 7 || d[8] != 0 || d[31] != 0 {
+		if len(d) != 32 || d[0] != mkOpScale || d[7] != 7 || d[8] != 0 || d[31] != 0 { //boundarylint:ignore CHANGE_DETECTOR_TEST megakernel descriptor is a fixed 32-word ABI record
 			t.Fatalf("descriptor = %v", d)
 		}
 	})

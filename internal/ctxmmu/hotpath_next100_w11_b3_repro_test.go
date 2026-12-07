@@ -210,9 +210,10 @@ func TestHotPathNext100Bug120_PagedStoreStageUpdateEnforcesMaxBytes(t *testing.T
 		s := NewPagedStore(100, 10)
 		s.Stage("d1", make([]byte, 50))
 		s.Stage("d2", make([]byte, 50))
-		s.Stage("d1", make([]byte, 80))
-		if got := s.Bytes(); got > 100 || got != 80 {
-			t.Fatalf("s.Bytes() = %d, want 80 (<= 100)", got)
+		d1Bytes := make([]byte, 80)
+		s.Stage("d1", d1Bytes)
+		if got := s.Bytes(); got > 100 || got != int64(len(d1Bytes)) {
+			t.Fatalf("s.Bytes() = %d, want %d (<= 100)", got, len(d1Bytes))
 		}
 		if s.Len() != 1 {
 			t.Fatalf("s.Len() = %d, want 1", s.Len())
@@ -220,7 +221,7 @@ func TestHotPathNext100Bug120_PagedStoreStageUpdateEnforcesMaxBytes(t *testing.T
 		if _, ok := s.Get("d2"); ok {
 			t.Fatalf("expected d2 to be evicted when d1 grew to 80 bytes")
 		}
-		if got, ok := s.Get("d1"); !ok || len(got) != 80 {
+		if got, ok := s.Get("d1"); !ok || len(got) != len(d1Bytes) {
 			t.Fatalf("Get(d1) = (len=%d, ok=%v), want (80, true)", len(got), ok)
 		}
 	})
@@ -242,14 +243,15 @@ func TestHotPathNext100Bug120_PagedStoreStageUpdateEnforcesMaxBytes(t *testing.T
 		s.Stage("pinned", make([]byte, 40))
 		s.Pin("pinned")
 		s.Stage("unpinned", make([]byte, 40))
-		s.Stage("pinned", make([]byte, 90))
-		if got := s.Bytes(); got != 90 {
-			t.Fatalf("s.Bytes() = %d, want 90", got)
+		pinnedBytes := make([]byte, 90)
+		s.Stage("pinned", pinnedBytes)
+		if got := s.Bytes(); got != int64(len(pinnedBytes)) {
+			t.Fatalf("s.Bytes() = %d, want %d", got, len(pinnedBytes))
 		}
 		if _, ok := s.Get("unpinned"); ok {
 			t.Fatalf("expected unpinned entry to be evicted")
 		}
-		if got, ok := s.Get("pinned"); !ok || len(got) != 90 {
+		if got, ok := s.Get("pinned"); !ok || len(got) != len(pinnedBytes) {
 			t.Fatalf("Get(pinned) = (len=%d, ok=%v), want (90, true)", len(got), ok)
 		}
 	})

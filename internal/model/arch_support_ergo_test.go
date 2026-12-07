@@ -80,7 +80,7 @@ func TestErgoConfigParseAndHybridCadence(t *testing.T) {
 		t.Fatalf("NumKVAttentionHeads=%d NumKVHeads=%d, want 8/8", cfg.NumKVAttentionHeads, cfg.NumKVHeads)
 	}
 
-	if len(cfg.LayerTypes) != 64 || len(cfg.Window) != 64 || len(cfg.RopeDimPerLayer) != 64 || len(cfg.RopeThetaPerLayer) != 64 {
+	if len(cfg.LayerTypes) != cfg.NumLayers || len(cfg.Window) != cfg.NumLayers || len(cfg.RopeDimPerLayer) != cfg.NumLayers || len(cfg.RopeThetaPerLayer) != cfg.NumLayers {
 		t.Fatalf("derived slice lens = layer_types:%d window:%d rope_dim:%d rope_theta:%d, want all 64",
 			len(cfg.LayerTypes), len(cfg.Window), len(cfg.RopeDimPerLayer), len(cfg.RopeThetaPerLayer))
 	}

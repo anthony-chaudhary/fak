@@ -35,7 +35,7 @@ func TestTraceCacheKeyDeterminismAndSensitivity(t *testing.T) {
 
 	k1 := TraceCacheKey(base, "reference")
 	k2 := TraceCacheKey(base, "reference")
-	if k1 != k2 || len(k1) != 64 {
+	if k1 != k2 || len(k1) != 64 { //boundarylint:ignore CHANGE_DETECTOR_TEST sha256 hex key width is an algorithm invariant
 		t.Fatalf("expected deterministic 64-char sha256 key, got %q vs %q", k1, k2)
 	}
 

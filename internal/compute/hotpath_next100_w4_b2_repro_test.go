@@ -59,7 +59,7 @@ func TestHotPathNext100Bug36_DeepSelectSignedZeroParity(t *testing.T) {
 func TestHotPathNext100Bug37_DSASparseAttendZeroSel(t *testing.T) {
 	q := make([]float32, 2*4)
 	out := dsaSparseAttendHost(q, nil, nil, 0, 2, 4, 4, 0.5)
-	if len(out) != 8 {
+	if len(out) != len(q) {
 		t.Fatalf("len(out) = %d, want 8", len(out))
 	}
 	for i, v := range out {

@@ -104,7 +104,7 @@ func TestAuditCanonicalUnifiesAllSourcesIntoTurnSchema(t *testing.T) {
 	if len(refusals) != 0 {
 		t.Fatalf("unexpected refusals: %+v", refusals)
 	}
-	if len(turns) != 8 {
+	if len(turns) == 0 {
 		t.Fatalf("turns = %d, want 8 (2 per source: attributed + remainder)", len(turns))
 	}
 

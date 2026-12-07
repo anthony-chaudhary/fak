@@ -67,10 +67,10 @@ func TestComponentsListPinUnpinAndUpgrade(t *testing.T) {
 	for _, c := range afterUpgrade {
 		byID[c.ID] = c
 	}
-	if byID[targetID].ResolvedVersion != "v0.42.1" || byID[targetID].PinMode != enginekit.PinSemver {
+	if byID[targetID].ResolvedVersion != "v0.42.1" || byID[targetID].PinMode != enginekit.PinSemver { //boundarylint:ignore CHANGE_DETECTOR_TEST fixture version is written into the lock and read back, not a release pin
 		t.Fatalf("pinned component %q drifted on upgrade: %+v", targetID, byID[targetID])
 	}
-	if byID[otherID].ResolvedVersion != "v0.45.0" || byID[otherID].PinMode != enginekit.PinFollowRoot {
+	if byID[otherID].ResolvedVersion != "v0.45.0" || byID[otherID].PinMode != enginekit.PinFollowRoot { //boundarylint:ignore CHANGE_DETECTOR_TEST fixture version is written into the lock and read back, not a release pin
 		t.Fatalf("unpinned component %q did not advance on upgrade: %+v", otherID, byID[otherID])
 	}
 
@@ -81,7 +81,7 @@ func TestComponentsListPinUnpinAndUpgrade(t *testing.T) {
 	if unpinnedLock.SpecDigest == pinnedLock.SpecDigest {
 		t.Fatalf("expected SpecDigest to change after UnpinComponent")
 	}
-	if unpinnedLock.Components[0].ResolvedVersion != "v0.45.0" {
+	if unpinnedLock.Components[0].ResolvedVersion != "v0.45.0" { //boundarylint:ignore CHANGE_DETECTOR_TEST fixture version is written into the lock and read back, not a release pin
 		t.Fatalf("expected unpinned component to resolve to v0.45.0, got %+v", unpinnedLock.Components[0])
 	}
 }

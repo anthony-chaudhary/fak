@@ -28,8 +28,8 @@ func TestStartupProfilePhaseAccounting(t *testing.T) {
 	if snap.SchemaVersion != StartupProfileSchema {
 		t.Fatalf("schema = %q, want %q", snap.SchemaVersion, StartupProfileSchema)
 	}
-	if len(snap.Phases) != 8 {
-		t.Fatalf("phases = %d, want 8", len(snap.Phases))
+	if len(snap.Phases) != len(canonicalStartupPhases) {
+		t.Fatalf("phases = %d, want %d", len(snap.Phases), len(canonicalStartupPhases))
 	}
 
 	wantOrder := []string{
@@ -76,7 +76,7 @@ func TestStartupProfilePhaseAccounting(t *testing.T) {
 	if err := json.Unmarshal(buf.Bytes(), &decoded); err != nil {
 		t.Fatalf("Unmarshal: %v", err)
 	}
-	if len(decoded.Phases) != 8 || decoded.SchemaVersion != StartupProfileSchema {
+	if len(decoded.Phases) != len(canonicalStartupPhases) || decoded.SchemaVersion != StartupProfileSchema {
 		t.Fatalf("decoded summary mismatch: %+v", decoded)
 	}
 }

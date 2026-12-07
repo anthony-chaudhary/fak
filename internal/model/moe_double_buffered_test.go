@@ -574,11 +574,12 @@ func TestMoEDoubleBuffered_BandwidthPartitionOverlap(t *testing.T) {
 		t.Fatalf("total partitioned experts = %d, want 8", len(plan.HostFetches)+len(plan.CPUExperts))
 	}
 
-	out, err := p.ExecutePrefill(context.Background(), make([]float32, 8))
+	in := make([]float32, 8)
+	out, err := p.ExecutePrefill(context.Background(), in)
 	if err != nil {
 		t.Fatalf("ExecutePrefill: %v", err)
 	}
-	if len(out) != 8 || out[0] <= 0 {
+	if len(out) != len(in) || out[0] <= 0 {
 		t.Fatalf("unexpected ExecutePrefill output with CPU miss co-execution: %v", out)
 	}
 	stats := p.Stats()

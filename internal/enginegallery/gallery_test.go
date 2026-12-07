@@ -19,8 +19,8 @@ var expectedPresetIDs = []string{
 
 func TestBuiltinsAndSpecs(t *testing.T) {
 	presets := Builtins()
-	if len(presets) != 6 {
-		t.Fatalf("got %d presets, want 6", len(presets))
+	if len(presets) != len(builtins) {
+		t.Fatalf("got %d presets, want %d (every builtin)", len(presets), len(builtins))
 	}
 	if err := Validate(presets); err != nil {
 		t.Fatalf("Validate: %v", err)

@@ -43,8 +43,8 @@ func TestAGXArchLookupAndNormalization(t *testing.T) {
 
 func TestAGXKnownArchesInvariants(t *testing.T) {
 	arches := KnownAGXArches()
-	if len(arches) != 16 {
-		t.Fatalf("len(KnownAGXArches()) = %d, want 16", len(arches))
+	if len(arches) != len(agxArches) {
+		t.Fatalf("len(KnownAGXArches()) = %d, want %d (every table entry)", len(arches), len(agxArches))
 	}
 	for _, a := range arches {
 		if a.SIMDWidth != 32 {

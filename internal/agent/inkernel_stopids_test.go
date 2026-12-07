@@ -32,7 +32,8 @@ func TestStopIDsUnionsChatMLSpecialsAndConfigEOS(t *testing.T) {
 	}
 
 	stops := StopIDs(tok, model.Config{EOSTokenID: 7, EOSTokenIDs: []int{9, 0, -1}})
-	for _, id := range []int{100, 101, 7, 9, 0} {
+	wantStops := []int{100, 101, 7, 9, 0}
+	for _, id := range wantStops {
 		if !stops[id] {
 			t.Fatalf("StopIDs missing id %d: %v", id, stops)
 		}
@@ -44,7 +45,7 @@ func TestStopIDsUnionsChatMLSpecialsAndConfigEOS(t *testing.T) {
 	if stops[102] {
 		t.Fatalf("StopIDs treated a non-terminator special as a stop: %v", stops)
 	}
-	if len(stops) != 5 {
+	if len(stops) != len(wantStops) {
 		t.Fatalf("StopIDs = %v, want exactly the two specials plus the three config eos ids", stops)
 	}
 

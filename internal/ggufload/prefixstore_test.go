@@ -104,7 +104,8 @@ func TestKVPageSnapshotStoreMultiLayoutAndV2DiskCodec(t *testing.T) {
 	for _, tc := range layouts {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			s1 := makeTestSnapshot(tc.layout, seqTokens(8, 100), 11)
+			snapTokens := seqTokens(8, 100)
+			s1 := makeTestSnapshot(tc.layout, snapTokens, 11)
 			encoded, err := EncodeKVPageSnapshotSlabV2(s1)
 			if err != nil {
 				t.Fatalf("EncodeKVPageSnapshotSlabV2: %v", err)
@@ -113,7 +114,7 @@ func TestKVPageSnapshotStoreMultiLayoutAndV2DiskCodec(t *testing.T) {
 			if err != nil {
 				t.Fatalf("DecodeKVPageSnapshotSlab: %v", err)
 			}
-			if len(decoded.Layers) != tc.layout.Layers || len(decoded.Tokens) != 8 {
+			if len(decoded.Layers) != tc.layout.Layers || len(decoded.Tokens) != len(snapTokens) {
 				t.Fatalf("decoded shape mismatch: layers=%d tokens=%d", len(decoded.Layers), len(decoded.Tokens))
 			}
 
@@ -141,7 +142,7 @@ func TestKVPageSnapshotStoreMultiLayoutAndV2DiskCodec(t *testing.T) {
 			}
 
 			hit := st.Lookup(append(append([]int(nil), t1...), 999))
-			if hit == nil || len(hit.Tokens) != 8 {
+			if hit == nil || len(hit.Tokens) != len(t1) {
 				t.Fatalf("expected disk hit for t1, got %v", hit)
 			}
 			if stats2 := st.Stats(); stats2.DiskHits != 1 || stats2.Hits != 1 {

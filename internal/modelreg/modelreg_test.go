@@ -447,7 +447,7 @@ func TestModelReg70BAlias(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ParseURI(%q): %v", got, err)
 		}
-		if len(ref.Revision) != 40 {
+		if len(ref.Revision) != 40 { //boundarylint:ignore CHANGE_DETECTOR_TEST git revision is a 40-hex SHA-1 width
 			t.Fatalf("70B tier revision = %q, want 40-char immutable commit SHA", ref.Revision)
 		}
 		pin, ok := PinnedArtifact(got)
@@ -497,7 +497,7 @@ func TestSmallTurnkeyTiersAreQwen38OrNewer(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseURI(%q): %v", got, err)
 			}
-			if len(ref.Revision) != 40 {
+			if len(ref.Revision) != 40 { //boundarylint:ignore CHANGE_DETECTOR_TEST git revision is a 40-hex SHA-1 width
 				t.Fatalf("Resolve(%q) revision = %q, want 40-char immutable commit SHA", alias, ref.Revision)
 			}
 			pin, ok := PinnedArtifact(got)

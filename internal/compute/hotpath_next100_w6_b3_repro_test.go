@@ -124,8 +124,9 @@ func TestHotPathNext100Bug60_APUUnifiedBufferSliceOverflow(t *testing.T) {
 	if err != nil || len(emptyEnd) != 0 {
 		t.Fatalf("Slice(64, 0) = (%d bytes, %v), want (0 bytes, nil)", len(emptyEnd), err)
 	}
-	valid, err := buf.Slice(16, 48)
-	if err != nil || len(valid) != 48 {
+	const validLen = 48
+	valid, err := buf.Slice(16, validLen)
+	if err != nil || len(valid) != validLen {
 		t.Fatalf("Slice(16, 48) = (%d bytes, %v), want (48 bytes, nil)", len(valid), err)
 	}
 }

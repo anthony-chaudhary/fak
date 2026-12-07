@@ -86,11 +86,12 @@ func TestSegmentCacheZeroAllocLookup(t *testing.T) {
 	tok := memoTestTokenizer(t, 256)
 	c := NewSegmentCache(0, 0)
 	key := strings.Repeat("segment cache lookup key ", 32)
-	c.put(tok, key, []int{1, 2, 3, 4, 5})
+	wantIDs := []int{1, 2, 3, 4, 5}
+	c.put(tok, key, wantIDs)
 
 	hitAllocs := testing.AllocsPerRun(100, func() {
 		ids, ok := c.get(tok, key)
-		if !ok || len(ids) != 5 {
+		if !ok || len(ids) != len(wantIDs) {
 			t.Fatalf("get hit failed: ok=%t len=%d", ok, len(ids))
 		}
 	})
@@ -163,16 +164,17 @@ func TestSegmentCacheConcurrentAccess(t *testing.T) {
 func BenchmarkSegmentCache(b *testing.B) {
 	tok := &Tokenizer{}
 	c := NewSegmentCache(0, 0)
+	segIDs := []int{1, 2, 3, 4, 5, 6, 7, 8}
 	keys := make([]string, 64)
 	for i := range keys {
 		keys[i] = fmt.Sprintf("system-prompt-segment-%03d: %s", i, strings.Repeat("token ", 64))
-		c.put(tok, keys[i], []int{1, 2, 3, 4, 5, 6, 7, 8})
+		c.put(tok, keys[i], segIDs)
 	}
 	b.Run("HitSerial", func(b *testing.B) {
 		b.ResetTimer()
 		for i := 0; i < b.N; i++ {
 			ids, ok := c.get(tok, keys[i&63])
-			if !ok || len(ids) != 8 {
+			if !ok || len(ids) != len(segIDs) {
 				b.Fatal("cache miss")
 			}
 		}
@@ -183,7 +185,7 @@ func BenchmarkSegmentCache(b *testing.B) {
 			i := 0
 			for pb.Next() {
 				ids, ok := c.get(tok, keys[i&63])
-				if !ok || len(ids) != 8 {
+				if !ok || len(ids) != len(segIDs) {
 					b.Fatal("cache miss")
 				}
 				i++

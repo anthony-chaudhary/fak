@@ -124,7 +124,7 @@ func TestWiredGatedExecutionPaths(t *testing.T) {
 		if len(res.Points) != 1 || res.Points[0].Errors != 0 {
 			t.Fatalf("unexpected result: %+v", res.Points)
 		}
-		if len(gotPrompt) != 16 {
+		if len(gotPrompt) != 16 { //boundarylint:ignore CHANGE_DETECTOR_TEST hashid block encoding is a fixed 16-char width
 			t.Fatalf("expected 16-char hashid block prompt, got %q (len %d)", gotPrompt, len(gotPrompt))
 		}
 	})

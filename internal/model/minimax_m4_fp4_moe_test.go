@@ -12,8 +12,8 @@ func TestMiniMaxM4FP4BlockRoundTrip(t *testing.T) {
 			-0.5, -1, -1.5, -2, -3, -4, -6, 0,
 		}
 		codes, scales := Quantize1DFP4Block(src)
-		if len(codes) != 8 {
-			t.Fatalf("codes len = %d, want 8", len(codes))
+		if len(codes) != len(src)/2 {
+			t.Fatalf("codes len = %d, want len(src)/2 packed nibble bytes = %d", len(codes), len(src)/2)
 		}
 		if len(scales) != 1 || scales[0] != 1.0 {
 			t.Fatalf("scales = %v, want [1]", scales)

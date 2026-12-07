@@ -467,7 +467,7 @@ func TestProductLockV2_CanonicalLF(t *testing.T) {
 
 func TestPinnedAdaptersV2_AllFiveHarnesses(t *testing.T) {
 	pins := PinnedAdaptersV2()
-	if len(pins) != 5 {
+	if len(pins) != len(pinnedHarnessNamesV2) {
 		t.Fatalf("PinnedAdaptersV2 len = %d, want 5", len(pins))
 	}
 	wantHarnesses := map[string]bool{"codex": true, "claude": true, "opencode": true, "antigravity": true, "pi": true}

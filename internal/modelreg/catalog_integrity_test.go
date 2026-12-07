@@ -27,7 +27,7 @@ func TestCatalogIntegrityStandardTiers(t *testing.T) {
 			if err != nil {
 				t.Fatalf("ParseURI(%q): %v", resolved, err)
 			}
-			if len(ref.Revision) != 40 {
+			if len(ref.Revision) != 40 { //boundarylint:ignore CHANGE_DETECTOR_TEST git revision is a 40-hex SHA-1 width
 				t.Fatalf("revision %q is not a 40-char commit SHA", ref.Revision)
 			}
 		})

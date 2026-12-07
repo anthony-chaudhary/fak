@@ -29,7 +29,8 @@ func TestV41StaticPlacementPlannerBytes(t *testing.T) {
 	if err != nil {
 		t.Fatalf("plan: %v", err)
 	}
-	if want := 5; len(plan.DeviceLayers) != want {
+	wantDeviceLayers := []int{0, 1, 2, 3, 4}
+	if want := len(wantDeviceLayers); len(plan.DeviceLayers) != want {
 		t.Fatalf("device layers = %d, want %d", len(plan.DeviceLayers), want)
 	}
 	if plan.DeviceRoutedBytes != 10*gib {
@@ -44,7 +45,7 @@ func TestV41StaticPlacementPlannerBytes(t *testing.T) {
 	if plan.DeviceBudgetBytes != 10*gib {
 		t.Fatalf("budget = %d, want %d", plan.DeviceBudgetBytes, 10*gib)
 	}
-	if !reflect.DeepEqual(plan.DeviceLayers, []int{0, 1, 2, 3, 4}) {
+	if !reflect.DeepEqual(plan.DeviceLayers, wantDeviceLayers) {
 		t.Fatalf("device layers = %v", plan.DeviceLayers)
 	}
 }

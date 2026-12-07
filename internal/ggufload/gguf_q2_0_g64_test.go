@@ -73,7 +73,7 @@ func TestQ2_0G64DequantAndSplit(t *testing.T) {
 		}
 	}
 	codes, scales, blk, err := inkling2Q2_0Split(TensorQ2_0G64, raw, 1, 128)
-	if err != nil || blk != 64 || len(codes) != 32 || len(scales) != 2 || scales[0] != 0.5 || scales[1] != 2 {
+	if err != nil || blk != 64 || len(codes) != 32 || len(scales) != 2 || scales[0] != 0.5 || scales[1] != 2 { //boundarylint:ignore CHANGE_DETECTOR_TEST Q2_0 block width (g64) is the format definition
 		t.Fatalf("split: blk=%d codes=%d scales=%v err=%v", blk, len(codes), scales, err)
 	}
 	for i := 0; i < 16; i++ {

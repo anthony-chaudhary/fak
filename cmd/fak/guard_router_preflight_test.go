@@ -32,7 +32,7 @@ func newProofRouterServer(t *testing.T, serverKey string, legacyHealthOnly bool)
 		case "/healthz":
 			if serverKey != "" {
 				if encoded := r.Header.Get(routerAuthChallengeHeader); encoded != "" {
-					if nonce, err := base64.StdEncoding.DecodeString(encoded); err == nil && len(nonce) == 32 {
+					if nonce, err := base64.StdEncoding.DecodeString(encoded); err == nil && len(nonce) == 32 { //boundarylint:ignore CHANGE_DETECTOR_TEST HMAC challenge nonce is a fixed 32-byte width
 						mac := hmac.New(sha256.New, []byte(serverKey))
 						_, _ = mac.Write([]byte(routerAuthProofDomain))
 						_, _ = mac.Write(nonce)

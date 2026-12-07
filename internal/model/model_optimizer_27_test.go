@@ -63,8 +63,8 @@ func TestModelOptimizer27FusedMoEPlanAndExecute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExecuteFusedMoEPlan: %v", err)
 	}
-	if len(out) != 6 {
-		t.Fatalf("out len=%d, want 6", len(out))
+	if len(out) != len(hidden) {
+		t.Fatalf("out len=%d, want len(hidden)=%d", len(out), len(hidden))
 	}
 	silu := func(x float64) float64 { return x / (1 + math.Exp(-x)) }
 	wantTok0Dim0 := float32(0.7*silu(1)*1 + 0.3*silu(3)*1)

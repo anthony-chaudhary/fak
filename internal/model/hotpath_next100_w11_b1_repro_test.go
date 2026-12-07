@@ -276,7 +276,7 @@ func TestHotPathNext100Bug109_GLM5NextKDAConvWidthOneStep(t *testing.T) {
 		-1.0, 0.5, 1.5, -2.0,
 	}
 	prefill := f.Prefill(seq, 2, nil)
-	if len(prefill) != 8 {
+	if len(prefill) != len(seq) {
 		t.Fatalf("Prefill len = %d, want 8", len(prefill))
 	}
 	for tIdx := 0; tIdx < 2; tIdx++ {

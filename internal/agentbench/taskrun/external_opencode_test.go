@@ -175,7 +175,7 @@ func TestExternalOpenCodeTask(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if receipt.Harness != HarnessOpenCode || len(receipt.Tasks) != 6 {
+	if receipt.Harness != HarnessOpenCode || len(receipt.Tasks) != len(FrozenTaskIDs()) {
 		t.Fatalf("receipt harness=%q tasks=%d", receipt.Harness, len(receipt.Tasks))
 	}
 	want := map[string]bool{"retry-delay-base250": true}

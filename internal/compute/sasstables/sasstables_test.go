@@ -69,7 +69,7 @@ func (o syntheticFADDOracle) Disassemble(_ context.Context, _ string, word Word1
 
 func TestSeedVocabulary(t *testing.T) {
 	vocab := SeedVocabulary()
-	if len(vocab) != 28 {
+	if len(vocab) != len(seedVocabulary) {
 		t.Fatalf("expected 28 seed ops, got %d", len(vocab))
 	}
 	seen := make(map[string]bool, len(vocab))

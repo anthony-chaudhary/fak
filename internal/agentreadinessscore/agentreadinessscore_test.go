@@ -425,8 +425,8 @@ func TestHonestyLedgerKpi(t *testing.T) {
 		many[i] = "docs/claims/x.md:1: EXPOSURE_UNDECLARED: unclosed"
 	}
 	uncapped := kpiHonestyLedger(true, 12, many)
-	if len(uncapped.Defects) != 12 {
-		t.Errorf("honesty_ledger capped violations at %d, want all 12 in Defects", len(uncapped.Defects))
+	if len(uncapped.Defects) != len(many) {
+		t.Errorf("honesty_ledger capped violations at %d, want all %d in Defects", len(uncapped.Defects), len(many))
 	}
 	if len(uncapped.Soft) != 0 {
 		t.Errorf("honesty_ledger must not hide overflow violations in Soft, got %v", uncapped.Soft)

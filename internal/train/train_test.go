@@ -77,11 +77,12 @@ func TestSaveLoRAAdapterSafetensorsRoundTrip(t *testing.T) {
 // fak-test:runtime fast est=1s
 func TestPackJSONLAndSelfTest(t *testing.T) {
 	raw := "{\"prompt\":\"hi\",\"response\":\"ok\"}\n{\"steps\":[{\"role\":\"user\",\"content\":\"a\"},{\"role\":\"agent\",\"content\":\"b\"}]}\n"
-	packed, err := PackJSONL(strings.NewReader(raw), 8, ByteTokenize)
+	const seqLen = 8
+	packed, err := PackJSONL(strings.NewReader(raw), seqLen, ByteTokenize)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(packed) != 1 || len(packed[0].InputIDs) != 8 || packed[0].Labels[0] != -100 {
+	if len(packed) != 1 || len(packed[0].InputIDs) != seqLen || packed[0].Labels[0] != -100 {
 		t.Fatalf("unexpected packed output: %+v", packed)
 	}
 	res, err := SelfTest()

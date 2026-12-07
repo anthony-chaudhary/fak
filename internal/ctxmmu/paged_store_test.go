@@ -355,7 +355,7 @@ func TestPromptBoundaryCompressLayout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("PlanPromptBoundaryCompressLayout: %v", err)
 	}
-	if !layout.AppliedOnce || len(layout.CompressedPastIndices) != 6 || len(layout.DenseRecentIndices) != 4 {
+	if !layout.AppliedOnce || len(layout.CompressedPastIndices) != 10-4 || len(layout.DenseRecentIndices) != 4 {
 		t.Fatalf("unexpected layout: %+v", layout)
 	}
 	if layout.CompressedPastIndices[5] != 5 || layout.DenseRecentIndices[0] != 6 || layout.DenseRecentIndices[3] != 9 {

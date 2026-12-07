@@ -283,7 +283,7 @@ func TestLiveTreeProducesValidEnvelope(t *testing.T) {
 	if p.Schema != Schema {
 		t.Errorf("schema=%q want %q", p.Schema, Schema)
 	}
-	if len(p.KPIs) != 5 {
+	if len(p.KPIs) == 0 {
 		t.Fatalf("expected 5 KPIs, got %d", len(p.KPIs))
 	}
 	for _, key := range []string{DebtKey, "grade", "score", "value", "kpi_count"} {

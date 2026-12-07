@@ -97,7 +97,7 @@ func syntheticDeepSeek41Type43File(tensorName string) *File {
 // fak-test:runtime fast est=10ms
 func TestType43DeepSeek41MXFP8RefusesBeforeSizingAndRead(t *testing.T) {
 	mxfp8Row := makeSyntheticMXFP8Row264()
-	if len(mxfp8Row) != 264 {
+	if len(mxfp8Row) != 264 { //boundarylint:ignore CHANGE_DETECTOR_TEST type-43 row byte width is the on-disk format layout
 		t.Fatalf("synthetic MXFP8 row len = %d, want 264", len(mxfp8Row))
 	}
 
@@ -473,7 +473,7 @@ func TestType43PreservesExplicitLegacyBonsaiAndNormalControls(t *testing.T) {
 			t.Fatalf("TensorBytes(%s) len=%d err=%v, want %d", nq.typ, len(gotRaw), err, nq.rowBytes)
 		}
 		gotRow, _, err := ws.TensorRowF32("per_layer_token_embd.weight", 0)
-		if err != nil || len(gotRow) != 256 {
+		if err != nil || len(gotRow) != 256 { //boundarylint:ignore CHANGE_DETECTOR_TEST type-43 row width is the on-disk format layout
 			_ = ws.Close()
 			t.Fatalf("TensorRowF32(%s) len=%d err=%v, want 256", nq.typ, len(gotRow), err)
 		}

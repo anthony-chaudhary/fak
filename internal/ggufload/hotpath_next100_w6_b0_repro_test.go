@@ -130,7 +130,7 @@ func TestHotPathNext100Bug53_MappedRegionsOutOfBoundsOffset(t *testing.T) {
 			},
 		},
 	)
-	if len(regions) != 1 || len(regions[0]) != 64 || &regions[0][0] != &data[64] {
+	if len(regions) != 1 || len(regions[0]) != 64 || &regions[0][0] != &data[64] { //boundarylint:ignore CHANGE_DETECTOR_TEST fixture region is split at the fixed 64-byte offset the test asserts
 		t.Fatalf("got %d regions, want single [64:128] region", len(regions))
 	}
 

@@ -23,7 +23,7 @@ func TestDatasetCacheKey(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ComputeDatasetCacheKey: %v", err)
 	}
-	if len(k1) != 64 {
+	if len(k1) != 64 { //boundarylint:ignore CHANGE_DETECTOR_TEST sha256 hex digest width is an algorithm invariant
 		t.Fatalf("key len=%d, want 64 hex chars", len(k1))
 	}
 

@@ -21,7 +21,7 @@ func (s *sparseSQLiteReaderAt) ReadAt(p []byte, off int64) (int, error) {
 	if off < 0 || off >= s.fileSize {
 		return 0, io.EOF
 	}
-	if off == 0 && len(p) == 100 {
+	if off == 0 && len(p) == 100 { //boundarylint:ignore CHANGE_DETECTOR_TEST the mock SQLite header page is a fixed 100-byte read window
 		pg := s.pages[1]
 		n := copy(p, pg[:100])
 		return n, nil

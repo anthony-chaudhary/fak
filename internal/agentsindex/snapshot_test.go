@@ -54,10 +54,10 @@ func TestGuidanceSnapshotManifest(t *testing.T) {
 		if entry.Path == "" {
 			t.Error("manifest entry has empty path")
 		}
-		if len(entry.GitObject) != 40 {
+		if len(entry.GitObject) != 40 { //boundarylint:ignore CHANGE_DETECTOR_TEST git object id is a 40-hex SHA-1 width
 			t.Errorf("manifest entry %s has invalid git object hash %q", entry.Path, entry.GitObject)
 		}
-		if len(entry.ContentSHA256) != 64 {
+		if len(entry.ContentSHA256) != 64 { //boundarylint:ignore CHANGE_DETECTOR_TEST content digest is a 64-hex sha256 width
 			t.Errorf("manifest entry %s has invalid content sha256 %q", entry.Path, entry.ContentSHA256)
 		}
 		if entry.Bytes <= 0 {

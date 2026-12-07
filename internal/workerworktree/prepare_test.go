@@ -82,7 +82,7 @@ func TestPrepareWithOptionsSparseInclude(t *testing.T) {
 		if len(c) == 3 && c[0] == "sparse-checkout" && c[1] == "init" && c[2] == "--no-cone" {
 			wantInit = true
 		}
-		if len(c) == 5 && c[0] == "sparse-checkout" && c[1] == "set" && c[2] == "*.go" && c[3] == "/go.mod" && c[4] == "cmd/" {
+		if len(c) == 5 && c[0] == "sparse-checkout" && c[1] == "set" && c[2] == "*.go" && c[3] == "/go.mod" && c[4] == "cmd/" { //boundarylint:ignore CHANGE_DETECTOR_TEST git sparse-checkout argv is the fixed command contract with the worker lane, not a count
 			wantSet = true
 		}
 	}

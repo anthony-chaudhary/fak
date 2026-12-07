@@ -38,12 +38,13 @@ func TestDFly2DSV41YaRNRoPE(t *testing.T) {
 		BetaFast:       32,
 		BetaSlow:       1,
 	}
-	invFreq, err := DFly2YaRNInvFreq(64, yarn)
+	const ropeDim = 64
+	invFreq, err := DFly2YaRNInvFreq(ropeDim, yarn)
 	if err != nil {
 		t.Fatalf("DFly2YaRNInvFreq: %v", err)
 	}
-	if len(invFreq) != 32 {
-		t.Fatalf("invFreq len=%d, want 32", len(invFreq))
+	if len(invFreq) != ropeDim/2 {
+		t.Fatalf("invFreq len=%d, want ropeDim/2 = %d", len(invFreq), ropeDim/2)
 	}
 	plain, err := DFly2YaRNInvFreq(64, DFly2YaRNRoPEConfig{RopeTheta: 160000, OriginalSeqLen: 0})
 	if err != nil {

@@ -303,13 +303,14 @@ func TestExpertSpillBudgetPreservesKnownZero(t *testing.T) {
 }
 
 func TestExpertBankMissModelZipfWaterFilled(t *testing.T) {
-	m, err := NewExpertBankMissModel(64, 8, 1.0)
+	const totalExperts = 64
+	m, err := NewExpertBankMissModel(totalExperts, 8, 1.0)
 	if err != nil {
 		t.Fatalf("NewExpertBankMissModel: %v", err)
 	}
 	probs := m.WaterFilledProbs()
-	if len(probs) != 64 {
-		t.Fatalf("probs len = %d, want 64", len(probs))
+	if len(probs) != totalExperts {
+		t.Fatalf("probs len = %d, want %d", len(probs), totalExperts)
 	}
 	var sum float64
 	for i, p := range probs {

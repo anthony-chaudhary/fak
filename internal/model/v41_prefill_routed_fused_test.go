@@ -140,11 +140,12 @@ func TestV41PrefillRoutedGroupsWindowRestriction(t *testing.T) {
 		a, b := (tok)%4, (tok+1)%4
 		perToken[tok] = []routePick{{expert: a, weight: float32(tok + 1)}, {expert: b, weight: float32(tok) + 0.5}}
 	}
-	full, err := v41PrefillRoutedGroups(perToken, 4)
+	const numExperts = 4
+	full, err := v41PrefillRoutedGroups(perToken, numExperts)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(full.Experts) != 4 || len(full.Rows) != 16 {
+	if len(full.Experts) != numExperts || len(full.Rows) != len(perToken)*len(perToken[0]) {
 		t.Fatalf("full groups experts=%d pairs=%d, want 4 and 16", len(full.Experts), len(full.Rows))
 	}
 	win := v41PrefillWindowGroups(full, 2, 5)

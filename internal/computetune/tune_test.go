@@ -974,8 +974,11 @@ func TestColdPassSetsAndDemandWeightedObjective(t *testing.T) {
 		t.Fatalf("ColdPassSets(512MiB, 64MiB) = %d, want 1", got)
 	}
 
-	pts := DefaultWorkloadPoints(65536, []int{1, 4})
-	if len(pts) != 6 {
+	widths := []int{1, 4}
+	pts := DefaultWorkloadPoints(65536, widths)
+	// One prefill point plus one decode point per verify width, for each context
+	// the default grid admits under the 65536 cap (4096 and 65536).
+	if want := 2 * (1 + len(widths)); len(pts) != want {
 		t.Fatalf("DefaultWorkloadPoints(65536, [1,4]) len = %d, want 6", len(pts))
 	}
 	capped := DefaultWorkloadPoints(8192, []int{2})

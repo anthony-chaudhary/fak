@@ -171,12 +171,13 @@ func TestDecodeLaneCycleBreakerStopsLoop(t *testing.T) {
 		},
 	}
 
+	const cycleLen = 16 // distinct tokens in the repeating decode cycle
 	step := 0
 	for !ln.done {
 		for i := range logits {
 			logits[i] = -10
 		}
-		target := step % 16
+		target := step % cycleLen
 		logits[target] = 10
 		_, advance := ln.decodeOne(context.Background())
 		step++
@@ -188,8 +189,9 @@ func TestDecodeLaneCycleBreakerStopsLoop(t *testing.T) {
 	if !ln.stopped || !ln.done {
 		t.Fatalf("expected stopped=true done=true, got stopped=%v done=%v", ln.stopped, ln.done)
 	}
-	if len(emitted) != 64 {
-		t.Fatalf("expected cycle breaker to stop at 4*16=64 tokens, got %d", len(emitted))
+	const repeats = 4 // the breaker trips after this many full cycles
+	if len(emitted) != repeats*cycleLen {
+		t.Fatalf("expected cycle breaker to stop at %d*%d tokens, got %d", repeats, cycleLen, len(emitted))
 	}
 }
 

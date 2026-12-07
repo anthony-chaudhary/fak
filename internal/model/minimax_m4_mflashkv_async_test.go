@@ -19,8 +19,8 @@ func TestMiniMaxM4FP8BlockCodec(t *testing.T) {
 		src[i] = float32(math.Sin(float64(i)*0.037)*3.5 + math.Cos(float64(i)*0.011)*1.2)
 	}
 	packed, scale := PackMSA2FP8Block(src, blockTokens, headDim)
-	if len(packed) != 4096 {
-		t.Fatalf("len(packed) = %d, want 4096", len(packed))
+	if len(packed) != n {
+		t.Fatalf("len(packed) = %d, want blockTokens*headDim = %d", len(packed), n)
 	}
 	if scale <= 0 {
 		t.Fatalf("scale = %v, want > 0", scale)

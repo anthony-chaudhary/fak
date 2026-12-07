@@ -152,7 +152,7 @@ func TestTaskRunOpenCodeCLI(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &receipt); err != nil {
 		t.Fatal(err)
 	}
-	if receipt.Harness != "opencode" || len(receipt.Tasks) != 6 || receipt.Aggregate.Accepted != 6 {
+	if want := len(taskrun.FrozenTaskIDs()); receipt.Harness != "opencode" || len(receipt.Tasks) != want || receipt.Aggregate.Accepted != want {
 		t.Fatalf("receipt harness=%q tasks=%d accepted=%d", receipt.Harness, len(receipt.Tasks), receipt.Aggregate.Accepted)
 	}
 	receiptPath := filepath.Join(out, "receipt.json")

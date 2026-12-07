@@ -27,7 +27,8 @@ func TestMemoryJournalBoundsEntriesAndRotatesFile(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = j.Close() })
 
-	j.maxEntries = 16
+	const maxRetained = 16
+	j.maxEntries = maxRetained
 	j.maxBytes = 512
 
 	payload := json.RawMessage(`{"blob":"0123456789abcdef0123456789abcdef"}`)
@@ -44,8 +45,8 @@ func TestMemoryJournalBoundsEntriesAndRotatesFile(t *testing.T) {
 	}
 
 	entries := j.Entries()
-	if len(entries) != 16 {
-		t.Fatalf("len(Entries) = %d, want 16", len(entries))
+	if len(entries) != maxRetained {
+		t.Fatalf("len(Entries) = %d, want maxRetained = %d", len(entries), maxRetained)
 	}
 	if entries[0].SessionID != "sess-032" || entries[15].SessionID != "sess-047" {
 		t.Fatalf("unexpected retained window: first=%s last=%s", entries[0].SessionID, entries[15].SessionID)

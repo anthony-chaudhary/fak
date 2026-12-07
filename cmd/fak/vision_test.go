@@ -23,7 +23,7 @@ func TestVisionPinReportsRealFixtureReceipt(t *testing.T) {
 	if err := json.Unmarshal(stdout.Bytes(), &receipt); err != nil {
 		t.Fatalf("decode receipt: %v\n%s", err, stdout.String())
 	}
-	if !receipt.Match || !strings.HasSuffix(receipt.Schema, ".v1") || len(receipt.PinSHA256) != 64 || receipt.EvalSetID == "" {
+	if !receipt.Match || !strings.HasSuffix(receipt.Schema, ".v1") || len(receipt.PinSHA256) != 64 || receipt.EvalSetID == "" { //boundarylint:ignore CHANGE_DETECTOR_TEST sha256 hex pin width is an algorithm invariant
 		t.Fatalf("receipt = %+v", receipt)
 	}
 }

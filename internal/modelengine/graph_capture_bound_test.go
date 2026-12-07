@@ -61,12 +61,13 @@ func TestGraphCaptureBoundSizesAllocationAndCopiesFromStaticBound(t *testing.T) 
 		}
 	}
 
-	got16, err := plan.Replay(16, src)
+	const replayRows = 16
+	got16, err := plan.Replay(replayRows, src)
 	if err != nil {
-		t.Fatalf("Replay(16): %v", err)
+		t.Fatalf("Replay(%d): %v", replayRows, err)
 	}
-	if len(got16) != 16 {
-		t.Fatalf("Replay(16) len = %d, want 16", len(got16))
+	if len(got16) != replayRows {
+		t.Fatalf("Replay(%d) len = %d, want %d", replayRows, len(got16), replayRows)
 	}
 	if _, err := plan.Replay(17, make([][]byte, 17)); !errors.Is(err, ErrGraphCaptureBoundExceedsCapacity) {
 		t.Fatalf("Replay(17) err = %v, want ErrGraphCaptureBoundExceedsCapacity", err)

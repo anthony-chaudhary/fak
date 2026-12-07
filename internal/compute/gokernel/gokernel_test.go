@@ -562,12 +562,14 @@ func TestRunCPUGridOracle(t *testing.T) {
 
 	t.Run("Deterministic3DGridAndZeroGuards", func(t *testing.T) {
 		var order []uint32
-		RunCPUGrid([3]int{2, 2, 1}, [3]int{2, 1, 1}, func(ctx GridCtx) {
+		grid, block := [3]int{2, 2, 1}, [3]int{2, 1, 1}
+		RunCPUGrid(grid, block, func(ctx GridCtx) {
 			id := ctx.GlobalY()*ctx.GridDim.X*ctx.BlockDim.X + ctx.GlobalX()
 			order = append(order, id)
 		})
-		if len(order) != 8 {
-			t.Fatalf("visited %d threads, want 8", len(order))
+		want := grid[0] * grid[1] * grid[2] * block[0] * block[1] * block[2]
+		if len(order) != want {
+			t.Fatalf("visited %d threads, want %d", len(order), want)
 		}
 		var order2 []uint32
 		RunCPUGrid([3]int{2, 2, 1}, [3]int{2, 1, 1}, func(ctx GridCtx) {

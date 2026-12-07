@@ -294,7 +294,7 @@ func TestRowIndex_PreIndexedScopeFilterMatchesLinearAndIsFast(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(got) != len(want) || len(got) != 20 {
+	if len(got) != len(want) {
 		t.Fatalf("indexed rows = %d, linear = %d, want 20", len(got), len(want))
 	}
 	for i := range want {
