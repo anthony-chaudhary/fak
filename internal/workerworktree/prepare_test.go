@@ -33,7 +33,9 @@ func TestPrepareWithOptionsSparseCone(t *testing.T) {
 	wantAdd := false
 	wantInit := false
 	wantSet := false
+	wantSparseIndex := false
 	wantCheckout := false
+	wantWorkers := false
 	for _, c := range calls {
 		if slices.Contains(c, "--no-checkout") && slices.Contains(c, "worktree") {
 			wantAdd = true
@@ -44,13 +46,21 @@ func TestPrepareWithOptionsSparseCone(t *testing.T) {
 		if len(c) == 4 && c[0] == "sparse-checkout" && c[1] == "set" && c[2] == "internal/workerworktree" && c[3] == "cmd/fak" {
 			wantSet = true
 		}
+		if slices.Contains(c, "index.sparse") && slices.Contains(c, "true") {
+			wantSparseIndex = true
+		}
 		if slices.Contains(c, "checkout") && slices.Contains(c, "--force") && slices.Contains(c, "abc123def456") {
 			wantCheckout = true
+			for _, arg := range c {
+				if strings.HasPrefix(arg, "checkout.workers=") {
+					wantWorkers = true
+				}
+			}
 		}
 	}
-	if !wantAdd || !wantInit || !wantSet || !wantCheckout {
-		t.Fatalf("missing expected sparse-cone git calls (add=%v init=%v set=%v checkout=%v): %v",
-			wantAdd, wantInit, wantSet, wantCheckout, calls)
+	if !wantAdd || !wantInit || !wantSet || !wantSparseIndex || !wantCheckout || !wantWorkers {
+		t.Fatalf("missing expected sparse-cone git calls (add=%v init=%v set=%v sparseIndex=%v checkout=%v workers=%v): %v",
+			wantAdd, wantInit, wantSet, wantSparseIndex, wantCheckout, wantWorkers, calls)
 	}
 }
 

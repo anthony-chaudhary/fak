@@ -4,7 +4,9 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -106,6 +108,32 @@ func readWorktreeIncludePatterns(root, wt string) []string {
 	return nil
 }
 
+func sparseCheckoutWorkers() int {
+	if raw := strings.TrimSpace(os.Getenv("FAK_WORKTREE_CHECKOUT_WORKERS")); raw != "" {
+		if n, err := strconv.Atoi(raw); err == nil && n >= 1 {
+			return n
+		}
+	}
+	n := runtime.NumCPU()
+	if n > 8 {
+		n = 8
+	}
+	if n < 1 {
+		n = 1
+	}
+	return n
+}
+
+func resolveSparseMode(opts PrepareOptions) string {
+	if len(opts.SparseCone) > 0 {
+		return "cone"
+	}
+	if opts.Sparse {
+		return "no-cone"
+	}
+	return "full"
+}
+
 // applySparseCheckout configures sparse-checkout on wt (already created with
 // --no-checkout) and checks out base. Returns true if sparse-checkout succeeded;
 // on any error it disables sparse-checkout so the caller can fall back cleanly to
@@ -144,7 +172,11 @@ func applySparseCheckout(wt, root, base string, git GitRunner, opts PrepareOptio
 		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
 		return false
 	}
-	if rc, _ := run(git, wt, []string{"-c", "core.longpaths=true", "checkout", "--force", base}); rc != 0 {
+	if modeFlag == "--cone" {
+		_, _ = run(git, root, []string{"config", "extensions.worktreeConfig", "true"})
+		_, _ = run(git, wt, []string{"config", "--worktree", "index.sparse", "true"})
+	}
+	if rc, _ := run(git, wt, []string{"-c", "core.longpaths=true", "-c", "checkout.workers=" + strconv.Itoa(sparseCheckoutWorkers()), "checkout", "--force", base}); rc != 0 {
 		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
 		return false
 	}
