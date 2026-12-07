@@ -5,7 +5,7 @@ description: "fak's demo-quality scorecard grades 115 demos on five deterministi
 
 # Demo-quality scorecard
 
-<!-- demo-quality-scorecard: 2026-11-26 · process: tools/demo_quality_scorecard.py -->
+<!-- demo-quality-scorecard: 2026-12-07 · process: tools/demo_quality_scorecard.py -->
 
 > Regenerate: `python tools/demo_quality_scorecard.py --markdown --stamp DATE > docs/DEMO-QUALITY-SCORECARD.md`
 > Verify snapshot freshness: `python tools/demo_quality_scorecard.py --check-doc`
@@ -43,7 +43,6 @@ Five axes, each 0–100 (runnable · reproducible · honest_scope · self_contai
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/fanbench` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/multi-agent-prefix-fusion` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/plan-cfi` |
-| 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `examples/serve-receipt` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `cmd/extseamsdemo` |
 | 96.2 | A | 0 | 100 | 100 | 100 | 88 | 90 | `cmd/piidemo` |
 | 96.4 | A | 0 | 100 | 100 | 90 | 100 | 90 | `examples/normgate-evasion` |
@@ -64,6 +63,7 @@ Five axes, each 0–100 (runnable · reproducible · honest_scope · self_contai
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/remote-vm-guard` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/security-fleet-governance` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/self-modify-floor` |
+| 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/serve-receipt` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/session-reload` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/vdso-cache-hit` |
 | 98.4 | A | 0 | 100 | 100 | 100 | 100 | 90 | `examples/verified-memory-recall` |
@@ -219,10 +219,6 @@ No demo-debt: every demo runs, reproduces, scopes itself, and cleans up. 🎉
 - self_contained: no stated prerequisites — a cold runner can't tell what to install first
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
 
-### `examples/serve-receipt`
-- self_contained: no stated prerequisites — a cold runner can't tell what to install first
-- documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
-
 ### `cmd/extseamsdemo`
 - self_contained: no stated prerequisites — a cold runner can't tell what to install first
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
@@ -284,6 +280,9 @@ No demo-debt: every demo runs, reproduces, scopes itself, and cleans up. 🎉
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
 
 ### `examples/self-modify-floor`
+- documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
+
+### `examples/serve-receipt`
 - documented: no 'what you see' / output-explainer section — the reader is left to interpret the run alone
 
 ### `examples/session-reload`
