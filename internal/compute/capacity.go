@@ -904,7 +904,11 @@ const (
 // must derive a context that PROVABLY passes the same check) compute byte-identical budgets.
 func BudgetAfterHeadroom(budget int64, headroom float64) int64 {
 	if budget > 0 && headroom > 0 && headroom < 1 {
-		return int64(float64(budget) * (1 - headroom))
+		scaled := float64(budget) * (1 - headroom)
+		if scaled >= float64(math.MaxInt64) {
+			return budget
+		}
+		return int64(scaled)
 	}
 	return budget
 }

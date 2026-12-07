@@ -1,6 +1,9 @@
 package compute
 
-import "testing"
+import (
+	"math"
+	"testing"
+)
 
 func TestRequiredFreeBytesIsExactFitBoundary(t *testing.T) {
 	const gib = int64(1) << 30
@@ -69,6 +72,25 @@ func TestRequiredFreeBytesMatchesThePublishedGLM52EPPreflightNumbers(t *testing.
 		if rounded := float64(int64(got*10+0.5)) / 10; rounded != tc.wantFree {
 			t.Fatalf("ranks=%d plan=%.2f GiB: required free = %.4f GiB (rounds to %.1f), witness publishes %.1f GiB",
 				tc.ranks, tc.planGiB, got, rounded, tc.wantFree)
+		}
+	}
+}
+
+func TestRequiredFreeBytesAndBudgetAfterHeadroomNoMaxInt64Overflow(t *testing.T) {
+	for _, headroom := range []float64{1e-18, 1e-17, math.SmallestNonzeroFloat64} {
+		budget := BudgetAfterHeadroom(math.MaxInt64, headroom)
+		if budget != math.MaxInt64 {
+			t.Fatalf("BudgetAfterHeadroom(MaxInt64, %g) = %d, want %d", headroom, budget, int64(math.MaxInt64))
+		}
+		req := RequiredFreeBytes(math.MaxInt64, headroom)
+		if req != math.MaxInt64 {
+			t.Fatalf("RequiredFreeBytes(MaxInt64, %g) = %d, want %d", headroom, req, int64(math.MaxInt64))
+		}
+		if got := BudgetAfterHeadroom(req, headroom); got < math.MaxInt64 {
+			t.Fatalf("BudgetAfterHeadroom(RequiredFreeBytes(MaxInt64, %g), %g) = %d < MaxInt64", headroom, headroom, got)
+		}
+		if floorBudget := BudgetAfterHeadroomFloor(math.MaxInt64, headroom, 0); floorBudget != math.MaxInt64 {
+			t.Fatalf("BudgetAfterHeadroomFloor(MaxInt64, %g, 0) = %d, want %d", headroom, floorBudget, int64(math.MaxInt64))
 		}
 	}
 }

@@ -161,3 +161,44 @@ func TestKernelSlotHotReloadParityRollbackAndMCP(t *testing.T) {
 		t.Fatalf("rollback gen=%d disarmed=%d", rb.Generation, st.disarmed.Load())
 	}
 }
+
+func TestSourceKernelReloaderBuildFlightReleasedOnFailure(t *testing.T) {
+	dir := t.TempDir()
+	srcPath := filepath.Join(dir, "cand.cu")
+	if err := os.WriteFile(srcPath, []byte(`extern "C" __global__ void k_noop() {}`), 0o644); err != nil {
+		t.Fatalf("write src: %v", err)
+	}
+
+	reloader := NewSourceKernelReloader(SourceKernelOptions{
+		CacheDir:  filepath.Join(dir, "cache"),
+		Toolchain: "nvcc-ptx",
+		BuildCmd:  []string{"nonexistent-nvcc-binary-14717", "{source}", "-o", "{output}"},
+	})
+	req := HotReloadRequest{
+		ComponentID: "decode-kernel",
+		Plane:       PlaneHardware,
+		SourcePath:  srcPath,
+		Toolchain:   "nvcc-ptx",
+	}
+
+	if _, _, err := reloader.Precompile(context.Background(), req); err == nil {
+		t.Fatal("expected build failure for nonexistent compiler")
+	}
+
+	reloader.mu.Lock()
+	remaining := len(reloader.inFlight)
+	reloader.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("inFlight map leaked %d entries after failed build", remaining)
+	}
+
+	if _, _, err := reloader.Precompile(context.Background(), req); err == nil {
+		t.Fatal("expected repeat build to fail cleanly rather than wedge")
+	}
+	reloader.mu.Lock()
+	remaining = len(reloader.inFlight)
+	reloader.mu.Unlock()
+	if remaining != 0 {
+		t.Fatalf("inFlight map leaked %d entries after retry", remaining)
+	}
+}
