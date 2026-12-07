@@ -2,6 +2,15 @@
 
 **TL;DR:** `fak` is a local agent kernel for running models, caching shared context, and gating tool calls.
 
+## 10-second zero-trust verify (no model, key, or GPU)
+
+Test the capability floor offline before installing anything:
+
+```bash
+go run ./cmd/fak preflight --policy examples/customer-support-readonly-policy.json --tool refund_payment --args "{}"
+# -> verdict=DENY reason=POLICY_BLOCK by=monitor
+```
+
 Start with the [local model setup](#local-model-setup) for your hardware. If you already have a model server such as Ollama, go straight to [gateway setup](#gateway-setup).
 
 ## 0. Prerequisites
@@ -13,6 +22,8 @@ Start with the [local model setup](#local-model-setup) for your hardware. If you
 ---
 
 ## 1. Get the binary
+
+`fak` ships as one static binary. Uninstalling it means deleting that single file (`rm $(which fak)`): zero Python venvs, zero background daemons, and zero global config files left behind.
 
 Choose the method that fits your environment:
 

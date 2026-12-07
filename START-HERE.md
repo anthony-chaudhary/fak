@@ -1,16 +1,21 @@
 # Start here: human navigator and task router
 
-*`README.md` is the single canonical front door for product overview, value proposition, and quick proof. This page owns one job: human task routing. It takes a goal you have right now and routes you to the single authoritative document without circular loops.*
+*`README.md` is the canonical front door for product overview and quick proof. This page has one job: route you to the right doc for your task without circular loops.*
 
-> **TL;DR:** Newcomers should focus on the 18 core pages in the Newcomer Tier below. For immediate tasks, use the Task Router table to jump directly to the right guide.
+> **TL;DR:** New here? Start with the 18-page Newcomer Tier below, or jump straight to a task in the router table.
 
-The documentation repository contains over 1,200 pages spanning specifications, historical research notes, and benchmarks. To prevent navigation confusion, documentation is split into two distinct tiers: the **Newcomer Tier** (the essential 18 core pages) and the **Operator/Maintainer Tier**.
+> **Skeptical? Pick your 30-second proof:**
+> 1. Offline policy lock: Run `fak preflight --policy examples/customer-support-readonly-policy.json --tool refund_payment --args "{}"` (zero model, key, or GPU).
+> 2. Local model in one command: Run `fak up` for an auto-sized local model and OpenAI-compatible endpoint.
+> 3. Honest limits & benchmarks: Check [`BENCHMARK-AUTHORITY.md`](BENCHMARK-AUTHORITY.md) and [`CLAIMS.md`](CLAIMS.md) for published losses and per-commit receipts.
+
+The repo holds over 1,200 docs, specs, and notes. To keep things clear, we split them into two tiers: the **Newcomer Tier** (18 core pages) and the **Operator/Maintainer Tier**.
 
 ---
 
 ## The Newcomer Tier (Essential 18 pages)
 
-If you are new to fak, focus exclusively on these core documents. They cover everything required to understand, install, configure, and operate the runtime:
+If you are new to fak, stick to these 18 core pages. They cover everything needed to understand, install, and run it:
 
 | Document | Purpose |
 |---|---|
@@ -91,4 +96,4 @@ Use these resources when deploying to production, running fleet infrastructure, 
 - Internal architecture: [`ARCHITECTURE.md`](ARCHITECTURE.md) details kernel subsystem contracts.
 - Automated coding agents: [`AGENTS.md`](AGENTS.md) contains operational rules for autonomous workers on the shared trunk.
 - Exhaustive documentation index: [`INDEX.md`](INDEX.md) catalogs the full 1,200+ page corpus for name-based lookups and archival research notes.
-- Kernel boundary separation: [`docs/fak-vs-dos.md`](docs/fak-vs-dos.md) distinguishes the agent execution path (FAK) from the work decision path (DOS).
+- Kernel boundary separation: [`docs/fak-vs-dos.md`](docs/fak-vs-dos.md) distinguishes the agent execution path (`fak`) from the work decision path (`dos`).
