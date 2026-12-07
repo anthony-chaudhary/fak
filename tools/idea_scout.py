@@ -271,6 +271,11 @@ DEFAULTS = {
     # growth, so one number covers years. Saturating it is a REFUSAL, never a
     # silent truncation — see the scout-index gate in main().
     "scout_scan_limit": 5000,  # cap on the label-targeted filed-issue index
+    # Stock ceiling on untriaged open scout issues. The conversion gate itself is
+    # Go-side (internal/ideascout/conversion.go); this carries the same declared
+    # default so the shared threshold vocabulary matches source_corpus.json and
+    # conversion_corpus.json (default_untriaged_cap=40).
+    "untriaged_cap": 40,
     "milestone": "",      # assign filed issues to this milestone title (empty = none)
     "project": "",        # ProjectsV2 number to add filed issues to (empty = none)
     "project_owner": "",  # owner login for --project (empty = repo owner / viewer)
