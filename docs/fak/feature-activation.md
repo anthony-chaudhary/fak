@@ -23,15 +23,19 @@ observations through three comma-separated, closed-identifier lists:
 Enabled does not imply used. Initial headers are immutable after commit. A
 streaming response can therefore have an empty initial Used header and report
 `compact_history` in its final trailer. Read the body to completion before
-inspecting trailers. To see the initial headers of a live request:
-
-```bash
-curl -sS -D headers.txt -o body.txt \n  -H 'Content-Type: application/json' \n  -d '{"model":"<model>","messages":[{"role":"user","content":"hi"}]}' \n  "$FAK_URL/v1/chat/completions"
-grep -i '^x-fak-features' headers.txt
-```
- Intermediaries that discard trailers also discard this late
+inspecting trailers. Intermediaries that discard trailers also discard this late
 evidence; the initial header cannot reconstruct it. Streaming bytes are forwarded
 without buffering. An incomplete worker suppresses the final-use trailer value.
+
+To see the initial headers of a live request:
+
+```bash
+curl -sS -D headers.txt -o body.txt \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"<model>","messages":[{"role":"user","content":"hi"}]}' \
+  "$FAK_URL/v1/chat/completions"
+grep -i '^x-fak-features' headers.txt
+```
 
 ## Native use
 
