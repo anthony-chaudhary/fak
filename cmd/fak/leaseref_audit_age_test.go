@@ -263,4 +263,7 @@ func TestLeaserefAuditReportsAgeStaleGhostsEndToEnd(t *testing.T) {
 	if !strings.Contains(audit.Reason, "`reap` cannot collect these") {
 		t.Fatalf("reason = %q, must not imply the reaper will collect a TTL-less lease", audit.Reason)
 	}
+	if strings.Contains(audit.Reason, "reclaimable via") {
+		t.Fatalf("reason = %q, must not advertise reap as the remedy for a TTL-less lease", audit.Reason)
+	}
 }

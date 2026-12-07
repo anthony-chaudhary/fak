@@ -613,7 +613,7 @@ func runLeaserefAudit(stdout, stderr io.Writer, argv []string) int {
 		}
 		reason = strings.Join(parts, ", ") + " under refs/fak/locks/* — run `fak leaseref reap`"
 		if len(ageStaleIDs) > 0 {
-			reason += fmt.Sprintf("; %d TTL-less lease(s) stale by age >= %ds (%s) — reclaimable via `fak leaseref reap` or non-`--force` acquire",
+			reason += fmt.Sprintf("; %d TTL-less lease(s) stale by age >= %ds (%s) — `reap` cannot collect these (no TTL); release each with `fak leaseref release --id ID --holder H --generation N`",
 				len(ageStaleIDs), leaserefNoTTLStaleAgeS, strings.Join(ageStaleIDs, ", "))
 		}
 	}
@@ -742,7 +742,7 @@ func leaserefAuditLeaseRowWithSessions(r leaseref.Record, now time.Time, expired
 			}
 			stale = true
 			reason = leaserefReasonNoTTLStale
-			evidence = fmt.Sprintf("ttl_seconds<=0 (no expiry) and age_seconds=%d >= age_threshold_seconds=%d (now_unix=%d, active_unix=%d) — no live session descriptor, reclaimable via reap or non---force acquire",
+			evidence = fmt.Sprintf("ttl_seconds<=0 (no expiry) and age_seconds=%d >= age_threshold_seconds=%d (now_unix=%d, active_unix=%d) — no live session descriptor, not reapable (reap cannot collect a TTL-less lease); release via fenced `fak leaseref release`",
 				age, threshold, now.Unix(), active)
 			break
 		}
