@@ -40,6 +40,15 @@ const hookStubFakRun = `#!/bin/sh
 case "$1" in
 fak-dev) shift; exec go run ./cmd/fak-dev "$@" ;;
 fak-boundary) shift; exec go run ./cmd/fak-boundary "$@" ;;
+fak-publiccopy)
+	# The real scrub audits the staged snapshot of --root, not its cwd.
+	shift
+	while [ $# -gt 0 ]; do
+		if [ "$1" = "--root" ]; then cd "$2" || exit 1; fi
+		shift
+	done
+	exec python
+	;;
 esac
 exit 0
 `

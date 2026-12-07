@@ -161,9 +161,9 @@ run_comment_check() {
 
 run_secret_leak() {
     if [ "$HAS_FAK_RUN" -eq 1 ]; then
-        (cd "$companion" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX fak-run fak-publiccopy scrub --audit-staged --root "$WORKTREE_ROOT")
+        (cd "$companion" && env -u GIT_DIR -u GIT_WORK_TREE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX fak-run fak-publiccopy scrub --audit-staged --root "$WORKTREE_ROOT")
     else
-        (env -u GIT_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX go -C "$companion" run ./cmd/fak-publiccopy scrub --audit-staged --root "$WORKTREE_ROOT")
+        (env -u GIT_DIR -u GIT_WORK_TREE -u GIT_OBJECT_DIRECTORY -u GIT_ALTERNATE_OBJECT_DIRECTORIES -u GIT_COMMON_DIR -u GIT_PREFIX go -C "$companion" run ./cmd/fak-publiccopy scrub --audit-staged --root "$WORKTREE_ROOT")
     fi
 }
 

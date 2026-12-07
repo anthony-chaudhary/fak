@@ -77,7 +77,7 @@ func TestGoTestDoesNotLeaveBinariesInPackageTree(t *testing.T) {
 	}
 
 	// 2. Assert compiled binary is isolated in GOTMPDIR / scratch
-	gotmpDir := filepath.Join(root, "_scratch", "gotmp")
+	gotmpDir := filepath.Join(root, "_scratch", "go-tmp")
 	gotmpEntries, err := os.ReadDir(gotmpDir)
 	if err != nil {
 		t.Fatalf("cannot read gotmp dir %s: %v", gotmpDir, err)
@@ -185,7 +185,7 @@ func TestGoTmpDirEnvEnforcement(t *testing.T) {
 		t.Fatalf("bash returned refusal: %s", out)
 	}
 	res := decodeResult(t, out)
-	expectedGoTmp := filepath.Join(root, "_scratch", "gotmp")
+	expectedGoTmp := filepath.Join(root, "_scratch", "go-tmp")
 	got := strings.TrimSpace(res["stdout"].(string))
 	if !strings.EqualFold(got, expectedGoTmp) {
 		t.Fatalf("go env GOTMPDIR = %q, want %q", got, expectedGoTmp)
@@ -217,7 +217,7 @@ func TestPostExecutionContainmentCleanup(t *testing.T) {
 	}
 
 	// Binary should be moved to GOTMPDIR
-	movedBinary := filepath.Join(root, "_scratch", "gotmp", "leaked.test")
+	movedBinary := filepath.Join(root, "_scratch", "go-tmp", "leaked.test")
 	if _, err := os.Stat(movedBinary); err != nil {
 		t.Fatalf("leaked binary was not moved to %s: %v", movedBinary, err)
 	}
