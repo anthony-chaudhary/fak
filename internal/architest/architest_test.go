@@ -2892,11 +2892,17 @@ var engineDriverRole = map[string]map[string]string{
 	"agent.context_control": {
 		"agent": "bounded agent context control engine",
 	},
+	"agent.memory": {
+		"agent": "agent memory read and search tool engine",
+	},
 	"agent.progressive": {
 		"agent": "progressive tool-surface and search-ranker engine",
 	},
 	"agent.question": {
 		"agent": "interactive operator question and clarification prompt engine",
+	},
+	"agent.session": {
+		"agent": "agent session state inspection engine",
 	},
 	"agent.skill": {
 		"agent": "dynamic agent skill loader engine",
