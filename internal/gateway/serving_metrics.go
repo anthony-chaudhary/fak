@@ -190,8 +190,17 @@ func (s *Server) writeServingMetricsWithStats(b *strings.Builder, inf inferenceS
 	writeServingCounterFamily(b, "fak_serving_prefix_cache_hits_total",
 		"Observed prefix-cache hit tokens, not request events. Omitted without a token counter witness.",
 		rows, func(r ServingMetricRow) ServingGauge { return r.PrefixCacheHits })
-	if envEnabled("FAK_GATEWAY_SERVING_QUANTILES") {
+	if !envDisabled("FAK_GATEWAY_SERVING_QUANTILES") {
 		writeServingTTFTQuantiles(b, rows)
+	}
+}
+
+func envDisabled(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(name))) {
+	case "0", "false", "no", "off":
+		return true
+	default:
+		return false
 	}
 }
 

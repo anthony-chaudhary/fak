@@ -149,22 +149,35 @@ func TestWireOTLPBacklogSenderGated(t *testing.T) {
 }
 
 func TestWireServingHistQuantilesGated(t *testing.T) {
-	t.Setenv("FAK_GATEWAY_SERVING_QUANTILES", "1")
-	srv, err := New(Config{})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	defer srv.Close()
+	render := func(t *testing.T, envVal string) string {
+		t.Helper()
+		t.Setenv("FAK_GATEWAY_SERVING_QUANTILES", envVal)
+		srv, err := New(Config{})
+		if err != nil {
+			t.Fatalf("New: %v", err)
+		}
+		defer srv.Close()
 
-	em := NewServingScrapeEmitter(ServingMetricLabels{Worker: "w1", Engine: "vllm", Model: "m"})
-	if err := em.IngestPrometheus("vllm:time_to_first_token_seconds_bucket{le=\"0.1\"} 5\nvllm:time_to_first_token_seconds_bucket{le=\"1.0\"} 10\nvllm:time_to_first_token_seconds_bucket{le=\"+Inf\"} 10\nvllm:time_to_first_token_seconds_count 10\n"); err != nil {
-		t.Fatalf("IngestPrometheus: %v", err)
+		em := NewServingScrapeEmitter(ServingMetricLabels{Worker: "w1", Engine: "vllm", Model: "m"})
+		if err := em.IngestPrometheus("vllm:time_to_first_token_seconds_bucket{le=\"0.1\"} 5\nvllm:time_to_first_token_seconds_bucket{le=\"1.0\"} 10\nvllm:time_to_first_token_seconds_bucket{le=\"+Inf\"} 10\nvllm:time_to_first_token_seconds_count 10\n"); err != nil {
+			t.Fatalf("IngestPrometheus: %v", err)
+		}
+		srv.SetServingMetricsEmitters(em)
+		var b strings.Builder
+		srv.writeServingMetricsWithStats(&b, inferenceSnapshot{}, agent.KVMemoryStats{}, false)
+		return b.String()
 	}
-	srv.SetServingMetricsEmitters(em)
-	var b strings.Builder
-	srv.writeServingMetricsWithStats(&b, inferenceSnapshot{}, agent.KVMemoryStats{}, false)
-	if !strings.Contains(b.String(), "fak_serving_time_to_first_token_quantile_seconds") {
-		t.Fatalf("expected quantile metric in:\n%s", b.String())
+
+	if out := render(t, ""); !strings.Contains(out, "fak_serving_time_to_first_token_quantile_seconds") {
+		t.Fatalf("expected default-on quantile metric in:\n%s", out)
+	}
+	if out := render(t, "1"); !strings.Contains(out, "fak_serving_time_to_first_token_quantile_seconds") {
+		t.Fatalf("expected explicit-on quantile metric in:\n%s", out)
+	}
+	for _, off := range []string{"0", "false", "no", "off"} {
+		if out := render(t, off); strings.Contains(out, "fak_serving_time_to_first_token_quantile_seconds") {
+			t.Fatalf("expected opt-out=%q to omit quantile metric in:\n%s", off, out)
+		}
 	}
 }
 
