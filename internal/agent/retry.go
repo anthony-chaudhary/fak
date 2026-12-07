@@ -80,6 +80,12 @@ func classifyDoError(err error, rs *retryState) error {
 		}
 		return err
 	}
+	if terminalRetryError(err) {
+		// A refusal the retry loop cannot change (e.g. a gateway deadline admission
+		// refusal: the slot is busy or the proof failed) comes back unwrapped so the
+		// caller maps it to its own terminal status instead of backing off for minutes.
+		return err
+	}
 	if deterministicTransportError(err) {
 		return &UpstreamUnreachableError{Err: err}
 	}
@@ -126,6 +132,20 @@ func classifyDoError(err error, rs *retryState) error {
 	}
 	rs.noteTransportGlitch(err)
 	return nil
+}
+
+// TerminalRetryError is implemented by an error that a retry can never fix, such as a
+// refusal decided before the request was sent. classifyDoError returns such an error
+// unchanged instead of counting it as a transport glitch to back off on.
+type TerminalRetryError interface {
+	error
+	TerminalRetry() bool
+}
+
+// terminalRetryError reports whether err (or an error it wraps) is terminal for retries.
+func terminalRetryError(err error) bool {
+	var t TerminalRetryError
+	return errors.As(err, &t) && t.TerminalRetry()
 }
 
 // idleResetMinSilence splits a pre-header close into two cases. Below it, the close came

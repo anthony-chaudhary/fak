@@ -172,7 +172,16 @@ func TestDeadlineAdmissionRefusesUnprovenMultiSlotResidency(t *testing.T) {
 			if tc.between != nil {
 				tc.between(f, slot)
 			}
-			rec := postHaloChat(t, srv, "halo", turn2, "600")
+			// Bound the refused turn: a regression that retries the refusal used to hang
+			// the whole package until its alarm. A short deadline fails it in seconds.
+			done := make(chan *httptest.ResponseRecorder, 1)
+			go func() { done <- postHaloChat(t, srv, "halo", turn2, "600") }()
+			var rec *httptest.ResponseRecorder
+			select {
+			case rec = <-done:
+			case <-time.After(30 * time.Second):
+				t.Fatalf("turn 2 did not return within 30s; refusal is being retried instead of surfacing")
+			}
 			if !isColdRefusal(rec) || servedCount(f) != n+1 {
 				t.Fatalf("turn 2: status=%d reject=%q; want cold refusal before inference",
 					rec.Code, rec.Header().Get(deadlineadmit.HeaderReject))

@@ -94,3 +94,9 @@ func (s *Server) prepareDeadlineSoftSlot(r *http.Request, t *deadlineResidencyTi
 	t.soft = observer
 	return r.WithContext(bound), release, deferred
 }
+
+// TerminalRetry marks a deadline admission refusal as terminal for the upstream retry
+// loop: the proof for the soft slot failed (busy, changed, or evicted) and no backoff
+// can make the same request admissible inside its budget, so it must surface as the
+// cold 503 refusal immediately rather than being retried until the time budget drains.
+func (e *deadlineAdmissionError) TerminalRetry() bool { return true }
