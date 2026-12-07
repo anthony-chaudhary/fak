@@ -33,6 +33,7 @@ var (
 	upDetectUnifiedMemory     = macfit.DetectUnifiedMemory
 	upSpecQualificationMatrix = specutil.DefaultMatrix
 	upLoadModelPlacedFn       = loadServeInKernelModelPlacedErr
+	upKernelRegimeTable       = compute.DefaultKernelRegimeTable
 )
 
 // upGPUTopology summarizes single-node 1–8 GPU VRAM or Apple Silicon UMA capacity.
@@ -80,6 +81,7 @@ type upAccelerationReport struct {
 	TotalVRAMBytes   uint64                           `json:"total_vram_bytes,omitempty"`
 	FreeVRAMBytes    uint64                           `json:"free_vram_bytes,omitempty"`
 	Envelope         *upAccelerationEnvelope          `json:"envelope,omitempty"`
+	RegimeDispatch   *compute.KernelRegimeSnapshot    `json:"regime_dispatch,omitempty"`
 	Features         map[string]upAccelerationFeature `json:"features"`
 }
 
@@ -108,6 +110,25 @@ func upFitShrinkEnabled() (bool, string) {
 		return false, fmt.Sprintf("disabled via FAK_UP_FIT_SHRINK=%s", raw)
 	}
 	return true, "runServeFitCommit adaptive context/allocation retry active by default"
+}
+
+func upKernelRegimeDispatchFeature() (upAccelerationFeature, *compute.KernelRegimeSnapshot) {
+	if raw := strings.TrimSpace(os.Getenv("FAK_KERNEL_REGIME_DISPATCH")); raw != "" && upEnvFalse("FAK_KERNEL_REGIME_DISPATCH") {
+		return upAccelerationFeature{
+			Status: upAccelStatusDisabled,
+			Reason: fmt.Sprintf("disabled via FAK_KERNEL_REGIME_DISPATCH=%s", raw),
+		}, nil
+	}
+	var snap compute.KernelRegimeSnapshot
+	if tbl := upKernelRegimeTable(); tbl != nil {
+		snap = tbl.Snapshot()
+	}
+	return upAccelerationFeature{
+		Status: upAccelStatusActive,
+		Reason: fmt.Sprintf("workload-adaptive kernel regime dispatch active (regimes=%d, promoted=%d, quarantined=%d, reverts=%d)",
+			snap.Regimes, snap.Promoted, snap.Quarantined, snap.Reverts),
+		Detail: fmt.Sprintf("regimes=%d/promoted=%d/quarantined=%d", snap.Regimes, snap.Promoted, snap.Quarantined),
+	}, &snap
 }
 
 // resolveTurnkeyTopologyAndMemory discovers 1–8 single-node discrete GPUs via
@@ -1020,6 +1041,8 @@ func buildTurnkeyAccelerationReport(topo upGPUTopology, plan macfit.TurnkeyProfi
 		Status: upAccelStatusActive,
 		Reason: "continuous batched decode active on in-kernel planner",
 	}
+	regimeFeat, regimeSnap := upKernelRegimeDispatchFeature()
+	features["kernel_regime_dispatch"] = regimeFeat
 
 	if sota := resolveUpCUDASOTADefaults(native.Backend, os.LookupEnv); sota.Enabled {
 		pagedStatus := upAccelStatusDisabled
@@ -1051,6 +1074,7 @@ func buildTurnkeyAccelerationReport(topo upGPUTopology, plan macfit.TurnkeyProfi
 		TotalVRAMBytes:   topo.TotalVRAMBytes,
 		FreeVRAMBytes:    topo.FreeVRAMBytes,
 		Envelope:         envelope,
+		RegimeDispatch:   regimeSnap,
 		Features:         features,
 	}
 }
@@ -1078,6 +1102,8 @@ func buildDryRunAccelerationReport(topo upGPUTopology, backendName string, envel
 				features["radix_kv_cache"] = upAccelerationFeature{Status: upAccelStatusActive, Reason: "radix KV prefix reuse active by default"}
 			}
 			features["batch_coalesce"] = upAccelerationFeature{Status: upAccelStatusActive, Reason: "continuous batched decode active by default"}
+			regimeFeat, regimeSnap := upKernelRegimeDispatchFeature()
+			features["kernel_regime_dispatch"] = regimeFeat
 			features["speculative_mtp"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending runtime backend & qualification check"}
 			features["cuda_graph"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending CUDA runtime probe"}
 			features["cuda_mmq"] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: "pending CUDA runtime probe"}
@@ -1093,11 +1119,12 @@ func buildDryRunAccelerationReport(topo upGPUTopology, backendName string, envel
 				TotalVRAMBytes:   topo.TotalVRAMBytes,
 				FreeVRAMBytes:    topo.FreeVRAMBytes,
 				Envelope:         envelope,
+				RegimeDispatch:   regimeSnap,
 				Features:         features,
 			}
 		}
 	}
-	for _, k := range []string{"fit_shrink_retry", "loader_heap_scavenge", "speculative_mtp", "cuda_graph", "cuda_mmq", "radix_kv_cache", "batch_coalesce"} {
+	for _, k := range []string{"fit_shrink_retry", "loader_heap_scavenge", "speculative_mtp", "cuda_graph", "cuda_mmq", "radix_kv_cache", "batch_coalesce", "kernel_regime_dispatch"} {
 		features[k] = upAccelerationFeature{Status: upAccelStatusDisabled, Reason: reason}
 	}
 	mode := topo.Mode
@@ -1127,6 +1154,7 @@ var upAccelerationFeatureOrder = []string{
 	"cuda_mmq",
 	"radix_kv_cache",
 	"batch_coalesce",
+	"kernel_regime_dispatch",
 }
 
 func printTurnkeyAccelerationSummary(w io.Writer, report upAccelerationReport) {

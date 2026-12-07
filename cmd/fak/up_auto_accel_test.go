@@ -10,6 +10,7 @@ import (
 	"os"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/engine/specutil"
@@ -291,5 +292,88 @@ func TestUpMemoryFallbackReportsFailedProbe(t *testing.T) {
 	overridden := resolveTurnkeyTopologyAndMemory(24)
 	if overridden.EffectiveBytes != 24*macfit.GiB {
 		t.Fatalf("explicit memory capacity = %+v", overridden)
+	}
+}
+
+// fak-test:runtime fast est=1s lane=default
+func TestUpAccelerationReportIncludesRegimeDispatch(t *testing.T) {
+	origTable := upKernelRegimeTable
+	t.Cleanup(func() { upKernelRegimeTable = origTable })
+	t.Setenv("FAK_KERNEL_REGIME_DISPATCH", "")
+
+	now := time.Date(2026, 12, 7, 0, 0, 0, 0, time.UTC)
+	tbl := compute.NewKernelRegimeTable(compute.KernelRegimeConfig{
+		EWMAAlpha:  0.3,
+		MinSamples: 3,
+		MinSpeedup: 1.05,
+		Cooldown:   5 * time.Second,
+		Now:        func() time.Time { return now },
+	})
+	kDecode := compute.NewKernelRegimeKey("q4k_gemm", "q4_k", "sm_120", 1, 128)
+	tbl.RegisterControl(kDecode, "gemv_ctrl")
+	tbl.RegisterCandidate(kDecode, "gemv_fast")
+	for i := 0; i < 4; i++ {
+		tbl.ObserveLatency(kDecode, "gemv_ctrl", 200*time.Microsecond)
+		tbl.ObserveLatency(kDecode, "gemv_fast", 120*time.Microsecond)
+	}
+	kPrefill := compute.NewKernelRegimeKey("q4k_gemm", "q4_k", "sm_120", 32, 2048)
+	tbl.RegisterControl(kPrefill, "mmq_ctrl")
+	tbl.RegisterCandidate(kPrefill, "mmq_cand")
+	for i := 0; i < 4; i++ {
+		tbl.ObserveLatency(kPrefill, "mmq_ctrl", 800*time.Microsecond)
+		tbl.ObserveLatency(kPrefill, "mmq_cand", 500*time.Microsecond)
+	}
+	tbl.RecordFailure(kPrefill, "mmq_cand", errors.New("parity mismatch"))
+	upKernelRegimeTable = func() *compute.KernelRegimeTable { return tbl }
+
+	topo := upGPUTopology{
+		Mode:           "single-node-gpu",
+		DeviceCount:    1,
+		DetectedCount:  1,
+		TotalVRAMBytes: 24 << 30,
+		FreeVRAMBytes:  22 << 30,
+		EffectiveBytes: 24 << 30,
+	}
+	plan, err := macfit.ConfigureTurnkeyWithOptions(topo.EffectiveBytes, macfit.TurnkeyOptions{KVPrecision: fakmodel.KVPrecisionFP32})
+	if err != nil {
+		t.Fatalf("ConfigureTurnkeyWithOptions: %v", err)
+	}
+	be := &stubAutoAccelBackend{name: "cuda"}
+	report := buildTurnkeyAccelerationReport(topo, plan, fakmodel.KVPrecisionFP32, false, &turnkeyNativeResources{
+		Startup: turnkeyNativeStartup{
+			BackendName: "cuda",
+		},
+		Backend: be,
+	})
+
+	feat, ok := report.Features["kernel_regime_dispatch"]
+	if !ok {
+		t.Fatalf("report missing kernel_regime_dispatch feature: %+v", report.Features)
+	}
+	if feat.Status != upAccelStatusActive {
+		t.Fatalf("kernel_regime_dispatch status = %q, want %q", feat.Status, upAccelStatusActive)
+	}
+	for _, want := range []string{"regimes=2", "promoted=1", "quarantined=1", "reverts=1"} {
+		if !strings.Contains(feat.Reason, want) {
+			t.Fatalf("kernel_regime_dispatch reason %q missing %q", feat.Reason, want)
+		}
+	}
+	if report.RegimeDispatch == nil || report.RegimeDispatch.Regimes != 2 || report.RegimeDispatch.Promoted != 1 || report.RegimeDispatch.Quarantined != 1 || report.RegimeDispatch.Reverts != 1 {
+		t.Fatalf("unexpected report.RegimeDispatch: %+v", report.RegimeDispatch)
+	}
+
+	var banner bytes.Buffer
+	printTurnkeyAccelerationSummary(&banner, report)
+	if !strings.Contains(banner.String(), "kernel_regime_dispatch:") {
+		t.Fatalf("banner missing kernel_regime_dispatch:\n%s", banner.String())
+	}
+
+	t.Setenv("FAK_KERNEL_REGIME_DISPATCH", "0")
+	reportOff := buildTurnkeyAccelerationReport(topo, plan, fakmodel.KVPrecisionFP32, false, &turnkeyNativeResources{
+		Startup: turnkeyNativeStartup{BackendName: "cuda"},
+		Backend: be,
+	})
+	if got := reportOff.Features["kernel_regime_dispatch"]; got.Status != upAccelStatusDisabled || reportOff.RegimeDispatch != nil {
+		t.Fatalf("expected disabled regime dispatch when FAK_KERNEL_REGIME_DISPATCH=0, got feat=%+v snap=%+v", got, reportOff.RegimeDispatch)
 	}
 }
