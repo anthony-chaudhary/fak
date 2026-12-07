@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -14,8 +15,9 @@ import (
 )
 
 const (
-	schema = "fak-committed-build-success/1"
-	TTL    = 24 * time.Hour
+	schema          = "fak-committed-build-success/1"
+	TTL             = 24 * time.Hour
+	maxWitnessFiles = 64
 )
 
 type receipt struct {
@@ -41,9 +43,58 @@ func Record(root, head, producer string, now time.Time) {
 	}
 	tmp := fmt.Sprintf("%s.%d.tmp", path, os.Getpid())
 	if os.WriteFile(tmp, body, 0o644) == nil {
-		_ = os.Rename(tmp, path)
+		if os.Rename(tmp, path) == nil {
+			ts := now.UTC()
+			_ = os.Chtimes(path, ts, ts)
+			pruneCommittedBuildWitnesses(filepath.Dir(path), ts, TTL, maxWitnessFiles)
+		}
 	}
 	_ = os.Remove(tmp)
+}
+
+func pruneCommittedBuildWitnesses(dir string, now time.Time, ttl time.Duration, maxFiles int) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	type witnessFile struct {
+		name    string
+		path    string
+		modTime time.Time
+	}
+	var survivors []witnessFile
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		fullPath := filepath.Join(dir, entry.Name())
+		if ttl > 0 && now.Sub(info.ModTime()) > ttl {
+			if os.Remove(fullPath) == nil {
+				removed++
+			}
+			continue
+		}
+		survivors = append(survivors, witnessFile{name: entry.Name(), path: fullPath, modTime: info.ModTime()})
+	}
+	if maxFiles > 0 && len(survivors) > maxFiles {
+		sort.Slice(survivors, func(i, j int) bool {
+			if !survivors[i].modTime.Equal(survivors[j].modTime) {
+				return survivors[i].modTime.After(survivors[j].modTime)
+			}
+			return survivors[i].name > survivors[j].name
+		})
+		for _, f := range survivors[maxFiles:] {
+			if os.Remove(f.path) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
 }
 
 // Fresh reports whether a successful committed-tree gate witnessed this exact

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -131,6 +132,9 @@ func cmdTreeDoctor(argv []string) {
 			RepoRoot: repoRoot,
 			MinAge:   *goTmpGrace,
 		}, *apply)
+		now := time.Now()
+		legacy := pruneLegacyGoTmp(repoRoot, *goTmpGrace, now, *apply)
+		gocache := sweepRepoScratchGoCache(repoRoot, now, defaultScratchGoCacheMaxAge, defaultScratchGoCacheMaxBytes, *apply)
 		if *asJSON {
 			if err := writeGoTmpJSON(os.Stdout, rep); err != nil {
 				fmt.Fprintf(os.Stderr, "tree-doctor: encode Go temp JSON: %v\n", err)
@@ -138,6 +142,7 @@ func cmdTreeDoctor(argv []string) {
 			}
 		} else {
 			writeGoTmpText(os.Stdout, rep)
+			writeScratchHygieneSidecarText(os.Stdout, legacy, gocache, *apply)
 		}
 		if rep.Failed() {
 			os.Exit(1)
@@ -202,6 +207,8 @@ func cmdTreeDoctor(argv []string) {
 	}
 	opts := treedoctor.Options{RepoRoot: repoRoot, Trunk: *trunk, WIP: wopts, ProcessAlive: dispatchPIDAlive}
 	rep, actions := treedoctor.Sweep(context.Background(), gitRunner, opts, *apply)
+	now := time.Now()
+	actions = append(actions, scratchSidecarHygieneActions(repoRoot, treedoctor.DefaultGoTmpMinAge, now, *apply)...)
 	if *asJSON {
 		jsonRep := rep
 		if *apply && len(actions) > 0 {
@@ -559,4 +566,240 @@ func asExit(err error, target **exec.ExitError) bool {
 		err = u.Unwrap()
 	}
 	return false
+}
+
+const (
+	defaultScratchGoCacheMaxAge   = 7 * 24 * time.Hour
+	defaultScratchGoCacheMaxBytes = int64(32 << 20)
+)
+
+type legacyGoTmpResult struct {
+	Root           string
+	Present        bool
+	Candidates     int
+	CandidateBytes int64
+	Reaped         int
+	ReclaimedBytes int64
+	RootRemoved    bool
+}
+
+type scratchGoCacheResult struct {
+	Root           string
+	Present        bool
+	FilesBefore    int
+	BytesBefore    int64
+	Candidates     int
+	CandidateBytes int64
+	Reaped         int
+	ReclaimedBytes int64
+	RootRemoved    bool
+}
+
+func pruneLegacyGoTmp(repoRoot string, minAge time.Duration, now time.Time, apply bool) legacyGoTmpResult {
+	root := filepath.Join(repoRoot, "_scratch", "gotmp")
+	res := legacyGoTmpResult{Root: root}
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return res
+	}
+	res.Present = true
+	if minAge <= 0 {
+		minAge = treedoctor.DefaultGoTmpMinAge
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return res
+	}
+	for _, entry := range entries {
+		childPath := filepath.Join(root, entry.Name())
+		childInfo, err := os.Lstat(childPath)
+		if err != nil || childInfo.Mode()&os.ModeSymlink != 0 {
+			continue
+		}
+		newest := childInfo.ModTime()
+		var childBytes int64
+		if childInfo.IsDir() {
+			_ = filepath.WalkDir(childPath, func(p string, d os.DirEntry, walkErr error) error {
+				if walkErr != nil {
+					return nil
+				}
+				fi, err := d.Info()
+				if err != nil {
+					return nil
+				}
+				if fi.ModTime().After(newest) {
+					newest = fi.ModTime()
+				}
+				if !d.IsDir() {
+					childBytes += fi.Size()
+				}
+				return nil
+			})
+		} else {
+			childBytes = childInfo.Size()
+		}
+		if now.Sub(newest) < minAge {
+			continue
+		}
+		res.Candidates++
+		res.CandidateBytes += childBytes
+		if apply {
+			if os.RemoveAll(childPath) == nil {
+				res.Reaped++
+				res.ReclaimedBytes += childBytes
+			}
+		}
+	}
+	if apply {
+		if remaining, err := os.ReadDir(root); err == nil && len(remaining) == 0 {
+			if os.Remove(root) == nil {
+				res.RootRemoved = true
+			}
+		}
+	}
+	return res
+}
+
+func sweepRepoScratchGoCache(repoRoot string, now time.Time, maxAge time.Duration, maxBytes int64, apply bool) scratchGoCacheResult {
+	root := filepath.Join(repoRoot, "_scratch", "gocache")
+	res := scratchGoCacheResult{Root: root}
+	info, err := os.Lstat(root)
+	if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return res
+	}
+	res.Present = true
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if maxAge <= 0 {
+		maxAge = defaultScratchGoCacheMaxAge
+	}
+	if maxBytes <= 0 {
+		maxBytes = defaultScratchGoCacheMaxBytes
+	}
+	type cacheFile struct {
+		path    string
+		size    int64
+		modTime time.Time
+	}
+	var all []cacheFile
+	var dirs []string
+	_ = filepath.WalkDir(root, func(p string, d os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return nil
+		}
+		if p == root {
+			return nil
+		}
+		fi, err := os.Lstat(p)
+		if err != nil {
+			return nil
+		}
+		if fi.Mode()&os.ModeSymlink != 0 {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			dirs = append(dirs, p)
+			return nil
+		}
+		res.FilesBefore++
+		res.BytesBefore += fi.Size()
+		all = append(all, cacheFile{path: p, size: fi.Size(), modTime: fi.ModTime()})
+		return nil
+	})
+
+	var candidates []cacheFile
+	var survivors []cacheFile
+	var survivorBytes int64
+	for _, f := range all {
+		if now.Sub(f.modTime) >= maxAge {
+			candidates = append(candidates, f)
+			continue
+		}
+		survivors = append(survivors, f)
+		survivorBytes += f.size
+	}
+	if survivorBytes > maxBytes {
+		sort.Slice(survivors, func(i, j int) bool {
+			if !survivors[i].modTime.Equal(survivors[j].modTime) {
+				return survivors[i].modTime.Before(survivors[j].modTime)
+			}
+			return survivors[i].path < survivors[j].path
+		})
+		for _, f := range survivors {
+			if survivorBytes <= maxBytes {
+				break
+			}
+			candidates = append(candidates, f)
+			survivorBytes -= f.size
+		}
+	}
+	for _, f := range candidates {
+		res.Candidates++
+		res.CandidateBytes += f.size
+		if apply {
+			if os.Remove(f.path) == nil {
+				res.Reaped++
+				res.ReclaimedBytes += f.size
+			}
+		}
+	}
+	if apply {
+		sort.Slice(dirs, func(i, j int) bool {
+			return len(dirs[i]) > len(dirs[j])
+		})
+		for _, d := range dirs {
+			_ = os.Remove(d)
+		}
+		if remaining, err := os.ReadDir(root); err == nil && len(remaining) == 0 {
+			if os.Remove(root) == nil {
+				res.RootRemoved = true
+			}
+		}
+	}
+	return res
+}
+
+func scratchSidecarHygieneActions(repoRoot string, goTmpMinAge time.Duration, now time.Time, apply bool) []string {
+	var actions []string
+	legacy := pruneLegacyGoTmp(repoRoot, goTmpMinAge, now, apply)
+	if legacy.Candidates > 0 || legacy.RootRemoved {
+		if apply {
+			actions = append(actions, fmt.Sprintf("reaped %d legacy _scratch/gotmp entry(ies) (%d bytes)", legacy.Reaped, legacy.ReclaimedBytes))
+		} else {
+			actions = append(actions, fmt.Sprintf("would reap %d legacy _scratch/gotmp entry(ies) (%d bytes)", legacy.Candidates, legacy.CandidateBytes))
+		}
+	}
+	gocache := sweepRepoScratchGoCache(repoRoot, now, defaultScratchGoCacheMaxAge, defaultScratchGoCacheMaxBytes, apply)
+	if gocache.Candidates > 0 || gocache.RootRemoved {
+		if apply {
+			actions = append(actions, fmt.Sprintf("trimmed %d stale _scratch/gocache file(s) (%d bytes)", gocache.Reaped, gocache.ReclaimedBytes))
+		} else {
+			actions = append(actions, fmt.Sprintf("would trim %d stale _scratch/gocache file(s) (%d bytes)", gocache.Candidates, gocache.CandidateBytes))
+		}
+	}
+	return actions
+}
+
+func writeScratchHygieneSidecarText(w io.Writer, legacy legacyGoTmpResult, gocache scratchGoCacheResult, apply bool) {
+	if legacy.Present && (legacy.Candidates > 0 || legacy.RootRemoved) {
+		if apply {
+			fmt.Fprintf(w, "legacy _scratch/gotmp: reaped %d entry(ies) (%d bytes)\n", legacy.Reaped, legacy.ReclaimedBytes)
+		} else {
+			fmt.Fprintf(w, "legacy _scratch/gotmp: %d stale entry(ies) (%d bytes) eligible for --apply\n", legacy.Candidates, legacy.CandidateBytes)
+		}
+	}
+	if gocache.Present && (gocache.Candidates > 0 || gocache.RootRemoved) {
+		if apply {
+			fmt.Fprintf(w, "scratch _scratch/gocache: trimmed %d file(s) (%d bytes)\n", gocache.Reaped, gocache.ReclaimedBytes)
+		} else {
+			fmt.Fprintf(w, "scratch _scratch/gocache: %d stale/excess file(s) (%d bytes) eligible for --apply\n", gocache.Candidates, gocache.CandidateBytes)
+		}
+	}
 }

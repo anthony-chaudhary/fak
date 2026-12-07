@@ -10,10 +10,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/processalive"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
 
@@ -108,9 +110,17 @@ func Resolve(repo, ref string) (string, error) {
 // committed tree is considered still in use and never reaped.
 const DefaultStaleTreeAge = 2 * time.Hour
 
+const (
+	committedTreeTempPrefix   = "fak-committed-tree-"
+	opportunisticReapInterval = 10 * time.Minute
+	opportunisticReapMaxDirs  = 5
+	opportunisticReapBudget   = 150 * time.Millisecond
+)
+
 var (
-	reapMu     sync.Mutex
-	lastReapAt time.Time
+	reapMu                sync.Mutex
+	lastReapAt            time.Time
+	committedTreePIDAlive = processalive.Check
 )
 
 // StaleTree is one directory selected by the existing stale committed-tree reap.
@@ -144,6 +154,10 @@ func ReapStale(tempParent string, maxAge time.Duration) (int, int64, error) {
 // Empty tempParent uses os.TempDir(); non-positive maxAge uses DefaultStaleTreeAge.
 // Preview and apply use the same selection loop; reported bytes are logical sizes.
 func SweepStale(tempParent string, maxAge time.Duration, apply bool) (StaleReport, error) {
+	return sweepStaleBounded(tempParent, maxAge, apply, 0, 0)
+}
+
+func sweepStaleBounded(tempParent string, maxAge time.Duration, apply bool, maxDirs int, budget time.Duration) (StaleReport, error) {
 	if tempParent == "" {
 		tempParent = os.TempDir()
 	}
@@ -157,14 +171,25 @@ func SweepStale(tempParent string, maxAge time.Duration, apply bool) (StaleRepor
 		return rep, err
 	}
 
-	now := time.Now()
+	start := time.Now()
+	selfPID := os.Getpid()
 
 	for _, entry := range entries {
+		if budget > 0 && time.Since(start) >= budget {
+			break
+		}
+		if maxDirs > 0 && len(rep.Candidates) >= maxDirs {
+			break
+		}
 		if !entry.IsDir() {
 			continue
 		}
 		name := entry.Name()
-		if !strings.HasPrefix(name, "fak-committed-tree-") {
+		if !strings.HasPrefix(name, committedTreeTempPrefix) {
+			continue
+		}
+		pid, hasPID := committedTreeOwnerPID(name)
+		if hasPID && (pid == selfPID || committedTreePIDAlive(pid)) {
 			continue
 		}
 		dirPath := filepath.Join(tempParent, name)
@@ -192,10 +217,10 @@ func SweepStale(tempParent string, maxAge time.Duration, apply bool) (StaleRepor
 			return nil
 		})
 
-		if now.Sub(newest) >= maxAge {
+		if hasPID || start.Sub(newest) >= maxAge {
 			candidate := StaleTree{Path: dirPath, Bytes: dirBytes}
 			if apply {
-				if removeErr := os.RemoveAll(dirPath); removeErr == nil {
+				if removeErr := removeTreeWritable(dirPath); removeErr == nil {
 					candidate.Reaped = true
 					rep.Reaped++
 					rep.ReapedBytes += dirBytes
@@ -209,19 +234,51 @@ func SweepStale(tempParent string, maxAge time.Duration, apply bool) (StaleRepor
 	return rep, nil
 }
 
+func committedTreeOwnerPID(name string) (int, bool) {
+	rest, ok := strings.CutPrefix(name, committedTreeTempPrefix)
+	if !ok {
+		return 0, false
+	}
+	digits, suffix, ok := strings.Cut(rest, "-")
+	if !ok || digits == "" || suffix == "" {
+		return 0, false
+	}
+	pid, err := strconv.Atoi(digits)
+	if err != nil || pid <= 0 {
+		return 0, false
+	}
+	return pid, true
+}
+
+func removeTreeWritable(dirPath string) error {
+	if err := os.RemoveAll(dirPath); err == nil {
+		return nil
+	}
+	_ = filepath.WalkDir(dirPath, func(path string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(path, 0o700)
+		} else {
+			_ = os.Chmod(path, 0o600)
+		}
+		return nil
+	})
+	return os.RemoveAll(dirPath)
+}
+
 func maybeOpportunisticReap(tempParent string) {
 	reapMu.Lock()
 	now := time.Now()
-	if now.Sub(lastReapAt) < 10*time.Minute {
+	if now.Sub(lastReapAt) < opportunisticReapInterval {
 		reapMu.Unlock()
 		return
 	}
 	lastReapAt = now
 	reapMu.Unlock()
 
-	go func() {
-		_, _, _ = ReapStale(tempParent, DefaultStaleTreeAge)
-	}()
+	_, _ = sweepStaleBounded(tempParent, DefaultStaleTreeAge, true, opportunisticReapMaxDirs, opportunisticReapBudget)
 }
 
 // Extract resolves no refs: object must already identify a commit or tree. The
@@ -286,7 +343,7 @@ func extractTempPathsContext(parent context.Context, repo, object, tempParent st
 		return "", fmt.Errorf("committed tree extraction canceled: %w", parent.Err())
 	}
 	maybeOpportunisticReap(tempParent)
-	dir, err := os.MkdirTemp(tempParent, "fak-committed-tree-*")
+	dir, err := os.MkdirTemp(tempParent, fmt.Sprintf("%s%d-*", committedTreeTempPrefix, os.Getpid()))
 	if err != nil {
 		return "", err
 	}
@@ -302,7 +359,7 @@ func extractTempPathsContext(parent context.Context, repo, object, tempParent st
 	if err := extractPaths(ctx, repo, object, dir, paths); err != nil {
 		extractElapsed := time.Since(start)
 		cleanStart := time.Now()
-		_ = os.RemoveAll(dir)
+		_ = removeTreeWritable(dir)
 		cleanupElapsed := time.Since(cleanStart)
 		if parent.Err() != nil {
 			return "", fmt.Errorf("committed tree extraction canceled: %w", parent.Err())

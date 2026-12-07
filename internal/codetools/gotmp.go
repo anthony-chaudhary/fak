@@ -6,17 +6,22 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
+	"time"
 )
 
-// ensureGoTmpDir resolves and creates the GOTMPDIR directory, pointing to
-// <root>/_scratch/gotmp, falling back to an OS temporary directory if scratch cannot be created.
+const (
+	defaultStaleTestBinaryTTL      = time.Hour
+	defaultMaxRetainedTestBinaries = 32
+)
+
 func (t *Toolset) ensureGoTmpDir() string {
-	gotmp := filepath.Join(t.root, "_scratch", "gotmp")
+	gotmp := filepath.Join(t.root, "_scratch", "go-tmp")
 	if err := os.MkdirAll(gotmp, 0o755); err == nil {
 		return gotmp
 	}
-	fallback := filepath.Join(os.TempDir(), "fak-gotmp")
+	fallback := filepath.Join(os.TempDir(), "fak-go-tmp")
 	_ = os.MkdirAll(fallback, 0o755)
 	return fallback
 }
@@ -517,9 +522,6 @@ func copyFile(src, dst string) error {
 	return err
 }
 
-// containmentCleanup performs a post-execution scan of the working tree outside
-// _scratch and .git. Any *.test or *.test.exe binary found is cleaned and moved
-// to gotmpDir.
 func (t *Toolset) containmentCleanup(gotmpDir string) {
 	if fi, err := os.Stat(t.root); err != nil || !fi.IsDir() {
 		return
@@ -538,8 +540,7 @@ func (t *Toolset) containmentCleanup(gotmpDir string) {
 			}
 			return nil
 		}
-		lower := strings.ToLower(name)
-		if strings.HasSuffix(lower, ".test") || strings.HasSuffix(lower, ".test.exe") {
+		if isTestBinaryName(name) {
 			dest := filepath.Join(gotmpDir, name)
 			if filepath.Clean(dest) != filepath.Clean(path) {
 				if err := os.Rename(path, dest); err != nil {
@@ -556,4 +557,55 @@ func (t *Toolset) containmentCleanup(gotmpDir string) {
 		}
 		return nil
 	})
+	pruneStaleTestBinaries(gotmpDir, time.Now(), defaultStaleTestBinaryTTL, defaultMaxRetainedTestBinaries)
+}
+
+func isTestBinaryName(name string) bool {
+	lower := strings.ToLower(name)
+	return strings.HasSuffix(lower, ".test") || strings.HasSuffix(lower, ".test.exe")
+}
+
+func pruneStaleTestBinaries(gotmpDir string, now time.Time, maxAge time.Duration, maxKeep int) int {
+	entries, err := os.ReadDir(gotmpDir)
+	if err != nil {
+		return 0
+	}
+	type candidate struct {
+		path    string
+		name    string
+		modTime time.Time
+	}
+	var fresh []candidate
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !isTestBinaryName(entry.Name()) {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		fullPath := filepath.Join(gotmpDir, entry.Name())
+		if maxAge > 0 && now.Sub(info.ModTime()) >= maxAge {
+			if os.Remove(fullPath) == nil {
+				removed++
+			}
+			continue
+		}
+		fresh = append(fresh, candidate{path: fullPath, name: entry.Name(), modTime: info.ModTime()})
+	}
+	if maxKeep > 0 && len(fresh) > maxKeep {
+		sort.Slice(fresh, func(i, j int) bool {
+			if !fresh[i].modTime.Equal(fresh[j].modTime) {
+				return fresh[i].modTime.After(fresh[j].modTime)
+			}
+			return fresh[i].name > fresh[j].name
+		})
+		for _, c := range fresh[maxKeep:] {
+			if os.Remove(c.path) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
 }

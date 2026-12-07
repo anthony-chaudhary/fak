@@ -21,6 +21,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/serveradapter"
 	"github.com/anthony-chaudhary/fak/internal/serverartifact"
 	"github.com/anthony-chaudhary/fak/internal/serverproduct"
+	"github.com/anthony-chaudhary/fak/pkg/boundedlog"
 )
 
 const (
@@ -54,6 +55,16 @@ const (
 	defaultProbeInterval    = 100 * time.Millisecond
 	defaultProbeTimeout     = 2 * time.Second
 )
+
+var serverLogMaxBytes int64 = 16 << 20
+
+func openServerLog(dir string) (*os.File, error) {
+	logPath := filepath.Join(dir, LogFilename)
+	if _, err := boundedlog.RotateIfOver(logPath, serverLogMaxBytes); err != nil {
+		return nil, err
+	}
+	return os.OpenFile(logPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+}
 
 // State is the closed operator-visible lifecycle vocabulary.
 type State string
@@ -340,7 +351,10 @@ func Up(ctx context.Context, dir string, opts Options) (result Result, retErr er
 		return failUp(inst.dir, result, state, err)
 	}
 	cmd := exec.Command(invocation.Executable, invocation.Args...)
-	logFile, err := os.OpenFile(filepath.Join(inst.dir, LogFilename), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	logFile, err := openServerLog(inst.dir)
+	if err != nil {
+		return failUp(inst.dir, result, state, err)
+	}
 	if err != nil {
 		return failUp(inst.dir, result, state, err)
 	}

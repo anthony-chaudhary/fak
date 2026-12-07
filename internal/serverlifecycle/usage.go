@@ -11,6 +11,8 @@ import (
 	"sort"
 	"sync"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/boundedlog"
 )
 
 const (
@@ -37,7 +39,10 @@ type WeeklyUsage struct {
 	Outcomes   map[string]int `json:"outcomes"`
 }
 
-var usageAppendMu sync.Mutex
+var (
+	usageAppendMu       sync.Mutex
+	usageLedgerMaxBytes int64 = 8 << 20
+)
 
 func recordInvocation(dir, operation string, result Result, invocationErr error) error {
 	if dir == "" {
@@ -63,7 +68,11 @@ func recordInvocation(dir, operation string, result Result, invocationErr error)
 
 	usageAppendMu.Lock()
 	defer usageAppendMu.Unlock()
-	file, err := os.OpenFile(usageLedgerPath(dir), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	ledgerPath := usageLedgerPath(dir)
+	if _, err := boundedlog.RotateIfOver(ledgerPath, usageLedgerMaxBytes); err != nil {
+		return fmt.Errorf("rotate lifecycle usage ledger: %w", err)
+	}
+	file, err := os.OpenFile(ledgerPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {
 		return fmt.Errorf("open lifecycle usage ledger: %w", err)
 	}

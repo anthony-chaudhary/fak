@@ -9,7 +9,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/boundedlog"
 )
+
+var observerJournalMaxBytes int64 = 8 << 20
 
 type ObservedResult struct {
 	// TraceID is the per-session trace the result was admitted under.
@@ -257,6 +261,7 @@ func (st *observerStratum) journal(row observerHealthRow) {
 	if err != nil {
 		return
 	}
+	_, _ = boundedlog.RotateIfOver(st.journalPath, observerJournalMaxBytes)
 	f, err := os.OpenFile(st.journalPath, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return

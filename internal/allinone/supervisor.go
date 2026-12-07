@@ -28,6 +28,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/ociartifact"
 	"github.com/anthony-chaudhary/fak/internal/policy"
 	"github.com/anthony-chaudhary/fak/internal/refutil"
+	"github.com/anthony-chaudhary/fak/pkg/boundedlog"
 	"github.com/anthony-chaudhary/fak/pkg/harnesskit/lockv2"
 )
 
@@ -49,20 +50,29 @@ type ComponentDisposition struct {
 	Reason      string `json:"reason"`
 }
 
+const (
+	DefaultMaxEntries      = 4096
+	defaultJournalMaxBytes = 16 << 20
+)
+
 // MemoryJournal manages the durable or in-memory recording of session activities.
 type MemoryJournal struct {
-	mu      sync.RWMutex
-	path    string
-	file    *os.File
-	entries []MemoryEntry
-	closed  bool
+	mu         sync.RWMutex
+	path       string
+	file       *os.File
+	entries    []MemoryEntry
+	maxEntries int
+	maxBytes   int64
+	closed     bool
 }
 
 // newMemoryJournal creates a durable journal if path is non-empty, or an in-memory journal.
 func newMemoryJournal(path string) (*MemoryJournal, error) {
 	j := &MemoryJournal{
-		path:    path,
-		entries: make([]MemoryEntry, 0),
+		path:       path,
+		entries:    make([]MemoryEntry, 0),
+		maxEntries: DefaultMaxEntries,
+		maxBytes:   defaultJournalMaxBytes,
 	}
 	if path != "" && path != "in-memory" {
 		if data, err := os.ReadFile(path); err == nil && len(data) > 0 {
@@ -76,6 +86,11 @@ func newMemoryJournal(path string) (*MemoryJournal, error) {
 				if err := json.Unmarshal(line, &entry); err == nil {
 					j.entries = append(j.entries, entry)
 				}
+			}
+			if len(j.entries) > j.maxEntries {
+				trimmed := make([]MemoryEntry, j.maxEntries)
+				copy(trimmed, j.entries[len(j.entries)-j.maxEntries:])
+				j.entries = trimmed
 			}
 		}
 		if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
@@ -100,7 +115,38 @@ func (j *MemoryJournal) Append(entry MemoryEntry) error {
 	}
 
 	j.entries = append(j.entries, entry)
-	if j.file != nil {
+	limit := j.maxEntries
+	if limit <= 0 {
+		limit = DefaultMaxEntries
+	}
+	if len(j.entries) > limit {
+		excess := len(j.entries) - limit
+		copy(j.entries, j.entries[excess:])
+		for i := limit; i < len(j.entries); i++ {
+			j.entries[i] = MemoryEntry{}
+		}
+		j.entries = j.entries[:limit]
+	}
+	if j.file != nil || (j.path != "" && j.path != "in-memory") {
+		maxBytes := j.maxBytes
+		if maxBytes <= 0 {
+			maxBytes = defaultJournalMaxBytes
+		}
+		if j.file != nil {
+			if info, err := j.file.Stat(); err == nil && info.Size() >= maxBytes {
+				_ = j.file.Sync()
+				_ = j.file.Close()
+				j.file = nil
+				_, _ = boundedlog.RotateIfOver(j.path, maxBytes)
+			}
+		}
+		if j.file == nil {
+			f, err := os.OpenFile(j.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+			if err != nil {
+				return err
+			}
+			j.file = f
+		}
 		raw, err := json.Marshal(entry)
 		if err != nil {
 			return err

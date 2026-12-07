@@ -18,8 +18,11 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/pkg/boundedlog"
 	"github.com/anthony-chaudhary/fak/pkg/turncost"
 )
+
+var gatewayLogMaxBytes int64 = 8 << 20
 
 // incidentConfig holds the configuration for mid-stream incident packets.
 type incidentConfig struct {
@@ -53,6 +56,7 @@ func (ic *incidentConfig) writeIncident(wire, phase, statusClass, boundPolicy, c
 	}
 	_ = os.MkdirAll(ic.dir, 0o750)
 	path := filepath.Join(ic.dir, "incidents.jsonl")
+	_, _ = boundedlog.RotateIfOver(path, gatewayLogMaxBytes)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
 	if err != nil {
 		return
@@ -81,6 +85,7 @@ func (s *Server) writeSoftProgressStall(stall agent.SoftProgressStall) {
 	}
 	_ = os.MkdirAll(ic.dir, 0o750)
 	path := filepath.Join(ic.dir, "soft-stalls.jsonl")
+	_, _ = boundedlog.RotateIfOver(path, gatewayLogMaxBytes)
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o640)
 	if err != nil {
 		return

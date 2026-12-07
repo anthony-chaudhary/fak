@@ -9,7 +9,11 @@ import (
 	"path/filepath"
 	"sync"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/pkg/boundedlog"
 )
+
+var sessionEventLogMaxBytes int64 = 16 << 20
 
 // SessionEventKind is the closed OpenHands-derived event-stream discriminator.
 type SessionEventKind string
@@ -78,6 +82,9 @@ func (l *SessionEventLog) Append(ev SessionEvent) (SessionEvent, error) {
 	line, err := json.Marshal(ev)
 	if err != nil {
 		return SessionEvent{}, fmt.Errorf("agent: marshal session event: %w", err)
+	}
+	if _, err := boundedlog.RotateIfOver(l.path, sessionEventLogMaxBytes); err != nil {
+		return SessionEvent{}, fmt.Errorf("agent: rotate session event log: %w", err)
 	}
 	f, err := os.OpenFile(l.path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
 	if err != nil {

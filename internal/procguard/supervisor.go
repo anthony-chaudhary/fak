@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"os"
 	"os/exec"
 	"reflect"
 	"sort"
@@ -501,11 +500,6 @@ func hasCommandContext(cmd *exec.Cmd) bool {
 // ConfigureCommand attaches headless execution attributes (null stdin, process group,
 // popup suppression) and wires tree cancellation on the command if created with CommandContext.
 func (s *ProcessSupervisor) ConfigureCommand(cmd *exec.Cmd, sessionID string) {
-	if cmd.Stdin == nil {
-		if devNull, err := os.Open(os.DevNull); err == nil {
-			cmd.Stdin = devNull
-		}
-	}
 	configureSysProcAttr(cmd)
 
 	if hasCommandContext(cmd) {

@@ -42,6 +42,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"sync"
 	"time"
 
@@ -167,10 +168,16 @@ type Store struct {
 	mu   sync.Mutex
 	recs map[string]Record // key -> latest durable state
 
-	// appendRecord is a package-test fault seam for post-apply ledger failures.
-	// Production stores leave it nil and use appendLocked.
+	compactMaxBytes   int64
+	compactMinExpired int
+
 	appendRecord func(Record) error
 }
+
+const (
+	defaultCompactMaxBytes   int64 = 4 << 20
+	defaultCompactMinExpired       = 256
+)
 
 // Open loads (or begins) the ledger at path with the given dedup window. A
 // missing ledger is an empty history, not an error. A window <= 0 uses
@@ -418,6 +425,7 @@ func (s *Store) do(key, op string, ident RequestIdentity, apply func() (string, 
 			persistErr := s.appendAndRememberLocked(unknown)
 			return unknownAppliedError(key, errors.Join(err, persistErr))
 		}
+		_ = s.compactLocked(s.now())
 		res, rep = out, false
 		return nil
 	}); err != nil {
@@ -530,5 +538,86 @@ func (s *Store) appendLocked(rec Record) error {
 	if err := f.Sync(); err != nil {
 		return fmt.Errorf("idempotency: fsync ledger %s: %w", s.path, err)
 	}
+	return nil
+}
+
+func (s *Store) compactLocked(now time.Time) error {
+	expired := 0
+	for k, r := range s.recs {
+		if r.State != StateApplied {
+			continue
+		}
+		if now.Sub(time.Unix(0, r.AppliedAt)) > s.window {
+			delete(s.recs, k)
+			expired++
+		}
+	}
+	maxBytes := s.compactMaxBytes
+	if maxBytes <= 0 {
+		maxBytes = defaultCompactMaxBytes
+	}
+	minExpired := s.compactMinExpired
+	if minExpired <= 0 {
+		minExpired = defaultCompactMinExpired
+	}
+	info, err := os.Stat(s.path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if info.Size() <= maxBytes && expired < minExpired {
+		return nil
+	}
+	return s.rewriteLedgerLocked()
+}
+
+func (s *Store) rewriteLedgerLocked() error {
+	dir := filepath.Dir(s.path)
+	if dir == "" {
+		dir = "."
+	}
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return fmt.Errorf("idempotency: mkdir %s: %w", dir, err)
+	}
+	tmp, err := os.CreateTemp(dir, filepath.Base(s.path)+".compact-*")
+	if err != nil {
+		return fmt.Errorf("idempotency: create compact temp: %w", err)
+	}
+	tmpPath := tmp.Name()
+	cleanup := true
+	defer func() {
+		if cleanup {
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	keys := make([]string, 0, len(s.recs))
+	for k := range s.recs {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		line, err := json.Marshal(s.recs[k])
+		if err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("idempotency: encode compact record: %w", err)
+		}
+		if _, err := tmp.Write(append(line, '\n')); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("idempotency: write compact ledger: %w", err)
+		}
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("idempotency: fsync compact ledger: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("idempotency: close compact ledger: %w", err)
+	}
+	if err := os.Rename(tmpPath, s.path); err != nil {
+		return fmt.Errorf("idempotency: replace ledger %s: %w", s.path, err)
+	}
+	cleanup = false
 	return nil
 }

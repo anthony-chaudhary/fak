@@ -39,7 +39,10 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/growthgate"
+	"github.com/anthony-chaudhary/fak/pkg/boundedlog"
 )
+
+var growthgateLedgerMaxBytes int64 = 8 << 20
 
 func cmdGrowthgate(argv []string) { os.Exit(runGrowthgate(os.Stdout, os.Stderr, argv)) }
 
@@ -228,6 +231,9 @@ func appendGrowthgateReapLedger(path string, decisions []growthReapDecision) err
 			return err
 		}
 	}
+	if _, err := boundedlog.RotateIfOver(path, growthgateLedgerMaxBytes); err != nil {
+		return err
+	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
 		return err
@@ -269,6 +275,9 @@ func appendGrowthCensusHeartbeat(path string, roots []string, scanned, protected
 		if err := os.MkdirAll(dir, 0o755); err != nil {
 			return err
 		}
+	}
+	if _, err := boundedlog.RotateIfOver(path, growthgateLedgerMaxBytes); err != nil {
+		return err
 	}
 	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {

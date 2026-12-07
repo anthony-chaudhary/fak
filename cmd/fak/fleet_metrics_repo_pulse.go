@@ -5,8 +5,28 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
+	"time"
 )
+
+const (
+	repoPulseRollupSchema   = "fak-repo-pulse-rollup/1"
+	repoPulseRollupFilename = "rollup.json"
+	repoPulseLaunchPrefix   = "repo-pulse-launch-"
+	repoPulseRetentionTTL   = 30 * 24 * time.Hour
+	repoPulseMaxFiles       = 200
+)
+
+type repoPulseRollup struct {
+	Schema           string `json:"schema"`
+	Launches         int    `json:"launches"`
+	SavedTokens      int64  `json:"saved_tokens"`
+	ToolTurnsSkipped int64  `json:"tool_turns_skipped"`
+	JournalRows      int64  `json:"journal_rows"`
+	PrunedFiles      int    `json:"pruned_files"`
+	UpdatedAt        string `json:"updated_at,omitempty"`
+}
 
 type dispatchRepoPulseTotals struct {
 	Launches         int
@@ -92,13 +112,21 @@ func foldDispatchRepoPulseReceipts(dir string) dispatchRepoPulseTotals {
 	if durableDir := dispatchRepoPulseLedgerDir(dir); durableDir != "" && durableDir != dir {
 		dirs = append(dirs, durableDir)
 	}
+	now := time.Now()
 	for _, receiptDir := range dirs {
+		_ = pruneRepoPulseLedger(receiptDir, now, repoPulseRetentionTTL, repoPulseMaxFiles)
+		if rollup, ok := readRepoPulseRollup(filepath.Join(receiptDir, repoPulseRollupFilename)); ok {
+			out.Launches += rollup.Launches
+			out.SavedTokens += rollup.SavedTokens
+			out.ToolTurnsSkipped += rollup.ToolTurnsSkipped
+			out.JournalRows += rollup.JournalRows
+		}
 		entries, err := os.ReadDir(receiptDir)
 		if err != nil {
 			continue
 		}
 		for _, entry := range entries {
-			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") || entry.Name() == repoPulseRollupFilename {
 				continue
 			}
 			b, err := os.ReadFile(filepath.Join(receiptDir, entry.Name()))
@@ -121,6 +149,130 @@ func foldDispatchRepoPulseReceipts(dir string) dispatchRepoPulseTotals {
 		}
 	}
 	return out
+}
+
+func readRepoPulseRollup(path string) (repoPulseRollup, bool) {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return repoPulseRollup{}, false
+	}
+	var rollup repoPulseRollup
+	if json.Unmarshal(b, &rollup) != nil || rollup.Schema != repoPulseRollupSchema {
+		return repoPulseRollup{}, false
+	}
+	return rollup, true
+}
+
+func writeRepoPulseRollupAtomic(path string, rollup repoPulseRollup) error {
+	rollup.Schema = repoPulseRollupSchema
+	b, err := json.MarshalIndent(rollup, "", "  ")
+	if err != nil {
+		return err
+	}
+	b = append(b, '\n')
+	tmp, err := os.CreateTemp(filepath.Dir(path), ".rollup-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	defer os.Remove(tmpPath)
+	if _, err := tmp.Write(b); err != nil {
+		_ = tmp.Close()
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(path)
+		return os.Rename(tmpPath, path)
+	}
+	return nil
+}
+
+func pruneRepoPulseLedger(receiptDir string, now time.Time, ttl time.Duration, maxFiles int) error {
+	entries, err := os.ReadDir(receiptDir)
+	if err != nil {
+		return nil
+	}
+	type launchFile struct {
+		name    string
+		path    string
+		modTime time.Time
+	}
+	var expired []launchFile
+	var fresh []launchFile
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasPrefix(name, repoPulseLaunchPrefix) || !strings.HasSuffix(name, ".json") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		lf := launchFile{name: name, path: filepath.Join(receiptDir, name), modTime: info.ModTime()}
+		if ttl > 0 && now.Sub(info.ModTime()) > ttl {
+			expired = append(expired, lf)
+			continue
+		}
+		fresh = append(fresh, lf)
+	}
+	var toPrune []launchFile
+	var kept []launchFile
+	toPrune = append(toPrune, expired...)
+	if maxFiles > 0 && len(fresh) > maxFiles {
+		sort.Slice(fresh, func(i, j int) bool {
+			if !fresh[i].modTime.Equal(fresh[j].modTime) {
+				return fresh[i].modTime.After(fresh[j].modTime)
+			}
+			return fresh[i].name > fresh[j].name
+		})
+		kept = fresh[:maxFiles]
+		toPrune = append(toPrune, fresh[maxFiles:]...)
+	} else {
+		kept = fresh
+	}
+	if len(toPrune) == 0 {
+		return nil
+	}
+	rollupPath := filepath.Join(receiptDir, repoPulseRollupFilename)
+	rollup, _ := readRepoPulseRollup(rollupPath)
+	seen := make(map[string]bool, len(kept)+len(toPrune))
+	for _, lf := range kept {
+		b, err := os.ReadFile(lf.path)
+		if err != nil {
+			continue
+		}
+		if rec := parseDispatchRepoPulseReceipt(lf.name, b); rec.valid {
+			seen[rec.key] = true
+		}
+	}
+	for _, lf := range toPrune {
+		b, err := os.ReadFile(lf.path)
+		if err != nil {
+			continue
+		}
+		if rec := parseDispatchRepoPulseReceipt(lf.name, b); rec.valid && !seen[rec.key] {
+			seen[rec.key] = true
+			rollup.Launches++
+			rollup.SavedTokens += rec.savedTokens
+			rollup.ToolTurnsSkipped += rec.toolTurnsSkipped
+			rollup.JournalRows += rec.journalRows
+		}
+		rollup.PrunedFiles++
+	}
+	rollup.UpdatedAt = now.UTC().Format(time.RFC3339)
+	if err := writeRepoPulseRollupAtomic(rollupPath, rollup); err != nil {
+		return err
+	}
+	for _, lf := range toPrune {
+		_ = os.Remove(lf.path)
+	}
+	return nil
 }
 
 func writeRepoPulseMetrics(w *promWriter, dir string) {

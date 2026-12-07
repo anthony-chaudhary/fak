@@ -811,6 +811,11 @@ func readCachedDisambiguation(path, key string) (DisambiguationWitness, string, 
 	return entry.Witness, "content-addressed", true
 }
 
+const (
+	disambiguationCacheTTL        = 14 * 24 * time.Hour
+	disambiguationCacheMaxEntries = 512
+)
+
 func writeCachedDisambiguation(path, key string, witness DisambiguationWitness) error {
 	witness.Tree, witness.CacheIdentity, witness.CacheState, witness.CacheReason, witness.ScratchCleanup = "", "", "", "", ""
 	data, err := json.Marshal(disambiguationCacheEntry{Schema: disambiguationCacheSchema, Key: key, Witness: witness})
@@ -834,7 +839,66 @@ func writeCachedDisambiguation(path, key string, witness DisambiguationWitness) 
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	pruneDisambiguationCache(filepath.Dir(path), filepath.Base(path), time.Now(), disambiguationCacheTTL, disambiguationCacheMaxEntries)
+	return nil
+}
+
+func pruneDisambiguationCache(dir, keepName string, now time.Time, ttl time.Duration, maxEntries int) int {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return 0
+	}
+	type cacheFile struct {
+		name    string
+		path    string
+		modTime time.Time
+	}
+	var survivors []cacheFile
+	removed := 0
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".json") {
+			continue
+		}
+		info, err := entry.Info()
+		if err != nil {
+			continue
+		}
+		name := entry.Name()
+		fullPath := filepath.Join(dir, name)
+		if name != keepName && ttl > 0 && now.Sub(info.ModTime()) > ttl {
+			if os.Remove(fullPath) == nil {
+				removed++
+			}
+			continue
+		}
+		survivors = append(survivors, cacheFile{name: name, path: fullPath, modTime: info.ModTime()})
+	}
+	if maxEntries > 0 && len(survivors) > maxEntries {
+		sort.Slice(survivors, func(i, j int) bool {
+			if survivors[i].name == keepName && survivors[j].name != keepName {
+				return true
+			}
+			if survivors[j].name == keepName && survivors[i].name != keepName {
+				return false
+			}
+			if !survivors[i].modTime.Equal(survivors[j].modTime) {
+				return survivors[i].modTime.After(survivors[j].modTime)
+			}
+			return survivors[i].name > survivors[j].name
+		})
+		for _, f := range survivors[maxEntries:] {
+			if f.name == keepName {
+				continue
+			}
+			if os.Remove(f.path) == nil {
+				removed++
+			}
+		}
+	}
+	return removed
 }
 
 type disambiguationTreeEntry struct {
