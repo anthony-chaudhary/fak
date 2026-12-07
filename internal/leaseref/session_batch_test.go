@@ -108,6 +108,9 @@ func TestListSessionsBatchMatchesPerRefPath(t *testing.T) {
 		t.Fatalf("ListSessions returned %d descriptors, want %d (lock lease excluded)", len(gotDs), len(want))
 	}
 	for i, d := range want {
+		if d.TTLSecs <= 0 {
+			d.TTLSecs = DefaultSessionTTLSeconds
+		}
 		if gotDs[i] != d {
 			t.Fatalf("descriptor %d = %+v, want %+v", i, gotDs[i], d)
 		}
@@ -280,6 +283,9 @@ func TestListSessionsBatchRealGit(t *testing.T) {
 		t.Fatalf("ListSessions returned %d descriptors, want %d (lock lease excluded): %+v", len(got), len(want), got)
 	}
 	for i, d := range want {
+		if d.TTLSecs <= 0 {
+			d.TTLSecs = DefaultSessionTTLSeconds
+		}
 		if got[i] != d {
 			t.Fatalf("descriptor %d via real cat-file --batch = %+v, want %+v", i, got[i], d)
 		}

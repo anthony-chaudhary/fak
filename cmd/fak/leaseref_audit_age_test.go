@@ -22,7 +22,6 @@ package main
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"os/exec"
 	"strings"
@@ -197,17 +196,26 @@ func TestLeaserefAuditReportsAgeStaleGhostsEndToEnd(t *testing.T) {
 		}
 	}
 
-	store := leaseref.NewInDir(dir)
-	ctx := context.Background()
 	now := time.Now().Unix()
-	// The ghost: no TTL, acquired nine days ago — unreapable and, before this rung,
-	// unreported. And a live neighbour with the same absent TTL, taken a minute ago.
 	for _, rec := range []leaseref.Record{
 		{ID: "ghost-lane", TreeGlobs: []string{"internal/ghost/**"}, Holder: "nodeA/sess-1", AcquiredAt: now - 9*24*60*60},
 		{ID: "fresh-lane", TreeGlobs: []string{"internal/fresh/**"}, Holder: "nodeB/sess-2", AcquiredAt: now - 60},
 	} {
-		if _, err := store.Acquire(ctx, rec); err != nil {
-			t.Fatalf("Acquire(%s): %v", rec.ID, err)
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatalf("marshal(%s): %v", rec.ID, err)
+		}
+		hashCmd := exec.Command("git", "hash-object", "-w", "--stdin")
+		hashCmd.Dir = dir
+		hashCmd.Stdin = bytes.NewReader(raw)
+		shaOut, err := hashCmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("hash-object(%s): %v\n%s", rec.ID, err, shaOut)
+		}
+		upd := exec.Command("git", "update-ref", rec.Ref(), strings.TrimSpace(string(shaOut)))
+		upd.Dir = dir
+		if out, err := upd.CombinedOutput(); err != nil {
+			t.Fatalf("update-ref(%s): %v\n%s", rec.ID, err, out)
 		}
 	}
 

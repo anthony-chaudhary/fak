@@ -61,6 +61,7 @@ func worktreeWorkerReap(argv []string) {
 	if code := worktreereapcli.RunSingle(os.Stdout, os.Stderr, repoRoot, strings.TrimSpace(*worktree), strings.TrimSpace(*supersededBy), *maxWait); code != 0 {
 		os.Exit(code)
 	}
+	_, _ = workerworktree.PruneOrphanOwnerStamps(filepath.Dir(filepath.Clean(strings.TrimSpace(*worktree))), true)
 }
 
 func worktreeWorkerGC(argv []string) {
@@ -243,6 +244,7 @@ type worktreeColdReapOut struct {
 	UnregisteredResidue    []workerworktree.ResidueItem           `json:"unregistered_residue,omitempty"`
 	LockedInitializing     []worktreeprune.LockedInitializingItem `json:"locked_initializing,omitempty"`
 	HuskDirs               *worktree.HuskPruneReport              `json:"husk_dirs,omitempty"`
+	OrphanOwnerStamps      *workerworktree.OrphanOwnerStampReport `json:"orphan_owner_stamps,omitempty"`
 }
 
 func worktreeWorkerReapAllColdWithArchive(repoRoot string, apply bool, ageFloor time.Duration, evenIfUnlanded bool, archiveStaleDirty time.Duration, archiveDir string) {
@@ -317,6 +319,11 @@ func worktreeWorkerReapAllColdWithArchiveTo(repoRoot string, apply bool, ageFloo
 		out.Failures = append(out.Failures, worktreeColdReapFailure{Path: "husk-dirs", Reason: huskErr.Error()})
 	} else if huskReport != nil && huskReport.ScannedCount > 0 {
 		out.HuskDirs = huskReport
+	}
+	if stampReport, stampErr := workerworktree.PruneOrphanOwnerStamps(workerworktree.DefaultRoot(), apply); stampErr != nil {
+		out.Failures = append(out.Failures, worktreeColdReapFailure{Path: "orphan-owner-stamps", Reason: stampErr.Error()})
+	} else if stampReport.Scanned > 0 || len(stampReport.Orphans) > 0 {
+		out.OrphanOwnerStamps = &stampReport
 	}
 	final := json.NewEncoder(stdout)
 	final.SetEscapeHTML(false)

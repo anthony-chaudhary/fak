@@ -44,6 +44,7 @@ import (
 // refs/fak/locks/session-<id>; the stored id is <id> (without this prefix), so a caller
 // addresses a session by its plain id and the prefix is an internal namespace marker.
 const sessionPrefix = sessionref.SessionPrefix
+const DefaultSessionTTLSeconds = sessionref.DefaultSessionTTLSeconds
 
 // SessionDescriptor retains its legacy named-type identity and the shared wire layout.
 // Explicit conversions at the publishing seam keep reflection and method APIs stable.

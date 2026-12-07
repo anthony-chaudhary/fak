@@ -260,6 +260,9 @@ func (s *Store) AcquireFenced(ctx context.Context, rec Record, now time.Time) (R
 		out.Generation = startGen
 		out.AcquiredAt = now.Unix()
 		out.RenewedAt = 0
+		if out.TTLSeconds <= 0 {
+			out.TTLSeconds = DefaultLeaseTTLSeconds
+		}
 	case cur.Expired(now) || s.isNoTTLAgeStaleReclaimable(ctx, cur, now):
 		// TRANSITION: reap a dead holder's lease and take over. The strict bump is the
 		// fence — A's later write, presenting the pre-bump generation, will read STALE.
@@ -272,6 +275,9 @@ func (s *Store) AcquireFenced(ctx context.Context, rec Record, now time.Time) (R
 		out.Generation = nextGen
 		out.AcquiredAt = now.Unix()
 		out.RenewedAt = 0
+		if out.TTLSeconds <= 0 {
+			out.TTLSeconds = DefaultLeaseTTLSeconds
+		}
 	case cur.Holder == rec.Holder && rec.Holder != "":
 		// RENEW: the same holder extends its own live lease. Generation is unchanged (a
 		// renew is liveness, not a new admission); the tree stays fixed (no silent
@@ -280,6 +286,8 @@ func (s *Store) AcquireFenced(ctx context.Context, rec Record, now time.Time) (R
 		out.RenewedAt = now.Unix()
 		if rec.TTLSeconds > 0 {
 			out.TTLSeconds = rec.TTLSeconds
+		} else if out.TTLSeconds <= 0 {
+			out.TTLSeconds = DefaultLeaseTTLSeconds
 		}
 		if out.SessionID == "" && rec.SessionID != "" {
 			// Adopt a session binding a legacy record lacked (#2164). Only ever fills an

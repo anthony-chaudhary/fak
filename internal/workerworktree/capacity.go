@@ -285,6 +285,9 @@ func BoundedAutoReapBeforePrepare(root, wtRoot string, git GitRunner, budget tim
 			}
 		}
 	}
+	if ctx.Err() == nil {
+		_, _ = PruneOrphanOwnerStamps(wtRoot, true)
+	}
 	return reaped
 }
 

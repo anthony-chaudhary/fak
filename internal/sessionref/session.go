@@ -13,6 +13,7 @@ import (
 
 const RefPrefix = "refs/fak/locks/"
 const SessionPrefix = "session-"
+const DefaultSessionTTLSeconds int64 = 3600
 
 // SessionDescriptor is the small projection of a LIVE GUARD SESSION published under
 // refs/fak/locks/session-<id>. It is the lightweight POINTER the fleet reads — the
@@ -59,6 +60,9 @@ func PublishSession(ctx context.Context, d SessionDescriptor, putBlobRef func(co
 	}
 	if d.UpdatedAt == 0 {
 		d.UpdatedAt = time.Now().Unix()
+	}
+	if d.TTLSecs <= 0 {
+		d.TTLSecs = DefaultSessionTTLSeconds
 	}
 	return putBlobRef(ctx, d.Ref(), d)
 }

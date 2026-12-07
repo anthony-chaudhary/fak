@@ -806,7 +806,7 @@ func runLeaserefAcquire(stdout, stderr io.Writer, argv []string) int {
 	id := fs.String("id", "", "lease id (one safe ref segment under refs/fak/locks/)")
 	holder := fs.String("holder", "", "holder identity (machine/session); required to fence a write")
 	session := fs.String("session", "", "owning session id (the descriptor at refs/fak/locks/session-<id>) for liveness classification")
-	ttl := fs.Int64("ttl", 0, "lease lifetime in seconds (0 = no expiry)")
+	ttl := fs.Int64("ttl", leaseref.DefaultLeaseTTLSeconds, "lease lifetime in seconds (<= 0 uses default)")
 	announce := fs.String("announce", "", "public-safe lifecycle announcement: on, off, or offline")
 	announceIssue := fs.Int("announce-issue", 0, "coordination issue number for --announce=on")
 	announceRepo := fs.String("announce-repo", "", "owner/repo for --announce=on")

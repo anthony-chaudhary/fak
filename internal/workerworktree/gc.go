@@ -223,6 +223,55 @@ func removeOwnerStamp(wtPath string) {
 	_ = os.Remove(filepath.Dir(path)) // succeeds only when this was the final stamp
 }
 
+type OrphanOwnerStampReport struct {
+	Root    string   `json:"root"`
+	Scanned int      `json:"scanned"`
+	Orphans []string `json:"orphans,omitempty"`
+	Pruned  int      `json:"pruned"`
+	Apply   bool     `json:"apply"`
+}
+
+func PruneOrphanOwnerStamps(wtRoot string, apply bool) (OrphanOwnerStampReport, error) {
+	root := strings.TrimSpace(wtRoot)
+	if root == "" {
+		root = DefaultRoot()
+	}
+	root = filepath.Clean(root)
+	report := OrphanOwnerStampReport{Root: root, Apply: apply}
+	ownersDir := filepath.Join(root, ownerStateDir)
+	entries, err := os.ReadDir(ownersDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return report, nil
+		}
+		return report, err
+	}
+	for _, entry := range entries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ownerStampExt) {
+			continue
+		}
+		report.Scanned++
+		wtName := strings.TrimSuffix(entry.Name(), ownerStampExt)
+		if wtName == "" || wtName == "." || wtName == ".." {
+			continue
+		}
+		wtPath := filepath.Join(root, wtName)
+		if _, statErr := os.Stat(wtPath); os.IsNotExist(statErr) {
+			stampPath := filepath.Join(ownersDir, entry.Name())
+			report.Orphans = append(report.Orphans, stampPath)
+			if apply {
+				if remErr := os.Remove(stampPath); remErr == nil {
+					report.Pruned++
+				}
+			}
+		}
+	}
+	if apply && report.Pruned > 0 {
+		_ = os.Remove(ownersDir)
+	}
+	return report, nil
+}
+
 // GCList enumerates worker worktrees and returns only the deletion-free,
 // owner-stamped candidates satisfying every gate in GCOptions. Kept worktrees are
 // deliberately omitted so dry-run is a literal list of what apply would attempt.
@@ -318,6 +367,11 @@ func GarbageCollect(root string, git GitRunner, opts GCOptions) GCReport {
 			if failure != "" {
 				report.Failures = append(report.Failures, GCFailure{Path: row.Path, Reason: failure})
 			}
+		}
+	}
+	if opts.Apply {
+		for _, allowedRoot := range opts.AllowedRoots {
+			_, _ = PruneOrphanOwnerStamps(allowedRoot, true)
 		}
 	}
 	if report.ReceiptDir != "" {

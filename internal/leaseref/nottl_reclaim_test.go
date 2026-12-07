@@ -110,11 +110,12 @@ func TestNoTTLAgeStaleReclaimAndLiveRefusal(t *testing.T) {
 			SessionID:  "sess-absent",
 			Holder:     "node-a:worker-1",
 			TreeGlobs:  []string{"internal/leaseref/**"},
+			AcquiredAt: t0.Unix(),
+			Generation: 1,
 			TTLSeconds: 0,
 		}
-		got1, v1, err := st.AcquireFenced(ctx, staleRec, t0)
-		if err != nil || !v1.OK || got1.Generation != 1 {
-			t.Fatalf("initial acquire staleRec: got=%+v v=%+v err=%v", got1, v1, err)
+		if _, err := st.putBlobRef(ctx, staleRec.Ref(), staleRec); err != nil {
+			t.Fatalf("seed legacy staleRec: %v", err)
 		}
 
 		reclaimRec := Record{
@@ -134,10 +135,12 @@ func TestNoTTLAgeStaleReclaimAndLiveRefusal(t *testing.T) {
 			SessionID:  "sess-live-peer",
 			Holder:     "node-a:worker-3",
 			TreeGlobs:  []string{"internal/leaseref/**"},
+			AcquiredAt: t0.Unix(),
+			Generation: 1,
 			TTLSeconds: 0,
 		}
-		if _, v, err := st.AcquireFenced(ctx, liveRec, t0); err != nil || !v.OK {
-			t.Fatalf("initial acquire liveRec: v=%+v err=%v", v, err)
+		if _, err := st.putBlobRef(ctx, liveRec.Ref(), liveRec); err != nil {
+			t.Fatalf("seed legacy liveRec: %v", err)
 		}
 		if _, err := st.PublishSession(ctx, SessionDescriptor{
 			ID:        "sess-live-peer",
@@ -164,10 +167,12 @@ func TestNoTTLAgeStaleReclaimAndLiveRefusal(t *testing.T) {
 			SessionID:  "sess-gone",
 			Holder:     "node-a:worker-5",
 			TreeGlobs:  []string{"internal/leaseref/**"},
+			AcquiredAt: t0.Unix(),
+			Generation: 1,
 			TTLSeconds: 0,
 		}
-		if _, v, err := st.AcquireFenced(ctx, reapTarget, t0); err != nil || !v.OK {
-			t.Fatalf("initial acquire reapTarget: v=%+v err=%v", v, err)
+		if _, err := st.putBlobRef(ctx, reapTarget.Ref(), reapTarget); err != nil {
+			t.Fatalf("seed legacy reapTarget: %v", err)
 		}
 
 		reaped, err := st.Reap(ctx, tStale)

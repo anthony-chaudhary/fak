@@ -63,7 +63,7 @@ fak worktree <subcommand>
       land --worktree D [--base-sha S] [--msg-file F] [--paths p ...] [--verify go-build]
            [--core-lock-maintenance-witness CLAIM] [--recovery-remote R]
            [--require-remote-recovery] [--disambiguation-timeout-ms N]
-           [--require-test-witness]
+           [--require-test-witness] [--retain-worktree]
                    Apply the worktree's diff-since-base onto the trunk as one
                    signed-off commit. Prints {ok, applied, committed, ...}.
                    The optional disambiguation deadline is 1..900000 ms and uses
@@ -977,6 +977,8 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 		"wall-clock budget for the mandatory fix(*) red-then-green symptom witness (two scratch worktrees and two go test compiles); a run the budget kills abstains as SYMPTOM_TIMEOUT")
 	requireTestWitness := fs.Bool("require-test-witness", false,
 		"require verified test witness receipt before landing worker diff")
+	retainWorktree := fs.Bool("retain-worktree", false,
+		"keep the landed worker worktree on disk instead of self-reaping it after a committed land")
 	receiptID := fs.String("receipt-id", "", "prepared landing receipt ID (required by accept)")
 	pendingContextFile := fs.String("pending-context-file", "", "strict neutral pending proof-context JSON (required by prepare-pending)")
 	debtAckFile := fs.String("debt-ack-file", "", "strict neutral durable pending-debt acknowledgement JSON (required by accept-pending)")
@@ -1123,14 +1125,39 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 	}
 	if mode != "legacy" {
 		if mode == "prepare-pending" || mode == "accept-pending" {
-			return runWorktreeWorkerPendingLand(stdout, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *pendingContextFile, *receiptID, *debtAckFile, *expectedRecipeDigest, opts, returnEarly)
+			return runWorktreeWorkerPendingLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *pendingContextFile, *receiptID, *debtAckFile, *expectedRecipeDigest, *retainWorktree, opts, returnEarly)
 		}
-		return runWorktreeWorkerPreparedLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *verify, subj, requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *receiptID, hook, opts, returnEarly)
+		return runWorktreeWorkerPreparedLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *verify, subj, requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *receiptID, *retainWorktree, hook, opts, returnEarly)
 	}
-	return executeLegacyWorktreeWorkerLand(stderr, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), hook, opts)
+	return executeLegacyWorktreeWorkerLand(stderr, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *retainWorktree, hook, opts)
 }
 
-func executeLegacyWorktreeWorkerLand(stderr io.Writer, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption) (workerworktree.Result, int) {
+func selfReapLandedWorktree(stderr io.Writer, repoRoot, worktreeDir string, res *workerworktree.Result, retain bool) {
+	if res == nil || !res.OK || !res.Committed {
+		return
+	}
+	wtParent := filepath.Dir(filepath.Clean(worktreeDir))
+	if !retain {
+		if res.DroppedOutOfLane > 0 {
+			res.Preserved = true
+		} else if workerworktree.IsWorkerWorktree(worktreeDir) {
+			reapRes := workerworktree.ForceReap(repoRoot, worktreeDir, nil)
+			if reapRes.Removed {
+				res.Removed = true
+				res.Preserved = false
+			} else {
+				res.Preserved = true
+				if stderr != nil {
+					fmt.Fprintf(stderr, "fak worktree worker land: warning: landed commit %s but self-reap of %s failed: %s\n",
+						res.CommitSHA, worktreeDir, strings.TrimSpace(reapRes.Reason+" "+reapRes.Detail))
+				}
+			}
+		}
+	}
+	_, _ = workerworktree.PruneOrphanOwnerStamps(wtParent, true)
+}
+
+func executeLegacyWorktreeWorkerLand(stderr io.Writer, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet, retainWorktree bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption) (workerworktree.Result, int) {
 	var symptomRes workerworktree.Result
 	res, err := withWorkerLandDisambiguationTimeout(disambiguationTimeoutMS, timeoutSet, func() workerworktree.Result {
 		if requireSymptomWitness {
@@ -1159,12 +1186,13 @@ func executeLegacyWorktreeWorkerLand(stderr io.Writer, repoRoot, worktreeDir, ba
 		return res, 1
 	}
 	if res.OK {
+		selfReapLandedWorktree(stderr, repoRoot, worktreeDir, &res, retainWorktree)
 		runBoundedAutomaticColdReapHook(repoRoot)
 	}
 	return res, 0
 }
 
-func runWorktreeWorkerPendingLand(stdout io.Writer, mode, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, disambiguationTimeoutMS string, timeoutSet bool, pendingContextFile, receiptID, debtAckFile, expectedRecipeDigest string, opts []workerworktree.LandOption, returnEarly func(workerworktree.Result, int) (workerworktree.Result, int)) (workerworktree.Result, int) {
+func runWorktreeWorkerPendingLand(stdout, stderr io.Writer, mode, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, disambiguationTimeoutMS string, timeoutSet bool, pendingContextFile, receiptID, debtAckFile, expectedRecipeDigest string, retainWorktree bool, opts []workerworktree.LandOption, returnEarly func(workerworktree.Result, int) (workerworktree.Result, int)) (workerworktree.Result, int) {
 	var pendingReceipt *workerworktree.PendingLandReceipt
 	var res workerworktree.Result
 	if mode == "prepare-pending" {
@@ -1215,6 +1243,9 @@ func runWorktreeWorkerPendingLand(stdout io.Writer, mode, repoRoot, worktreeDir,
 			ReceiptID: receiptID, RecipeDigest: expectedRecipeDigest, Ack: ack,
 		}, nil, opts...)
 	}
+	if res.OK {
+		selfReapLandedWorktree(stderr, repoRoot, worktreeDir, &res, retainWorktree)
+	}
 	emitWorktreeWorkerPreparedLand(stdout, worktreeWorkerPreparedLandOut{Result: res, PendingReceipt: pendingReceipt})
 	if !res.OK {
 		return res, 1
@@ -1223,7 +1254,7 @@ func runWorktreeWorkerPendingLand(stdout io.Writer, mode, repoRoot, worktreeDir,
 	return res, 0
 }
 
-func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, verify, subj string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet bool, receiptID string, hook workerworktree.VerifyHook, opts []workerworktree.LandOption, returnEarly func(workerworktree.Result, int) (workerworktree.Result, int)) (workerworktree.Result, int) {
+func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, verify, subj string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet bool, receiptID string, retainWorktree bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption, returnEarly func(workerworktree.Result, int) (workerworktree.Result, int)) (workerworktree.Result, int) {
 	fixPolicy := "not-required"
 	if isFixSubject(subj) {
 		fixPolicy = "unsafe-bypass"
@@ -1284,6 +1315,9 @@ func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, wor
 		}, nil, opts...)
 	}
 	res = withSymptomVerdict(res, symptomRes, stderr)
+	if res.OK {
+		selfReapLandedWorktree(stderr, repoRoot, worktreeDir, &res, retainWorktree)
+	}
 	emitWorktreeWorkerPreparedLand(stdout, worktreeWorkerPreparedLandOut{Result: res, PreparedReceipt: preparedReceipt})
 	if !res.OK {
 		return res, 1

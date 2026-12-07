@@ -67,6 +67,7 @@ import (
 // refs/fak/locks/contract-<ticket_id> (contract.go, #11165); the readers on each side filter by
 // the basename marker so the views stay distinct.
 const refPrefix = sessionref.RefPrefix
+const DefaultLeaseTTLSeconds int64 = 3600
 
 // Runner executes a git subcommand in dir and returns (stdout, exitCode, err). It is
 // the SAME contract as witness.Runner / safecommit.Runner: err is non-nil ONLY when
@@ -229,6 +230,9 @@ func (s *Store) Acquire(ctx context.Context, rec Record) (string, error) {
 	}
 	if rec.AcquiredAt == 0 {
 		rec.AcquiredAt = time.Now().Unix()
+	}
+	if rec.TTLSeconds <= 0 {
+		rec.TTLSeconds = DefaultLeaseTTLSeconds
 	}
 	return s.putBlobRef(ctx, rec.Ref(), rec)
 }
