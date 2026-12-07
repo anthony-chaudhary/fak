@@ -15,20 +15,20 @@ The driver is the UNBOUNDED disambiguation-debt (drive it to 0) plus the positiv
 
 | Metric (primary = unbounded driver) | Value |
 |---|---|
-| **Disambiguation-debt (drive to 0)** | **409** (clarity 30 + coverage 379) |
+| **Disambiguation-debt (drive to 0)** | **4013** (clarity 3618 + coverage 395) |
 | **Crystal-clear concepts (and climbing)** | **1783** crystal of 4271 positioned |
-| **Confusable tokens positioned (covered / discovered)** | **4233 / 4612** (91.8% of the discovered confusable space) |
+| **Confusable tokens positioned (covered / discovered)** | **3894 / 4289** (90.8% of the discovered confusable space) |
 | **Undrawn twin-pairs (drive to 0)** | **3** of 324 confusable name-pairs |
 | **Ambiguous lookup names (drive to 0)** | **97** of 5629 indexed names |
 | As of | 2026-08-05 (fak 0.43.0) |
-| Legacy bounded score (saturates; not the driver) | 86.9/100 (grade B) |
+| Legacy bounded score (saturates; not the driver) | 83.8/100 (grade B) |
 
 > **Read this right.** The metric to optimize is the UNBOUNDED disambiguation-debt (drive it toward 0) and the counters that climb without a ceiling (crystal concepts, confusable tokens positioned). The bounded /100 score SATURATES - once the catalogued namespace is clean it sits near 100 and can no longer tell you how much confusable space is still un-disambiguated - so it is kept only as a labeled legacy line, not the driver.
 
 ## Standing at a glance
 
 ```text
-concept-disambiguation chart - 4271 concepts - score 86.9/100 (grade B) - disambiguation-debt 409
+concept-disambiguation chart - 4271 concepts - score 83.8/100 (grade B) - disambiguation-debt 4013
 
 clarity ladder (count of concepts, best -> fog):
   * crystal       ####################........ 1783
@@ -62,29 +62,29 @@ clarity mix by family (each cell = one concept):
   witness-proof    *******************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (220 concept(s); 91 crystal)
 
 coverage by family (positioned / discovered):
-  plan             ##########################.. 672/737
-  context-ctx      ########################.... 335/390
-  session-runtime  #########################... 384/435
-  gateway-engine   #########################... 315/352
-  attention        #########################... 231/258
-  cache            ##########################.. 455/482
-  pool             #######################..... 120/143
-  guard-gate       ###########################. 575/594
-  layout           ######################...... 56/71
-  support-maturity #########################... 146/161
-  loop             ##########################.. 146/159
-  policy-capability ###########################. 287/298
-  evict            ##########################.. 97/106
+  session-runtime  ########################.... 362/429
+  plan             #########################... 656/722
+  context-ctx      ########################.... 312/362
+  gateway-engine   ########################.... 272/312
+  attention        ########################.... 182/210
+  cache            ##########################.. 388/416
+  pool             #######################..... 111/134
+  guard-gate       ###########################. 549/568
+  layout           #####################....... 49/64
+  loop             ##########################.. 139/152
+  support-maturity #########################... 128/141
+  policy-capability ###########################. 265/277
+  evict            #########################... 87/96
+  witness-proof    ###########################. 189/198
   render-materialize ###########################. 256/264
-  witness-proof    ###########################. 206/213
-  decision         ##########################.. 67/71
-  score-debt       ###########################. 144/147
+  decision         ##########################.. 52/56
+  score-debt       ###########################. 140/143
   cross-cluster    ............................ 0/0
   dev-tier         ............................ 0/0
   trajectory-control ............................ 0/0
   vfs              ............................ 0/0
 
-namespace coverage  [#############################...] 91.8%  (4233/4612 confusable tokens positioned)
+namespace coverage  [#############################...] 90.8%  (3894/4289 confusable tokens positioned)
 
 pairwise separation (of the name-pairs a reader cannot keep apart):
   mutual       ############################ 321
@@ -4419,25 +4419,42 @@ Each abstraction rolls up WEAKEST-LINK: only as crystal-clear as its foggiest
 descendant. '!' = the head verdict reads clearer than the subtree supports.
 
      rolled       head         size debt  mix                  family / canonical
-  !o defined     crystal        17    4  **ooooooooooooooo    score-debt / scorecard
-  !o defined     crystal        30    0  *1 o29               score-debt / scorecard control pane
-  !o defined     crystal        11    0  ***oooooooo          session-runtime / Session
-  !o defined     crystal        10    0  ********oo           guard-gate / gate (decision point)
-  !o defined     crystal         7    0  *oooooo              cache / vCache
-  !o defined     crystal         6    0  *ooooo               context-ctx / CtxViewPlanner
-  !o defined     crystal         6    0  *ooooo               plan / Plan (planner)
+   * crystal     crystal        24   48  ************************ loop / inkling2loop
+  !o defined     crystal        10   16  ********oo           guard-gate / gate (decision point)
+   * crystal     crystal         5   10  *****                trajectory-control / trajectory control (trajctl)
+  !o defined     crystal        17    8  **ooooooooooooooo    score-debt / scorecard
+   * crystal     crystal         4    8  ****                 cache / managed cache
+   * crystal     crystal         4    8  ****                 cache / Prompt cache
+  !o defined     crystal        11    6  ***oooooooo          session-runtime / Session
+  !o defined     crystal         4    6  ***o                 guard-gate / guard (fak guard kernel)
+   * crystal     crystal         3    6  ***                  policy-capability / abi.Verdict
+  !o defined     crystal         4    4  **oo                 cache / KV cache
+  !o defined     crystal         3    4  **o                  policy-capability / capability floor
+  !o defined     crystal         3    4  **o                  gateway-engine / engine
+   * crystal     crystal         2    4  **                   context-ctx / compaction
+   * crystal     crystal         2    4  **                   plan / fitplan
+   * crystal     crystal         2    4  **                   guard-gate / gitgate (adjudicator)
+   * crystal     crystal         2    4  **                   cache / Hardware-aware cache
+   * crystal     crystal         2    4  **                   context-ctx / ProofContext (pending-admission execution identity)
+   * crystal     crystal         2    4  **                   policy-capability / serve execution policy
+   * crystal     crystal         2    4  **                   plan / landCandidateCapture (prepared-candidate receipt variant)
+  !o defined     crystal        30    2  *1 o29               score-debt / scorecard control pane
+  !o defined     crystal         7    2  *oooooo              cache / vCache
+  !o defined     crystal         6    2  *ooooo               context-ctx / CtxViewPlanner
+  !o defined     crystal         6    2  *ooooo               plan / Plan (planner)
+  !o defined     crystal         3    2  *oo                  policy-capability / AuditIndependencePolicy (modelroute)
+  !o defined     crystal         3    2  *oo                  context-ctx / recall (session core dump)
+  !o defined     crystal         2    2  *o                   loop / fak loop (loopmgr ledger + governor)
+  !o defined     crystal         2    2  *o                   policy-capability / ContainmentPolicy (toolprocgate)
+  !o defined     crystal         2    2  *o                   cache / Provider cache
+  !o defined     crystal         2    2  *o                   witness-proof / WitnessResolver
+   o defined     defined         2    2  *o                   plan / MemoryPlan (compute)
    o defined     defined         4    0  oooo                 guard-gate / guardDenyOverlay (deny-overlay schema)
-  !o defined     crystal         4    0  ***o                 guard-gate / guard (fak guard kernel)
-  !o defined     crystal         4    0  **oo                 cache / KV cache
    o defined     defined         4    0  oooo                 context-ctx / CtxExpense (expense verdict)
    o defined     defined         3    0  ooo                  attention / AttentionAccumulator
-  !o defined     crystal         3    0  **o                  policy-capability / capability floor
    o defined     defined         3    0  ooo                  guard-gate / guardAllowOverlay (allow-overlay schema)
-  !o defined     crystal         3    0  **o                  gateway-engine / engine
    o defined     defined         3    0  ooo                  policy-capability / adjudicationOutcomeSignal (gateway)
-  !o defined     crystal         3    0  *oo                  policy-capability / AuditIndependencePolicy (modelroute)
    o defined     defined         3    0  ooo                  policy-capability / memPolicy (compute)
-  !o defined     crystal         3    0  *oo                  context-ctx / recall (session core dump)
    o defined     defined         2    0  oo                   attention / Attended (span field)
    o defined     defined         2    0  oo                   attention / AttentionIndex
    o defined     defined         2    0  oo                   context-ctx / ContextChangeRequest
@@ -4447,43 +4464,26 @@ descendant. '!' = the head verdict reads clearer than the subtree supports.
    o defined     defined         2    0  oo                   cache / cachevalueStatus (cache-value status report)
    o defined     defined         2    0  oo                   cache / ExpertCachePlan (routed-expert HBM residency plan)
    o defined     defined         2    0  oo                   cache / ExpertCacheTrace (simulated expert hit/miss trace)
-  !o defined     crystal         2    0  *o                   loop / fak loop (loopmgr ledger + governor)
-  !o defined     crystal         2    0  *o                   policy-capability / ContainmentPolicy (toolprocgate)
-  !o defined     crystal         2    0  *o                   cache / Provider cache
-  !o defined     crystal         2    0  *o                   witness-proof / WitnessResolver
    o defined     defined         2    0  oo                   context-ctx / compaction_ab (ablate A/B arm)
    o defined     defined         2    0  oo                   context-ctx / CompactionReport (usage-ledger fold)
    o defined     defined         2    0  oo                   context-ctx / ctxknobs (manual-overlay counter)
    o defined     defined         2    0  oo                   context-ctx / CtxStore (recall's ctxplan.Store adapter)
    o defined     defined         2    0  oo                   context-ctx / CtxValueReport
-   o defined     defined         2    0  *o                   plan / MemoryPlan (compute)
    o defined     defined         2    0  oo                   cache / anthropic_cachebp (offensive cache-breakpoint placement module)
-   * crystal     crystal        24    0  ************************ loop / inkling2loop
-   * crystal     crystal         5    0  *****                trajectory-control / trajectory control (trajctl)
-   * crystal     crystal         4    0  ****                 cache / managed cache
-   * crystal     crystal         4    0  ****                 cache / Prompt cache
-   * crystal     crystal         3    0  ***                  policy-capability / abi.Verdict
-   * crystal     crystal         2    0  **                   context-ctx / compaction
-   * crystal     crystal         2    0  **                   plan / fitplan
-   * crystal     crystal         2    0  **                   guard-gate / gitgate (adjudicator)
-   * crystal     crystal         2    0  **                   cache / Hardware-aware cache
-   * crystal     crystal         2    0  **                   context-ctx / ProofContext (pending-admission execution identity)
-   * crystal     crystal         2    0  **                   policy-capability / serve execution policy
-   * crystal     crystal         2    0  **                   plan / landCandidateCapture (prepared-candidate receipt variant)
 
 abstraction overclaims (20) - head reads clearer than its subtree supports:
-  ! scorecard: abstraction declares 'crystal' but rolls up to 'defined' (weakest: agent-readiness-scorecard = defined)
-  ! control-pane: abstraction declares 'crystal' but rolls up to 'defined' (weakest: grade-debt = defined)
-  ! session: abstraction declares 'crystal' but rolls up to 'defined' (weakest: budget = defined)
   ! gate: abstraction declares 'crystal' but rolls up to 'defined' (weakest: normgate = defined)
-  ! vcache: abstraction declares 'crystal' but rolls up to 'defined' (weakest: cov5304-vcache-context-join-report = defined)
-  ! ctxviewplanner: abstraction declares 'crystal' but rolls up to 'defined' (weakest: ctxview = defined)
-  ! plan-planner: abstraction declares 'crystal' but rolls up to 'defined' (weakest: x-plan-buildplanwithoptions = defined)
+  ! scorecard: abstraction declares 'crystal' but rolls up to 'defined' (weakest: agent-readiness-scorecard = defined)
   ! result-admitter: abstraction declares 'crystal' but rolls up to 'defined' (weakest: normgate = defined)
+  ! session: abstraction declares 'crystal' but rolls up to 'defined' (weakest: budget = defined)
   ! guard-kernel: abstraction declares 'crystal' but rolls up to 'defined' (weakest: tool-guard-posture = defined)
   ! kv-cache: abstraction declares 'crystal' but rolls up to 'defined' (weakest: kvlayout = defined)
   ! capability-floor: abstraction declares 'crystal' but rolls up to 'defined' (weakest: policy-loaded = defined)
   ! engine: abstraction declares 'crystal' but rolls up to 'defined' (weakest: modelengine = defined)
+  ! control-pane: abstraction declares 'crystal' but rolls up to 'defined' (weakest: grade-debt = defined)
+  ! vcache: abstraction declares 'crystal' but rolls up to 'defined' (weakest: cov5304-vcache-context-join-report = defined)
+  ! ctxviewplanner: abstraction declares 'crystal' but rolls up to 'defined' (weakest: ctxview = defined)
+  ! plan-planner: abstraction declares 'crystal' but rolls up to 'defined' (weakest: x-plan-buildplanwithoptions = defined)
   ! policy-capability-audit-independence-policy: abstraction declares 'crystal' but rolls up to 'defined' (weakest: policy-capability-default-audit-independence-policy = defined)
   ! recall: abstraction declares 'crystal' but rolls up to 'defined' (weakest: prove-recall = defined)
   ! loopmgr: abstraction declares 'crystal' but rolls up to 'defined' (weakest: default-loop-policy = defined)
@@ -4498,25 +4498,42 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 
 | | Abstraction | Rolled | Head declares | Subtree | Debt | Weakest descendant |
 |---|---|---|---|---:|---:|---|
-| o! | **scorecard** (`scorecard`) | defined | crystal | 17 | 4 | agent-readiness-scorecard = defined |
-| o! | **scorecard control pane** (`control-pane`) | defined | crystal | 30 | 0 | grade-debt = defined |
-| o! | **Session** (`session`) | defined | crystal | 11 | 0 | budget = defined |
-| o! | **gate (decision point)** (`gate`) | defined | crystal | 10 | 0 | normgate = defined |
-| o! | **vCache** (`vcache`) | defined | crystal | 7 | 0 | cov5304-vcache-context-join-report = defined |
-| o! | **CtxViewPlanner** (`ctxviewplanner`) | defined | crystal | 6 | 0 | ctxview = defined |
-| o! | **Plan (planner)** (`plan-planner`) | defined | crystal | 6 | 0 | x-plan-buildplanwithoptions = defined |
+| * | **inkling2loop** (`inkling2loop-model-family`) | crystal | crystal | 24 | 48 | inkling2-mixed-prefill-plan = crystal |
+| o! | **gate (decision point)** (`gate`) | defined | crystal | 10 | 16 | normgate = defined |
+| * | **trajectory control (trajctl)** (`trajctl-control-plane`) | crystal | crystal | 5 | 10 | trajctl-control-plane = crystal |
+| o! | **scorecard** (`scorecard`) | defined | crystal | 17 | 8 | agent-readiness-scorecard = defined |
+| * | **managed cache** (`managed-cache`) | crystal | crystal | 4 | 8 | config-cachettl1h = crystal |
+| * | **Prompt cache** (`prompt-cache`) | crystal | crystal | 4 | 8 | cache-control = crystal |
+| o! | **Session** (`session`) | defined | crystal | 11 | 6 | budget = defined |
+| o! | **guard (fak guard kernel)** (`guard-kernel`) | defined | crystal | 4 | 6 | tool-guard-posture = defined |
+| * | **abi.Verdict** (`verdict`) | crystal | crystal | 3 | 6 | policy-capability-reason-policy-malformed = crystal |
+| o! | **KV cache** (`kv-cache`) | defined | crystal | 4 | 4 | kvlayout = defined |
+| o! | **capability floor** (`capability-floor`) | defined | crystal | 3 | 4 | policy-loaded = defined |
+| o! | **engine** (`engine`) | defined | crystal | 3 | 4 | modelengine = defined |
+| * | **compaction** (`compaction`) | crystal | crystal | 2 | 4 | compaction = crystal |
+| * | **fitplan** (`fitplan-planner`) | crystal | crystal | 2 | 4 | fitplan-plan-split = crystal |
+| * | **gitgate (adjudicator)** (`gitgate`) | crystal | crystal | 2 | 4 | gitgate = crystal |
+| * | **Hardware-aware cache** (`hardware-aware-cache`) | crystal | crystal | 2 | 4 | hardware-aware-cache = crystal |
+| * | **ProofContext (pending-admission execution identity)** (`pendingadmission-proofcontext`) | crystal | crystal | 2 | 4 | pendingadmission-contextdigest = crystal |
+| * | **serve execution policy** (`serveexecutionpolicy`) | crystal | crystal | 2 | 4 | executionpolicyreport = crystal |
+| * | **landCandidateCapture (prepared-candidate receipt variant)** (`workerworktree-landcandidatecapture`) | crystal | crystal | 2 | 4 | workerworktree-landcandidatecapture = crystal |
+| o! | **scorecard control pane** (`control-pane`) | defined | crystal | 30 | 2 | grade-debt = defined |
+| o! | **vCache** (`vcache`) | defined | crystal | 7 | 2 | cov5304-vcache-context-join-report = defined |
+| o! | **CtxViewPlanner** (`ctxviewplanner`) | defined | crystal | 6 | 2 | ctxview = defined |
+| o! | **Plan (planner)** (`plan-planner`) | defined | crystal | 6 | 2 | x-plan-buildplanwithoptions = defined |
+| o! | **AuditIndependencePolicy (modelroute)** (`policy-capability-audit-independence-policy`) | defined | crystal | 3 | 2 | policy-capability-default-audit-independence-policy = defined |
+| o! | **recall (session core dump)** (`recall`) | defined | crystal | 3 | 2 | prove-recall = defined |
+| o! | **fak loop (loopmgr ledger + governor)** (`loopmgr`) | defined | crystal | 2 | 2 | default-loop-policy = defined |
+| o! | **ContainmentPolicy (toolprocgate)** (`policy-capability-containment-policy`) | defined | crystal | 2 | 2 | policy-capability-default-containment-policy = defined |
+| o! | **Provider cache** (`provider-cache`) | defined | crystal | 2 | 2 | cov5304-responses-prompt-cache-key = defined |
+| o! | **WitnessResolver** (`witness-resolver`) | defined | crystal | 2 | 2 | witness-outcome = defined |
+| o | **MemoryPlan (compute)** (`x-plan-memoryplan`) | defined | defined | 2 | 2 | x-plan-memoryplan = defined |
 | o | **guardDenyOverlay (deny-overlay schema)** (`cov5300-guard-deny-overlay`) | defined | defined | 4 | 0 | cov5300-guard-apply-deny-overlay = defined |
-| o! | **guard (fak guard kernel)** (`guard-kernel`) | defined | crystal | 4 | 0 | tool-guard-posture = defined |
-| o! | **KV cache** (`kv-cache`) | defined | crystal | 4 | 0 | kvlayout = defined |
 | o | **CtxExpense (expense verdict)** (`x-context-ctx-ctxexpense`) | defined | defined | 4 | 0 | x-context-ctx-ctxexpense = defined |
 | o | **AttentionAccumulator** (`attention-accumulator`) | defined | defined | 3 | 0 | attention-accumulator = defined |
-| o! | **capability floor** (`capability-floor`) | defined | crystal | 3 | 0 | policy-loaded = defined |
 | o | **guardAllowOverlay (allow-overlay schema)** (`cov5300-guard-allow-overlay`) | defined | defined | 3 | 0 | cov5300-fak-guard-allow-overlay-env = defined |
-| o! | **engine** (`engine`) | defined | crystal | 3 | 0 | modelengine = defined |
 | o | **adjudicationOutcomeSignal (gateway)** (`policy-capability-adjoutcome-signal`) | defined | defined | 3 | 0 | policy-capability-adjoutcome-denyall = defined |
-| o! | **AuditIndependencePolicy (modelroute)** (`policy-capability-audit-independence-policy`) | defined | crystal | 3 | 0 | policy-capability-default-audit-independence-policy = defined |
 | o | **memPolicy (compute)** (`policy-capability-mempolicy`) | defined | defined | 3 | 0 | policy-capability-mempolicy = defined |
-| o! | **recall (session core dump)** (`recall`) | defined | crystal | 3 | 0 | prove-recall = defined |
 | o | **Attended (span field)** (`attended`) | defined | defined | 2 | 0 | attended = defined |
 | o | **AttentionIndex** (`attention-index`) | defined | defined | 2 | 0 | attention-index = defined |
 | o | **ContextChangeRequest** (`contextchangerequest`) | defined | defined | 2 | 0 | contextchange-apply = defined |
@@ -4526,39 +4543,23 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 | o | **cachevalueStatus (cache-value status report)** (`cov5304-cachevalue-status`) | defined | defined | 2 | 0 | cov5304-cachevalue-status = defined |
 | o | **ExpertCachePlan (routed-expert HBM residency plan)** (`cov5304-expert-cache-plan`) | defined | defined | 2 | 0 | cov5304-expert-cache-plan = defined |
 | o | **ExpertCacheTrace (simulated expert hit/miss trace)** (`cov5304-expert-cache-trace`) | defined | defined | 2 | 0 | cov5304-expert-cache-trace = defined |
-| o! | **fak loop (loopmgr ledger + governor)** (`loopmgr`) | defined | crystal | 2 | 0 | default-loop-policy = defined |
-| o! | **ContainmentPolicy (toolprocgate)** (`policy-capability-containment-policy`) | defined | crystal | 2 | 0 | policy-capability-default-containment-policy = defined |
-| o! | **Provider cache** (`provider-cache`) | defined | crystal | 2 | 0 | cov5304-responses-prompt-cache-key = defined |
-| o! | **WitnessResolver** (`witness-resolver`) | defined | crystal | 2 | 0 | witness-outcome = defined |
 | o | **compaction_ab (ablate A/B arm)** (`x-context-ctx-compactionab`) | defined | defined | 2 | 0 | x-context-ctx-compactionab = defined |
 | o | **CompactionReport (usage-ledger fold)** (`x-context-ctx-compactionreport`) | defined | defined | 2 | 0 | x-context-ctx-compactionreport = defined |
 | o | **ctxknobs (manual-overlay counter)** (`x-context-ctx-ctxknobs`) | defined | defined | 2 | 0 | x-context-ctx-ctxknobs = defined |
 | o | **CtxStore (recall's ctxplan.Store adapter)** (`x-context-ctx-ctxstore`) | defined | defined | 2 | 0 | x-context-ctx-ctxstore = defined |
 | o | **CtxValueReport** (`x-context-ctx-ctxvaluereport`) | defined | defined | 2 | 0 | x-context-ctx-ctxvaluereport = defined |
-| o | **MemoryPlan (compute)** (`x-plan-memoryplan`) | defined | defined | 2 | 0 | x-plan-memoryplan = defined |
 | o | **anthropic_cachebp (offensive cache-breakpoint placement module)** (`x4-cache-anthropiccachebp`) | defined | defined | 2 | 0 | x4-cache-anthropiccachebp = defined |
-| * | **inkling2loop** (`inkling2loop-model-family`) | crystal | crystal | 24 | 0 | inkling2-mixed-prefill-plan = crystal |
-| * | **trajectory control (trajctl)** (`trajctl-control-plane`) | crystal | crystal | 5 | 0 | trajctl-control-plane = crystal |
-| * | **managed cache** (`managed-cache`) | crystal | crystal | 4 | 0 | config-cachettl1h = crystal |
-| * | **Prompt cache** (`prompt-cache`) | crystal | crystal | 4 | 0 | cache-control = crystal |
-| * | **abi.Verdict** (`verdict`) | crystal | crystal | 3 | 0 | policy-capability-reason-policy-malformed = crystal |
-| * | **compaction** (`compaction`) | crystal | crystal | 2 | 0 | compaction = crystal |
-| * | **fitplan** (`fitplan-planner`) | crystal | crystal | 2 | 0 | fitplan-plan-split = crystal |
-| * | **gitgate (adjudicator)** (`gitgate`) | crystal | crystal | 2 | 0 | gitgate = crystal |
-| * | **Hardware-aware cache** (`hardware-aware-cache`) | crystal | crystal | 2 | 0 | hardware-aware-cache = crystal |
-| * | **ProofContext (pending-admission execution identity)** (`pendingadmission-proofcontext`) | crystal | crystal | 2 | 0 | pendingadmission-contextdigest = crystal |
-| * | **serve execution policy** (`serveexecutionpolicy`) | crystal | crystal | 2 | 0 | executionpolicyreport = crystal |
-| * | **landCandidateCapture (prepared-candidate receipt variant)** (`workerworktree-landcandidatecapture`) | crystal | crystal | 2 | 0 | workerworktree-landcandidatecapture = crystal |
 
 ## Per-KPI (disambiguation-debt = clarity of the rows that exist)
 
 | Group | KPI | Score | Debt | Detail |
 |---|---|---:|:--:|---|
-| grounded | `grounded` | 0 | 16 | 16 ungrounded concept(s) |
-| honesty | `clarity_consistent` | 0 | 6 | 6 verdict overclaim(s) |
-| grounded | `alias_resolved` | 40 | 5 | 5 unresolvable alias(es) |
+| grounded | `anchored` | 0 | 1773 | 1773 missing/dangling anchor(s) |
+| honesty | `clarity_consistent` | 0 | 1773 | 1773 verdict overclaim(s) |
+| grounded | `grounded` | 0 | 48 | 48 ungrounded concept(s) |
+| grounded | `alias_resolved` | 0 | 21 | 21 unresolvable alias(es) |
 | separation | `pair_separated` | 40 | 3 | 3 confusable pair(s) with no line drawn |
-| honesty | `kind_grounding_soft` | 60 | 0 | 31 kind/grounding mismatch |
+| honesty | `kind_grounding_soft` | 60 | 0 | 32 kind/grounding mismatch |
 | honesty | `hierarchy_soft` | 70 | 0 | 34 hierarchy issue(s) |
 | separation | `mutuality_soft` | 80 | 0 | 4427/8199 boundaries drawn one-way only |
 | well-formed | `well_formed` | 100 | 0 | all 4271 rows well-formed |
@@ -4567,30 +4568,29 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 | distinctness | `disambiguated` | 100 | 0 | every confusable concept names what it is NOT |
 | separation | `reference_resolves` | 100 | 0 | every distinct_from reference resolves to a real concept |
 | separation | `pair_mutual` | 100 | 0 | every confusable pair draws its line from both sides |
-| grounded | `anchored` | 100 | 0 | every crystal concept's distinction is anchored on disk |
 | indexed | `index_resolves` | 100 | 0 | every one of 5629 lookup name(s) resolves - 97 land on several concepts, all separated |
 
 ## Coverage by family (how much of each confusable space is positioned)
 
 | Family | Positioned | Discovered | Unpositioned |
 |---|---:|---:|---:|
-| plan | 672 | 737 | 65 |
-| context-ctx | 335 | 390 | 55 |
-| session-runtime | 384 | 435 | 51 |
-| gateway-engine | 315 | 352 | 37 |
-| attention | 231 | 258 | 27 |
-| cache | 455 | 482 | 27 |
-| pool | 120 | 143 | 23 |
-| guard-gate | 575 | 594 | 19 |
-| layout | 56 | 71 | 15 |
-| support-maturity | 146 | 161 | 15 |
-| loop | 146 | 159 | 13 |
-| policy-capability | 287 | 298 | 11 |
-| evict | 97 | 106 | 9 |
+| session-runtime | 362 | 429 | 67 |
+| plan | 656 | 722 | 66 |
+| context-ctx | 312 | 362 | 50 |
+| gateway-engine | 272 | 312 | 40 |
+| attention | 182 | 210 | 28 |
+| cache | 388 | 416 | 28 |
+| pool | 111 | 134 | 23 |
+| guard-gate | 549 | 568 | 19 |
+| layout | 49 | 64 | 15 |
+| loop | 139 | 152 | 13 |
+| support-maturity | 128 | 141 | 13 |
+| policy-capability | 265 | 277 | 12 |
+| evict | 87 | 96 | 9 |
+| witness-proof | 189 | 198 | 9 |
 | render-materialize | 256 | 264 | 8 |
-| witness-proof | 206 | 213 | 7 |
-| decision | 67 | 71 | 4 |
-| score-debt | 144 | 147 | 3 |
+| decision | 52 | 56 | 4 |
+| score-debt | 140 | 143 | 3 |
 | cross-cluster | 0 | 0 | 0 |
 | dev-tier | 0 | 0 | 0 |
 | trajectory-control | 0 | 0 | 0 |
