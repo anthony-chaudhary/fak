@@ -8,15 +8,20 @@ description: "The first end-to-end run of fak's own CUDA engine on a live GCP H1
 > **The honest verdict up front: fak's own CUDA engine now runs on real
 > datacenter Hopper silicon** — a single NVIDIA H100 80GB on GCP — and produces
 > a verified-on-device number (`-require-non-reference`, so a green row cannot be
-> a silent CPU fallback). On this run fak-cuda decodes a Qwen2.5-3B at **96.3
-> tok/s (f32)** vs **llama.cpp's 361.6 tok/s (Q8_0)** — fak is **~3.75x behind on
-> decode and far behind on prefill** through `cmd/modelbench`'s device-GEMM path.
+> a silent CPU fallback). On the 2026-09-05 run (same box, same window) fak-cuda
+> decodes a Qwen2.5-3B at **95.4 tok/s (f32)** and fak-cuda-q8 at **111.9 tok/s
+> (Q8_0)**, vs **llama.cpp's 362.7 tok/s (Q8_0)**: fak is **behind on decode and far
+> behind on prefill** (58.2 and 62.9 tok/s vs 18,797.7 tok/s) through `cmd/modelbench`'s
+> device-GEMM path. (corrected 2026-12-07: the earlier headline pair 96.3 vs 361.6 came
+> from the unarchived 2026-06-28 run and paired fak f32 with llama Q8_0.)
 > That gap is the **known device-GEMM / no-CUDA-graph tuning gap**, not an
 > architecture ceiling: the [LLAMACPP-HEADTOHEAD](LLAMACPP-HEADTOHEAD-RESULTS.md)
-> note shows that **with a reusable CUDA graph fak reaches decode parity with
-> llama.cpp Q8_0 on an RTX 4070** at higher precision (fak f32). The `modelbench`
-> path measured here does not yet use that graph, and it runs f32 weights (the
-> cuda backend does not advertise `UploadDtype`), so this is the *un-tuned* device
+> note reports ~120 tok/s decode for fak with a reusable CUDA graph on an RTX 4070, but
+> that is SmolLM2-135M on a different box with no committed raw (corrected 2026-12-07: no
+> H100 parity claim stands). The `modelbench`
+> path measured here does not yet use that graph, and it runs f32 weights by the bench's
+> precision choice (the cuda backend advertises `UploadDtype`; corrected 2026-12-07), so
+> this is the *un-tuned* device
 > path on faster silicon — the honest floor, not the ceiling.
 
 ## The run
@@ -38,16 +43,17 @@ description: "The first end-to-end run of fak's own CUDA engine on a live GCP H1
 | **fak-cuda-q8** | **fak-in-kernel via compute HAL `cuda` (`-lean`)** | **Q8_0** | **62.9** | **111.9** | **+17.4%** |
 | **fak-cuda** | **fak-in-kernel via compute HAL `cuda`** | **f32** | **58.2** | **95.4** | **Baseline** |
 | **fak-cuda-tf32** | **fak-in-kernel via compute HAL `cuda` (`FAK_CUDA_TF32=1`)** | **f32** | **58.4** | **95.7** | **+0.4%** |
-| fak-cpu | fak-in-kernel (pure-Go) | Q8_0 | 109.7 | 15.7 | — |
+| fak-cpu (corrected 2026-12-07: from the 2026-06-28 run, not re-measured 2026-09-05; raw only in git history at ae6a356851) | fak-in-kernel (pure-Go) | Q8_0 | 109.7 | 15.7 | — |
 
 Reading it honestly:
 
 - **fak-cuda-q8 achieves 111.9 tok/s decode on Hopper.** Moving to resident Q8_0
   device GEMV yields a **+17.4% decode speedup** over the f32 baseline (111.9 vs 95.4
   tok/s) on the same silicon, validating Lever 1 of the H100 roadmap on real hardware.
-- **fak-cuda is real on Hopper.** Its decode (95.4–111.9 tok/s) is **~6.1–7.1× the pure-Go
-  CPU engine's** (15.7 tok/s) on the same box — the device path is doing real GPU
-  work, not falling back.
+- **fak-cuda is real on Hopper.** Its decode (95.4–111.9 tok/s) ran on the device path (`-require-non-reference`), not a CPU fallback.
+  The pure-Go CPU figure of 15.7 tok/s is from the separate 2026-06-28 run, so no same-run
+  ratio is stated (corrected 2026-12-07: cross-session baseline; the earlier multiplier
+  paired f32 GPU with Q8_0 CPU).
 - **fak-cuda is behind llama.cpp** (3.24× behind on Q8 decode: 111.9 vs 362.7 tok/s; the
   prefill gap is larger, consistent with the un-amortized launch overhead defect). The
   residual on decode is launch overhead (~600 kernel launches per token), motivating the
@@ -93,10 +99,12 @@ DELETE TTL, so a dead launcher cannot leak the GPU.
 
 - **Q8 device decode (WITNESSED):** the apples-to-apples Q8_0 row (`fak-cuda-q8`) has
   been executed on physical Hopper H100 silicon via `tools/gcp_bench.py --tier a3-high-h100-1g --spot --engine llama,fak-cuda,fak-cuda-q8,fak-cuda-tf32`,
-  achieving **111.9 tok/s** (+17.4% speedup over the 95.4 tok/s f32 baseline) and proving
-  on-silicon correctness of the native device Q8 GEMV kernel. See `docs/_witnesses/issue-10944-nvidia-gcp-overnight/`.
+  achieving **111.9 tok/s** (+17.4% speedup over the 95.4 tok/s f32 baseline). The witness checks
+  decode ordering and ratio only; numerical correctness of the Q8 GEMV kernel is not
+  recorded (corrected 2026-12-07: "proving on-silicon correctness" removed). See `docs/_witnesses/issue-10944-nvidia-gcp-overnight/`.
 - **Route `modelbench -backend cuda` through the reusable (replay-many) CUDA graph** that
-  reached 4070 parity; the gap above is the un-graphed path. The remaining work is a
+  reported ~120 tok/s on an RTX 4070 for a different model with no committed raw
+  (corrected 2026-12-07); the gap above is the un-graphed path. The remaining work is a
   length-agnostic graph (device-resident `pos`/`nPos`), Lever 2 of the roadmap.
 - **Bigger silicon:** B200/GB200 are quota=0 in this project today (probe verdict
   `NO_QUOTA`); H200 was `NOT_OFFERED` in the probed zone. H100 is the

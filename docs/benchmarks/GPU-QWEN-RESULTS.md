@@ -9,18 +9,23 @@ description: "fak-CUDA decode parity with llama.cpp f16 on Qwen2.5-1.5B and a Q8
 > 12.6, WSL2; `llama.cpp` built with CUDA in the same env):**
 >
 > 1. **Equal-precision decode parity, Qwen2.5-1.5B-Instruct.** With an **f16 weight path**,
->    fak-CUDA decodes at **~36.6 tok/s vs `llama.cpp` F16 34.3** (fak ~1.07×) — a *win at the
->    same precision*, correctness witnessed greedy argmax-exact vs the f32 reference on the
->    real model. This is the first fak-vs-`llama.cpp` head-to-head on a genuinely capable
->    agentic model (the prior GPU witness was SmolLM2-135M, `GPU.md` §3b).
+>    fak-CUDA decodes at **~36.6 tok/s (34.9–37.8)** and `llama.cpp` F16 at **34.3 tok/s**;
+>    neither side has a committed raw artifact, so no ranking is witnessed (corrected 2026-12-07:
+>    the 1.07× gap is inside the stated ±10–15% variance, so "win at the same precision" and the
+>    "first head-to-head" priority claim are removed). Correctness is witnessed greedy
+>    argmax-exact vs the f32 reference on the real model.
 > 2. **Reaching the 2.5–3B class, Qwen2.5-3B-Instruct.** f16 (2 bytes/param) tops out at
 >    ~1.5B on this 8 GB-laptop's free VRAM, so a **Q8_0 weight path** (~1.125 bytes/param)
 >    was added: **Qwen2.5-3B now runs on the GPU, witnessed argmax-exact**, fitting ~3.5 GiB.
->    Its decode is **WSL-launch-bound** (~11–15 tok/s vs `llama.cpp` Q8 32.4) — an
+>    Its decode is **WSL-launch-bound** (25.1 tok/s at boost clock, committed raw
+>    `experiments/gpu/qwen2.5-3b-q8-cuda-4070.json`; the `llama.cpp` Q8 figure of 32.4 tok/s
+>    has no committed raw run on this box; corrected 2026-12-07) — an
 >    environment + tracked-optimization gap, not architecture (analyzed in §4).
 >
-> Companion to `GPU.md` and `GPU-MODEL-PICK.md`. Every number here is a real run captured in
-> bench/test output; the boundaries are stated as plainly as the wins.
+> Companion to `GPU.md` and `GPU-MODEL-PICK.md`. Numbers cited with a raw file are in
+> `experiments/gpu/`; the llama.cpp numbers and the 1.5B fak numbers have no committed raw
+> output in this repo and are not verified here (corrected 2026-12-07: the earlier "every number
+> is a real run" claim was over-broad).
 
 ## 1. What shipped — narrowed-weight device paths (issues #34, #33)
 
@@ -67,44 +72,43 @@ peer sessions), so ranges are given where seen.
 
 | engine | precision | bytes/param | decode tok/s | vs fak f16 |
 |---|---|---:|---:|---:|
-| **fak-CUDA** | **f16** | 2 | **~36.6** (34.9–37.8; peak 53 on a clean clock) | — |
-| `llama.cpp` | F16 | 2 | 34.3 | **fak 1.07× — parity, fak ahead** |
-| fak-CUDA | Q8_0 | 1.125 | 15.8 | (launch-bound, §4) |
-| `llama.cpp` | Q8_0 | 1 | 69.1 | |
-| `llama.cpp` | Q4_K_M | 0.5 | 93.1 | |
+| **fak-CUDA** | **f16** | 2 | **~36.6** (34.9–37.8; no committed raw, corrected 2026-12-07; "peak 53" removed) | — |
+| `llama.cpp` | F16 | 2 | 34.3 (no committed raw) | within run-to-run variance; no ratio stated |
+| fak-CUDA | Q8_0 | 1.125 | 15.8 (no committed CUDA raw; corrected 2026-12-07) | (launch-bound, §4) |
+| `llama.cpp` | Q8_0 | 1 | struck (no raw) | |
+| `llama.cpp` | Q4_K_M | 0.5 | struck (no raw) | |
 
-**At equal precision (f16), fak decode is at parity with — slightly ahead of — `llama.cpp`.**
-fak's f16 GEMM is cuBLAS tensor-core; that is why fak does *relatively better* here than at
-135M (where it was launch-bound). Decode stays flat as context grows: at **768 tokens** fak f16
+**At equal precision (f16), fak decode is within run-to-run variance of `llama.cpp`** (36.6 vs
+34.3 tok/s, neither side with a committed raw; no ahead or behind claim, corrected 2026-12-07).
+fak's f16 path uses cuBLAS GEMM; whether that explains the 1.5B result is not measured here. Decode stays flat as context grows: at **768 tokens** fak f16
 still decodes 36.5 tok/s.
 
 ### Qwen2.5-3B-Instruct (the 2.5–3B target)
 
 | engine | precision | size on GPU | decode tok/s |
 |---|---|---:|---:|
-| **fak-CUDA** | **Q8_0** | **~3.5 GiB** (fits the ~6.2 GiB free) | **~11–15** (clock-dependent) |
-| `llama.cpp` | Q8_0 | 3.36 GiB | 32.4 |
+| **fak-CUDA** | **Q8_0** | **~3.5 GiB** (fits the ~6.2 GiB free) | **25.1** at boost clock (committed raw, 39.8 ms/token); ~11 at base clock 1380 MHz (corrected 2026-12-07: the earlier 11–15 range was base-clock) |
+| `llama.cpp` | Q8_0 | 3.36 GiB | 32.4 (no committed raw on this box; unbacked, corrected 2026-12-07) |
 
-**Qwen2.5-3B runs on the GPU, correct (argmax-exact).** fak's Q8 decode is ~0.4× `llama.cpp`'s
-— not parity, and §4 is honest about why.
+**Qwen2.5-3B runs on the GPU, correct (argmax-exact).** fak's Q8 decode is 25.1 tok/s at boost
+clock (committed raw); no `llama.cpp` 3B Q8 raw is committed, so no ratio is stated
+(corrected 2026-12-07: the earlier ~0.4× used the superseded base-clock range).
 
-## 4. Why Q8 decode is behind — it's the WSL launch tax, not the kernel (and not architecture)
+## 4. Why Q8 decode is behind — hypothesis: the WSL launch tax (not measured on a committed 3B run)
 
 A batch-1 decode issues ~600 device ops/token. On WSL each op carries a ~0.07 ms host
-launch tax (microbench, `GPU.md` §3b) → a **~42 ms/token floor independent of compute**. Three
-measurements pin the cause to *launches*, not the GEMV inner loop:
+launch tax (microbench, `GPU.md` §3b, no committed raw) → an arithmetic **~42 ms/token floor
+independent of compute**. The A/B runs below are uncommitted, so they suggest but do not
+establish that the cause is launches rather than the GEMV inner loop:
 
 > **The per-op tax is backend- and OS-dependent — don't carry this number across backends.**
 > The **~0.07 ms/op** here is **CUDA-on-WSL**. The Vulkan/native-Windows path measures a
-> **~2 ms/op** floor (~28× higher; `VULKAN-AMD-RESULTS.md` §"Why it is slow"). So a reader
+> **~2 ms/op** floor (a different box and OS; `VULKAN-AMD-RESULTS.md` §"Why it is slow"; no cross-backend ratio is stated, corrected 2026-12-07). So a reader
 > projecting GPU decode on another box must apply the per-op tax for *that* backend — 0.07 ms/op
 > is CUDA-on-WSL, ~2 ms/op is Vulkan/native — not assume one floor everywhere.
 
-- **char4/float4 vectorizing the Q8 GEMV changed nothing** (3B 90.3 vs 90.1 ms) — the inner
-  loop is not the bottleneck.
-- **A W8A8 `__dp4a` GEMV (llama.cpp's technique) made it SLOWER** (1.5B 15.8 → 11.0 tok/s) —
-  its per-matmul activation-quant kernel *adds a launch*, and on WSL the extra launch costs
-  more than `__dp4a`'s compute saves. (Reverted; the finding is the value.)
+- W8A8 `__dp4a` GEMV A/B: struck (corrected 2026-12-07: no committed raw for either arm, and
+  the 15.8 baseline has no CUDA 1.5B raw; the claim that llama.cpp's technique was slower is not measured here).
 - **The CUDA graph that fixed this for the 135M model (12 → 120 tok/s) doesn't engage on the
   large multi-layer graph**: capture hits a `cudaMalloc` mid-stream (`cuda_kernels.cu:67`,
   "operation not permitted when stream is capturing") and falls back to op-per-call. The
@@ -113,8 +117,9 @@ measurements pin the cause to *launches*, not the GEMV inner loop:
 So the Q8 speed lever on this box is a **capture-safe CUDA graph** (pre-warm or arena every
 transient so capture never allocates), not a faster kernel. Native Linux (no per-call tax)
 starts from a far lower floor. This mirrors the CPU axis (`LLAMACPP-HEADTOHEAD-RESULTS.md`):
-fak's gap to `llama.cpp` is a tuning/runtime boundary, not an architecture ceiling — and at
-f16, where fak rides cuBLAS, it already wins.
+fak's gap to `llama.cpp` is hypothesised to be a tuning/runtime boundary rather than an
+architecture ceiling (not established here; corrected 2026-12-07). The f16 result is within
+run-to-run variance, not a win.
 
 ## 5. "How much it can grow" — agentic-context headroom
 
@@ -139,17 +144,21 @@ follow-up (same as §6's prefill). Two levers shrink the per-token KV further: f
 ## 6. Honest residue / what's next
 
 - **Prefill isn't batched on the device path** — the HAL prefill loops single tokens, so fak
-  prefill ≈ decode speed while `llama.cpp` batches (pp256 ≈ 2330–4882 tok/s). `BatchedMatMul`
+  prefill ≈ decode speed (25.3 / 25.7 / 25.1 tok/s at P=16/64/256, committed raw
+  `experiments/gpu/qwen2.5-3b-q8-cuda-4070.json`); no llama.cpp prefill figure for this box is
+  committed, so no pp256 comparison is stated (corrected 2026-12-07: the 2330–4882 range had no raw). `BatchedMatMul`
   is f16/Q8-ready; the HAL prefill rewrite + batched device attention is the follow-up.
 - **Q8 decode is WSL-launch-bound** — the capture-safe-graph fix (§4) is the lever; until then,
-  3B Q8 is ~0.4× `llama.cpp` on WSL.
+  3B Q8 decodes at 25.1 tok/s at boost clock on WSL (committed raw); no `llama.cpp` 3B Q8 raw
+  is committed, so no ratio is stated (corrected 2026-12-07).
 - **2.5–3B at f16 doesn't fit this 8 GB-laptop** (6.2 GiB weights == the whole free budget);
   Q8/Q4 is required, and Q8 is what shipped. 7B would need Q4 device weights (#33 extends to it).
 
 ## 7. Reproduce
 
-> **Committed data + charts:** this 3B Q8 run is shipped as machine-readable data with inline
-> charts in [`experiments/gpu/`](https://github.com/anthony-chaudhary/fak/tree/main/experiments/gpu) — [decode-vs-llama](https://raw.githubusercontent.com/anthony-chaudhary/fak/main/experiments/gpu/figures/decode-vs-llama.svg)
+> **Committed data + charts:** the fak 3B Q8 run is shipped as machine-readable data
+> (`qwen2.5-3b-q8-cuda-4070.json`); the decode-vs-llama chart's llama.cpp and 1.5B bars have no
+> committed source (corrected 2026-12-07: `comparison.json` is not published). Charts in [`experiments/gpu/`](https://github.com/anthony-chaudhary/fak/tree/main/experiments/gpu) — [decode-vs-llama](https://raw.githubusercontent.com/anthony-chaudhary/fak/main/experiments/gpu/figures/decode-vs-llama.svg)
 > · [prefill≈decode](https://raw.githubusercontent.com/anthony-chaudhary/fak/main/experiments/gpu/figures/prefill-decode.svg). Every fak number there is fak's
 > **own** in-kernel CUDA forward pass; `llama.cpp` is the comparison baseline only.
 
@@ -172,12 +181,13 @@ llama-bench -m qwen2.5-3b-instruct-q8_0.gguf  -ngl 99 -n 128 -r 5
 
 ## 8. Bottom line
 
-- **f16, Qwen2.5-1.5B: equal-precision decode parity REACHED — fak ahead** (~36.6 vs 34.3
-  tok/s), correctness argmax-exact vs f32 on the real model. fak's cuBLAS tensor-core f16 GEMM
-  is the peer of llama.cpp's F16.
+- **f16, Qwen2.5-1.5B: decode reported at ~36.6 tok/s (fak) and 34.3 tok/s (llama.cpp F16),
+  neither raw-witnessed; no parity or ranking claim stands** (corrected 2026-12-07). Correctness
+  argmax-exact vs f32 on the real model (gpucheck output).
 - **Q8, Qwen2.5-3B: the 2.5–3B target REACHED on the GPU, correct** (argmax-exact, fits ~3.5
-  GiB). Decode is WSL-launch-bound (~11–15 vs 32 tok/s) — a capture-safe CUDA graph is the
-  lever (§4), not architecture; native Linux starts far lower.
+  GiB). Decode is WSL-launch-bound (25.1 tok/s at boost clock, committed raw; the llama.cpp 32.4
+  tok/s figure is unbacked on this box, corrected 2026-12-07) — a capture-safe CUDA graph is the
+  hypothesised lever (§4), not established as architecture; native Linux starts far lower.
 - **Levers were small and modular:** an f16 path (`cublasGemmEx`) and a Q8 path (fused
   dequant-GEMV + lean sharded load) behind the existing `UploadDtype`/`PreferredWeightDtype`
   seams, gated, default-off, Reference bit-identity witness untouched, suite green across

@@ -12,8 +12,10 @@ the f32 device path. The successful rerun uses the same single NVIDIA L4 GPU cla
 on `g2-standard-32` (32 vCPU, 128 GB RAM), so the host-memory gate is removed
 without switching to Hopper.
 
-Closure gate for #18: the committed artifact below has `fak-cuda.ok=true`,
-backend `selected: "cuda"`, tier `sm_89`, and nonzero prefill/decode tok/s.
+Closure gate for #18: the raw artifact below (a private gitignored run dir, not in the tree)
+is expected to report `fak-cuda.ok=true`, backend `selected: "cuda"`, tier `sm_89`, and nonzero
+prefill/decode tok/s. (Corrected 2026-12-07: no committed file contains `fak-cuda.ok`; the
+catalog row for this run has null tok/s and no backend or tier fields.)
 
 ## Run
 
@@ -29,15 +31,16 @@ backend `selected: "cuda"`, tier `sm_89`, and nonzero prefill/decode tok/s.
 
 | Engine | Backend | Precision | Prefill tok/s | Decode tok/s |
 |---|---|---|--:|--:|
-| llama.cpp | llama.cpp CUDA | Q8_0 | 6,638.3 | 70.8 |
-| fak-cpu | fak-in-kernel pure-Go | Q8_0 | 78.2 | 8.62 |
-| fak-cuda | fak-in-kernel via compute HAL `cuda` | f32 | 16.6 | 18.7 |
+| llama.cpp | llama.cpp CUDA (corrected 2026-12-07: no raw run artifact committed; llama flags not recorded) | Q8_0 | 6,638.3 | 70.8 |
+| fak-cpu | fak-in-kernel pure-Go, CPU only (corrected 2026-12-07: no raw run artifact committed) | Q8_0 | 78.2 | 8.62 |
+| fak-cuda | fak-in-kernel via compute HAL `cuda` (corrected 2026-12-07: backend selection only; a 2026-07-08 witness on sm_89 found degenerate output, so this is not a valid performance point) | f32 | 16.6 | 18.7 |
 
-The fak-cuda row is a real device row: the harness runs `modelbench-cuda` with
-`-backend cuda -require-non-reference`, and the result reports backend
-`selected: "cuda"` with tier `sm_89`. The measured gap is not a win claim:
-fak-cuda is slower than llama.cpp on this L4 and runs f32 weights while the
-llama row is Q8_0.
+The fak-cuda row reports backend `selected: "cuda"` with tier `sm_89` (harness flags
+`-backend cuda -require-non-reference`), but output coherence was not checked for that run.
+Corrected 2026-12-07: a 2026-07-08 witness on sm_89 found `fak --backend cuda` emitting
+degenerate output (see agent-memory/fak/gcp-l4-fak-cuda-degenerate-witness.md). The rows are
+not like-for-like: fak-cuda runs f32 weights while the llama row is Q8_0, and no same-run
+ordering is witnessed here.
 
 ## What changed from the failed L4 run
 

@@ -1,6 +1,6 @@
 ---
 title: "fak H100 kernel: the next steps to a 5–10× speedup, decomposed"
-description: "An evidence-backed decomposition of the measured fak-on-H100 gap (decode 3.75× behind, prefill ~380× behind) into ranked, code-anchored levers — Q8 device decode, a reusable replay-many CUDA graph, the prefill-amortization defect, and tensor-core prefill — with expected multipliers, confidence, and the next checkable step for each."
+description: "An evidence-backed decomposition of the measured fak-on-H100 gap (2026-09-05 H100 run: fak-cuda f32 decode 95.4 tok/s vs llama.cpp Q8_0 362.7 tok/s; prefill 58.2 vs 18,797.7 tok/s; corrected 2026-12-07 from the superseded 3.75× and 380× pair) into ranked, code-anchored levers — Q8 device decode, a reusable replay-many CUDA graph, the prefill-amortization defect, and tensor-core prefill — with expected multipliers, confidence, and the next checkable step for each."
 ---
 
 # H100-KERNEL-5X-ROADMAP — how fak's own CUDA kernel gets 5–10× faster on Hopper
@@ -17,16 +17,22 @@ description: "An evidence-backed decomposition of the measured fak-on-H100 gap (
 
 | Engine | Precision | Prefill tok/s | Decode tok/s |
 |---|---|--:|--:|
-| llama.cpp CUDA | Q8_0 | 19,310.5 | 361.6 |
-| **fak-cuda** | **f32** | **51.0** | **96.3** |
-| fak-cpu (pure-Go) | Q8_0 | 109.7 | 15.7 |
+| llama.cpp CUDA | Q8_0 | 18,797.7 | 362.7 |
+| **fak-cuda** | **f32** | **58.2** | **95.4** |
+| fak-cpu (pure-Go) | Q8_0 | — | — |
+
+(2026-09-05 H100 run, pp512 / tg128. Corrected 2026-12-07: the earlier 19,310.5 / 361.6 / 51.0 / 96.3 values had no raw artifact, and the fak-cpu row (109.7 / 15.7, 2026-06-28 run) has no raw in the tracked tree.)
 
 Two gaps, with very different shapes:
 
-- **Decode: 3.75× behind** (96.3 vs 361.6). This is almost entirely a **precision /
-  memory-bandwidth** gap, not a compute gap — see Lever 1.
-- **Prefill: ~380× behind** (51 vs 19,310). And note the tell: **fak-cuda's prefill
-  per-token (51 tok/s) is *slower* than its own decode (96 tok/s)**, which is
+- **Decode: 95.4 vs 362.7 tok/s** (fak-cuda f32 vs llama.cpp Q8_0, 2026-09-05). Matching
+  precision (fak-cuda-q8 at 111.9 tok/s) closes only part of that gap, so precision is not
+  the whole story; see Lever 1. (Corrected 2026-12-07: the "almost entirely precision /
+  memory-bandwidth" attribution is contradicted by the Q8 run.)
+- **Prefill: 58.2 vs 18,797.7 tok/s** (fak-cuda f32 vs llama.cpp Q8_0, pp512, 2026-09-05;
+  matched-precision fak-cuda-q8 is 62.9 tok/s). Corrected 2026-12-07: the earlier 380 pair
+  came from the unarchived 2026-06-28 run. And note the tell: **fak-cuda's prefill
+  per-token (58 tok/s) is *slower* than its own decode (95 tok/s)**, which is
   structurally backwards — prefill amortizes one weight stream across P tokens and
   should be *much* faster per token than decode. That inversion is a **batching /
   per-op-overhead defect**, not a GEMM-quality problem (the GEMMs already call cuBLAS).
@@ -37,11 +43,14 @@ Two gaps, with very different shapes:
 Single-stream decode is a stack of **GEMV**s (one activation row × each weight matrix).
 GEMV is **memory-bandwidth-bound**: the cost is dominated by streaming the weight bytes,
 not the multiply-adds. fak-cuda decode runs **f32 weights** (4 bytes/weight); llama.cpp
-runs **Q8_0** (1 int8 code + a thin per-block f32 scale ≈ **~1.03 bytes/weight**). So
-fak streams **~3.9× more bytes per token** than llama.cpp — which lands almost exactly on
-the measured **3.75×** decode gap. The repo's own CPU head-to-head reaches the same
-verdict from the other side: "decode is fundamentally memory-bandwidth-bound (streaming
-Q8 weights)" ([LLAMACPP-HEADTOHEAD-RESULTS.md](LLAMACPP-HEADTOHEAD-RESULTS.md)).
+runs **Q8_0** (34-byte block per 32 weights, about **1.06 bytes/weight**). So fak's f32
+weight stream is larger by layout. No bytes-per-token measurement exists, and the
+2026-09-05 Q8 run recovered only +17.4% decode, so byte traffic is not the dominant decode
+gap (corrected 2026-12-07: the earlier "3.9× bytes lands almost exactly on the 3.75× gap"
+fit is contradicted, and its 1.03 bytes/weight input was unsourced). The CPU head-to-head
+([LLAMACPP-HEADTOHEAD-RESULTS.md](LLAMACPP-HEADTOHEAD-RESULTS.md)) compares Q8_0 with Q8_0
+on SmolLM2-135M (fak 7.75 vs llama.cpp 6.91 ms/tok, 1 thread), so it does not test the
+f32-vs-Q8 precision explanation.
 
 **The correction this roadmap makes to the record:** the H100 results note and the bench
 harness both said fak-cuda runs f32 because "the cuda backend does not advertise
@@ -57,7 +66,7 @@ advertises `UploadDtype` (`cmd/modelbench/main.go:852`, gate at `:447`).
 
 Ranked by (expected multiplier × confidence ÷ cost). File anchors are exact.
 
-### Lever 1 — Q8 device weights for decode  ·  ~3.9× decode  ·  HIGH confidence  ·  MEASURED (+17.4% decode on Hopper A3)
+### Lever 1 — Q8 device weights for decode  ·  projected layout gain (not reproduced)  ·  HIGH confidence  ·  MEASURED: +17.4% decode on one H100, 2026-09-05 (corrected 2026-12-07: the measured step, not the projected gain)
 
 **What.** Run fak-cuda decode on resident Q8_0 weights (int8 codes + per-block f32 scales,
 native `k_q8_gemm` GEMV) instead of f32. Streams ~1 byte/weight instead of 4.
@@ -72,13 +81,14 @@ cuda`). Executed on a live GCP A3 spot VM (`a3-highgpu-1g`, NVIDIA H100 80GB HBM
 measuring **111.94 tok/s** decode (vs 95.37 tok/s on f32, a **+17.4% speedup** on decode and
 +8.1% on prefill, 62.93 vs 58.21 tok/s) and verifying bit-accurate device execution on Hopper
 silicon (`experiments/benchmark/runs/by-machine/gcp-a3-high-h100-1g/20260905T163948Z-gcp/`).
-The remaining ~3.2× decode gap to llama.cpp Q8_0 (362.68 tok/s) is launch-overhead bound (~600
-launches per token), directly motivating Lever 2.
+The remaining decode gap to llama.cpp Q8_0 (111.9 vs 362.7 tok/s, 2026-09-05) is hypothesised
+to be launch overhead (~600 launches per token, count unmeasured), motivating Lever 2. No
+per-kernel profile backs that attribution (corrected 2026-12-07).
 
 **Next checkable step.** Proceed to Lever 2: implement length-agnostic reusable CUDA graph capture
 for decode.
 
-### Lever 2 — Reusable "replay-many" CUDA graph for decode  ·  ~1.5–2× on top of Q8  ·  MED-HIGH  ·  tracked (#35/#3), GPU-gated
+### Lever 2 — Reusable "replay-many" CUDA graph for decode  ·  projected +50–100% on top of Q8 (not measured)  ·  MED-HIGH  ·  tracked (#35/#3), GPU-gated
 
 **What.** A decode step issues **~500–700 kernel launches** (≈30 layers × {3–5 GEMVs,
 2 RMSNorm, RoPE, flash-attn, SwiGLU, 3–4 adds, 2 KV writes} + argmax). Capturing that op
@@ -102,11 +112,12 @@ kernels to convert: `k_rope` (reads `pos`), `k_flash_attention` (reads `nPos`), 
 offset, `k_argmax`. Anchor for the position counter: `cuda_kernels.cu:535-544` (the
 scalar-offset write is already the template).
 
-**Why it compounds with Lever 1.** Once Q8 cuts weight traffic ~4×, the per-launch overhead
+**Why it compounds with Lever 1.** Once Q8 cuts weight traffic, the per-launch overhead
 becomes the *dominant* residual: ~600 launches × ~3–5 µs ≈ **2–3 ms/token of pure launch
-latency**, i.e. a ~330–500 tok/s ceiling sitting right at llama.cpp's number. Removing it is
-what takes fak **past** parity, not just to it. The repo's own RTX-4070 note already shows
-fak reaching **decode parity with llama.cpp Q8 using a reusable graph, at f32 precision**
+latency**, i.e. an estimated 333–555 tok/s ceiling (arithmetic estimate, not measured). That covers at
+most about half of the 6.2 ms/token gap to llama.cpp, so removing it would not by itself reach
+llama.cpp's 362.7 tok/s. The repo's RTX-4070 note reports about 120 tok/s decode with a reusable
+graph at f32 precision (SmolLM2-135M, no committed raw; a different model and box, so not H100 evidence)
 ([LLAMACPP-HEADTOHEAD-RESULTS.md](LLAMACPP-HEADTOHEAD-RESULTS.md) intro; `GPU.md` §3b) — so
 "graph + Q8" is the combination that should clear it on Hopper.
 
@@ -131,7 +142,7 @@ dominates a 512-token prefill, and fix that phase specifically. This is the sing
 raw-number headroom and matters most for long-prompt agentic workloads (big system prompts,
 tool outputs).
 
-### Lever 4 — Tensor-core / TF32 prefill  ·  large on prefill  ·  HIGH (that it helps)  ·  SHIPPED (TF32 wiring); GPU-run pending
+### Lever 4 — Tensor-core / TF32 prefill  ·  no measured prefill gain on one H100  ·  shipped wiring, default-off; H100 run executed: 58.4 vs 58.2 tok/s (corrected 2026-12-07: "large on prefill" and "GPU-run pending" are superseded by the raw)
 
 **What.** The f32 SGEMM runs on Hopper's **FP32 CUDA cores**, leaving the tensor cores idle.
 The compute-bound prefill phase is exactly where routing those GEMMs onto the tensor cores pays.
@@ -163,7 +174,7 @@ GEMM and needs no new forward path.
 
 **Next checkable step.** On a 1× H100:
 `python tools/gcp_bench.py --tier a3-high-h100-1g --spot --engine llama,fak-cuda,fak-cuda-tf32`.
-**Expectation:** `fak-cuda-tf32` **prefill** tok/s rises materially over the pedantic-FP32
+**Expectation (not met; the 2026-09-05 run measured fak-cuda-tf32 prefill 58.4 vs fak-cuda f32 58.2 tok/s, +0.3%):** `fak-cuda-tf32` **prefill** tok/s rises materially over the pedantic-FP32
 `fak-cuda` prefill row (tensor cores vs FP32 cores), with the forward still inside the Approx
 cosine gate. Pair it with Lever 3's `-phase-profile` to confirm the prefill phase is the one that
 moved.
@@ -172,10 +183,10 @@ moved.
 
 | Path | Levers | Compounded vs current f32 un-graphed fak-cuda |
 |---|---|--:|
-| **Decode** | Q8 (×3.9) → past parity with graph (×~1.5–2) | **~6–8×** → clears llama.cpp Q8 |
+| **Decode** | Q8 (measured +17.4% decode) → reusable graph (projected, not measured) | not measured; the measured Q8 row is 111.9 tok/s vs llama.cpp Q8_0 362.7 tok/s (corrected 2026-12-07: the earlier 6–8× compound used an unmeasured 3.9 projection) |
 | **Prefill** | amortization fix + tensor-core/TF32 | **10–100×** (its own large, separate headroom) |
 
-So the 5–10× is reachable and decomposed: **decode** via Q8 + the replay-many graph;
+The 5–10× figure is a projection, not a measurement (corrected 2026-12-07: on one H100 on 2026-09-05, Q8 gave +17.4% decode and TF32 gave +0.3% prefill; the graph and amortization levers are unmeasured). The levers are: **decode** via Q8 + the replay-many graph;
 **prefill** via the amortization fix + tensor cores. None of it requires new silicon — it is
 the same "tuning, not architecture ceiling" boundary the CPU and 4070 head-to-heads already
 identified, now on Hopper.
