@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/enginecache"
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
@@ -120,6 +121,10 @@ func newInKernelChatPlanner(cfg Config, modelID string, logf func(string, ...any
 		} else {
 			logf("gateway: enabled request-bound resident %s MTP with resident target verification", cfg.Backend.Name())
 		}
+	} else if shouldEnableAdaptiveSpeculative(cfg) {
+		drafter := newGatewayMultiStrategyDrafter(cfg)
+		ikp.EnableSpeculativeDecoding(drafter, drafter.MaxDraft())
+		logf("gateway: enabled multi-strategy adaptive speculation (proposer=%s strategy=%s max_draft=%d) with resident %s target verification", drafter.Name(), drafter.ActiveStrategy(), drafter.MaxDraft(), cfg.Backend.Name())
 	} else if shouldEnableNGramSpeculative(cfg) {
 		ikp.EnableSpeculativeDecoding(model.NewNGramProposalGenerator(model.NgramDrafter{
 			Enabled:  true,
@@ -128,6 +133,32 @@ func newInKernelChatPlanner(cfg Config, modelID string, logf func(string, ...any
 		logf("gateway: enabled prompt n-gram speculation with resident %s target verification", cfg.Backend.Name())
 	}
 	return ikp
+}
+
+func shouldEnableAdaptiveSpeculative(cfg Config) bool {
+	if cfg.InKernelModel == nil || cfg.Backend == nil || cfg.Metal || !cfg.InKernelQ4K {
+		return false
+	}
+	if !isModelHybrid(cfg.InKernelModel) || !ngramSpeculativeBackendName(cfg.Backend.Name()) {
+		return false
+	}
+	backend, ok := cfg.Backend.(compute.Qwen35SequenceAllLogitsBackend)
+	if !ok || backend.Qwen35SequenceAllLogitsPath() != compute.Qwen35SequenceAllLogitsPath {
+		return false
+	}
+	return speculativeModeSelected(cfg, "adaptive") || speculativeModeSelected(cfg, "multi") || speculativeModeSelected(cfg, "suffix")
+}
+
+func newGatewayMultiStrategyDrafter(cfg Config) *model.MultiStrategyDrafter {
+	suffixCfg := model.DefaultOnlineSuffixConfig()
+	ctrlCfg := model.DefaultAdaptiveSpecConfig()
+	multiCfg := model.DefaultMultiStrategyConfig()
+	return model.NewMultiStrategyDrafter(
+		model.NewOnlineSuffixDrafter(suffixCfg),
+		nil,
+		model.NewAdaptiveSpecController(ctrlCfg),
+		multiCfg,
+	)
 }
 
 func newProxyPlanner(cfg Config, model string, baseURLs []string) (agent.Planner, error) {
