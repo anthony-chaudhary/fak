@@ -19,6 +19,8 @@ func canonicalAuditTranscripts(raw []AuditTranscriptRow) ([]AuditTranscriptRow, 
 			copy.SourcePaths = []string{row.SourcePath}
 			copy.ToolResults = append([]AuditToolResultRow(nil), row.ToolResults...)
 			copy.DegenerateCycleExemplars = append([]AuditDegenerateCycle(nil), row.DegenerateCycleExemplars...)
+			copy.AntigravityFindings = append([]IntegrityFinding(nil), row.AntigravityFindings...)
+			copy.integrityFindings = append([]IntegrityFinding(nil), row.integrityFindings...)
 			copy.usageByID = cloneAuditUsage(row.usageByID)
 			copy.failureCounts = cloneAuditFailureCounts(row.failureCounts)
 			copy.fragmentDigests = map[string]struct{}{}
@@ -69,6 +71,12 @@ func canonicalAuditTranscripts(raw []AuditTranscriptRow) ([]AuditTranscriptRow, 
 		rollup.AntigravityManageTaskStatusCalls += row.AntigravityManageTaskStatusCalls
 		rollup.AntigravityStaleBannerHits += row.AntigravityStaleBannerHits
 		rollup.AntigravitySpillOutputReads += row.AntigravitySpillOutputReads
+		rollup.AntigravityPlannerTurns += row.AntigravityPlannerTurns
+		rollup.AntigravityCheckpointCount += row.AntigravityCheckpointCount
+		rollup.AntigravitySubagentInheritCalls += row.AntigravitySubagentInheritCalls
+		rollup.AntigravitySwarmShareBranchCalls += row.AntigravitySwarmShareBranchCalls
+		rollup.AntigravityFindings = append(rollup.AntigravityFindings, row.AntigravityFindings...)
+		rollup.integrityFindings = append(rollup.integrityFindings, row.integrityFindings...)
 		rollup.ToolResults = mergeAuditToolResultRows(rollup.ToolResults, row.ToolResults)
 		if rollup.failureCounts != nil && row.failureCounts != nil {
 			for signature, count := range row.failureCounts {

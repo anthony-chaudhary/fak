@@ -43,6 +43,9 @@ type auditParseState struct {
 	repeatedFailuresAccumulated  int
 	claudeUsageByID              map[string]AuditTokens
 	antigravityPendingCalls      []auditToolCall
+	antigravityTurnLimitLine     int
+	antigravityFirstInheritLine  int
+	antigravityFirstSwarmLine    int
 	codexPrimaryMetaSeen         bool
 	codexRawTotal                *auditCodexRawTokens
 	codexCompleted               AuditTokens
@@ -232,8 +235,14 @@ func parseAuditFile(source, path, rel string, denominator *AuditDenominatorRow) 
 	state.row.TerminalFailureClasses = state.terminalFailureClasses
 	state.row.TerminalStallSeconds = state.terminalStallSeconds
 	state.row.TerminalStallDurationBuckets = state.terminalStallDurationBuckets
+	if source == AuditSourceAntigravity {
+		finalizeAntigravityAudit(&state)
+	}
 	if state.integrityEnabled {
 		state.row.integrityFindings = state.integrity.finalize(source, state.row.TranscriptID)
+		if len(state.row.AntigravityFindings) > 0 {
+			state.row.integrityFindings = append(state.row.integrityFindings, state.row.AntigravityFindings...)
+		}
 	}
 	return state.row, refusals, append([]int64(nil), state.hookDurations...), append([]QwenToolErrorEvent(nil), state.toolErrorEvents...), nil
 }

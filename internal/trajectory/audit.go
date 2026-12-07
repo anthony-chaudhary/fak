@@ -187,6 +187,11 @@ type AuditTranscriptRow struct {
 	AntigravityManageTaskStatusCalls int                           `json:"antigravity_manage_task_status_calls,omitempty"`
 	AntigravityStaleBannerHits       int                           `json:"antigravity_stale_banner_hits,omitempty"`
 	AntigravitySpillOutputReads      int                           `json:"antigravity_spill_output_reads,omitempty"`
+	AntigravityPlannerTurns          int                           `json:"antigravity_planner_turns,omitempty"`
+	AntigravityCheckpointCount       int                           `json:"antigravity_checkpoint_count,omitempty"`
+	AntigravitySubagentInheritCalls  int                           `json:"antigravity_subagent_inherit_calls,omitempty"`
+	AntigravitySwarmShareBranchCalls int                           `json:"antigravity_swarm_share_branch_calls,omitempty"`
+	AntigravityFindings              []IntegrityFinding            `json:"antigravity_findings,omitempty"`
 	usageByID                        map[string]AuditTokens
 	failureCounts                    map[string]int
 	schemaShapes                     map[string]auditShapeSet
@@ -266,6 +271,10 @@ type AuditSummaryRow struct {
 	AntigravityManageTaskStatusCalls    int                           `json:"antigravity_manage_task_status_calls,omitempty"`
 	AntigravityStaleBannerHits          int                           `json:"antigravity_stale_banner_hits,omitempty"`
 	AntigravitySpillOutputReads         int                           `json:"antigravity_spill_output_reads,omitempty"`
+	AntigravityPlannerTurns             int                           `json:"antigravity_planner_turns,omitempty"`
+	AntigravityCheckpointCount          int                           `json:"antigravity_checkpoint_count,omitempty"`
+	AntigravitySubagentInheritCalls     int                           `json:"antigravity_subagent_inherit_calls,omitempty"`
+	AntigravitySwarmShareBranchCalls    int                           `json:"antigravity_swarm_share_branch_calls,omitempty"`
 	Integrity                           *IntegritySummary             `json:"integrity,omitempty"`
 }
 
@@ -368,11 +377,16 @@ func DefaultAuditSources() []AuditSource {
 		}
 		dshRoot = filepath.Join(dshHome, "sessions")
 	}
+	antigravityRoot := strings.TrimSpace(os.Getenv("ANTIGRAVITY_BRAIN_ROOT"))
+	if antigravityRoot == "" {
+		antigravityRoot = filepath.Join(home, ".gemini", "antigravity", "brain")
+	}
 	return []AuditSource{
 		{Name: AuditSourceClaude, Root: filepath.Join(claudeHome, "projects"), RootLabel: "claude/projects"},
 		{Name: AuditSourceCodex, Root: filepath.Join(codexHome, "sessions"), RootLabel: "codex/sessions"},
 		{Name: AuditSourceOpencode, Root: opencodeHome, RootLabel: "opencode/storage"},
 		{Name: AuditSourceDSH, Root: dshRoot, RootLabel: "dsh/sessions"},
+		{Name: AuditSourceAntigravity, Root: antigravityRoot, RootLabel: "antigravity/brain"},
 	}
 }
 
@@ -639,6 +653,8 @@ func (t AuditTranscriptRow) clone() AuditTranscriptRow {
 	}
 	c.MutationChurnEvents = append([]QwenMutationChurn(nil), t.MutationChurnEvents...)
 	c.DegenerateCycleExemplars = append([]AuditDegenerateCycle(nil), t.DegenerateCycleExemplars...)
+	c.AntigravityFindings = append([]IntegrityFinding(nil), t.AntigravityFindings...)
+	c.integrityFindings = append([]IntegrityFinding(nil), t.integrityFindings...)
 	c.SourcePaths = append([]string(nil), t.SourcePaths...)
 	if t.TerminalFailureClasses != nil {
 		c.TerminalFailureClasses = make(map[string]int, len(t.TerminalFailureClasses))
@@ -1091,6 +1107,10 @@ func summarizeAudit(denominators []AuditDenominatorRow, transcripts []AuditTrans
 		summary.AntigravityManageTaskStatusCalls += transcript.AntigravityManageTaskStatusCalls
 		summary.AntigravityStaleBannerHits += transcript.AntigravityStaleBannerHits
 		summary.AntigravitySpillOutputReads += transcript.AntigravitySpillOutputReads
+		summary.AntigravityPlannerTurns += transcript.AntigravityPlannerTurns
+		summary.AntigravityCheckpointCount += transcript.AntigravityCheckpointCount
+		summary.AntigravitySubagentInheritCalls += transcript.AntigravitySubagentInheritCalls
+		summary.AntigravitySwarmShareBranchCalls += transcript.AntigravitySwarmShareBranchCalls
 		for k, v := range transcript.TerminalFailureClasses {
 			if summary.TerminalFailureClasses == nil {
 				summary.TerminalFailureClasses = map[string]int{}

@@ -7,14 +7,28 @@ import (
 	"strings"
 )
 
+const (
+	AntigravityFindingTurnLimitExceeded      = "AGY_TURN_LIMIT_EXCEEDED"
+	AntigravityFindingSubagentHighInherit    = "AGY_SUBAGENT_HIGH_INHERIT"
+	AntigravityFindingDualRepoShareWorkspace = "AGY_DUAL_REPO_SHARE_WORKSPACE"
+
+	antigravityTurnLimitThreshold = 100
+)
+
 var antigravityExitCodeRegex = regexp.MustCompile(`(?i)command exited with code ([0-9]+)`)
 
 func parseAntigravityAuditRecord(record map[string]any, line int, rel string, state *auditParseState, refusals *[]AuditRefusalRow) {
 	recordType, _ := record["type"].(string)
 	switch recordType {
 	case "PLANNER_RESPONSE":
-		if model, ok := record["model"].(string); ok && model != "" {
-			state.models[model] = struct{}{}
+		state.row.AntigravityPlannerTurns++
+		if state.row.AntigravityPlannerTurns == antigravityTurnLimitThreshold+1 {
+			state.antigravityTurnLimitLine = line
+		}
+		if model, ok := record["model"].(string); ok {
+			if m := strings.TrimSpace(model); m != "" {
+				state.models[m] = struct{}{}
+			}
 		}
 		thinking, _ := record["thinking"].(string)
 		content, _ := record["content"].(string)
@@ -25,6 +39,7 @@ func parseAntigravityAuditRecord(record map[string]any, line int, rel string, st
 		parseAntigravityAuditUsage(record, line, rel, state, refusals)
 		parseAntigravityToolCalls(record["tool_calls"], line, state)
 	case "CHECKPOINT":
+		state.row.AntigravityCheckpointCount++
 		state.repeatedFailuresAccumulated += auditRepeatedFailureCount(state.failureCounts)
 		state.failureCounts = map[string]int{}
 		event := AuditCompactionEvent{
@@ -125,7 +140,7 @@ func parseAntigravityToolCalls(rawCalls any, line int, state *auditParseState) {
 		if state.integrityEnabled {
 			state.integrity.observeToolCall(call.name, call.args, call.target, line)
 		}
-		observeAntigravityToolCallOverhead(name, tc["args"], &state.row)
+		observeAntigravityToolCallOverhead(name, tc["args"], line, state)
 		if target != "" {
 			state.mutationCounts[target]++
 			auditAppendMutationEvent(state, target, QwenMutationWrite)
@@ -133,21 +148,85 @@ func parseAntigravityToolCalls(rawCalls any, line int, state *auditParseState) {
 	}
 }
 
-func observeAntigravityToolCallOverhead(name string, rawArgs any, row *AuditTranscriptRow) {
+func observeAntigravityToolCallOverhead(name string, rawArgs any, line int, state *auditParseState) {
 	argsMap, _ := rawArgs.(map[string]any)
-	if argsMap == nil {
-		return
-	}
 	switch name {
 	case "manage_task":
-		if action, _ := argsMap["Action"].(string); strings.EqualFold(strings.Trim(action, `"`), "status") {
-			row.AntigravityManageTaskStatusCalls++
+		if action := antigravityArgString(argsMap, "Action", "action"); strings.EqualFold(action, "status") {
+			state.row.AntigravityManageTaskStatusCalls++
 		}
 	case "read_file":
-		if pathVal, _ := argsMap["Path"].(string); isAntigravitySpillOutputPath(pathVal) {
-			row.AntigravitySpillOutputReads++
+		if pathVal := antigravityArgString(argsMap, "Path", "path"); isAntigravitySpillOutputPath(pathVal) {
+			state.row.AntigravitySpillOutputReads++
+		}
+	case "invoke_subagent":
+		modelVal := antigravityArgString(argsMap, "Model", "model")
+		if modelVal == "" || strings.EqualFold(modelVal, "inherit") {
+			state.row.AntigravitySubagentInheritCalls++
+			if state.antigravityFirstInheritLine == 0 {
+				state.antigravityFirstInheritLine = line
+			}
+		}
+	case "swarm":
+		ws := antigravityArgString(argsMap, "workspace", "Workspace")
+		if strings.EqualFold(ws, "share") || strings.EqualFold(ws, "branch") {
+			state.row.AntigravitySwarmShareBranchCalls++
+			if state.antigravityFirstSwarmLine == 0 {
+				state.antigravityFirstSwarmLine = line
+			}
 		}
 	}
+}
+
+func antigravityArgString(argsMap map[string]any, keys ...string) string {
+	if argsMap == nil {
+		return ""
+	}
+	for _, key := range keys {
+		raw, ok := argsMap[key]
+		if !ok || raw == nil {
+			continue
+		}
+		if s, ok := raw.(string); ok {
+			return strings.TrimSpace(strings.Trim(strings.TrimSpace(s), `"`))
+		}
+	}
+	return ""
+}
+
+func finalizeAntigravityAudit(state *auditParseState) {
+	var findings []IntegrityFinding
+	if state.row.AntigravityPlannerTurns > antigravityTurnLimitThreshold {
+		findings = append(findings, IntegrityFinding{
+			Kind:         AntigravityFindingTurnLimitExceeded,
+			Severity:     "high",
+			Source:       AuditSourceAntigravity,
+			TranscriptID: state.row.TranscriptID,
+			Line:         state.antigravityTurnLimitLine,
+			Detail:       fmt.Sprintf("antigravity session reached %d PLANNER_RESPONSE turns (>%d threshold)", state.row.AntigravityPlannerTurns, antigravityTurnLimitThreshold),
+		})
+	}
+	if state.row.AntigravitySubagentInheritCalls > 0 {
+		findings = append(findings, IntegrityFinding{
+			Kind:         AntigravityFindingSubagentHighInherit,
+			Severity:     "medium",
+			Source:       AuditSourceAntigravity,
+			TranscriptID: state.row.TranscriptID,
+			Line:         state.antigravityFirstInheritLine,
+			Detail:       fmt.Sprintf("%d invoke_subagent call(s) used Model=inherit or unset", state.row.AntigravitySubagentInheritCalls),
+		})
+	}
+	if state.row.AntigravitySwarmShareBranchCalls > 0 {
+		findings = append(findings, IntegrityFinding{
+			Kind:         AntigravityFindingDualRepoShareWorkspace,
+			Severity:     "high",
+			Source:       AuditSourceAntigravity,
+			TranscriptID: state.row.TranscriptID,
+			Line:         state.antigravityFirstSwarmLine,
+			Detail:       fmt.Sprintf("%d swarm call(s) used workspace=share|branch", state.row.AntigravitySwarmShareBranchCalls),
+		})
+	}
+	state.row.AntigravityFindings = findings
 }
 
 func isAntigravitySpillOutputPath(pathVal string) bool {

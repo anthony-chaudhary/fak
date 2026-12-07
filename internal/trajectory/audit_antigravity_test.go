@@ -2,6 +2,8 @@ package trajectory
 
 import (
 	"bytes"
+	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -47,6 +49,12 @@ func TestAuditAntigravityFixture(t *testing.T) {
 	}
 	if len(row.CompactionEvents) != 1 || row.CompactionEvents[0].Origin != "antigravity_checkpoint" {
 		t.Fatalf("compaction events = %+v", row.CompactionEvents)
+	}
+	if row.AntigravityPlannerTurns != 3 || row.AntigravityCheckpointCount != 1 {
+		t.Fatalf("turns=%d checkpoints=%d, want 3/1", row.AntigravityPlannerTurns, row.AntigravityCheckpointCount)
+	}
+	if len(row.AntigravityFindings) != 0 {
+		t.Fatalf("unexpected antigravity findings on fixture: %+v", row.AntigravityFindings)
 	}
 	if len(row.Models) != 1 || row.Models[0] != "gemini-4-neon-medium" {
 		t.Fatalf("models = %v", row.Models)
@@ -148,5 +156,110 @@ func TestAuditAntigravityOverheadAndChainedBenignNegative(t *testing.T) {
 	}
 	if !strings.Contains(md.String(), "Antigravity overhead: backgrounded commands: 1; manage_task(status) polls: 1; fak-run STALE banners: 1; output.txt spill reads: 1.") {
 		t.Fatalf("markdown missing Antigravity overhead line:\n%s", md.String())
+	}
+}
+
+// fak-test:runtime fast est=50ms
+func TestAuditAntigravityTurnLimitSubagentInheritAndSwarmWorkspaceFindings(t *testing.T) {
+	dir := t.TempDir()
+	logDir := filepath.Join(dir, "cccccccc-dddd-eeee-ffff-111111111111", ".system_generated", "logs")
+	if err := os.MkdirAll(logDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for i := 0; i < 101; i++ {
+		switch i {
+		case 0:
+			lines = append(lines, `{"step_index":0,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-tiered-high","input_tokens":100,"cache_read_tokens":50,"output_tokens":20,"tool_calls":[{"name":"invoke_subagent","args":{"Model":"\"inherit\"","Role":"Worker A"}},{"name":"invoke_subagent","args":{"Role":"Worker B"}},{"name":"invoke_subagent","args":{"Model":"\"flash\"","Role":"Worker C"}}]}`)
+		case 1:
+			lines = append(lines, `{"step_index":1,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-tiered-high","input_tokens":120,"cache_read_tokens":80,"output_tokens":25,"tool_calls":[{"name":"swarm","args":{"action":"add","name":"w1","workspace":"\"share\""}},{"name":"swarm","args":{"action":"add","name":"w2","workspace":"branch"}},{"name":"swarm","args":{"action":"add","name":"w3","workspace":"inherit"}}]}`)
+		default:
+			lines = append(lines, fmt.Sprintf(`{"step_index":%d,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-hydrogen-tiered-high","input_tokens":10,"cache_read_tokens":5,"output_tokens":2}`, i))
+		}
+	}
+	lines = append(lines, `{"step_index":101,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","content":"summary"}`)
+	lines = append(lines, `{"step_index":102,"source":"SYSTEM","type":"CHECKPOINT","status":"DONE","content":"summary 2"}`)
+	if err := os.WriteFile(filepath.Join(logDir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	result, err := RunAudit(AuditOptions{Sources: []AuditSource{{Name: AuditSourceAntigravity, Root: dir, RootLabel: "antigravity/brain"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Refusals) != 0 {
+		t.Fatalf("unexpected refusals: %+v", result.Refusals)
+	}
+	row := auditSession(t, result, AuditSourceAntigravity)
+	if len(row.Models) != 1 || row.Models[0] != "gemini-4-hydrogen-tiered-high" {
+		t.Fatalf("models = %v", row.Models)
+	}
+	wantTokens := AuditTokens{InputTokens: 100 + 120 + 99*10, CacheReadTokens: 50 + 80 + 99*5, OutputTokens: 20 + 25 + 99*2}
+	if row.Tokens != wantTokens {
+		t.Fatalf("tokens = %+v, want %+v", row.Tokens, wantTokens)
+	}
+	if row.AntigravityPlannerTurns != 101 || row.AntigravityCheckpointCount != 2 {
+		t.Fatalf("turns=%d checkpoints=%d, want 101/2", row.AntigravityPlannerTurns, row.AntigravityCheckpointCount)
+	}
+	if row.AntigravitySubagentInheritCalls != 2 || row.AntigravitySwarmShareBranchCalls != 2 {
+		t.Fatalf("subagent_inherit=%d swarm_share_branch=%d, want 2/2", row.AntigravitySubagentInheritCalls, row.AntigravitySwarmShareBranchCalls)
+	}
+	gotFindings := map[string]IntegrityFinding{}
+	for _, f := range row.AntigravityFindings {
+		gotFindings[f.Kind] = f
+	}
+	for _, wantKind := range []string{
+		AntigravityFindingTurnLimitExceeded,
+		AntigravityFindingSubagentHighInherit,
+		AntigravityFindingDualRepoShareWorkspace,
+	} {
+		if _, ok := gotFindings[wantKind]; !ok {
+			t.Fatalf("missing antigravity finding %s in %+v", wantKind, row.AntigravityFindings)
+		}
+		if result.Integrity == nil || result.Integrity.ByKind[wantKind] != 1 {
+			t.Fatalf("missing %s in Integrity summary: %+v", wantKind, result.Integrity)
+		}
+	}
+	if gotFindings[AntigravityFindingTurnLimitExceeded].Line != 101 {
+		t.Fatalf("AGY_TURN_LIMIT_EXCEEDED line = %d, want 101", gotFindings[AntigravityFindingTurnLimitExceeded].Line)
+	}
+
+	var jsonl bytes.Buffer
+	if err := WriteAuditJSONL(&jsonl, result); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(jsonl.String(), AntigravityFindingTurnLimitExceeded) ||
+		!strings.Contains(jsonl.String(), AntigravityFindingSubagentHighInherit) ||
+		!strings.Contains(jsonl.String(), AntigravityFindingDualRepoShareWorkspace) {
+		t.Fatalf("JSONL missing structured findings:\n%s", jsonl.String())
+	}
+
+	cleanDir := t.TempDir()
+	cleanLogDir := filepath.Join(cleanDir, "dddddddd-eeee-ffff-1111-222222222222", ".system_generated", "logs")
+	if err := os.MkdirAll(cleanLogDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	var cleanLines []string
+	for i := 0; i < 100; i++ {
+		cleanLines = append(cleanLines, fmt.Sprintf(`{"step_index":%d,"source":"MODEL","type":"PLANNER_RESPONSE","status":"DONE","model":"gemini-4-neon-medium","input_tokens":10,"cache_read_tokens":0,"output_tokens":2,"tool_calls":[{"name":"invoke_subagent","args":{"Model":"flash"}},{"name":"swarm","args":{"action":"add","workspace":"inherit"}}]}`, i))
+	}
+	if err := os.WriteFile(filepath.Join(cleanLogDir, "transcript.jsonl"), []byte(strings.Join(cleanLines, "\n")+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cleanRes, err := RunAudit(AuditOptions{Sources: []AuditSource{{Name: AuditSourceAntigravity, Root: cleanDir, RootLabel: "antigravity/brain"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cleanRow := auditSession(t, cleanRes, AuditSourceAntigravity)
+	if cleanRow.AntigravityPlannerTurns != 100 || cleanRow.AntigravitySubagentInheritCalls != 0 || cleanRow.AntigravitySwarmShareBranchCalls != 0 || len(cleanRow.AntigravityFindings) != 0 {
+		t.Fatalf("clean 100-turn session should emit 0 findings, got turns=%d inherit=%d swarm=%d findings=%+v",
+			cleanRow.AntigravityPlannerTurns, cleanRow.AntigravitySubagentInheritCalls, cleanRow.AntigravitySwarmShareBranchCalls, cleanRow.AntigravityFindings)
+	}
+	encoded, err := json.Marshal(cleanRow)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(encoded), `"antigravity_findings"`) {
+		t.Fatalf("expected omitempty on antigravity_findings when empty, got %s", string(encoded))
 	}
 }

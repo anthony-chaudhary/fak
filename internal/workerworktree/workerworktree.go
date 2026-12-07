@@ -422,20 +422,33 @@ func DirName(lane, key string) string {
 	return WorktreeMarker + "-" + safeLane + "-" + safeKey(key)
 }
 
-// DefaultRoot is the parent dir under which per-worker worktrees are created:
-// FLEET_WORKER_WORKTREE_ROOT if set, else a per-OS scratch location OUTSIDE the
-// repo (LOCALAPPDATA/Fleet/worker-worktrees on Windows, TMP/Fleet/... elsewhere),
-// so a worktree never shows up in the trunk's own `git status`.
+// DefaultRoot is the parent dir under which per-worker worktrees are created.
 func DefaultRoot() string {
-	if override := strings.TrimSpace(os.Getenv(WorktreeRootEnv)); override != "" {
+	return defaultRootForOS(runtime.GOOS, os.Getenv, os.TempDir)
+}
+
+func defaultRootForOS(goos string, getenv func(string) string, tempDir func() string) string {
+	if override := strings.TrimSpace(getenv(WorktreeRootEnv)); override != "" {
 		return override
 	}
+	if override := strings.TrimSpace(getenv("FAK_WORKER_WORKTREE_ROOT")); override != "" {
+		return override
+	}
+	if goos != "windows" {
+		if xdg := strings.TrimSpace(getenv("XDG_CACHE_HOME")); xdg != "" {
+			return filepath.Join(xdg, "fak-wt")
+		}
+		if home := strings.TrimSpace(getenv("HOME")); home != "" {
+			return filepath.Join(home, ".cache", "fak-wt")
+		}
+		return filepath.Join(tempDir(), "Fleet", "worker-worktrees")
+	}
 	base := ""
-	if v := os.Getenv("LOCALAPPDATA"); v != "" {
+	if v := getenv("LOCALAPPDATA"); v != "" {
 		base = v
 	}
 	if base == "" {
-		base = os.TempDir()
+		base = tempDir()
 	}
 	return filepath.Join(base, "Fleet", "worker-worktrees")
 }

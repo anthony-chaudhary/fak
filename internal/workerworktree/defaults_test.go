@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"testing"
 )
 
@@ -60,7 +61,11 @@ func TestResolveDefaults_EnvOverride(t *testing.T) {
 }
 
 func TestResolveDefaults_OSFallback_LocalAppData(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("LOCALAPPDATA fallback applies on Windows only")
+	}
 	t.Setenv(WorktreeRootEnv, "")
+	t.Setenv("FAK_WORKER_WORKTREE_ROOT", "")
 	appData := filepath.Join(t.TempDir(), "localappdata")
 	t.Setenv("LOCALAPPDATA", appData)
 
@@ -78,7 +83,10 @@ func TestResolveDefaults_OSFallback_LocalAppData(t *testing.T) {
 
 func TestResolveDefaults_OSFallback_TempDir(t *testing.T) {
 	t.Setenv(WorktreeRootEnv, "")
+	t.Setenv("FAK_WORKER_WORKTREE_ROOT", "")
 	t.Setenv("LOCALAPPDATA", "")
+	t.Setenv("XDG_CACHE_HOME", "")
+	t.Setenv("HOME", "")
 
 	repoRoot := filepath.Join(t.TempDir(), "repo")
 	report := ResolveDefaults(repoRoot)

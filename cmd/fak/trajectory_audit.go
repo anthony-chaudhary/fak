@@ -239,6 +239,7 @@ func runTrajectoryAudit(stdout, stderr io.Writer, args []string) int {
 func applyTrajectoryAuditSourceOverrides(claudeRoot, codexRoot, opencodeRoot, piRoot, antigravityRoot string) []trajectory.AuditSource {
 	sources := trajectory.DefaultAuditSources()
 	opencodeFound := false
+	antigravityFound := false
 	for i := range sources {
 		switch sources[i].Name {
 		case trajectory.AuditSourceClaude:
@@ -253,6 +254,11 @@ func applyTrajectoryAuditSourceOverrides(claudeRoot, codexRoot, opencodeRoot, pi
 			opencodeFound = true
 			if strings.TrimSpace(opencodeRoot) != "" {
 				sources[i].Root = opencodeRoot
+			}
+		case trajectory.AuditSourceAntigravity:
+			antigravityFound = true
+			if strings.TrimSpace(antigravityRoot) != "" {
+				sources[i].Root = antigravityRoot
 			}
 		}
 	}
@@ -270,7 +276,7 @@ func applyTrajectoryAuditSourceOverrides(claudeRoot, codexRoot, opencodeRoot, pi
 			RootLabel: "pi/sessions",
 		})
 	}
-	if strings.TrimSpace(antigravityRoot) != "" {
+	if strings.TrimSpace(antigravityRoot) != "" && !antigravityFound {
 		sources = append(sources, trajectory.AuditSource{
 			Name:      trajectory.AuditSourceAntigravity,
 			Root:      antigravityRoot,

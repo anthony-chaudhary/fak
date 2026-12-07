@@ -265,6 +265,48 @@ func TestDefaultRootHonoursEnv(t *testing.T) {
 	}
 }
 
+func TestDefaultRootOSPreferences(t *testing.T) {
+	tempDir := func() string { return filepath.FromSlash("/tmp/os-temp") }
+	mkEnv := func(vals map[string]string) func(string) string {
+		return func(k string) string { return vals[k] }
+	}
+	if got, want := defaultRootForOS("linux", mkEnv(map[string]string{
+		WorktreeRootEnv:            "/override/fleet",
+		"FAK_WORKER_WORKTREE_ROOT": "/override/fak",
+		"XDG_CACHE_HOME":           "/nvme/xdg",
+		"HOME":                     "/home/dev",
+	}), tempDir), "/override/fleet"; got != want {
+		t.Fatalf("FLEET_WORKER_WORKTREE_ROOT override = %q, want %q", got, want)
+	}
+	if got, want := defaultRootForOS("linux", mkEnv(map[string]string{
+		"FAK_WORKER_WORKTREE_ROOT": "/override/fak",
+		"XDG_CACHE_HOME":           "/nvme/xdg",
+		"HOME":                     "/home/dev",
+	}), tempDir), "/override/fak"; got != want {
+		t.Fatalf("FAK_WORKER_WORKTREE_ROOT override = %q, want %q", got, want)
+	}
+	if got, want := defaultRootForOS("linux", mkEnv(map[string]string{
+		"XDG_CACHE_HOME": "/nvme/xdg",
+		"HOME":           "/home/dev",
+	}), tempDir), filepath.Join("/nvme/xdg", "fak-wt"); got != want {
+		t.Fatalf("XDG_CACHE_HOME = %q, want %q", got, want)
+	}
+	if got, want := defaultRootForOS("darwin", mkEnv(map[string]string{
+		"HOME": "/Users/dev",
+	}), tempDir), filepath.Join("/Users/dev", ".cache", "fak-wt"); got != want {
+		t.Fatalf("HOME fallback = %q, want %q", got, want)
+	}
+	if got, want := defaultRootForOS("linux", mkEnv(map[string]string{}), tempDir), filepath.Join(tempDir(), "Fleet", "worker-worktrees"); got != want {
+		t.Fatalf("tempDir fallback = %q, want %q", got, want)
+	}
+	if got, want := defaultRootForOS("windows", mkEnv(map[string]string{
+		"LOCALAPPDATA":   `C:\Users\dev\AppData\Local`,
+		"XDG_CACHE_HOME": "/nvme/xdg",
+	}), tempDir), filepath.Join(`C:\Users\dev\AppData\Local`, "Fleet", "worker-worktrees"); got != want {
+		t.Fatalf("windows LOCALAPPDATA = %q, want %q", got, want)
+	}
+}
+
 func TestWorktreeEnvIsolatesBuildIntoWorktree(t *testing.T) {
 	t.Setenv("FAK_SHARED_GOCACHE", "")
 	wt := filepath.FromSlash("/tmp/wt/fak-worker-wt-tools-abc")

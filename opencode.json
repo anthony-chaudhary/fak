@@ -85,7 +85,7 @@
       "type": "local"
     }
   },
-  "model": "fak-router/qwen/qwen3.8-27b",
+  "model": "fak-router/aegis/inkling2-mini",
   "permission": {
     "dos*": "allow",
     "dos_*": "allow",
@@ -213,6 +213,6 @@
       ".agents/skills"
     ]
   },
-  "small_model": "fak-router/qwen/qwen3.8-27b",
+  "small_model": "fak-router/aegis/inkling2-mini",
   "snapshot": false
 }

@@ -16,6 +16,7 @@ import (
 func isolateTrajectoryAuditOpenCode(t *testing.T) {
 	t.Helper()
 	t.Setenv("OPENCODE_HOME", filepath.Join(t.TempDir(), "missing-opencode"))
+	t.Setenv("ANTIGRAVITY_BRAIN_ROOT", filepath.Join(t.TempDir(), "missing-antigravity"))
 }
 
 func TestRunTrajectoryAuditRecordCoverage(t *testing.T) {

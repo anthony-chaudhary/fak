@@ -1638,6 +1638,34 @@ func TestAuditOpenCodeCoverageExplicit(t *testing.T) {
 	if opencodeSource.Root != expectedDefault {
 		t.Errorf("DefaultAuditSources() fallback = %q, want %q", opencodeSource.Root, expectedDefault)
 	}
+
+	t.Setenv("ANTIGRAVITY_BRAIN_ROOT", "")
+	sources = DefaultAuditSources()
+	var agSource *AuditSource
+	for i := range sources {
+		if sources[i].Name == AuditSourceAntigravity {
+			agSource = &sources[i]
+			break
+		}
+	}
+	if agSource == nil {
+		t.Fatalf("DefaultAuditSources() missing antigravity source")
+	}
+	wantAgRoot := filepath.Join(home, ".gemini", "antigravity", "brain")
+	if agSource.Root != wantAgRoot || agSource.RootLabel != "antigravity/brain" {
+		t.Errorf("DefaultAuditSources() antigravity = %+v, want root %q", *agSource, wantAgRoot)
+	}
+	customAgRoot := filepath.Join(t.TempDir(), "custom-antigravity")
+	t.Setenv("ANTIGRAVITY_BRAIN_ROOT", customAgRoot)
+	sources = DefaultAuditSources()
+	for i := range sources {
+		if sources[i].Name == AuditSourceAntigravity {
+			if sources[i].Root != customAgRoot {
+				t.Errorf("DefaultAuditSources() with ANTIGRAVITY_BRAIN_ROOT = %q, want %q", sources[i].Root, customAgRoot)
+			}
+			break
+		}
+	}
 }
 
 func auditOpenCodeFixtureRoot(t *testing.T) string {

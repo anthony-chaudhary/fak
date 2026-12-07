@@ -3,6 +3,7 @@ package workerworktree
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 )
 
@@ -43,6 +44,18 @@ func scrubPath(p string) string {
 func resolveRootSource() string {
 	if strings.TrimSpace(os.Getenv(WorktreeRootEnv)) != "" {
 		return "environment: " + WorktreeRootEnv
+	}
+	if strings.TrimSpace(os.Getenv("FAK_WORKER_WORKTREE_ROOT")) != "" {
+		return "environment: FAK_WORKER_WORKTREE_ROOT"
+	}
+	if runtime.GOOS != "windows" {
+		if strings.TrimSpace(os.Getenv("XDG_CACHE_HOME")) != "" {
+			return "os_fallback: XDG_CACHE_HOME"
+		}
+		if strings.TrimSpace(os.Getenv("HOME")) != "" {
+			return "os_fallback: HOME"
+		}
+		return "os_fallback: temp_dir"
 	}
 	if os.Getenv("LOCALAPPDATA") != "" {
 		return "os_fallback: LOCALAPPDATA"
