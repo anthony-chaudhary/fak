@@ -376,6 +376,7 @@ type guardManageGatewayInputs struct {
 	stance                  guardManagedCachePosture
 	guardMCPSessionBearer   string
 	reloadPolicy            gateway.PolicyReloadFunc
+	rollbackPolicy          gateway.PolicyReloadFunc
 }
 
 // newGuardManageGateway builds the kernel gateway for one guard launch from the
@@ -421,6 +422,7 @@ func newGuardManageGateway(gf *manageFlagSet, in guardManageGatewayInputs) *gate
 	stance := in.stance
 	guardMCPSessionBearer := in.guardMCPSessionBearer
 	reloadPolicy := in.reloadPolicy
+	rollbackPolicy := in.rollbackPolicy
 	srv, err := gateway.New(gateway.Config{
 		WorkspaceAdmission:           wsAdmissionMode,
 		WorkspaceAdmissionPermissive: *gf.workspaceAdmissionPermissive,
@@ -486,6 +488,7 @@ func newGuardManageGateway(gf *manageFlagSet, in guardManageGatewayInputs) *gate
 		Invalidation:        "global",
 		Version:             appversion.Current(),
 		ReloadPolicy:        reloadPolicy,
+		RollbackPolicy:      rollbackPolicy,
 		ResetTrace:          resetTrace,
 		ObserveTrace:        observeTrace,
 		ObserveSession:      observeSession,

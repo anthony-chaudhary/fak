@@ -675,6 +675,7 @@ func (r *launchRun) bindGateway() {
 		fmt.Fprintln(os.Stderr, "fak guard:", err)
 		os.Exit(2)
 	}
+	reloadPolicy, rollbackPolicy := guardPolicyReloaderPair(*gf.policyPath)
 	r.srv = newGuardManageGateway(gf, guardManageGatewayInputs{
 		wsAdmissionMode: wsAdmissionMode, sessionLane: sessionLane, gatewayModel: r.gatewayModel,
 		resolvedBase: p.resolvedBase, up: p.up, apiKey: p.apiKey,
@@ -690,7 +691,7 @@ func (r *launchRun) bindGateway() {
 		guardReadBearer: r.guardReadBearer, toolFloorDenies: r.rt.Adjudicator.NeverAdmits, onBudgetExhausted: r.onBudgetExhausted,
 		contextBudgetLimit: r.contextBudgetLimit, refusalCarryForward: r.refusalCarryForward, startTime: r.t0,
 		startupPhases: r.startupPhases, gwLogf: r.gwLogf, debugStatsf: debugStatsSink(r.prepared.DebugStatsStderr),
-		stance: r.stance, guardMCPSessionBearer: r.guardMCPSessionBearer, reloadPolicy: guardPolicyReloader(*gf.policyPath),
+		stance: r.stance, guardMCPSessionBearer: r.guardMCPSessionBearer, reloadPolicy: reloadPolicy, rollbackPolicy: rollbackPolicy,
 	})
 	if wd, wdErr := os.Getwd(); wdErr == nil {
 		_, _ = armGuardToolprocReuse(r.srv, *gf.toolprocReuse, guardLoopbackOnly(r.ln.Addr().String()), wd)

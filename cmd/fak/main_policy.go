@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"strings"
 	"sync"
@@ -98,25 +99,7 @@ func loadAndApplyPolicyWithProfileLocked(path string, profile string, enforceWid
 		}
 		prof.Apply(&rt)
 	}
-	// Re-apply the operator overlays before comparing effective floors. This keeps
-	// the gate from mistaking a persisted always-allow entry for a manifest widening.
-	denyPath := guardDenyOverlayPath()
-	overlayWarning := ""
-	if ov, _, ovErr := loadGuardAllowOverlayLayers(); ovErr == nil {
-		guardApplyAllowOverlay(&rt, ov)
-	} else {
-		overlayWarning = "overlay_error: " + ovErr.Error()
-	}
-	applyLaunchToolGrant(&rt)
-	if ov, ovErr := loadGuardDenyOverlay(denyPath); ovErr == nil {
-		guardApplyDenyOverlay(&rt, ov)
-	} else if overlayWarning == "" {
-		overlayWarning = "deny_overlay_error: " + ovErr.Error()
-	} else {
-		overlayWarning += "\ndeny_overlay_error: " + ovErr.Error()
-	}
-	rt = protectGuardPolicyConfig(rt, append(guardAllowOverlayLayerPaths(), denyPath, path)...)
-	rt = protectRemoteMaintenanceAuthority(rt)
+	rt, overlayWarning := applyGuardOverlaysAndProtect(rt, path)
 	digest := configFileDigest(path)
 	overlayWarning, err = applyPolicyRuntimeLocked(rt, path, digest, overlayWarning, enforceWideningGate)
 	if err != nil {
@@ -139,15 +122,58 @@ func configFileDigest(path string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-func policyReloader(path string) gateway.PolicyReloadFunc {
-	if path == "" {
-		return nil
+func applyGuardOverlaysAndProtect(rt policy.Runtime, extraProtect ...string) (policy.Runtime, string) {
+	denyPath := guardDenyOverlayPath()
+	overlayWarning := ""
+	if ov, _, ovErr := loadGuardAllowOverlayLayers(); ovErr == nil {
+		guardApplyAllowOverlay(&rt, ov)
+	} else {
+		overlayWarning = "overlay_error: " + ovErr.Error()
 	}
-	return func(context.Context) (gateway.PolicyReloadResponse, error) {
-		rt, prior, overlayWarning, err := reloadPolicyWithPrior(path)
+	applyLaunchToolGrant(&rt)
+	if ov, ovErr := loadGuardDenyOverlay(denyPath); ovErr == nil {
+		guardApplyDenyOverlay(&rt, ov)
+	} else if overlayWarning == "" {
+		overlayWarning = "deny_overlay_error: " + ovErr.Error()
+	} else {
+		overlayWarning += "\ndeny_overlay_error: " + ovErr.Error()
+	}
+	protectPaths := append(guardAllowOverlayLayerPaths(), denyPath)
+	protectPaths = append(protectPaths, extraProtect...)
+	rt = protectGuardPolicyConfig(rt, protectPaths...)
+	rt = protectRemoteMaintenanceAuthority(rt)
+	return rt, overlayWarning
+}
+
+func policyReloader(path string) gateway.PolicyReloadFunc {
+	reload, _ := policyReloaderPair(path)
+	return reload
+}
+
+func policyReloaderPair(path string) (gateway.PolicyReloadFunc, gateway.PolicyReloadFunc) {
+	if path == "" {
+		return nil, nil
+	}
+	var (
+		hasPrior bool
+		priorRT  policy.Runtime
+	)
+	reload := func(context.Context) (gateway.PolicyReloadResponse, error) {
+		policyReloadMu.Lock()
+		prev := policy.Runtime{Adjudicator: adjudicator.Default.PolicySnapshot()}
+		if hasActivePolicyRuntime {
+			prev = activePolicyRuntime
+		}
+		rt, overlayWarning, err := loadAndApplyPolicyWithProfileLocked(path, "", true)
 		if err != nil {
+			policyReloadMu.Unlock()
 			return gateway.PolicyReloadResponse{}, err
 		}
+		priorRT = prev
+		hasPrior = true
+		priorAdj := prev.Adjudicator
+		policyReloadMu.Unlock()
+
 		summary := policy.SummaryRuntime(rt)
 		if overlayWarning != "" {
 			fmt.Fprintln(os.Stderr, "fak policy reload warning:", overlayWarning)
@@ -160,10 +186,34 @@ func policyReloader(path string) gateway.PolicyReloadFunc {
 		rollback := func() {
 			policyReloadMu.Lock()
 			defer policyReloadMu.Unlock()
-			adjudicator.Default.SetPolicy(prior)
+			adjudicator.Default.SetPolicy(priorAdj)
 		}
 		return gateway.PolicyReloadResponse{Reloaded: true, Source: path, Summary: summary, EffectiveDigest: effectiveDigestWithLaunchGrant(policyBytes), Rollback: rollback}, nil
 	}
+	rollback := func(context.Context) (gateway.PolicyReloadResponse, error) {
+		policyReloadMu.Lock()
+		defer policyReloadMu.Unlock()
+		if !hasPrior {
+			return gateway.PolicyReloadResponse{}, gateway.ErrNoPriorPolicyReload
+		}
+		candidate := priorRT
+		candidate.Adjudicator.Allow = maps.Clone(priorRT.Adjudicator.Allow)
+		candidate.Adjudicator.Deny = maps.Clone(priorRT.Adjudicator.Deny)
+		candidate.Adjudicator.AllowPrefix = append([]string(nil), priorRT.Adjudicator.AllowPrefix...)
+		rt, overlayWarning := applyGuardOverlaysAndProtect(candidate, path)
+		if _, err := applyPolicyRuntimeLocked(rt, path, "", overlayWarning, false); err != nil {
+			return gateway.PolicyReloadResponse{}, err
+		}
+		hasPrior = false
+		priorRT = policy.Runtime{}
+		summary := policy.SummaryRuntime(rt)
+		if overlayWarning != "" {
+			fmt.Fprintln(os.Stderr, "fak policy rollback warning:", overlayWarning)
+			summary += "\n" + overlayWarning
+		}
+		return gateway.PolicyReloadResponse{RolledBack: true, Source: path, Summary: summary}, nil
+	}
+	return reload, rollback
 }
 
 // serveOperatorApprovalReloader changes only the exact-call approval set on the
@@ -269,4 +319,11 @@ func guardPolicyReloader(policyPath string) gateway.PolicyReloadFunc {
 		}
 		return gateway.PolicyReloadResponse{Reloaded: true, Source: launchGrantSource("built-in guard floor + operator allow overlay"), Summary: summary, EffectiveDigest: effectiveDigestWithLaunchGrant(guardDefaultPolicyJSON)}, nil
 	}
+}
+
+func guardPolicyReloaderPair(policyPath string) (gateway.PolicyReloadFunc, gateway.PolicyReloadFunc) {
+	if strings.TrimSpace(policyPath) != "" {
+		return policyReloaderPair(policyPath)
+	}
+	return guardPolicyReloader(policyPath), nil
 }

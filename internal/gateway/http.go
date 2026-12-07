@@ -105,6 +105,7 @@ func (s *Server) routeTable() []gatewayRoute {
 		{"/v1/fak/control/directives/", s.handleControlDirectives},
 		{"/v1/fak/policy", s.handleFakPolicyObserve},
 		{"/v1/fak/policy/reload", s.handleFakPolicyReload},
+		{"/v1/fak/policy/rollback", s.handleFakPolicyRollback},
 		{"/v1/fak/cache/posture", s.handleFakCachePosture},
 		{"/v1/fak/route/reload", s.handleFakRouteReload},
 		{"/v1/fak/kv/reload", s.handleFakKVReload},

@@ -303,6 +303,7 @@ type Server struct {
 	traceSeq                  uint64        // mints a non-empty TraceID when the wire omits one (atomic)
 	traceIdentity             string        // per-replica identity inside minted gw-* ids (#14445); fixed in New, empty on a bare Server
 	reloadPolicy              PolicyReloadFunc
+	rollbackPolicy            PolicyReloadFunc
 	policyCanaryTurns         int
 	policyCanaryMu            sync.Mutex
 	policyCanaryRemaining     int

@@ -44,6 +44,7 @@ var specPathFor = map[string]string{
 	"/v1/fak/context/change":        "/v1/fak/context/change",
 	"/v1/fak/policy":                "/v1/fak/policy",
 	"/v1/fak/policy/reload":         "/v1/fak/policy/reload",
+	"/v1/fak/policy/rollback":       "/v1/fak/policy/rollback",
 	"/v1/control/config":            "/v1/control/config",
 	"/v1/fak/control/config":        "/v1/fak/control/config",
 	"/v1/control/apply":             "/v1/control/apply",

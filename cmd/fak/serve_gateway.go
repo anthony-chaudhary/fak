@@ -139,6 +139,7 @@ func (rt *serveRuntime) buildGatewayConfig(
 	controlHandler http.Handler,
 	wsAdmissionMode, toolGuardMode, ctxPagingMode, chatElideMode, liveIntegrityMode string,
 ) gateway.Config {
+	reloadPolicy, rollbackPolicy := policyReloaderPair(*sf.policyPath)
 	return gateway.Config{
 		WorkspaceAdmission:           wsAdmissionMode,
 		WorkspaceAdmissionPermissive: *sf.workspaceAdmissionPermissive,
@@ -184,7 +185,8 @@ func (rt *serveRuntime) buildGatewayConfig(
 		ToolPreferences:              rt.toolPreferences,
 		Invalidation:                 *sf.invalidation,
 		Version:                      appversion.Current(),
-		ReloadPolicy:                 policyReloader(*sf.policyPath),
+		ReloadPolicy:                 reloadPolicy,
+		RollbackPolicy:               rollbackPolicy,
 		PolicyCanaryTurns:            *sf.policyCanaryTurns,
 		ResetTrace:                   resetTrace,
 		ObserveTrace:                 observeTrace,

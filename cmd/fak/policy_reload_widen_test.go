@@ -2,7 +2,10 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +13,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
+	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/journal"
 	"github.com/anthony-chaudhary/fak/internal/policy"
 )
@@ -241,4 +245,111 @@ func writePolicyFile(t *testing.T, path, body string) {
 
 func adjudicateToolForReloadTest(tool string) abi.Verdict {
 	return adjudicator.Default.Adjudicate(context.Background(), &abi.ToolCall{Tool: tool, Args: abi.Ref{Kind: abi.RefInline, Inline: []byte(`{}`)}})
+}
+
+func TestPolicyReloadRollbackDenyAllowDenyAndNoPriorError(t *testing.T) {
+	t.Cleanup(func() { adjudicator.Default.SetPolicy(adjudicator.DefaultPolicy()) })
+	t.Setenv(policyReloadWidenConfirmEnv, "1")
+	t.Setenv("FAK_GUARD_ALLOW_OVERLAY", filepath.Join(t.TempDir(), "missing-allow.json"))
+	t.Setenv("FAK_GUARD_DENY_OVERLAY", filepath.Join(t.TempDir(), "missing-deny.json"))
+
+	policyPath := filepath.Join(t.TempDir(), "policy.json")
+	writePolicyFile(t, policyPath, `{"posture":"fail_closed","allow":["read"],"deny":{"danger":"POLICY_BLOCK"}}`)
+	applyPolicy(policyPath)
+	if verdict := adjudicateToolForReloadTest("danger"); verdict.Kind != abi.VerdictDeny {
+		t.Fatalf("initial danger verdict = %+v, want deny", verdict)
+	}
+
+	reload, rollback := policyReloaderPair(policyPath)
+	if reload == nil || rollback == nil {
+		t.Fatal("policyReloaderPair returned nil for non-empty path")
+	}
+
+	if _, err := rollback(context.Background()); !errors.Is(err, gateway.ErrNoPriorPolicyReload) {
+		t.Fatalf("rollback before reload err = %v, want ErrNoPriorPolicyReload", err)
+	}
+	if verdict := adjudicateToolForReloadTest("danger"); verdict.Kind != abi.VerdictDeny {
+		t.Fatalf("failed rollback mutated active floor: %+v", verdict)
+	}
+
+	writePolicyFile(t, policyPath, `{"posture":"fail_closed","allow":["read","danger"],"deny":{}}`)
+	if _, err := reload(context.Background()); err != nil {
+		t.Fatalf("reload to allow: %v", err)
+	}
+	if verdict := adjudicateToolForReloadTest("danger"); verdict.Kind != abi.VerdictAllow {
+		t.Fatalf("reloaded danger verdict = %+v, want allow", verdict)
+	}
+
+	resp, err := rollback(context.Background())
+	if err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if !resp.RolledBack || resp.Summary == "" {
+		t.Fatalf("rollback response = %+v, want rolled_back=true and summary", resp)
+	}
+	if verdict := adjudicateToolForReloadTest("danger"); verdict.Kind != abi.VerdictDeny {
+		t.Fatalf("rolled back danger verdict = %+v, want deny", verdict)
+	}
+
+	if _, err := rollback(context.Background()); !errors.Is(err, gateway.ErrNoPriorPolicyReload) {
+		t.Fatalf("second rollback err = %v, want ErrNoPriorPolicyReload", err)
+	}
+}
+
+func TestPolicyReloadRollbackReappliesGuardAllowOverlay(t *testing.T) {
+	t.Cleanup(func() { adjudicator.Default.SetPolicy(adjudicator.DefaultPolicy()) })
+	t.Setenv(policyReloadWidenConfirmEnv, "1")
+	allowPath := filepath.Join(t.TempDir(), "allow.json")
+	t.Setenv("FAK_GUARD_ALLOW_OVERLAY", allowPath)
+	t.Setenv("FAK_GUARD_DENY_OVERLAY", filepath.Join(t.TempDir(), "missing-deny.json"))
+
+	policyPath := filepath.Join(t.TempDir(), "policy.json")
+	writePolicyFile(t, policyPath, `{"posture":"fail_closed","allow":["read"],"deny":{"danger":"POLICY_BLOCK"}}`)
+	applyPolicy(policyPath)
+
+	reload, rollback := policyReloaderPair(policyPath)
+	writePolicyFile(t, policyPath, `{"posture":"fail_closed","allow":["read","danger"],"deny":{}}`)
+	if _, err := reload(context.Background()); err != nil {
+		t.Fatalf("reload: %v", err)
+	}
+
+	writePolicyFile(t, allowPath, `{"allow":["overlay_tool"]}`)
+	if _, err := rollback(context.Background()); err != nil {
+		t.Fatalf("rollback: %v", err)
+	}
+	if verdict := adjudicateToolForReloadTest("danger"); verdict.Kind != abi.VerdictDeny {
+		t.Fatalf("rolled back danger verdict = %+v, want deny", verdict)
+	}
+	if verdict := adjudicateToolForReloadTest("overlay_tool"); verdict.Kind != abi.VerdictAllow {
+		t.Fatalf("overlay_tool verdict after rollback = %+v, want allow", verdict)
+	}
+}
+
+func TestPolicyReloadRollbackRouteAbsentWhenPolicyUnset(t *testing.T) {
+	reload, rollback := policyReloaderPair("")
+	if reload != nil || rollback != nil {
+		t.Fatalf("policyReloaderPair(\"\") = (%v, %v), want (nil, nil)", reload != nil, rollback != nil)
+	}
+	guardReload, guardRollback := guardPolicyReloaderPair("")
+	if guardReload == nil || guardRollback != nil {
+		t.Fatalf("guardPolicyReloaderPair(\"\") = (%v, %v), want (non-nil, nil)", guardReload != nil, guardRollback != nil)
+	}
+	srv, err := gateway.New(gateway.Config{
+		ReloadPolicy:   guardReload,
+		RollbackPolicy: guardRollback,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	r, err := http.Post(ts.URL+"/v1/fak/policy/rollback", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("rollback status with --policy unset = %d, want 404", r.StatusCode)
+	}
 }

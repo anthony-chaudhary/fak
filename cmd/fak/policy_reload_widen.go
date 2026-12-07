@@ -185,6 +185,11 @@ func policyWideningError(d policyWideningDelta) error {
 	return fmt.Errorf("policy widening rejected (set %s=1 to confirm): %s", policyReloadWidenConfirmEnv, d.String())
 }
 
+var (
+	activePolicyRuntime    policy.Runtime
+	hasActivePolicyRuntime bool
+)
+
 func applyPolicyRuntimeLocked(rt policy.Runtime, source, digest, warning string, enforceWideningGate bool) (string, error) {
 	current := adjudicator.Default.PolicySnapshot()
 	// CORE-LOCK-ALL (#5423) is checked FIRST and is unconditional: it outranks both
@@ -211,6 +216,8 @@ func applyPolicyRuntimeLocked(rt policy.Runtime, source, digest, warning string,
 
 	adjudicator.Default.SetPolicy(rt.Adjudicator)
 	applyRuntime(rt)
+	activePolicyRuntime = rt
+	hasActivePolicyRuntime = true
 	if enforceWideningGate && !widening.Empty() {
 		if warning != "" {
 			warning += "\n"

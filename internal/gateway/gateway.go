@@ -316,6 +316,7 @@ func buildServerBase(cfg Config, vc *validatedServerConfig, startup *startupProf
 		logf:                         logf,
 		debugStatsf:                  cfg.DebugStatsf,
 		reloadPolicy:                 cfg.ReloadPolicy,
+		rollbackPolicy:               cfg.RollbackPolicy,
 		policyCanaryTurns:            cfg.PolicyCanaryTurns,
 		observePolicy:                cfg.ObservePolicy,
 		resetTrace:                   cfg.ResetTrace,

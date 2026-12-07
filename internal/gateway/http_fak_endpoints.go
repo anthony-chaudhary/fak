@@ -318,6 +318,36 @@ func (s *Server) handleFakPolicyReload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+var ErrNoPriorPolicyReload = errors.New("no prior policy reload to roll back")
+
+func (s *Server) handleFakPolicyRollback(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	if s.rollbackPolicy == nil {
+		writeErr(w, http.StatusNotFound, "policy rollback is not configured")
+		return
+	}
+	resp, err := s.rollbackPolicy(r.Context())
+	if err != nil {
+		s.logf("gateway: policy rollback failed: %v", err)
+		status := http.StatusBadRequest
+		if errors.Is(err, ErrNoPriorPolicyReload) {
+			status = http.StatusConflict
+		}
+		writeErr(w, status, "policy rollback failed: "+err.Error())
+		return
+	}
+	s.policyCanaryRolledBack.Store(false)
+	s.armPolicyCanary(nil)
+	if resp.Source != "" {
+		s.logf("gateway: rolled back capability floor to %s", resp.Source)
+	} else {
+		s.logf("gateway: rolled back capability floor")
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
 func (s *Server) handleFakPolicyObserve(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return

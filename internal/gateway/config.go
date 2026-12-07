@@ -177,6 +177,7 @@ type Config struct {
 	OutcomeStorePath  string
 	HTTPDrainTimeout  time.Duration
 	ReloadPolicy      PolicyReloadFunc
+	RollbackPolicy    PolicyReloadFunc
 	PolicyRuntime     *policy.Runtime
 	PolicyCanaryTurns int
 	ObservePolicy     PolicyObserveFunc

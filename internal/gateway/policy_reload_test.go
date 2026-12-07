@@ -266,3 +266,72 @@ func TestTraceResetRouteValidationAndDisabled(t *testing.T) {
 		t.Fatalf("blank trace reset status = %d, want 400", r.StatusCode)
 	}
 }
+
+func TestPolicyReloadRollbackRouteInvokesConfiguredRollbacker(t *testing.T) {
+	srv := newTestServer(t)
+	calls := 0
+	srv.rollbackPolicy = func(context.Context) (PolicyReloadResponse, error) {
+		calls++
+		return PolicyReloadResponse{RolledBack: true, Source: "floor.json", Summary: "posture: fail_closed"}, nil
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	r, err := http.Post(ts.URL+"/v1/fak/policy/rollback", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusOK {
+		t.Fatalf("rollback status = %d, want 200", r.StatusCode)
+	}
+	var resp PolicyReloadResponse
+	if err := json.NewDecoder(r.Body).Decode(&resp); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if calls != 1 || !resp.RolledBack || resp.Source != "floor.json" || resp.Summary != "posture: fail_closed" {
+		t.Fatalf("calls=%d response=%+v, want one rollback with source and summary", calls, resp)
+	}
+}
+
+func TestPolicyReloadRollbackRouteDisabledWithoutCallback(t *testing.T) {
+	srv := newTestServer(t)
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	r, err := http.Post(ts.URL+"/v1/fak/policy/rollback", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Body.Close()
+	if r.StatusCode != http.StatusNotFound {
+		t.Fatalf("disabled rollback status = %d, want 404", r.StatusCode)
+	}
+}
+
+func TestPolicyReloadRollbackRouteReportsNoPriorReloadAndMethod(t *testing.T) {
+	srv := newTestServer(t)
+	srv.rollbackPolicy = func(context.Context) (PolicyReloadResponse, error) {
+		return PolicyReloadResponse{}, ErrNoPriorPolicyReload
+	}
+	ts := httptest.NewServer(srv.Handler())
+	defer ts.Close()
+
+	r, err := http.Post(ts.URL+"/v1/fak/policy/rollback", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusConflict {
+		t.Fatalf("no-prior rollback status = %d, want 409", r.StatusCode)
+	}
+
+	r, err = http.Get(ts.URL + "/v1/fak/policy/rollback")
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Body.Close()
+	if r.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("GET rollback status = %d, want 405", r.StatusCode)
+	}
+}
