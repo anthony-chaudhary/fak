@@ -1,5 +1,16 @@
 # CUDA Q4_K prompt GEMM defaults to MMQ on sm_80+ — same-card ABBA on RTX 5090 Laptop (sm_120)
 
+## Audit correction (2026-12-07)
+
+- Claim "C1 q56 MMQ arm is 2.2-2.4 over B and 3.0-3.3 over A, or 0.57 / 0.20 / 0.34 llama" at P=128/512/2048 -> CONTRADICTED. At P=512 the B and A figures are wrong. Corrected: C1 354 / 184 / 362 tok/s against B2 164.1 / 119.2 / 153.8 and A2 107.0 / 81.5 / 118.2 tok/s (`raw/runs/C1-mmq-q56.h2h.jsonl`, `B2-new-default.h2h.jsonl`, `A2-base-default.h2h.jsonl`). C1 is one run outside the B/A window. The llama figures hold.
+- Row "fak/llama before -> after 0.17 -> 0.26 (P=128)" -> BACKED_CONFOUNDED. The P=128 after value is B2 164.1 vs llama 617.5 tok/s (the 0.26 came from B1, 158.4). The fak arms ran `--kv-precision fp32` (`raw/runs/argv.txt`); the single llama run has no KV dtype logged and no GPU telemetry. llama b11870 is superseded as the rival build by b12635.
+- Denominator "same GPU, model, and client" with config-matched wording -> BACKED_CONFOUNDED. L1 is one run (`-np 1 -ngl 99`, no KV flag, not interleaved with the ABBA arms) against fp32-KV fak arms. The model sha was not re-hashed this run (`raw/identity.txt`).
+- Prompt lengths "191, 623, 2353 vs 199, 631, 2361" -> BACKED_CONFOUNDED. The counts match the raw, but llama prefilled 7 to 9 more tokens per request, so the token sequences are not identical (`raw/runs/L1-llama-b11870.h2h.jsonl`). Each engine's tok/s uses its own count.
+- Window "2026-11-07T00:00Z-01:30Z" -> CONTRADICTED. A1 started 2026-11-06T23:46:51Z and the last listed arm A2 started 2026-11-07T00:56:04Z (`raw/runs/argv.txt`). The window is 2026-11-06T23:46Z to 2026-11-07T00:56Z.
+- llama.cpp b9724 Windows reference "Qwen3.8-27B UD-Q2_K_XL pp128/512/2048 1268/1696/1670 tok/s" -> BACKED_CONFOUNDED. Different box (RTX 5070 Ti eGPU), build and quant (Q2_K-Medium, labelled `qwen35 27B Q2_K - Medium`); pp128 is 1268 +/- 298 tok/s (`raw/egpu-a-llama-bench-q2kxl.md`). No fak eGPU prefill number exists, so it is not a comparison.
+- "The 27B only runs on the eGPU with layer offload, which another receipt measured at 0.2 tok/s decode" -> UNBACKED. The FitTooBig refusal is witnessed (weights 26.45 GiB vs a 13.51 GiB budget, `raw/egpu-a-fak-fit-refusal.txt`), but no 0.2 tok/s offload receipt was found in tracked docs. No offload decode rate is claimed.
+- "The L3 prefill bar is not met: 0.13-0.26 after this change" -> CONTRADICTED. The P=128 after value is 164.1 vs 617.5 tok/s, so the range is 0.13 to 0.27 of llama. The bar (at least 0.5 of llama) is still not met.
+
 **[HW-WITNESSED]** 2026-11-07T00:00Z-01:30Z. Host `raider-fak`, RTX 5090 Laptop
 `GPU-2a2a837f-c82d-0f22-4538-e3a063903380` (driver 615.78.08, Arch 7.2.11), pinned via
 `CUDA_VISIBLE_DEVICES`. Measure lease `hwl-6745c080f5c36df2` (holder

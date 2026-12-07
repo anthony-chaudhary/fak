@@ -595,8 +595,8 @@ evict  <span class="d">[ system ][ query ]</span>            <span class="k">que
     <div class="metrics">
       <div class="metric"><div class="v">122.34 tok/s</div><div class="l">in-process <b>decode</b>, RTX 5080 (<code>kv=f16</code>)</div></div>
       <div class="metric"><div class="v">130.44 tok/s</div><div class="l"><b>aggregate</b> e2e at C4 16K vs 122.47 realugbun fork / 115.69 stock llama.cpp</div></div>
-      <div class="metric"><div class="v">1.84×</div><div class="l">lower <b>TTFT</b> than the realugbun llama.cpp fork at C4 16K (2,017 vs 3,718 ms; 2.32× vs stock 4,683 ms)</div></div>
-      <div class="metric"><div class="v">59.28 tok/s</div><div class="l">decode at <b>512K</b> context, RTX PRO 6000, FP8 KV (vs 34.39 stock)</div></div>
+      <div class="metric"><div class="v">2,017 ms</div><div class="l"><b>C4 16K TTFT</b> vs 3,718 ms for the realugbun llama.cpp fork and 4,683 ms for stock (same HTTP sweep; corrected 2026-12-07: bare multipliers removed)</div></div>
+      <div class="metric"><div class="v">59.28 tok/s</div><div class="l">decode at <b>512K</b> context, RTX PRO 6000, FP8 KV (f16 baselines; no ratio, corrected 2026-12-07)</div></div>
     </div>
 
     <figure style="margin:22px 0 0;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:10px">

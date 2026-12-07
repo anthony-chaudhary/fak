@@ -8,7 +8,7 @@ description: "Campaign record, not a general claim: read the page's status and e
 Goal `GOAL-maya-strat-hw-config-sweep`. Measured cells below are **[HW-WITNESSED]**
 on named nodes with argv + binary-sha + model-oid pins (full cell objects:
 [raider-fak/RECEIPT.json](raider-fak/RECEIPT.json),
-[rtx5080-host/RECEIPT.json](rtx5080-host/RECEIPT.json)); pins and node envelopes:
+rtx5080-host/RECEIPT.json (not shipped in this repo; raw is fak-private aegis-fak/RECEIPT.json)); pins and node envelopes:
 [README.md](README.md). Oracle prompt every cell:
 `What color is the sky on a clear day? Answer in one sentence.` (greedy, temp 0, top_p 1).
 
@@ -35,10 +35,10 @@ See [the LAN evidence inventory](../LAN-INFERENCE-EVIDENCE.md) for owed coverage
 
 | engine | model | node | best config (argv-delta) | decode tok/s | ratio vs same-day llama.cpp baseline | label |
 | --- | --- | --- | --- | --- | --- | --- |
-| **strata-dsv41 0.1.53** (@46c152a1) | DS4.1-Flash GSQ-RCO IQ2_XXS | raider-fak | BASE defaults (`--pack <ds41 pack> --max-context 512 --tp 1 --threads on --vision off`, warm cache) | **28.91 @ctx512** (10.46 @ctx2048) | **≈36x** vs 0.803 (same-day pinned T0) | [HW-WITNESSED] GREEN-BASELINE-STRATA |
-| **maya-ds4 1.1.39** (@376b4b87) | DS4.1-Flash GSQ-RCO IQ2_XXS | raider-fak | BASE defaults, warm page cache (M5 control; first request pays ~18 GB pre-read) | **12.7 @ctx512** (3.6 @ctx2048) | ≈15.8x vs 0.803 | [HW-WITNESSED] GREEN-BASELINE-MAYA-WARM-CONTROL |
+| **strata-dsv41 0.1.53** (@46c152a1) | DS4.1-Flash GSQ-RCO IQ2_XXS | raider-fak | BASE defaults (`--pack <ds41 pack> --max-context 512 --tp 1 --threads on --vision off`, warm cache) | **28.91 @ctx512** (10.46 @ctx2048) | **28.91 @ctx512 warm** vs 1.074 @ctx512 warm same-day llama.cpp (L1p); the 0.803 cell has no recorded cache state, so no ratio is stated (corrected 2026-12-07: unrecorded denominator cache state; entrypoint and expert placement differ) | [HW-WITNESSED] GREEN-BASELINE-STRATA |
+| **maya-ds4 1.1.39** (@376b4b87) | DS4.1-Flash GSQ-RCO IQ2_XXS | raider-fak | BASE defaults, warm page cache (M5 control; first request pays ~18 GB pre-read) | **12.7 @ctx512** (3.6 @ctx2048) | **12.7 @ctx512 warm** vs 1.074 @ctx512 warm same-day llama.cpp (L1p); no ratio stated (corrected 2026-12-07: the 0.803 L1 cell has no recorded cache state, so the warm-warm pair is used; entrypoint and expert placement still differ; n=1) | [HW-WITNESSED] GREEN-BASELINE-MAYA-WARM-CONTROL |
 | llama.cpp b11870 (baseline) | DS4.1-Flash GSQ-RCO IQ2_XXS | raider-fak | pinned T0 (`-ngl 40 --n-cpu-moe 36`) | 0.803 @ctx512 / 0.56 @ctx2048 | 1.0x (same-day baseline; historical-collapse claim withdrawn, §d) | [HW-WITNESSED] measured cell; interpretation corrected |
-| **strata 0.1.53** (@46c152a1) | Qwen3.8-Flash-Next GSQ-RCO Q2_0 | rtx5080-host | `--expert-cache auto --mmap-experts --prefill auto --kv int8 --greedy`, warm page cache (S2) | **30.55 @ctx2048** (12.37 @ctx512 cold) | **≈3.6x** vs same-day llama.cpp b11870 `--cpu-moe` (8.556 @ctx2048) | [HW-WITNESSED] GREEN-BASELINE-STRATA |
+| **strata 0.1.53** (@46c152a1) | Qwen3.8-Flash-Next GSQ-RCO Q2_0 | rtx5080-host | `--expert-cache auto --mmap-experts --prefill auto --kv int8 --greedy`, warm page cache (S2) | **30.55 @ctx2048** (12.37 @ctx512 cold) | **no ratio**: 30.55 @ctx2048 warm vs 8.556 @ctx2048 cold llama.cpp b11870 `--cpu-moe`; unmatched KV dtype, expert placement and output length (corrected 2026-12-07) | [HW-WITNESSED] GREEN-BASELINE-STRATA |
 | llama.cpp b11870 (baseline) | Qwen3.8-Flash-Next GSQ-RCO Q2_0 | rtx5080-host | `-ngl 9999 --cpu-moe --lazy-mode auto --flash-attn auto -np 1 --batch-size 2` (pinned full-offload OOMs at load — 35.6 GB > 16 GB card; minimal deviation `--cpu-moe`, typed OOM_LOAD_LLAMA_PINNED_ARGV) | 8.812 @ctx512 warm / 8.556 @ctx2048 cold | 1.0x (baseline) | [HW-WITNESSED] OK-DEVIATION-DOCUMENTED |
 | maya v1.1.39 (@376b4b87) | CYBER-FROST-3.8-PS (its documented Qwen path) | rtx5080-host | — | — | — | ABSENT-IN-WINDOW: CYBER-FROST download 9.8% at window close, resumed detached (PID 31936); binary staged + sha-verified, unused (§g) |
 
@@ -115,11 +115,14 @@ separate the mechanisms):
 | BASE defaults, **warm** page cache (control) | M5 | **12.7** | 2.31 GB |
 
 Reading: with the cache warm the default BASE config wins (12.7 > 8.6 > 5.8) — the
-pinned-RAM tier (+~120% vs in-place-only) and stream-fetch (+~48% vs stream-off)
-both help on this node. The raw M3 > M1 gap (8.6 vs 2.8) is a cold/warm confound,
-not the ablation effect; M3 is interpretable only against M5. Run-to-run variance
-within BASE is large (M2 3.6 vs M5 12.7, both warm; pre-read/RAM-copy completion
-timing suspected) — report ranges, not point values. Recommended winning config
+pinned-RAM tier (12.7 vs 5.8 tok/s in-place-only) and stream-fetch (12.7 vs 8.6 tok/s
+stream-off) both help on this node. These are single runs per cell, so the deltas are
+not a measured effect size (corrected 2026-12-07: intra-engine ablation, n=1 per cell). The raw M3 > M1 gap (8.6 vs 2.8) is a cold/warm confound,
+not the ablation effect; M3 is interpretable only against M5. Warm BASE
+measured 12.7 tok/s at ctx512 (M5) and 3.6 tok/s at ctx2048 (M2); the context and token
+budgets differ, so this gap is not a measured run-to-run variance (corrected 2026-12-07:
+no same-config warm repeat exists). Pre-read/RAM-copy completion timing is suspected —
+report ranges, not point values. Recommended winning config
 for maya × DS4.1 on this node: defaults, warm page cache.
 
 ## f) Arch-refusal data points (committed evidence)
@@ -158,7 +161,7 @@ Campaign 2026-10-31T03:34–~04:20Z under measure lease `hwl-b79c191a981ccf24`
 10 MiB after every kill. Artifact: ISTA-DASLab/Qwen3.8-Flash-Next-GSQ-RCO-GGUF
 @ ed59f920, Q2_0 (66.4 GB, Apache-2.0) — all three files sha-verified against
 the `src/strata/setup.py:370-373` pins. Full cell objects:
-[rtx5080-host/RECEIPT.json](rtx5080-host/RECEIPT.json).
+rtx5080-host/RECEIPT.json (not shipped in this repo; raw is fak-private aegis-fak/RECEIPT.json).
 
 | cell | engine | argv-delta | ctx/maxtok | decode tps | TTFT ms | VRAM MiB | verdict |
 | --- | --- | --- | --- | ---: | ---: | --- | --- |
@@ -179,12 +182,15 @@ Typed deviations (verbatim errors in the receipt):
   on <33 GB RAM. OOM_HOST_STRATA_ARENA.
 - **Prompt-path caveat** — strata's pack chat-template renders 40–41 prompt ids
   vs llama.cpp's 27 server-side (oracle text identical, both greedy): decode
-  rates stay comparable; TTFT/prefill are NOT strictly cross-engine comparable.
+  rates are not shown to be comparable (corrected 2026-12-07: output length, 64 vs 11
+  tokens, and token-count convention differ); TTFT/prefill are NOT strictly cross-engine comparable.
   Answer wording differs ("blue" vs "typically blue") — expected across
   quant/kernel paths, both coherent one-sentence answers.
 
-Reading: strata wins steady-state single-stream decode on rtx5080-host —
-**30.55 tok/s @ctx2048 warm = 3.6x the same-day llama.cpp baseline** (8.556),
+Reading: no winner is established for Flash-Next Q2_0 on rtx5080-host —
+**30.55 tok/s @ctx2048 warm** (64 tokens) and cold 12.37 tok/s @ctx512 do not pair with
+llama.cpp's cold 8.556 tok/s @ctx2048 (11 tokens) or warm 8.812 tok/s @ctx512
+(corrected 2026-12-07: no matched cache, KV or output-length pair);
 with different prompt rendering and cache states; C1 only is measured. The mmap-experts +
 expert-cache-auto regime parks ~9.1 GiB of the hottest experts in VRAM and
 streams the rest from NVMe; the cold/warm spread (12.37 → 30.55) is strata's
@@ -206,10 +212,14 @@ OOM-sensitive at 30 GB RAM + 1 GB swap: no pinned arenas ≥ host RAM without
 
 ## h) Cross-engine interpretation and next qualification
 
-Strata records the highest short-request rates in these retained cells:
-DS4.1 Flash on Raider, 28.91 tok/s versus same-day llama.cpp 0.803 and Maya
-warm BASE 12.7; Flash-Next Q2_0 on RTX 5080 host, 30.55 versus llama.cpp 8.556 tok/s.
-These are descriptive ratios (about 36x, 2.3x and 3.6x). They use different
+Strata posts the highest single-cell decode rates in these retained cells
+(28.91 tok/s raider-fak warm ctx512; 30.55 tok/s aegis-fak warm ctx2048), on different
+boxes, contexts and entrypoints, so the ranking is not matched (corrected 2026-12-07:
+cross-box, cross-context, unmatched cache state).
+These are unmatched pairs, not ratios: 28.91 tok/s (strata, warm, raider-fak) vs 0.803
+tok/s (llama.cpp, cache unrecorded); 28.91 vs 12.7 tok/s (strata vs maya serve, warm,
+raider-fak, n=1 each); 30.55 vs 8.556 tok/s (strata warm vs llama.cpp cold, aegis-fak)
+(corrected 2026-12-07: no multipliers). They use different
 entrypoints, timing sources and cache conditions; prompt rendering also differs
 on RTX 5080 host. Label them `UNMATCHED(timer/cache/entrypoint)` and do not promote them
 into matched performance qualification, actual long-context results or scaling.
@@ -226,7 +236,7 @@ through each engine's supported entrypoint before that decision.
 
 - [HW-WITNESSED]: every verdict-ok cell above (argv + binary sha256 + model oid pins
   in [raider-fak/RECEIPT.json](raider-fak/RECEIPT.json) and
-  [rtx5080-host/RECEIPT.json](rtx5080-host/RECEIPT.json)); historical TTFT/load observations carry their own committed receipts, while
+  rtx5080-host/RECEIPT.json (not shipped in this repo; raw is fak-private aegis-fak/RECEIPT.json)); historical TTFT/load observations carry their own committed receipts, while
   arithmetic-corrected decode rates are explicitly not new hardware measurements.
 - ESTIMATE: none outstanding — the rtx5080-host tiering figures that were planning
   estimates in the probe are now witnessed (§g: mmap-experts path green, default-

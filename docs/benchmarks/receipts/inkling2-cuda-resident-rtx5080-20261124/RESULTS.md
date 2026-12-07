@@ -1,5 +1,12 @@
 # Inkling-2-Mini fak-native CUDA decode on an RTX 5080 (2026-11-23/24)
 
+## Audit correction (2026-12-07)
+
+- "fak trunk 104.65 tok/s = 87.7% of realugbun fork 119.28 tok/s (nominal_ref_tok_s)" -> STALE_SUPERSEDED. 119.28 is the 2026-11-22 fork window; 104.65 is the 2026-11-24 rtx5080-host window. The same-window pair from 2026-11-24 gives fak 203f56bbcd 104.04 / 104.65 vs fork 119.54 / 119.50 tok/s (means 104.35 vs 119.52, so 87.3%). Evidence: `published/aegis-inkling2-fork-parity/RESULTS.md:20-22`, `published/aegis-inkling2-realugbun-fork-ab/RESULTS.md:18`. The `perf_regime NOMINAL` derived from this ratio must be re-derived.
+- "104.65 tok/s = 129.2% of upstream llama.cpp 80.99 tok/s" -> BACKED_CONFOUNDED and struck. 80.99 is the 2026-11-22 llama-bench tg128 baseline; 104.65 is a 2026-11-24 in-process Go bench on a different commit. No same-window llama.cpp arm exists for 203f56bbc.
+- "The resident path ... is level with upstream llama.cpp tg128" -> BACKED_CONFOUNDED. The llama.cpp arm (80.99 tok/s) is from 2026-11-22 with a different harness; the published page concedes parity only, not a lead.
+- "The fastest fork on the same card is still 1.18 ms/token ahead" -> STALE_SUPERSEDED. The 1.18 ms gap used the 2026-11-22 bar of 119.28 tok/s. The 2026-11-24 fork-parity receipt has the same-window fork at 119.50 / 119.44 tok/s (window 3), and fak b64405de76 at 119.89 vs 119.47 tok/s at depth 0 (parity). Evidence: `published/aegis-inkling2-fork-parity/RESULTS.md:24-25, :31`.
+
 **[HW-WITNESSED]** One RTX 5080 16 GB desktop (sm_120, Linux, CUDA 13.4), the GPU
 held under an exclusive measure lease with the node's other GPU services
 stopped for the window. This is the public summary of two maintainer receipts; the
@@ -11,7 +18,7 @@ Workload: one stream, greedy, the 19-token capitals prompt, then 128 tokens; dec
 is the 127 steps after the first token, prefill excluded. Order A B B A, profiler off.
 
 - `physics_ceiling_tok_s`: N/A (historical 2026-11-24 receipt; active-expert bandwidth roofline not recorded in raw log)
-- `nominal_ref_tok_s`: 119.28 (`realugbun/llama.cpp` fork on same card; `fak` trunk 104.65 tok/s = 87.7% nominal, 129.2% of upstream `llama.cpp` 80.99 tok/s)
+- `nominal_ref_tok_s`: 119.28 (`realugbun/llama.cpp` fork, 2026-11-22 window; corrected 2026-12-07: the same-window pair on 2026-11-24 is fak 104.35 tok/s mean vs fork 119.52 tok/s mean, 87.3% of fork; the comparison to upstream `llama.cpp` 80.99 tok/s is cross-session and cross-harness and is struck)
 - `perf_regime`: `NOMINAL`
 
 ## Result

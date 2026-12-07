@@ -16,11 +16,14 @@ campaign receipts; worker scratch lives under `_scratch/goals/GOAL-maya-strat-hw
 | node | status | note |
 | --- | --- | --- |
 | raider-fak | **DONE** | DS4.1 ABBA complete (11 cells), lease released ~19:45Z, Xid count unchanged (12→12); see [RESULTS.md](RESULTS.md) §c–e, [raider-fak/RECEIPT.json](raider-fak/RECEIPT.json) |
-| rtx5080-host | **DONE (partial)** | Flash-Next Q2_0 ABBA-lite complete 2026-10-31T03:34–~04:20Z: strata 30.55 tok/s @ctx2048 warm = 3.6x same-day llama.cpp `--cpu-moe` baseline; maya ABSENT-IN-WINDOW (CYBER-FROST download 9.8%, resumed detached PID 31936); see [RESULTS.md](RESULTS.md) §g, [rtx5080-host/RECEIPT.json](rtx5080-host/RECEIPT.json) |
+| rtx5080-host | **DONE (partial)** | Flash-Next Q2_0 ABBA-lite 2026-10-31T03:34–~04:20Z: strata 30.55 tok/s @ctx2048 with warm page cache (`--kv int8`, 9.11 GiB expert cache in VRAM, 64 output tokens) vs llama.cpp b11870 8.556 tok/s @ctx2048 from a cold fresh process (`--cpu-moe`, default f16 KV, 11 output tokens); cache state, KV dtype, expert placement and output length all differ, so no fair ratio is stated (corrected 2026-12-07; only warm llama cell is 8.812 tok/s at ctx512; raw is fak-private `docs/benchmarks/maya-strat-hw-20261030/aegis-fak/RECEIPT.json`, node label aegis-fak). maya ABSENT-IN-WINDOW (CYBER-FROST download 9.8%, resumed detached PID 31936); see [RESULTS.md](RESULTS.md) §g |
 
-Original target model (Qwen3.8-27B-UD-Q2_K_XL, dense `qwen35`) is not servable by
-either pinned engine — hard architecture refusals in committed code at both pins
-(witnessed verbatim on both nodes; RESULTS.md §f). Re-ranked target:
+Original target model (Qwen3.8-27B-UD-Q2_K_XL, dense `qwen35`) is rejected by
+maya-ds4 v1.1.39 and by strata 0.1.53 at their pins (hard architecture gates in
+committed code; raw refusals in fak-private `docs/benchmarks/maya-strat-hw-20261030/raider-fak/RECEIPT.json`;
+strata witnessed on rtx5080-host per RESULTS.md §f). llama.cpp b11870 was not run on
+this model, so it is not claimed to refuse it (corrected 2026-12-07: no llama.cpp load
+attempt exists in any raw receipt). Re-ranked target:
 DS4.1-Flash GSQ-RCO IQ2_XXS on raider-fak (both engines ship dedicated DS4.1
 paths; local llama.cpp baseline receipts exist).
 

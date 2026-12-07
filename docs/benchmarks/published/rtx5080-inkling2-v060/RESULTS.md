@@ -10,8 +10,8 @@ description: "Scrubbed HW-WITNESSED RTX 5080 (sm_120) receipt for fak v0.60.0: 1
 **Scope:** `Inkling-2-Mini-UD-Q3_K_XL.gguf`, `C1-C4` concurrency, `<= 16K` context (`f16` KV cache). Apple Silicon Metal `resident` and `> 16K` coding context (`fp8` KV auto-selection) are tracked separately and are not claimed by this receipt.
 
 - `physics_ceiling_tok_s`: N/A (historical 2026-11-27 release witness; active-expert bandwidth roofline not recorded in `perf-receipt-v2.json`)
-- `nominal_ref_tok_s`: 118.63 (`realugbun/llama.cpp` HTTP `C1_p512_d128`; `fak` in-process decode 122.34 tok/s = 103.1% nominal, HTTP C1 102.45 tok/s = 86.4% nominal)
-- `perf_regime`: `NOMINAL`
+- `nominal_ref_tok_s`: 118.63 (`realugbun/llama.cpp` HTTP `C1_p512_d128` median stream decode); `fak` HTTP `C1_p512_d128` median stream decode 102.45 tok/s = 86.4% of that. The in-process plain decode of 122.34 tok/s (19-token prompt, 127 steps, no HTTP) is not compared to the fork's HTTP figure (corrected 2026-12-07: in-process vs HTTP metric and prompt length differ; no like-for-like in-process fork run in this receipt)
+- `perf_regime`: withdrawn (corrected 2026-12-07: NOMINAL rested on a mismatched in-process vs HTTP ratio). On HTTP stream decode the fork leads fak in every cell of the sweep: C1_p512 102.45 vs 118.63 tok/s, C1_p2048 93.23 vs 116.03, C2_p512 72.09 vs 97.48, C4_p512 52.17 vs 60.91, C4_p2048 43.72 vs 55.30 (fak vs realugbun)
 
 ## 1. In-Process Decode & Speculative Oracle
 
@@ -28,7 +28,7 @@ description: "Scrubbed HW-WITNESSED RTX 5080 (sm_120) receipt for fak v0.60.0: 1
 | Test | Envelope | Result |
 |---|---|---|
 | `TestInkling2CUDABatchedPrefillKL` | `kv=f16`, 165 positions (5 prompts, up to `pp1946`) | **PASS** — mean KL **0.002912 nats**, max `0.083805`, same-top `164/165 (99.39%)` (`0.002389` mean KL with `AttendTree`) |
-| `TestInkling2CUDAPrefillOracleForced` | `passphrase-recall-1946`, 32 forced steps | **PASS** — **32/32** batched top-1 match vs `llama.cpp` CPU oracle (`llama-gap 0.000`) |
+| `TestInkling2CUDAPrefillOracleForced` | `passphrase-recall-1946`, 32 forced steps | Per-step top-1 vs the `llama.cpp` CPU greedy token list is logged, not asserted; the 32/32 count has no tracked raw log (corrected 2026-12-07: the test has no top-1 assertion, and `llama-gap 0.000` is lp[top]-lp[want], zero by construction on a match) |
 
 ## 3. Served HTTP Sweep (`C1-C4 <= 16K`) vs `llama.cpp`
 
@@ -42,8 +42,8 @@ description: "Scrubbed HW-WITNESSED RTX 5080 (sm_120) receipt for fak v0.60.0: 1
 | `C4_p512_d128` | **598.89** | 981.30 | 1,019.52 | 168.76 | 166.93 | 180.81 |
 | `C4_p2048_d256` | **2,017.61** | 3,718.34 | 4,683.83 | **130.44** | 122.47 | 115.69 |
 
-- **Where `fak` leads:** At `C4_p2048_d256`, `fak` cuts median TTFT by **1.84×** vs `realugbun` (`2,017.61` vs `3,718.34 ms`) and **2.32×** vs `llama-stock` (`4,683.83 ms`), while leading aggregate E2E throughput (`130.44` vs `122.47` and `115.69 tok/s`).
-- **Where `fak` trails:** Single-stream served decode (`C1_p512_d128` `102.45` vs `118.63 tok/s`; `C1_p2048_d256` `93.23` vs `116.03 tok/s`) and `C2` aggregate E2E (`121.16` vs `139.58 tok/s`) still trail `realugbun`.
+- **Where `fak` leads:** At `C4_p2048_d256`, `fak` median TTFT is `2,017.61 ms` against `3,718.34 ms` for `realugbun` and `4,683.83 ms` for `llama-stock` (corrected 2026-12-07: bare multipliers removed), while leading aggregate E2E throughput (`130.44` vs `122.47` and `115.69 tok/s`).
+- **Where `fak` trails:** Per-stream decode in all five HTTP cells against both forks (`C1_p512` 102.45 vs 111.94 stock / 118.63 realugbun tok/s; `C1_p2048` 93.23 vs 107.88 / 116.03; `C2_p512` 72.09 vs 95.45 / 97.48; `C4_p512` 52.17 vs 70.10 / 60.91; `C4_p2048` 43.72 vs 61.72 / 55.30), and aggregate E2E at `C1_p512` (84.54 vs 88.51 stock / 95.62 realugbun), `C2_p512` (121.16 vs 135.42 stock / 139.58 realugbun) and `C4_p512` (168.76 vs 180.81 stock) (corrected 2026-12-07: the original bullet listed three cells and omitted per-stream decode, which trails in all five).
 
 ## 4. Non-Greedy Sampling & Greedy Fast-Path (`eb68a8cf8a`)
 
