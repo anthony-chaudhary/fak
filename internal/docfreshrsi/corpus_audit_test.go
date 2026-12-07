@@ -329,3 +329,48 @@ func TestAuditCorpusLinksLinearAndDeterministic(t *testing.T) {
 		t.Fatalf("expected README.md to resolve deterministically to first sorted key a/README.md (missing #zeta-anchor), got ok=%v dangling=%v", ok2, dangling2)
 	}
 }
+
+func TestAuditCorpusFastPathParity(t *testing.T) {
+	body := "# Parity\r\n\r\nTarget v0.63.0 and stale v0.10.0 plus v0.11.0\r\nLine 4 v0.12.0\nCURRENT release\r\nRequires Go 1.26\r\nCUDA 12.4+\r\nShipped in v0.50.0\r\nlate\u017ft build\r\n"
+	gotPins := findStalePins("doc.md", body, "v0.63.0")
+	var wantPins []StalePinFinding
+	for lineIdx, ln := range strings.Split(body, "\n") {
+		for _, m := range versionRe.FindAllString(ln, -1) {
+			if m != "v0.63.0" {
+				wantPins = append(wantPins, StalePinFinding{
+					DocPath: "doc.md",
+					Found:   m,
+					Target:  "v0.63.0",
+					Line:    lineIdx + 1,
+				})
+			}
+		}
+	}
+	if len(gotPins) != len(wantPins) {
+		t.Fatalf("stale pins len=%d want %d: got=%+v want=%+v", len(gotPins), len(wantPins), gotPins, wantPins)
+	}
+	for i := range wantPins {
+		if gotPins[i] != wantPins[i] {
+			t.Fatalf("stale pin[%d] = %+v, want %+v", i, gotPins[i], wantPins[i])
+		}
+	}
+
+	claims := ScanVersionClaims("doc.md", body)
+	if len(claims) != 5 {
+		t.Fatalf("claims len=%d want 5: %+v", len(claims), claims)
+	}
+
+	c := Corpus{
+		"b.md": body,
+		"a.md": "# A\n\n> Orientation: ok\n\n## Read next\n\n- [b](b.md)\n",
+		"c.md": "# C\n\nStale v0.1.0\n",
+	}
+	tgt := Target{Version: "v0.63.0"}
+	rep := AuditCorpus("", c, tgt, CorpusAuditOptions{TargetVersion: tgt.Version, CheckLinks: true, CheckClaims: true})
+	if rep.TotalDefects != Debt(c, tgt) {
+		t.Fatalf("TotalDefects=%d != Debt=%d", rep.TotalDefects, Debt(c, tgt))
+	}
+	if len(rep.OrientationMissing) != 2 || rep.OrientationMissing[0] != "b.md" || rep.OrientationMissing[1] != "c.md" {
+		t.Fatalf("OrientationMissing = %v, want [b.md c.md]", rep.OrientationMissing)
+	}
+}

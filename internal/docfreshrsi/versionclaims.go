@@ -42,7 +42,7 @@ var freshnessPointers = []*regexp.Regexp{
 // skipped; a freshness pointer may be on the claim line or the immediately
 // following non-empty line.
 func ScanVersionClaims(path, text string) []VersionClaim {
-	lines := strings.Split(strings.ReplaceAll(text, "\r\n", "\n"), "\n")
+	lines := strings.Split(text, "\n")
 	var out []VersionClaim
 	inFence := false
 	historicalDepth := 0
@@ -64,7 +64,11 @@ func ScanVersionClaims(path, text string) []VersionClaim {
 		if inFence || historicalDepth > 0 || trimmed == "" {
 			continue
 		}
-		for _, sig := range versionClaimSignatures {
+		lower, hasDigit, hasLongS := asciiLowerAndScan(trimmed)
+		for idx, sig := range versionClaimSignatures {
+			if !hasLongS && !claimCandidateMatch(idx, lower, hasDigit) {
+				continue
+			}
 			loc := sig.re.FindStringIndex(trimmed)
 			if loc == nil {
 				continue
@@ -77,6 +81,49 @@ func ScanVersionClaims(path, text string) []VersionClaim {
 		}
 	}
 	return out
+}
+
+func asciiLowerAndScan(s string) (lower string, hasDigit, hasLongS bool) {
+	var b []byte
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= '0' && c <= '9' {
+			hasDigit = true
+		} else if c >= 'A' && c <= 'Z' {
+			if b == nil {
+				b = make([]byte, len(s))
+				copy(b, s[:i])
+			}
+			b[i] = c + ('a' - 'A')
+			continue
+		} else if c == 0xc5 && i+1 < len(s) && s[i+1] == 0xbf {
+			hasLongS = true
+		}
+		if b != nil {
+			b[i] = c
+		}
+	}
+	if b == nil {
+		return s, hasDigit, hasLongS
+	}
+	return string(b), hasDigit, hasLongS
+}
+
+func claimCandidateMatch(sigIdx int, lower string, hasDigit bool) bool {
+	switch sigIdx {
+	case 0:
+		return strings.Contains(lower, "current") || strings.Contains(lower, "latest") || strings.Contains(lower, "newest")
+	case 1:
+		return hasDigit && (strings.Contains(lower, "require") || strings.Contains(lower, "need") || strings.Contains(lower, "support"))
+	case 2:
+		return hasDigit && (strings.Contains(lower, "go") || strings.Contains(lower, "python") || strings.Contains(lower, "node") ||
+			strings.Contains(lower, "cuda") || strings.Contains(lower, "codex") || strings.Contains(lower, "claude"))
+	case 3:
+		return hasDigit && (strings.Contains(lower, "shipped") || strings.Contains(lower, "released") || strings.Contains(lower, "available") ||
+			strings.Contains(lower, "deprecated") || strings.Contains(lower, "removed"))
+	default:
+		return true
+	}
 }
 
 func freshnessPointed(line string) bool {

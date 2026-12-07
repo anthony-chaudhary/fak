@@ -89,7 +89,12 @@ var (
 )
 
 // hasOrientation reports whether the doc carries a top-of-doc orientation signpost.
-func hasOrientation(body string) bool { return orientationRe.MatchString(body) }
+func hasOrientation(body string) bool {
+	if !strings.Contains(body, "Orientation") {
+		return false
+	}
+	return orientationRe.MatchString(body)
+}
 
 // hasReadNext reports whether the doc has a `## Read next` section that carries at
 // least one outbound markdown link (an empty heading does not count).

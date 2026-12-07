@@ -5,8 +5,11 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
+	"sync/atomic"
 
 	"github.com/anthony-chaudhary/fak/internal/modver"
 )
@@ -141,6 +144,11 @@ func ScanCorpus(root string, globs []string) (Corpus, error) {
 		return c, nil
 	}
 
+	type corpusFile struct {
+		rel  string
+		path string
+	}
+	var files []corpusFile
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil
@@ -159,58 +167,198 @@ func ScanCorpus(root string, globs []string) (Corpus, error) {
 		if err != nil {
 			return nil
 		}
-		slashRel := filepath.ToSlash(rel)
-		if len(c) >= maxCorpusDocs {
-			return fmt.Errorf("corpus doc limit exceeded (%d > %d)", len(c)+1, maxCorpusDocs)
+		if len(files) >= maxCorpusDocs {
+			return fmt.Errorf("corpus doc limit exceeded (%d > %d)", len(files)+1, maxCorpusDocs)
 		}
-		b, err := os.ReadFile(path)
-		if err == nil {
-			if err := addDoc(slashRel, b); err != nil {
-				return err
-			}
-		}
+		files = append(files, corpusFile{rel: filepath.ToSlash(rel), path: path})
 		return nil
 	})
-	return c, err
+	if err != nil {
+		return c, err
+	}
+	if len(files) == 0 {
+		return c, nil
+	}
+
+	type readResult struct {
+		data string
+		ok   bool
+	}
+	results := make([]readResult, len(files))
+	workers := corpusWorkers(len(files))
+	if workers == 1 {
+		for i, f := range files {
+			if b, rerr := os.ReadFile(f.path); rerr == nil {
+				results[i] = readResult{data: string(b), ok: true}
+			}
+		}
+	} else {
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(next.Add(1) - 1)
+					if idx >= len(files) {
+						return
+					}
+					if b, rerr := os.ReadFile(files[idx].path); rerr == nil {
+						results[idx] = readResult{data: string(b), ok: true}
+					}
+				}
+			}()
+		}
+		wg.Wait()
+	}
+
+	addDocStr := func(slashRel, s string) error {
+		if prev, exists := c[slashRel]; exists {
+			delta := len(s) - len(prev)
+			if totalBytes+delta > maxCorpusBytes {
+				return fmt.Errorf("corpus byte limit exceeded (%d > %d)", totalBytes+delta, maxCorpusBytes)
+			}
+			c[slashRel] = s
+			totalBytes += delta
+			return nil
+		}
+		if len(c)+1 > maxCorpusDocs {
+			return fmt.Errorf("corpus doc limit exceeded (%d > %d)", len(c)+1, maxCorpusDocs)
+		}
+		if totalBytes+len(s) > maxCorpusBytes {
+			return fmt.Errorf("corpus byte limit exceeded (%d > %d)", totalBytes+len(s), maxCorpusBytes)
+		}
+		c[slashRel] = s
+		totalBytes += len(s)
+		return nil
+	}
+
+	for i, f := range files {
+		if !results[i].ok {
+			continue
+		}
+		s := results[i].data
+		results[i].data = ""
+		if err := addDocStr(f.rel, s); err != nil {
+			return c, err
+		}
+	}
+	return c, nil
+}
+
+func corpusWorkers(n int) int {
+	if n <= 1 {
+		return 1
+	}
+	w := runtime.GOMAXPROCS(0)
+	if w > 8 {
+		w = 8
+	}
+	if w < 1 {
+		w = 1
+	}
+	if n < w {
+		return n
+	}
+	return w
+}
+
+func findStalePins(docPath, body, targetVersion string) []StalePinFinding {
+	if !strings.Contains(body, "v") {
+		return nil
+	}
+	locs := versionRe.FindAllStringIndex(body, -1)
+	if len(locs) == 0 {
+		return nil
+	}
+	var out []StalePinFinding
+	line := 1
+	prev := 0
+	for _, loc := range locs {
+		m := body[loc[0]:loc[1]]
+		if m == targetVersion {
+			continue
+		}
+		line += strings.Count(body[prev:loc[0]], "\n")
+		prev = loc[0]
+		out = append(out, StalePinFinding{
+			DocPath: docPath,
+			Found:   m,
+			Target:  targetVersion,
+			Line:    line,
+		})
+	}
+	return out
 }
 
 // AuditCorpus evaluates mechanical defects, broken links, version claims, and modver drift.
 func AuditCorpus(root string, c Corpus, tgt Target, opts CorpusAuditOptions) CorpusAuditReport {
 	keys := sortedKeys(c)
-	debt := Debt(c, tgt)
+
+	type docAuditResult struct {
+		missingOrientation bool
+		missingReadNext    bool
+		stalePins          []StalePinFinding
+		claims             []VersionClaim
+	}
+	docResults := make([]docAuditResult, len(keys))
+	workers := corpusWorkers(len(keys))
+	auditOne := func(i int) {
+		k := keys[i]
+		body := c[k]
+		res := docAuditResult{
+			missingOrientation: !hasOrientation(body),
+			missingReadNext:    !hasReadNext(body),
+			stalePins:          findStalePins(k, body, tgt.Version),
+		}
+		if opts.CheckClaims {
+			res.claims = ScanVersionClaims(k, body)
+		}
+		docResults[i] = res
+	}
+	if workers == 1 {
+		for i := range keys {
+			auditOne(i)
+		}
+	} else {
+		var next atomic.Int64
+		var wg sync.WaitGroup
+		wg.Add(workers)
+		for w := 0; w < workers; w++ {
+			go func() {
+				defer wg.Done()
+				for {
+					idx := int(next.Add(1) - 1)
+					if idx >= len(keys) {
+						return
+					}
+					auditOne(idx)
+				}
+			}()
+		}
+		wg.Wait()
+	}
 
 	report := CorpusAuditReport{
-		TotalDocs:    len(keys),
-		TotalDefects: debt,
+		TotalDocs: len(keys),
 	}
-
-	for _, k := range keys {
-		body := c[k]
-		if !hasOrientation(body) {
+	for i, k := range keys {
+		res := docResults[i]
+		if res.missingOrientation {
 			report.OrientationMissing = append(report.OrientationMissing, k)
 		}
-		if !hasReadNext(body) {
+		if res.missingReadNext {
 			report.ReadNextMissing = append(report.ReadNextMissing, k)
 		}
-		lines := strings.Split(body, "\n")
-		for lineIdx, ln := range lines {
-			for _, m := range versionRe.FindAllString(ln, -1) {
-				if m != tgt.Version {
-					report.StalePins = append(report.StalePins, StalePinFinding{
-						DocPath: k,
-						Found:   m,
-						Target:  tgt.Version,
-						Line:    lineIdx + 1,
-					})
-				}
-			}
+		if len(res.stalePins) > 0 {
+			report.StalePins = append(report.StalePins, res.stalePins...)
 		}
-
-		if opts.CheckClaims {
-			claims := ScanVersionClaims(k, body)
-			report.VersionClaims = append(report.VersionClaims, claims...)
+		if len(res.claims) > 0 {
+			report.VersionClaims = append(report.VersionClaims, res.claims...)
 		}
 	}
+	report.TotalDefects = len(report.OrientationMissing) + len(report.ReadNextMissing) + len(report.StalePins)
 
 	if opts.CheckLinks {
 		ok, dangling := AuditCorpusLinks(root, c)
@@ -263,11 +411,12 @@ func AuditCorpus(root string, c Corpus, tgt Target, opts CorpusAuditOptions) Cor
 // AuditCorpusLinks verifies internal links and anchors across the corpus with disk fallback.
 func AuditCorpusLinks(root string, c Corpus) (bool, []string) {
 	idx := newCorpusIndex(c)
+	statCache := make(map[string]bool)
 	ok := true
 	var dangling []string
 	for _, k := range idx.keys {
 		for _, tgt := range linkTargets(c[k]) {
-			if !resolvesWithDiskIndexed(idx, root, k, tgt) {
+			if !resolvesWithDiskCached(idx, root, k, tgt, statCache) {
 				ok = false
 				dangling = append(dangling, k+" -> "+tgt)
 			}
@@ -277,10 +426,24 @@ func AuditCorpusLinks(root string, c Corpus) (bool, []string) {
 }
 
 func resolvesWithDisk(c Corpus, root, fromKey, target string) bool {
-	return resolvesWithDiskIndexed(newCorpusIndex(c), root, fromKey, target)
+	return resolvesWithDiskCached(newCorpusIndex(c), root, fromKey, target, nil)
 }
 
-func resolvesWithDiskIndexed(idx *corpusIndex, root, fromKey, target string) bool {
+func statExistsCached(path string, cache map[string]bool) bool {
+	if cache != nil {
+		if exists, ok := cache[path]; ok {
+			return exists
+		}
+	}
+	_, err := os.Stat(path)
+	exists := err == nil
+	if cache != nil {
+		cache[path] = exists
+	}
+	return exists
+}
+
+func resolvesWithDiskCached(idx *corpusIndex, root, fromKey, target string, statCache map[string]bool) bool {
 	if idx.resolves(fromKey, target) {
 		return true
 	}
@@ -301,16 +464,14 @@ func resolvesWithDiskIndexed(idx *corpusIndex, root, fromKey, target string) boo
 		return false
 	}
 
-	// 1. Check relative to current document's directory
 	docDir := filepath.Dir(filepath.Join(root, filepath.FromSlash(fromKey)))
 	candidatePath := filepath.Join(docDir, filepath.FromSlash(filePart))
-	if _, err := os.Stat(candidatePath); err == nil {
+	if statExistsCached(candidatePath, statCache) {
 		return true
 	}
 
-	// 2. Check relative to repo root
 	rootPath := filepath.Join(root, filepath.FromSlash(filePart))
-	if _, err := os.Stat(rootPath); err == nil {
+	if statExistsCached(rootPath, statCache) {
 		return true
 	}
 
