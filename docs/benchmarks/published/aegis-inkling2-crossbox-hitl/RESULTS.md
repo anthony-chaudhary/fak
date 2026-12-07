@@ -5,7 +5,7 @@ description: "Campaign record, not a general claim: read the page's status and e
 
 # Inkling-2-Mini fak-native CUDA decode: cross-box check on rtx5080-host (2026-11-24)
 
-**[HW-WITNESSED]** rtx5080-host RTX 5080 16 GB (sm_120). Machine-readable receipt: [`perf-receipt-v2.json`](perf-receipt-v2.json). Raw logs are under [`receipts/`](receipts/).
+**[HW-WITNESSED]** rtx5080-host RTX 5080 16 GB (sm_120). Raw logs and `perf-receipt-v2.json` are not in the tracked tree and stay with the lab records. (corrected 2026-12-07: the linked receipt and `receipts/` directory are absent from the repo.)
 
 The kernel changes were climbed and measured on rtx5080-host-2. This run repeats the end-to-end check on the other box (rtx5080-host), against the trunk that contains all of them.
 
@@ -16,9 +16,11 @@ The kernel changes were climbed and measured on rtx5080-host-2. This run repeats
 | A | fak a8030e394b (the resident path from the 2026-11-23 receipt) | 82.33 / 82.66 | 12.12 |
 | B | fak trunk 203f56bbcd | **104.65 / 104.64** | 9.56 |
 
-- The speedup is 1.268x, or 2.57 ms less per token. A reproduces the 2026-11-23 receipt (82.55) to within 0.3%.
-- The bar is the realugbun/llama.cpp fork at 119.28 tok/s (8.38 ms/token) on this card. The gap left is 1.18 ms per token.
-- The 19-token prefill also got faster, 81 -> 103 tok/s. It still runs one token at a time. Batched prefill is tracked separately in ticket `inkling2-cuda-batched-prefill-20261122`.
+(corrected 2026-12-07: no raw artifact for either arm is in the tracked tree. The 2026-11-24 raw logs are absent. The tracked 2026-11-23 receipt reads 82.55 / 82.54 for the A build, and the B build reads 104.04 / 104.65 in another 2026-11-24 window in `aegis-inkling2-fork-parity`.)
+
+- Trunk 203f56bbcd measured 104.65 / 104.64 tok/s against 82.33 / 82.66 tok/s for a8030e394b in the same crossbox run, about 2.6 ms less per token. A reproduces the tracked 2026-11-23 receipt (82.55 / 82.54) to within 0.3%. (corrected 2026-12-07: the multiplier is removed.)
+- The bar is the realugbun/llama.cpp fork at 119.28 tok/s (8.38 ms/token) from a 2026-11-22 llama-bench tg128 run, a different session and harness. Same-day fork arm on the same box: 119.50 / 119.44 tok/s, against fak b64405de76 at 119.90 / 119.88 tok/s at depth 0 (`aegis-inkling2-fork-parity`). (corrected 2026-12-07: the 1.18 ms gap was measured for trunk 203f56bbcd, which is superseded by b64405de76.)
+- The 19-token prefill read 81 -> 103 tok/s in this run (no raw in the tracked tree; fak-internal, not an engine comparison). The default path still runs one token at a time; batched prefill landed as 66bcd27c6e behind `FAK_INKLING2_BATCHED_PREFILL=1` (`aegis2-inkling2-batched-prefill`, rtx5080-host-2: pp19 91.50 -> 162.16 tok/s). (corrected 2026-12-07: the work landed as 66bcd27c6e; the 81 -> 103 pair is unbacked.)
 
 ## Greedy parity against llama.cpp ad50351f5 (CPU oracle), trunk 203f56bbcd
 
@@ -36,7 +38,7 @@ The passphrase-recall-1946 failure was already there before these changes. It ha
 These are public fak commits since a8030e394b, with the queue row each one closes. Per-step ABBA numbers on rtx5080-host-2 are in their own receipts.
 
 - 28bb2c14a1, realugbun-3: MIX cluster with the following RMS folded in.
-- 1d7f1dcf92, realugbun-1, realugbun-5, realugbun-2, plus a fak-native change that quantizes each activation to Q8 once instead of again for each consumer. The land merged these four steps into one commit. Receipt: inkling2-fused-climb (RTX 5080 host 2), 85.2 -> 101.6 tok/s on rtx5080-host-2.
+- 1d7f1dcf92, realugbun-1, realugbun-5, realugbun-2, plus a fak-native change that quantizes each activation to Q8 once instead of again for each consumer. The land merged these four steps into one commit. Receipt: inkling2-fused-climb (RTX 5080 host 2), 85.2 -> 101.6 tok/s on rtx5080-host-2 (figures are in `aegis2-inkling2-fused-climb/RESULTS.md`; corrected 2026-12-07: the cited `perf-receipt-v2.json` is not in the tracked tree).
 - 6eba862214, strata-8: the NVFP4 expert GEMV runs as a single wave and is bit-identical to before. Receipt: inkling2-expert-gemv-climb (RTX 5080 host 2), 85.2 -> 89.3 tok/s on rtx5080-host-2.
 - Host-side and wiring rows that do not change token time:
   - 1dcd99f9fb and 6426d2ddb5 (realugbun-6)
@@ -60,4 +62,4 @@ Taken from the rtx5080-host-2 profiles in the receipts linked above.
 
 1. The IQ expert GEMVs (IQ3_XXS, IQ2_S, IQ3_S, IQ2_XS) cost about 1.43 ms per token. A shared-memory lookup-table and wide-load variant is in progress.
 2. 96 post-conv launches per token are still separate kernels.
-3. A GPU multi-token verify pass in the resident driver does not exist yet. It is the precondition for spec decode, where the DSpark draft accepts 2.50 of 7, and for rows strata-10 and strata-11.
+3. A GPU multi-token verify pass in the resident driver landed as opt-in spec decode (public fak `2730bebdff`): depth 2 at 151.6 to 151.7 tok/s against 119.8 plain on the current tree, 2.40 tokens per verify (`aegis-inkling2-spec-decode/RESULTS.md`). The host acceptance mean of 2.50 of 7 uses a different harness, and its raw is not in the tracked tree. Rows strata-10 and strata-11 are not checked here. (corrected 2026-12-07: the verify pass exists since 2730bebdff; 2.50 is a host acceptance harness, not the device run.)

@@ -16,7 +16,7 @@
       "display_decimals": 1,
       "comparator_id": "batched.single_stream.tok_s",
       "comparator_value": 119.9,
-      "ratio": 0.54,
+      "ratio": null,
       "method": "lockstep batch path at one stream, fp32 KV, ctx 512, 64 tokens, single run",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -24,7 +24,7 @@
       "campaign": "aegis-inkling2-batched-decode-barriers-20261125",
       "receipt_sha256": "438dfdfd8e52edd3f945ad21bb7a7cde74e2ab7f9c57a7b130f05036a9c8da46",
       "receipt_pointer": "/throughput/window4_fp32_ladder/C1",
-      "caveat": "loss: the batch path at one stream runs at about half the resident single-stream rate; the batch path only wins at width"
+      "caveat": "loss: batch path at one stream, 65.3 tok/s (lockstep C=1, fp32 KV, ctx 512, 63 decode steps, one run, window 4); the comparator 119.9 tok/s came from a different window and build, and the two arms use different harnesses, so no ratio is stated (corrected 2026-12-07). The batch path only wins at width"
     },
     {
       "id": "batched.c24_f16.agg_tok_s",
@@ -371,7 +371,7 @@
       "campaign": "aegis-inkling2-fork-parity-20261124",
       "receipt_sha256": "253f4419b37d105d88858d3cb4f52908a49d6dd363a9ad302e849a4ec9c0c764",
       "receipt_pointer": "/depth_1946/fak_tok_s",
-      "caveat": "single 31-step run at 1946 tokens of depth; trails the realugbun fork on a different harness; cross-engine, no ratio"
+      "caveat": "Decode at 1,946 tokens of context: fak 88.97 tok/s (one 31-step oracle run, build b64405de76) vs realugbun llama.cpp 2eb2530e 113.81 tok/s (llama-bench tg32 at depth 1946, r=2); different harness and run length, no same-harness pair, indicative only (corrected 2026-12-07: single fak run under a different harness; not an ABBA pair)"
     },
     {
       "id": "fork.depth1946.fork_tok_s",
@@ -726,7 +726,7 @@
       "display_decimals": 1,
       "comparator_id": "metal.m3pro.p128_32.splash_tok_s",
       "comparator_value": 119.583,
-      "ratio": 1.48,
+      "ratio": null,
       "method": "paired decode, two runs per arm, profile off",
       "bit_exact": "n/a",
       "hw_class": "M3 Pro 36 GB",
@@ -734,7 +734,7 @@
       "campaign": "m3pro-inkling2-mini-metal-20261124",
       "receipt_sha256": "b20059a09db398c0d91cf9bcca3614aa132de7fa80990ba6f5f6189e587d449f",
       "receipt_pointer": "/by_workload/p128~132/decode/fak",
-      "caveat": "largest cell in the receipt (1.48); the receipt does not explain 177 tok/s decode against about 120 tok/s on the other prompts, so check before quoting"
+      "caveat": "Metal M3 Pro, repeated-text 128-token prompt, 32 output tokens, paired two processes per engine: fak 177.05 tok/s vs Splash 1.7.2 119.58 tok/s decode. The receipt does not explain 177 tok/s against about 120 tok/s on the other prompts; the attribution to fak's prompt-lookup drafting on verbatim-repeating text is not measured here. On the natural prompts the engines are close (capitals 128: 47.76 vs 46.49; fibonacci 128: 63.57 vs 65.21). (corrected 2026-12-07: workload-specific draft path, not a general decode win; the ratio is removed)"
     },
     {
       "id": "metal.m3pro.p128_32.splash_tok_s",
@@ -993,7 +993,7 @@
       "display_decimals": 1,
       "comparator_id": "samewindow.stock.decode_tok_s",
       "comparator_value": 80.98,
-      "ratio": 1.46,
+      "ratio": null,
       "method": "interleaved ABBA, fak in-process go test, same window",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -1001,7 +1001,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/candidate/decode_tok_s",
-      "caveat": "same window, ABBA x2; fak in-process decode bench vs llama-bench"
+      "caveat": "Same window, same card and GGUF: fak in-process decode bench 118.14 tok/s (n=4; capitals 19-token prompt, 127 decode steps, default knobs) vs stock llama.cpp ad50351f5 llama-bench tg128 -fa 1 -ngl 99 80.98 tok/s (n=4, means of r=3). Different harnesses, and the fak KV dtype is not recorded (corrected 2026-12-07: harness and workload differ; not a served-endpoint comparison; ratio removed)"
     },
     {
       "id": "samewindow.fak.excl_first.decode_tok_s",
@@ -1019,7 +1019,7 @@
       "display_decimals": 1,
       "comparator_id": "samewindow.stock.decode_tok_s",
       "comparator_value": 80.98,
-      "ratio": 1.48,
+      "ratio": null,
       "method": "interleaved ABBA, fak in-process go test, same window, first fak run excluded",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -1027,7 +1027,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/candidate/decode_tok_s/1,/token_time/candidate/decode_tok_s/2,/token_time/candidate/decode_tok_s/3",
-      "caveat": "same window, ABBA x2; fak in-process decode bench vs llama-bench; the first fak run (first CUDA process of the window) is excluded"
+      "caveat": "Same window: fak in-process bench 119.64 tok/s (n=3; the first fak run of the window, 113.64, is excluded after the fact) vs stock llama.cpp 80.98 tok/s (n=4, means of r=3); harnesses differ (corrected 2026-12-07: post-hoc exclusion of run 1, not a pre-specified statistic; ratio removed)"
     },
     {
       "id": "samewindow.stock.decode_tok_s",
@@ -1081,7 +1081,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/per_prompt/spec_d2_tok_s/capitals over /per_prompt/plain_tok_s/capitals,/per_prompt/spec_d2_tok_s/fibonacci over /per_prompt/plain_tok_s/fibonacci,/per_prompt/spec_d2_tok_s/passphrase_1946 over /per_prompt/plain_tok_s/passphrase_1946,/per_prompt/spec_d2_tok_s/chat_template over /per_prompt/plain_tok_s/chat_template",
-      "caveat": ""
+      "caveat": "Spec decode depth 2, per-prompt maximum over the four prompts, plain-normalized: 1.354 (fibonacci 164.69 tok/s vs plain 121.67 and 121.81; 32 decode tokens, one spec run per prompt, tree 5915ef42be). (corrected 2026-12-07: single run per arm; the per-prompt numbers came from tree 5915ef42be, not 67bb976926a)"
     },
     {
       "id": "spec.d2.prompt_min_ratio",
@@ -1108,7 +1108,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/per_prompt/spec_d2_tok_s/capitals over /per_prompt/plain_tok_s/capitals,/per_prompt/spec_d2_tok_s/fibonacci over /per_prompt/plain_tok_s/fibonacci,/per_prompt/spec_d2_tok_s/passphrase_1946 over /per_prompt/plain_tok_s/passphrase_1946,/per_prompt/spec_d2_tok_s/chat_template over /per_prompt/plain_tok_s/chat_template",
-      "caveat": ""
+      "caveat": "Spec decode depth 2, per-prompt minimum over the same four prompts, plain-normalized: 1.094 (chat-template 132.29 tok/s vs plain 120.90 and 120.97; 32 decode tokens, one spec run per prompt, tree 5915ef42be). (corrected 2026-12-07: single run per arm; the per-prompt numbers came from tree 5915ef42be, not 67bb976926a)"
     },
     {
       "id": "spec.d2.tok_s",
@@ -1157,7 +1157,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/history/wI_5915ef42be_headline/token_time/after",
-      "caveat": "climb history only: superseded by spec.d2.tok_s on 67bb976926a; not bit-exact"
+      "caveat": "climb history only: superseded by spec.d2.tok_s on 67bb976926a; not bit-exact. (corrected 2026-12-07: struck from headline use; this 151.65 tok/s row is an earlier-tree climb record and is not a current claim)"
     },
     {
       "id": "spec.d4.tok_s",

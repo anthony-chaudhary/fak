@@ -9,21 +9,28 @@ description: "Campaign record, not a general claim: read the page's status and e
 Measure leases `hwl-21a815ec860c796e` (window 1) and `hwl-6eb995ebd7704248` (window 2). Both
 leases were released. `fak-llama-qwen27b.service` was stopped for each window, restarted after it,
 and confirmed `active` with `/health` ok.
-Machine-readable receipt: [`perf-receipt-v2.json`](perf-receipt-v2.json). Logs are in [`receipts/`](receipts/).
+(corrected 2026-12-07: `perf-receipt-v2.json` and `receipts/` are absent from the tracked tree; raw logs stay with the lab records.)
 
 ## Verdict
 
 fak now runs Thinking Machines Inkling-2-Mini (`inkling2_loop`) natively, both as a host reference
-and fully resident on CUDA. Each path reproduces llama.cpp `ad50351f5` greedy output **token for
-token**: 2 prompts × 32 tokens, 64 of 64. The first CUDA decode measures **6.32 tok/s**, against
-**80.4 tok/s** for llama.cpp on the same card and GGUF ([OSS baseline](../rtx5080-host-inkling2-mini-oss-baseline-20261122/RESULTS.md)), which is 0.079x.
-That gap is expected for a first correct cut: every GEMV still runs as its own launch, Read and sync.
+and fully resident on CUDA. Each path matched the llama.cpp `ad50351f5` CPU-oracle greedy output on 2 prompts × 32 tokens
+(64 of 64 tokens; summary in `perf-receipt-v2.json`, raw oracle outputs not in the tree). Longer-context
+recall is not matched: passphrase-recall-1946 diverged at decode token 10 in the 2026-11-24 crossbox run
+(`aegis-inkling2-crossbox-hitl/RESULTS.md`). (corrected 2026-12-07: raw parity logs are absent, and the
+"token-identical" wording is qualified by the 1946-token result.)
+The first CUDA decode (fak `d09931ed93`, 127 decode steps after a capitals prompt, profiling off) measured
+**6.32 tok/s** on the RTX 5080 16 GB. llama.cpp `ad50351f5` llama-server (all on GPU, ctx 32768, n=3) measured
+**80.37 tok/s** on the same card and GGUF in a separate baseline window (`aegis-inkling2-mini-oss-baseline/RESULTS.md`).
+The two use different harnesses, so no ratio is quoted. (corrected 2026-12-07: the earlier ratio is struck.)
+The gap is not yet attributed: the 6.32 tok/s run had profiling off, so per-GEMV launch, Read and sync cost is a
+hypothesis until a profile-ON run lands. (corrected 2026-12-07: no profile is in the receipt.)
 
 | arm | engine @ rev | weights | placement | parity vs oracle | decode tok/s | state |
 | --- | --- | --- | --- | --- | --- | --- |
 | H | fak host reference, fak `88dde7a2e8` | UD-Q3_K_XL mainline GGUF | rtx5080-host CPU, f32 | 64/64 tokens | ~1.4 incl. prefill | MEASURED |
 | C | fak CUDA, fak `d09931ed93` | same | all on GPU, 12.35 GiB in 298 allocations | 64/64 tokens | **6.32** (6.32, 6.32; 127 steps) | MEASURED |
-| L1 | llama.cpp `ad50351f5` (baseline) | same | all on GPU | n/a (it is the oracle's engine) | 80.4 | from the baseline receipt |
+| L1 | llama.cpp `ad50351f5` llama-server (ctx 32768, `-b 512 -ub 128`) | same | all on GPU | n/a (it is the oracle's engine) | 80.37 (n=3); llama-bench tg128 80.99 | `aegis-inkling2-mini-oss-baseline/RESULTS.md:36-37` (corrected 2026-12-07: the linked `rtx5080-host-inkling2-mini-oss-baseline-20261122/` path is absent; different harness from the fak bench) |
 
 The oracle is llama.cpp `ad50351f5` llama-server on the CPU backend (`CUDA_VISIBLE_DEVICES=` empty,
 `-ngl 0 -fa off`), greedy with `top_k 1`. Prompts are passed as token IDs with no BOS.
@@ -55,5 +62,5 @@ The CUDA load takes 15.0 s. Prefill runs one token at a time at 6.56 tok/s.
 The highest-value next step is to remove the per-GEMV host sync. That means keeping the small ops on
 the device (depth mix, controllers, short conv, clip, rel-bias attention with sink, SITU MoE) and
 then capturing a CUDA graph per token. The current loop pays a launch plus Read for each of roughly
-1000 GEMVs per token. Its 6.32 tok/s works out to 158 ms/token, against 12.4 ms/token for llama.cpp.
+1000 GEMVs per token. Its 6.32 tok/s (`d09931ed93`) works out to 158 ms/token; llama.cpp llama-server measured 80.37 tok/s, about 12.4 ms/token, in a separate harness. (corrected 2026-12-07: the per-GEMV host sync this paragraph proposes to remove was already removed in `60b536f89f`, which measured 82.55 tok/s, 12.11 ms/token, on the same host; see `aegis-inkling2-resident-cuda/RESULTS.md:15`.)
 Not done: the DSpark MTP sidecar, a >1024-token SWA-window oracle, and the varloop checkpoint.
