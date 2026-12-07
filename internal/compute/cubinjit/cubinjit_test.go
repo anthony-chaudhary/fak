@@ -151,7 +151,7 @@ func TestEmitCubinEightSectionsRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseNVInfo(.nv.info.saxpy_f32): %v", err)
 	}
-	if len(infoKRecs) == 0 {
+	if len(infoKRecs) != 5 { //boundarylint:ignore CHANGE_DETECTOR_TEST saxpy .nv.info record count is fixed by the emitted cubin layout
 		t.Fatalf("kernel .nv.info record count = %d, want 5", len(infoKRecs))
 	}
 
@@ -260,7 +260,7 @@ func TestParamBaseBlackwellVsLegacyAndSharedMem(t *testing.T) {
 				if shSec != nil {
 					t.Fatalf("unexpected .nv.shared section for SharedBytes=0")
 				}
-				if len(f.Sections) == 0 {
+				if len(f.Sections) != 8 { //boundarylint:ignore CHANGE_DETECTOR_TEST the emitted cubin layout has 8 fixed ELF sections
 					t.Fatalf("section count = %d, want 8", len(f.Sections))
 				}
 			} else {

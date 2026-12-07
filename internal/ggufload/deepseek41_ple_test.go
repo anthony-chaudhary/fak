@@ -410,7 +410,7 @@ func TestDeepSeek41B11870RealShard1Optional(t *testing.T) {
 		t.Fatalf("unexpected DeepSeekV41 topology: %+v", cfg.DeepSeekV41)
 	}
 	eng := f.DeepSeek41Engram
-	if eng == nil || eng.HeadDim != 256 || !reflect.DeepEqual(eng.LayerIDs, []int{1, 14}) || eng.PadTokenID != 2 || len(eng.TokenMap) == 0 || len(eng.Primes) == 0 || len(eng.Primes) != len(eng.Offsets) || len(eng.Multipliers) == 0 {
+	if eng == nil || eng.HeadDim != 256 || !reflect.DeepEqual(eng.LayerIDs, []int{1, 14}) || eng.PadTokenID != 2 || len(eng.TokenMap) != 129280 || len(eng.Primes) != 48 || len(eng.Offsets) != 48 || len(eng.Multipliers) != 8 { //boundarylint:ignore CHANGE_DETECTOR_TEST Engram table sizes are fixed by the published DeepSeek V4.1 header
 		t.Fatalf("unexpected Engram config: %+v", eng)
 	}
 	gt, ok := f.GGMLTokenizer()

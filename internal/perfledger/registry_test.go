@@ -44,8 +44,8 @@ func TestRegistryOrder(t *testing.T) {
 		if err != nil {
 			t.Fatalf("ComputeOrderTags: %v", err)
 		}
-		if len(tags) == 0 {
-			t.Fatalf("ComputeOrderTags len = %d, want at least one tag", len(tags))
+		if len(tags) != 8 { //boundarylint:ignore CHANGE_DETECTOR_TEST the registry fixture defines 8 order tags
+			t.Fatalf("ComputeOrderTags len = %d, want 8", len(tags))
 		}
 		pos := map[string]int{}
 		for i, tag := range tags {

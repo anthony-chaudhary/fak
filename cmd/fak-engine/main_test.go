@@ -23,7 +23,7 @@ func TestFakEngineCLI(t *testing.T) {
 		if err := json.Unmarshal(out.Bytes(), &res); err != nil {
 			t.Fatalf("unmarshal init result: %v", err)
 		}
-		if res.Preset != "edge-embedded-robotics" || res.SpecDigest == "" || len(res.Created) == 0 {
+		if res.Preset != "edge-embedded-robotics" || res.SpecDigest == "" || len(res.Created) != 8 { //boundarylint:ignore CHANGE_DETECTOR_TEST edge-embedded-robotics preset scaffolds 8 fixed files
 			t.Fatalf("unexpected init result: %+v", res)
 		}
 	})

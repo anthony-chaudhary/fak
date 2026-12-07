@@ -356,8 +356,8 @@ func TestAuditCorpusFastPathParity(t *testing.T) {
 	}
 
 	claims := ScanVersionClaims("doc.md", body)
-	if len(claims) == 0 {
-		t.Fatalf("claims len=%d want at least one: %+v", len(claims), claims)
+	if len(claims) != 5 { //boundarylint:ignore CHANGE_DETECTOR_TEST the corpus body fixture carries 5 version claims
+		t.Fatalf("claims len=%d want 5: %+v", len(claims), claims)
 	}
 
 	c := Corpus{

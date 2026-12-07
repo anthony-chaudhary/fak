@@ -47,7 +47,7 @@ func realFireDrillHooks() FireDrillHooks {
 
 func TestRunFireDrills_KillsAllMutants(t *testing.T) {
 	results := RunFireDrills(realFireDrillHooks())
-	if len(results) == 0 {
+	if len(results) != 5 { //boundarylint:ignore CHANGE_DETECTOR_TEST the fire-drill catalogue has 5 fixed mutant drills
 		t.Fatalf("expected 5 fire drills, got %d: %+v", len(results), results)
 	}
 	for _, r := range results {

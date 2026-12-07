@@ -25,7 +25,7 @@ func TestGutcheckSuiteLoadsAndValidatesBudgets(t *testing.T) {
 	if suite.Version != "tb4-gutcheck-v1" {
 		t.Errorf("Version = %q, want %q", suite.Version, "tb4-gutcheck-v1")
 	}
-	if len(suite.Tasks) == 0 {
+	if len(suite.Tasks) != 12 { //boundarylint:ignore CHANGE_DETECTOR_TEST the gutcheck suite is a fixed 12-task set
 		t.Fatalf("len(Tasks) = %d, want 12", len(suite.Tasks))
 	}
 
@@ -190,8 +190,8 @@ func TestGutcheckPairedArmCompareReportVerdicts(t *testing.T) {
 	if degradedReport.SolveRateDelta >= -0.30 {
 		t.Errorf("degraded SolveRateDelta = %.4f, want < -0.30", degradedReport.SolveRateDelta)
 	}
-	if len(degradedReport.Tasks) == 0 {
-		t.Errorf("len(degradedReport.Tasks) = %d, want 12", len(degradedReport.Tasks))
+	if len(degradedReport.Tasks) != len(suite.Tasks) {
+		t.Errorf("len(degradedReport.Tasks) = %d, want %d (every suite task)", len(degradedReport.Tasks), len(suite.Tasks))
 	}
 	for _, tc := range degradedReport.Tasks {
 		if tc.ArmAVerdict == "FAILED" {

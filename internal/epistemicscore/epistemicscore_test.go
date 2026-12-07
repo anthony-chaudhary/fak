@@ -283,7 +283,7 @@ func TestLiveTreeProducesValidEnvelope(t *testing.T) {
 	if p.Schema != Schema {
 		t.Errorf("schema=%q want %q", p.Schema, Schema)
 	}
-	if len(p.KPIs) == 0 {
+	if len(p.KPIs) != 5 { //boundarylint:ignore CHANGE_DETECTOR_TEST the KPI envelope schema defines exactly 5 KPIs
 		t.Fatalf("expected 5 KPIs, got %d", len(p.KPIs))
 	}
 	for _, key := range []string{DebtKey, "grade", "score", "value", "kpi_count"} {

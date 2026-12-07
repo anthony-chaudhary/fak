@@ -182,8 +182,8 @@ func TestArgPackAndPool(t *testing.T) {
 	}
 
 	params := pack.KernelParams()
-	if len(params) == 0 {
-		t.Fatalf("len(KernelParams)=%d, want 6", len(params))
+	if len(params) != pack.Len() {
+		t.Fatalf("len(KernelParams)=%d, want %d", len(params), pack.Len())
 	}
 	if got := *(*uintptr)(params[0]); got != devPtr {
 		t.Fatalf("arg[0]=%#x, want %#x", got, devPtr)

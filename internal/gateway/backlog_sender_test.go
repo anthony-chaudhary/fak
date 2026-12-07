@@ -30,7 +30,7 @@ func TestSendBacklog(t *testing.T) {
 			t.Fatalf("order broken: %v", got)
 		}
 	}
-	if len(got) == 0 {
+	if len(got) != 5 { //boundarylint:ignore CHANGE_DETECTOR_TEST the test sends exactly 5 messages
 		t.Fatalf("delivered %v, want 5 messages", got)
 	}
 	out2 := make(chan int, 1)

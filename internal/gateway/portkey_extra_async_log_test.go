@@ -15,7 +15,8 @@ func TestPortkeyExtraAsyncLog(t *testing.T) {
 		mu.Unlock()
 	})
 
-	for i := range 5 {
+	const entries = 5
+	for i := range entries {
 		if !d.Enqueue(AsyncLogEntry{Route: "/v1/chat", Status: 200, Tokens: i + 1}) {
 			t.Fatalf("Enqueue %d unexpectedly dropped", i)
 		}
@@ -24,8 +25,8 @@ func TestPortkeyExtraAsyncLog(t *testing.T) {
 
 	mu.Lock()
 	defer mu.Unlock()
-	if len(got) == 0 {
-		t.Fatalf("flushed %d entries, want 5", len(got))
+	if len(got) != entries {
+		t.Fatalf("flushed %d entries, want %d", len(got), entries)
 	}
 	if d.Dropped() != 0 {
 		t.Fatalf("dropped = %d, want 0", d.Dropped())

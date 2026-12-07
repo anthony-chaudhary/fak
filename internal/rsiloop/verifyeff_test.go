@@ -13,7 +13,7 @@ func TestScoreVerifyEffBoundsAndDeterminism(t *testing.T) {
 	if zeroScore.Name != "verify_effectiveness" || zeroScore.Grade != "F" {
 		t.Fatalf("unexpected worst-case scorecard: %+v", zeroScore)
 	}
-	if len(zeroScore.Components) == 0 {
+	if len(zeroScore.Components) != 7 { //boundarylint:ignore CHANGE_DETECTOR_TEST the verify_effectiveness scorecard has 7 fixed components
 		t.Fatalf("components = %d, want 7", len(zeroScore.Components))
 	}
 

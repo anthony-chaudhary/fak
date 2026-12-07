@@ -42,7 +42,7 @@ func TestCompileCubinELFStructureAndVerify(t *testing.T) {
 	if ef.Type != elf.ET_EXEC || ef.Machine != elf.EM_CUDA {
 		t.Fatalf("unexpected ELF type/machine: %v/%v", ef.Type, ef.Machine)
 	}
-	if len(ef.Sections) == 0 {
+	if len(ef.Sections) != 8 { //boundarylint:ignore CHANGE_DETECTOR_TEST the emitted cubin layout has 8 fixed ELF sections
 		t.Fatalf("section count=%d want 8", len(ef.Sections))
 	}
 

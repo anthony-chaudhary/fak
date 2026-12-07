@@ -92,7 +92,7 @@ func TestHotpathCheckPassAndJSON(t *testing.T) {
 	if !rep.Passed || len(rep.Violations) != 0 {
 		t.Fatalf("expected passed report, got %+v", rep)
 	}
-	if len(rep.Checks) == 0 {
+	if len(rep.Checks) != 5 { //boundarylint:ignore CHANGE_DETECTOR_TEST the five static hotpath rules are the fixed runStaticHotpathChecks list
 		t.Fatalf("expected 5 checks, got %d", len(rep.Checks))
 	}
 }

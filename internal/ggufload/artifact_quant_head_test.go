@@ -174,8 +174,8 @@ func TestClassifyModuleSensitivityBreakdown(t *testing.T) {
 	if report.TotalTensors != len(tensors) {
 		t.Fatalf("TotalTensors = %d, want %d", report.TotalTensors, len(tensors))
 	}
-	if len(report.Ordered) == 0 {
-		t.Fatalf("len(Ordered) = %d, want at least one module sensitivity class", len(report.Ordered))
+	if len(report.Ordered) != 7 { //boundarylint:ignore CHANGE_DETECTOR_TEST the module sensitivity taxonomy has 7 fixed classes
+		t.Fatalf("len(Ordered) = %d, want all 7 module sensitivity classes", len(report.Ordered))
 	}
 
 	// Verify norms were not folded into attention or mlp despite "attn"/"ffn" substrings.

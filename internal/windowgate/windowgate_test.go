@@ -201,7 +201,7 @@ func TestClassifyLiveScheduledTasks(t *testing.T) {
 			t.Fatalf("violations missing %s: %v", want, rep.Violations)
 		}
 	}
-	if len(rep.Violations) == 0 {
+	if len(rep.Violations) != 6 { //boundarylint:ignore CHANGE_DETECTOR_TEST six visible interactive task fixtures each raise one violation
 		t.Fatalf("violations = %d %v, want 6 visible interactive tasks", len(rep.Violations), rep.Violations)
 	}
 	if len(rep.Watchlist) != 3 {

@@ -112,7 +112,7 @@ func TestV41RawCompletionPromptIsBOSPlusPromptTokens(t *testing.T) {
 // fak-test:runtime medium est=3s lane=default
 func TestV41RawGGUFAddBOSFalseProducesPinnedInputIDs(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("..", "ggufload", "testdata", "deepseek41_q2k_header", "*.gguf.gz"))
-	if err != nil || len(paths) == 0 {
+	if err != nil || len(paths) != 7 { //boundarylint:ignore CHANGE_DETECTOR_TEST the committed V4.1 Q2_K header fixture ships 7 gzip shards
 		t.Fatalf("V4.1 GGUF fixture: %d shards, err %v", len(paths), err)
 	}
 	sort.Strings(paths)

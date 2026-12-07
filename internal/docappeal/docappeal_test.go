@@ -30,7 +30,7 @@ func TestParseAndSentenceSplit(t *testing.T) {
 		if len(doc.Headings) != 1 || doc.Headings[0].Text != "Title" {
 			t.Fatalf("headings = %+v, want 1 heading 'Title'", doc.Headings)
 		}
-		if len(doc.Sentences) == 0 {
+		if len(doc.Sentences) != 5 { //boundarylint:ignore CHANGE_DETECTOR_TEST the fixture paragraph is exactly 5 sentences
 			t.Fatalf("sentences (%d) = %q, want 5", len(doc.Sentences), doc.Sentences)
 		}
 		if doc.Sentences[1] != "Speedup is 9.7× on Mac." {

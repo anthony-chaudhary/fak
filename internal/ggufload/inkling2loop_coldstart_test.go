@@ -206,13 +206,14 @@ func TestInkling2ColdStartPipelinedUploadOverlapsHostPrep(t *testing.T) {
 			}
 		},
 	}
-	m := makeColdStartTestModel(8, 2, dev)
+	const coldLayers, coldCtrls = 8, 2
+	m := makeColdStartTestModel(coldLayers, coldCtrls, dev)
 	s, err := newInkling2ResidentSized(m, dev, 64, 1024)
 	if err != nil {
 		t.Fatalf("newInkling2ResidentSized: %v", err)
 	}
 	defer s.close()
-	if len(s.layers) == 0 || len(s.ctrls) == 0 {
+	if len(s.layers) != coldLayers || len(s.ctrls) != coldCtrls {
 		t.Fatalf("unexpected layers=%d ctrls=%d", len(s.layers), len(s.ctrls))
 	}
 }

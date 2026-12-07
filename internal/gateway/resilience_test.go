@@ -300,7 +300,7 @@ func TestHeartbeatDistinguishesWedgedFromSlowStream(t *testing.T) {
 	if !sawSlow {
 		t.Fatalf("expected slow-but-live stream to emit StreamSlow liveness between tokens")
 	}
-	if len(emitted) == 0 || emitted[len(emitted)-1].ProgressUnits != 6 {
+	if len(emitted) != 18 || emitted[len(emitted)-1].ProgressUnits != 6 { //boundarylint:ignore CHANGE_DETECTOR_TEST the deterministic slow-stream fixture emits 18 liveness signals
 		t.Fatalf("unexpected emitted signals len=%d units=%d", len(emitted), emitted[len(emitted)-1].ProgressUnits)
 	}
 	hbSlow.Close()
