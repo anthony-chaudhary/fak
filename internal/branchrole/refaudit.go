@@ -190,6 +190,9 @@ func hardcodedRefLine(line string) bool {
 // family a prefix rule would assign.
 var refClassByExactPath = map[string]string{
 	"cmd/fak/codex_freshness.go":                         RefClassDevelopmentSource,
+	"cmd/fak/debtlane.go":                                RefClassDevelopmentSource,
+	"internal/devcmd/extend_preflight.go":                RefClassDevelopmentSource,
+	"internal/treedoctor/fleet_doctor.go":                RefClassDevelopmentSource,
 	"cmd/fak/verbs_gen.go":                               RefClassDevelopmentSource,
 	"cmd/fak/stallscan_skew.go":                          RefClassDevelopmentSource,
 	"cmd/fak/sweep_parked.go":                            RefClassDevelopmentSource,

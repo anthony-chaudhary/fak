@@ -3,12 +3,10 @@ package adjudicator
 import (
 	"context"
 	"os"
-	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
-	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
@@ -590,19 +588,36 @@ func shellDestroysOrMoves(args map[string]any) bool {
 	return shellDestroyMovePattern.MatchString(cmd)
 }
 
+// HeadTrackedProbe reports whether the git HEAD tree of repoDir tracks the repo-relative
+// path rel. The adjudication package never launches git (DIRECTION.md: no os/exec on the
+// decision path), so the probe is injected by the composition root via
+// SetHeadTrackedProbe. Its error is fail-closed: an error means "tracked".
+type HeadTrackedProbe func(repoDir, rel string) (bool, error)
+
+// headTrackedProbe is nil until a composition root installs one. Nil fails closed: every
+// path reads as HEAD-tracked, so no untracked-test exemption is granted.
+var headTrackedProbe HeadTrackedProbe
+
+// SetHeadTrackedProbe installs the HEAD-tree probe used by the untracked-test exemption.
+// Call once at process start, before any adjudication decision.
+func SetHeadTrackedProbe(p HeadTrackedProbe) {
+	headTrackedProbe = p
+}
+
 func headTracksOrUnknown(repoDir, resolved string) bool {
 	rel, err := filepath.Rel(repoDir, resolved)
 	if err != nil {
 		return true
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", "-C", repoDir, "ls-tree", "--name-only", "HEAD", "--", filepath.ToSlash(rel))
-	out, err := cmd.Output()
+	probe := headTrackedProbe
+	if probe == nil {
+		return true
+	}
+	tracked, err := probe(repoDir, filepath.ToSlash(rel))
 	if err != nil {
 		return true
 	}
-	return strings.TrimSpace(string(out)) != ""
+	return tracked
 }
 
 func indexedOrUnknown(resolved string) bool {
