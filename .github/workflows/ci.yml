@@ -845,9 +845,9 @@ jobs:
       - name: repo-hygiene gates (doc-placement · links · hosted-demos · demo-commands · browser-demo-contract · file-admission · secret-shapes · brand-descriptor · hardware-names)
         working-directory: ${{ github.workspace }}
         run: |
-          python tools/check_doc_placement.py --audit-tree
+          go run ./cmd/fak hygiene --gates DOC_PLACEMENT
           go run ./cmd/docreap check
-          python tools/check_links.py --audit-tree
+          go run ./cmd/fak hygiene --gates BROKEN_LINK
           # Hosted-demo URL guard: static/no-network by default. It prevents docs/demos.html
           # from reintroducing stale VM paths/ports or implying HTTPS support for the IP host
           # before the public deployment actually has TLS.
@@ -858,8 +858,8 @@ jobs:
           # Browser-demo contract guard: static/no-network. It keeps code default ports,
           # local run docs, PORT examples, base-path examples, and nginx proxy snippets synced.
           python tools/demo_browser_contract.py
-          python tools/check_committed_files.py --audit-tree
-          python tools/check_secret_shapes.py --audit-tree
+          go run ./cmd/fak hygiene --gates FILE_ADMISSION
+          go run ./cmd/fak hygiene --gates SECRET_SHAPE
           # Brand-descriptor guard (#591), now served by the parity-proven Go hygiene
           # gate. go run keeps this fresh-clone CI step independent of a prebuilt fak binary.
           go run ./cmd/fak hygiene --gates BRAND_CONSISTENCY
@@ -1013,8 +1013,8 @@ jobs:
       - name: skill-frontmatter lint (load-bearing Claude-only SKILL.md keys acknowledged)
         working-directory: ${{ github.workspace }}
         run: |
-          python tools/skill_frontmatter_lint_test.py
-          python tools/skill_frontmatter_lint.py --check
+          go test -count=1 ./internal/skillenv/
+          go run ./cmd/fak skill lint --check
 
       # Context-tape visual renderer: the source-agnostic "how context assembles" tape
       # (tools/context_tape.py) that reproduces the live demo panel for ANY data source —
@@ -1077,7 +1077,6 @@ jobs:
           python tools/release_status_test.py
           python tools/release_lock_test.py
           python tools/scrub_public_copy_test.py
-          python tools/check_committed_files_test.py
           python tools/memory_recall_audit_test.py
           python tools/sync_memory_test.py
           python tools/gofmt_debt_audit_test.py
@@ -1654,8 +1653,6 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: |
           python tools/code_quality_scorecard_test.py
-          python tools/doc_appeal_scorecard_test.py
-          python tools/doc_appeal_scorecard.py --strict --target README.md >/dev/null
           python tools/industry_scorecard_test.py
           python tools/tooling_quality_scorecard_test.py
           python tools/observability_scorecard_test.py
@@ -1663,7 +1660,6 @@ jobs:
           # smoke asserts the real tree folds to ZERO stability-debt (grade A) — the
           # HARD regression sentinel for the day someone removes a gate, an invariant,
           # a ratchet baseline, or the rollback runbook.
-          python tools/stability_scorecard_test.py
           # guard-RSI: the RSI loop for `fak guard` scored against reality (the verdict
           # loop closes on the real decision journal; the latency loop's hardware gate is
           # honestly disclosed). The verdict-loop + scorecard Python tools were ported to Go

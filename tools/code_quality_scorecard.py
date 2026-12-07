@@ -110,14 +110,14 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 # puts tools/ on sys.path so this resolves whether the card is run as a script or
 # imported by its test.
 import scorecard_since  # noqa: E402
-try:
-    from code_slop_scorecard import _is_reexec_helper_test, _is_does_not_panic_test
-except Exception:  # noqa: BLE001 — stand-alone fallback
-    def _is_reexec_helper_test(body_blob: str, raw_lines: list[str], lineno: int) -> bool:  # type: ignore[misc]
-        return False
+# The slop-scorecard test-classifier helpers lived in code_slop_scorecard.py, which was
+# ported to Go; the stand-alone classification (no exemption) is the only behavior left.
+def _is_reexec_helper_test(body_blob: str, raw_lines: list[str], lineno: int) -> bool:
+    return False
 
-    def _is_does_not_panic_test(fname: str, body: list[str]) -> bool:  # type: ignore[misc]
-        return False
+
+def _is_does_not_panic_test(fname: str, body: list[str]) -> bool:
+    return False
 
 SCHEMA = "fleet-code-quality-scorecard/1"
 

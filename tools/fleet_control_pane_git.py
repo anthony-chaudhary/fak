@@ -212,47 +212,16 @@ def worktree_doctor_command(config: dict[str, Any], *, prune: bool = False, fetc
 def collect_worktree_doctor(config: dict[str, Any]) -> dict[str, Any]:
     root = Path(config["root"])
     master_ref = str(config.get("worktree_master_ref") or DEFAULT_WORKTREE_MASTER_REF)
-    try:
-        import worktree_doctor  # type: ignore
-
-        sigs = worktree_doctor.collect(str(root), master_ref, fetch=False)
-        plan = worktree_doctor.make_plan(
-            sigs,
-            master_ref,
-            allow_branches=worktree_allow_branches(config),
-        )
-        prune = list(plan.get("prune") or [])
-        blocked = list(plan.get("blocked") or [])
-        retained = list(plan.get("retained") or [])
-        return {
-            "available": True,
-            "master_ref": master_ref,
-            "total": len(sigs),
-            "converged": bool(plan.get("converged")),
-            "needs_human": bool(plan.get("needs_human")),
-            "primary_offtrack": bool(plan.get("primary_offtrack")),
-            "keeper": plan.get("keeper"),
-            "prune_count": len(prune),
-            "blocked_count": len(blocked),
-            "retained_count": len(retained),
-            "prune": prune[:10],
-            "prune_omitted": max(0, len(prune) - 10),
-            "blocked": blocked[:10],
-            "blocked_omitted": max(0, len(blocked) - 10),
-            "retained": retained[:10],
-            "commands": {
-                "inspect": display_command(worktree_doctor_command(config, prune=False, fetch=True)),
-                "prune": display_command(worktree_doctor_command(config, prune=True, fetch=True)),
-            },
-        }
-    except Exception as exc:
-        return {
-            "available": False,
-            "reason": str(exc),
-            "commands": {
-                "inspect": display_command(worktree_doctor_command(config, prune=False, fetch=True)),
-            },
-        }
+    # The worktree doctor was ported to Go (fak worktree); no Python backend remains,
+    # so this inspector reports itself unavailable rather than importing a deleted module.
+    return {
+        "available": False,
+        "reason": "worktree doctor retired: ported to Go",
+        "master_ref": master_ref,
+        "commands": {
+            "inspect": display_command(worktree_doctor_command(config, prune=False, fetch=True)),
+        },
+    }
 
 
 def git_mutation_guard(root: Path) -> dict[str, Any]:

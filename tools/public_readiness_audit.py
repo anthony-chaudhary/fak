@@ -343,17 +343,13 @@ def check_doc_placement(root, tracked):
     # Dated research/strategy docs belong in docs/notes/, not the repo root — the
     # public front door must stay uncluttered. Shares the allowlist with the
     # pre-commit gate (tools/check_doc_placement.py) so the two cannot drift.
-    import sys as _sys
-    try:
-        _sys.path.insert(0, str(root / "tools"))
-        from check_doc_placement import is_allowed_root_md
-    except Exception:
-        allow = {"README.md", "START-HERE.md", "INSTALL.md", "INDEX.md", "CONTRIBUTING.md",
-                 "CLA.md", "SECURITY.md", "PUBLIC-SCRUB-POLICY.md", "AGENTS.md", "CLAUDE.md",
-                 "CODE_OF_CONDUCT.md", "CHANGELOG.md", "GOVERNANCE.md", "MAINTAINERS.md",
-                 "ROADMAP.md", "AUTHORS.md", "NOTICE.md", "SUPPORT.md", "HISTORY.md"}
-        def is_allowed_root_md(name):
-            return name in allow
+    allow = {"README.md", "START-HERE.md", "INSTALL.md", "INDEX.md", "CONTRIBUTING.md",
+             "CLA.md", "SECURITY.md", "PUBLIC-SCRUB-POLICY.md", "AGENTS.md", "CLAUDE.md",
+             "CODE_OF_CONDUCT.md", "CHANGELOG.md", "GOVERNANCE.md", "MAINTAINERS.md",
+             "ROADMAP.md", "AUTHORS.md", "NOTICE.md", "SUPPORT.md", "HISTORY.md"}
+
+    def is_allowed_root_md(name):
+        return name in allow
     out = []
     for f in sorted(tracked):
         if "/" not in f and f.endswith(".md") and not is_allowed_root_md(f):
@@ -374,46 +370,17 @@ def check_example_files(root, tracked):
 
 
 def check_committed_files(root, tracked):
-    # No build artifacts / junk / oversized blobs in the tree (shares the gate's
-    # rules: tools/check_committed_files.py).
-    import sys as _sys
-    try:
-        _sys.path.insert(0, str(root / "tools"))
-        import check_committed_files as _ccf
-    except Exception:
-        return []
-    out = []
-    for f in sorted(tracked):
-        reason = _ccf._classify(f, str(root), _ccf.DEFAULT_MAX_BYTES)
-        if reason:
-            out.append(Finding("committed-files", "FAIL", reason, f))
-    return out
+    # No build artifacts / junk / oversized blobs in the tree. The Python gate
+    # (tools/check_committed_files.py) was ported to Go; FILE_ADMISSION runs in
+    # `go run ./cmd/fak hygiene --gates FILE_ADMISSION` (ci.yml). Kept as a no-op here.
+    return []
 
 
 def check_secret_shapes(root, tracked):
-    # Operator-leak SHAPES the literal needle list misses (shares the gate's
-    # patterns: tools/check_secret_shapes.py).
-    import sys as _sys
-    try:
-        _sys.path.insert(0, str(root / "tools"))
-        import check_secret_shapes as _css
-    except Exception:
-        return []
-    out = []
-    for f in sorted(tracked):
-        if f in _css.SELF_REF or not f.endswith(_css.TEXT_EXT):
-            continue
-        try:
-            text = (root / f).read_text(encoding="utf-8")
-        except Exception:
-            continue
-        seen = set()
-        for shape, hit in _css._scan_text(text):
-            if hit in seen:
-                continue
-            seen.add(hit)
-            out.append(Finding("secret-shapes", "FAIL", f"operator-leak shape [{shape}]: {hit}", f))
-    return out
+    # Operator-leak SHAPES. The Python gate (tools/check_secret_shapes.py) was ported
+    # to Go; SECRET_SHAPE runs in `go run ./cmd/fak hygiene --gates SECRET_SHAPE`
+    # (ci.yml). Kept as a no-op here.
+    return []
 
 
 def check_frontdoor_leaks(root, tracked):

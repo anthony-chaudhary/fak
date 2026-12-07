@@ -102,37 +102,33 @@ SCHEMA = "fak-repo-hygiene-scorecard/1"
 # ---------------------------------------------------------------------------
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-try:  # the root-md allowlist the DOC_PLACEMENT gate enforces
-    from check_doc_placement import ALLOWED_ROOT_MD, NOTES_DIR, is_allowed_root_md
-except Exception:  # noqa: BLE001
-    ALLOWED_ROOT_MD = {
-        "README.md", "START-HERE.md", "INSTALL.md", "INDEX.md", "CONTRIBUTING.md",
-        "CLA.md", "AGENTS.md", "CLAUDE.md", "SECURITY.md", "ARCHITECTURE.md",
-        "EXTENDING.md", "GETTING-STARTED.md", "POLICY.md", "STATUS.md", "CLAIMS.md",
-    }
-    NOTES_DIR = "docs/notes"
+# The root-md allowlist (DOC_PLACEMENT, ported to Go), the file-admission junk
+# patterns (FILE_ADMISSION, ported to Go) and the AI/LLM-tell phrase lists (ported
+# to internal/docappeal) are inlined here; the Python modules they came from are gone.
+ALLOWED_ROOT_MD = {
+    "README.md", "START-HERE.md", "INSTALL.md", "INDEX.md", "CONTRIBUTING.md",
+    "CLA.md", "AGENTS.md", "CLAUDE.md", "SECURITY.md", "ARCHITECTURE.md",
+    "EXTENDING.md", "GETTING-STARTED.md", "POLICY.md", "STATUS.md", "CLAIMS.md",
+}
+NOTES_DIR = "docs/notes"
 
-    def is_allowed_root_md(name: str) -> bool:
-        return name in ALLOWED_ROOT_MD or (name.startswith("GOAL-") and name.endswith(".md"))
 
-try:  # the file-admission junk patterns
-    from check_committed_files import HARD_JUNK, SOFT_JUNK, EXEMPT_DATA_DIRS
-except Exception:  # noqa: BLE001
-    HARD_JUNK = [re.compile(r"\.(exe|dll|so|dylib|pyc|pyo|class|o|a|obj)$"),
-                 re.compile(r"~$"), re.compile(r"(^|/)__pycache__/")]
-    SOFT_JUNK = [re.compile(r"\.log$"), re.compile(r"\.tmp$"),
-                 re.compile(r"(^|/)(report|agent-report)\.json$")]
-    EXEMPT_DATA_DIRS = ("experiments/", "testdata/", "internal/")
+def is_allowed_root_md(name: str) -> bool:
+    return name in ALLOWED_ROOT_MD or (name.startswith("GOAL-") and name.endswith(".md"))
 
-try:  # the vetted AI/LLM-tell phrase lists (corpus-wide accessibility)
-    from doc_appeal_scorecard import CLICHE_PHRASES, LLM_SCAFFOLD_PHRASES
-except Exception:  # noqa: BLE001
-    CLICHE_PHRASES = ["delve", "leverage", "seamless", "robust", "cutting-edge",
-                      "in today's", "landscape of", "tapestry", "boasts", "myriad",
-                      "supercharge", "effortless", "world-class", "paradigm shift"]
-    LLM_SCAFFOLD_PHRASES = ["here's the thing", "the key insight", "at its core",
-                            "in a nutshell", "the bottom line", "it's important to note",
-                            "when it comes to", "the reality is", "let's be clear"]
+
+HARD_JUNK = [re.compile(r"\.(exe|dll|so|dylib|pyc|pyo|class|o|a|obj)$"),
+             re.compile(r"~$"), re.compile(r"(^|/)__pycache__/")]
+SOFT_JUNK = [re.compile(r"\.log$"), re.compile(r"\.tmp$"),
+             re.compile(r"(^|/)(report|agent-report)\.json$")]
+EXEMPT_DATA_DIRS = ("experiments/", "testdata/", "internal/")
+
+CLICHE_PHRASES = ["delve", "leverage", "seamless", "robust", "cutting-edge",
+                  "in today's", "landscape of", "tapestry", "boasts", "myriad",
+                  "supercharge", "effortless", "world-class", "paradigm shift"]
+LLM_SCAFFOLD_PHRASES = ["here's the thing", "the key insight", "at its core",
+                        "in a nutshell", "the bottom line", "it's important to note",
+                        "when it comes to", "the reality is", "let's be clear"]
 
 try:  # the jargon list the docs scorecard glosses against
     from docs_scorecard import JARGON_TERMS
