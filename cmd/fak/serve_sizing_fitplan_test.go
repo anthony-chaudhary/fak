@@ -285,4 +285,38 @@ func TestServeSizingFitPlanJSONIsAdditive(t *testing.T) {
 	if !reflect.DeepEqual(decoded.FitPlan, art.FitPlan) {
 		t.Fatalf("fit_plan does not round-trip:\n%+v\n%+v", decoded.FitPlan, art.FitPlan)
 	}
+	if decoded.FitSplit == nil || !reflect.DeepEqual(decoded.FitSplit, art.FitSplit) {
+		t.Fatalf("fit_split missing or failed round-trip:\n%+v\n%+v", decoded.FitSplit, art.FitSplit)
+	}
+}
+
+// fak-test:runtime fast est=100ms lane=default
+func TestServeSizingFitSplitEnumeratesDiscreteDevicesAndPeerAccess(t *testing.T) {
+	serveFitPlanTestEnv(t)
+	origCount, origPeer := serveCUDADeviceCount, serveCUDAPeerAccess
+	t.Cleanup(func() {
+		serveCUDADeviceCount = origCount
+		serveCUDAPeerAccess = origPeer
+	})
+	serveCUDADeviceCount = func() (int, error) { return 2, nil }
+	serveCUDAPeerAccess = func(src, dst int) (bool, error) { return true, nil }
+
+	discrete := sizingNamedBackend{serveCapBackend{
+		total: 24 << 30, free: 24 << 30, known: true, uploadDtype: true,
+		tier:      "cuda:RTX 4090",
+		hostTotal: 128 << 30, hostFree: 64 << 30, hostKnown: true,
+	}}
+	art, err := buildServeSizingArtifact(serveSynthConfiguredWeightSource(t), discrete, false, 16, "synthetic.gguf", 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if art.FitSplit == nil {
+		t.Fatal("fit_split missing from artifact")
+	}
+	if art.FitSplit.Interconnect.Devices != 2 {
+		t.Fatalf("interconnect devices = %d, want 2", art.FitSplit.Interconnect.Devices)
+	}
+	if art.FitSplit.Interconnect.P2PBytesPerSec <= 0 {
+		t.Fatalf("expected P2PBytesPerSec > 0 when peer access is true, got %v", art.FitSplit.Interconnect.P2PBytesPerSec)
+	}
 }

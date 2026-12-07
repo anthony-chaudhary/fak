@@ -379,3 +379,34 @@ func runServeFitAutoCLIHelper() {
 	}
 	os.Exit(97)
 }
+
+// fak-test:runtime fast est=5ms lane=default
+func TestServeFitAutoAppliesExecutableSplitChoiceOnly(t *testing.T) {
+	fs, sf := newServeFlagSet()
+	if err := fs.Parse(nil); err != nil {
+		t.Fatal(err)
+	}
+	applyServeFitSplitChoice(sf, &fitplan.SplitReport{
+		Chosen: &fitplan.SplitRow{
+			Mode:       fitplan.SplitExpert,
+			Devices:    4,
+			Offload:    fitplan.OffloadCPU,
+			Executable: false,
+		},
+	})
+	if *sf.expertParallel != 1 || *sf.cpuOffloadExperts {
+		t.Fatalf("non-executable choice mutated flags: ep=%d cpuOffload=%v", *sf.expertParallel, *sf.cpuOffloadExperts)
+	}
+
+	applyServeFitSplitChoice(sf, &fitplan.SplitReport{
+		Chosen: &fitplan.SplitRow{
+			Mode:       fitplan.SplitExpert,
+			Devices:    4,
+			Offload:    fitplan.OffloadCPU,
+			Executable: true,
+		},
+	})
+	if *sf.expertParallel != 4 || !*sf.cpuOffloadExperts {
+		t.Fatalf("executable choice not applied: ep=%d cpuOffload=%v", *sf.expertParallel, *sf.cpuOffloadExperts)
+	}
+}

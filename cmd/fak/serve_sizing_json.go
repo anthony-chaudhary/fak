@@ -82,6 +82,7 @@ type serveSizingArtifact struct {
 	Pools                       []serveSizingPool      `json:"pools"`
 	Warnings                    []string               `json:"warnings"`
 	FitPlan                     *fitplan.Report        `json:"fit_plan,omitempty"`
+	FitSplit                    *fitplan.SplitReport   `json:"fit_split,omitempty"`
 	// FitAuto is the T04 joint-search result, present only with --fit auto: the
 	// chosen ctx x KV-dtype x slots row (or the typed refusal) against the stated
 	// workload and SLO, priced on the same header-derived inputs as FitPlan.
@@ -249,7 +250,7 @@ func buildServeSizingArtifact(ws *ggufload.WeightSource, be compute.Backend, cpu
 		armLabel = "cpu-resident-pq2_0"
 	}
 	embed, q4kOpts := serveFitPlanEmbed(ws, be, selectedArm, cpuOffloadActive, model, fit)
-	fitPlan := buildServeSizingFitPlan(ws, be, serveFitPlanSizing{
+	sizing := serveFitPlanSizing{
 		weights:    weights,
 		embed:      embed,
 		q4kOpts:    q4kOpts,
@@ -257,7 +258,9 @@ func buildServeSizingArtifact(ws *ggufload.WeightSource, be compute.Backend, cpu
 		hostFit:    hostFit,
 		resolution: resolution,
 		arm:        armLabel,
-	})
+	}
+	fitPlan := buildServeSizingFitPlan(ws, be, sizing)
+	fitSplit := buildServeSizingFitSplit(ws, be, sizing)
 	return serveSizingArtifact{
 		Version:                     serveSizingVersion,
 		Model:                       model,
@@ -272,6 +275,7 @@ func buildServeSizingArtifact(ws *ggufload.WeightSource, be compute.Backend, cpu
 		Pools:                       pools,
 		Warnings:                    warnings,
 		FitPlan:                     fitPlan,
+		FitSplit:                    fitSplit,
 	}, nil
 }
 
@@ -413,6 +417,76 @@ func buildServeSizingFitPlan(ws *ggufload.WeightSource, be compute.Backend, in s
 		Pins:        pins,
 		Candidates:  fitplan.BuildCandidates(tiers, res.ResolvedTokens, pins.ContextTokens),
 	})
+	return &rep
+}
+
+var (
+	serveCUDADeviceCount = compute.CUDADeviceCount
+	serveCUDAPeerAccess  = compute.CUDAPeerAccess
+)
+
+func serveFitPlanInterconnect(be compute.Backend) fitplan.Interconnect {
+	ic := fitplan.Interconnect{
+		Devices:    1,
+		Executable: fitplan.ServeExecutableSplits(),
+	}
+	if be == nil || ggufload.BackendSharesHostRAM(be) {
+		return ic
+	}
+	n, err := serveCUDADeviceCount()
+	if err != nil || n <= 0 {
+		return ic
+	}
+	ic.Devices = n
+	if n > 1 {
+		if ok, perr := serveCUDAPeerAccess(0, 1); perr == nil && ok {
+			ic.P2PBytesPerSec = 25.6e9
+		}
+	}
+	return ic
+}
+
+func buildServeSizingFitSplit(ws *ggufload.WeightSource, be compute.Backend, in serveFitPlanSizing) *fitplan.SplitReport {
+	if ws == nil {
+		return nil
+	}
+	res := in.resolution
+	if res.ResolvedTokens <= 0 {
+		return nil
+	}
+	m, err := ws.FitPlanModel(in.embed, in.q4kOpts...)
+	cfg, cfgErr := ws.File.Config()
+	if err != nil || cfgErr != nil {
+		return nil
+	}
+	cur := serveKVPrecision()
+	other := compute.KVPrecisionQ8
+	if cur == compute.KVPrecisionQ8 {
+		other = compute.KVPrecisionF32
+	}
+	curCSC, otherCSC := cfg.ContextSizeConfigWithPrecision(cur), cfg.ContextSizeConfigWithPrecision(other)
+	tiers := []fitplan.KVTier{
+		{Precision: curCSC.KV.Precision.String(), Context: curCSC},
+		{Precision: otherCSC.KV.Precision.String(), Context: otherCSC},
+	}
+	hw := serveFitPlanHardware(be, in.sizingFit, in.hostFit)
+	hw.Peaks, _ = fitplan.DevicePeaks(serveFitPlanArch(be))
+	var pins fitplan.Pins
+	if strings.TrimSpace(os.Getenv("FAK_UP_KV_PRECISION")) != "" {
+		pins.KVPrecision = tiers[0].Precision
+	}
+	if res.Source == "explicit" {
+		pins.ContextTokens = res.RequestedTokens
+	}
+	rep := fitplan.PlanSplit(fitplan.Input{
+		Model:       m,
+		Weights:     in.weights,
+		Hardware:    hw,
+		Workload:    fitplan.DefaultWorkload(),
+		Calibration: resolveServeCalibration(be, m, in.arm),
+		Pins:        pins,
+		Candidates:  fitplan.BuildCandidates(tiers, res.ResolvedTokens, pins.ContextTokens),
+	}, serveFitPlanInterconnect(be))
 	return &rep
 }
 

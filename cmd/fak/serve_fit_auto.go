@@ -159,6 +159,58 @@ func buildServeSizingFitAuto(ws *ggufload.WeightSource, be compute.Backend, cpuO
 	return &rep, nil
 }
 
+func buildServeSizingFitSplitForAuto(ws *ggufload.WeightSource, be compute.Backend, cpuOffloadExperts bool, requestedNativeContextTokens int, model string, req serveFitAutoRequest) (*fitplan.SplitReport, error) {
+	pq2Checkpoint := servePQ2Artifact(ggufload.ClassifyTensorQuant(ws.File.Tensors))
+	useMetal := be == nil && !pq2Checkpoint && serveMetalAvailable()
+	selectedArm := resolveServeNativeContextLoadArm(ws, be, cpuOffloadExperts, useMetal)
+	cpuOffloadActive := false
+	if be != nil && cpuOffloadExperts {
+		if ok, err := serveArtifactCPUOffloadExperts(ws); ok && err == nil {
+			cpuOffloadActive = true
+		}
+	}
+	weights, fit, err := serveNativeContextSizingInputs(ws, be, cpuOffloadExperts, useMetal, 1, 0, model)
+	if err != nil {
+		return nil, err
+	}
+	resolution, _, _, err := resolveServeNativeContextBudget(ws, be, weights, fit, requestedNativeContextTokens)
+	if err != nil {
+		return nil, err
+	}
+	armLabel := serveSizingArmForSelected(be, cpuOffloadActive, useMetal, selectedArm)
+	if pq2Checkpoint && be == nil && selectedArm == serveLoadArmResidentQ4K {
+		armLabel = "cpu-resident-pq2_0"
+	}
+	embed, q4kOpts := serveFitPlanEmbed(ws, be, selectedArm, cpuOffloadActive, model, fit)
+	hostTotal, hostFree, hostKnown := compute.HostSystemMemoryInfo()
+	hostFit := serveHostFitBudgetFromReported(hostTotal, hostFree, hostKnown, nil)
+	if be == nil {
+		hostFit = fit
+	}
+	return buildServeSizingFitSplit(ws, be, serveFitPlanSizing{
+		weights:    weights,
+		embed:      embed,
+		q4kOpts:    q4kOpts,
+		sizingFit:  fit,
+		hostFit:    hostFit,
+		resolution: resolution,
+		arm:        armLabel,
+	}), nil
+}
+
+func applyServeFitSplitChoice(sf *serveFlags, splitRep *fitplan.SplitReport) {
+	if sf == nil || splitRep == nil || splitRep.Chosen == nil || !splitRep.Chosen.Executable {
+		return
+	}
+	ch := splitRep.Chosen
+	if ch.Mode == fitplan.SplitExpert && ch.Devices > 1 && sf.expertParallel != nil && !sf.isExplicitFlag("expert-parallel") {
+		*sf.expertParallel = ch.Devices
+	}
+	if ch.Offload == fitplan.OffloadCPU && sf.cpuOffloadExperts != nil && !sf.isExplicitFlag("cpu-offload-experts") {
+		*sf.cpuOffloadExperts = true
+	}
+}
+
 // applyServeFitAutoChoice writes the chosen row back onto the boot config for
 // every axis the operator did NOT pin: the explicit flag wins, the search fills
 // the rest. Pinned axes are left byte-for-byte as the operator set them.
@@ -263,5 +315,12 @@ func runServeFitAutoLive(sf *serveFlags) {
 		fmt.Fprintln(os.Stderr, "fak serve: --fit auto: weights exceed the device pool; proceeding on the tiered placement")
 	default:
 		applyServeFitAutoChoice(sf, rep, pins)
+	}
+	if splitRep, serr := buildServeSizingFitSplitForAuto(ws, be, *sf.cpuOffloadExperts, *sf.nativeContextTokens, *sf.ggufPath, req); serr == nil && splitRep != nil {
+		if splitRep.Chosen != nil {
+			fmt.Fprintf(os.Stderr, "fak serve --fit auto: split mode=%s devices=%d offload=%s executable=%v ~%.1f tok/s\n",
+				splitRep.Chosen.Mode, splitRep.Chosen.Devices, splitRep.Chosen.Offload, splitRep.Chosen.Executable, splitRep.Chosen.DecodeTokSAggregate)
+		}
+		applyServeFitSplitChoice(sf, splitRep)
 	}
 }
