@@ -1386,7 +1386,7 @@ func TestDisambiguationRelevantInspectsAllPathsAndLandIsolated(t *testing.T) {
 			},
 			{
 				name:  "direct catalog path after irrelevant entries",
-				paths: []string{"internal/compute/cuda/qwen35_gdn.cuh", "tools/concept_disambiguation_scorecard.py"},
+				paths: []string{"internal/compute/cuda/qwen35_gdn.cuh", "docs/fak/concept-glossary.md"},
 				want:  true,
 			},
 			{
