@@ -380,6 +380,64 @@ func TestMissionWriteSetEnforcement(t *testing.T) {
 			t.Fatalf("ToolCall.Meta write_set denied target: got kind=%v reason=%v, want Deny with ReasonMissionWriteSetViolation", v4bDeny.Kind, v4bDeny.Reason)
 		}
 	})
+
+	t.Run("MalformedMetadataFailsClosedAndAbsentAllows", func(t *testing.T) {
+		ctx := context.Background()
+		a := New(basePolicy)
+
+		vAbsent := a.Adjudicate(ctx, &abi.ToolCall{
+			Tool: "Edit",
+			Args: abi.Ref{Kind: abi.RefInline, Inline: []byte(`{"filePath":"any.txt"}`)},
+		})
+		if vAbsent.Kind != abi.VerdictAllow {
+			t.Fatalf("absent mission metadata: got kind=%v reason=%v, want VerdictAllow", vAbsent.Kind, vAbsent.Reason)
+		}
+
+		vValidBracketed := a.Adjudicate(ctx, &abi.ToolCall{
+			Tool: "Edit",
+			Args: abi.Ref{Kind: abi.RefInline, Inline: []byte(`{"filePath":"ok.txt"}`)},
+			Meta: map[string]string{
+				"write_set": `["ok.txt"]`,
+			},
+		})
+		if vValidBracketed.Kind != abi.VerdictAllow {
+			t.Fatalf("valid bracketed write_set: got kind=%v reason=%v, want VerdictAllow", vValidBracketed.Kind, vValidBracketed.Reason)
+		}
+
+		malformedCases := []struct {
+			name string
+			meta map[string]string
+		}{
+			{
+				name: "malformed_json_mission_contract",
+				meta: map[string]string{"mission_contract": `{"write_set":["a.txt"`},
+			},
+			{
+				name: "malformed_unclosed_bracket_write_set",
+				meta: map[string]string{"write_set": `["a.txt"`},
+			},
+			{
+				name: "malformed_json_bracket_write_set",
+				meta: map[string]string{"write_set": `[not-json]`},
+			},
+			{
+				name: "malformed_unclosed_bracket_extract_into",
+				meta: map[string]string{"extract_into": `["dir"`},
+			},
+		}
+		for _, tc := range malformedCases {
+			t.Run(tc.name, func(t *testing.T) {
+				v := a.Adjudicate(ctx, &abi.ToolCall{
+					Tool: "Edit",
+					Args: abi.Ref{Kind: abi.RefInline, Inline: []byte(`{"filePath":"a.txt"}`)},
+					Meta: tc.meta,
+				})
+				if v.Kind != abi.VerdictDeny || v.Reason != abi.ReasonMalformed {
+					t.Fatalf("%s: got kind=%v reason=%v (%s), want VerdictDeny with ReasonMalformed", tc.name, v.Kind, v.Reason, abi.ReasonName(v.Reason))
+				}
+			})
+		}
+	})
 }
 
 func TestMissionWriteHelpers(t *testing.T) {

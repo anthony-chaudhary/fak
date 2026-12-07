@@ -30,6 +30,60 @@ var (
 	configuredDBHostsSet = map[string]bool{}
 )
 
+type DBFenceConfig struct {
+	AllowedHosts []string
+}
+
+type DBFence struct {
+	allowedHosts map[string]bool
+}
+
+func init() {
+	if env := os.Getenv("FAK_ALLOWED_DB_HOSTS"); env != "" {
+		AllowDBHost(strings.Split(env, ",")...)
+	}
+}
+
+func DefaultDBFenceConfig() DBFenceConfig {
+	return DBFenceConfig{AllowedHosts: AllowedDBHosts()}
+}
+
+func NewDBFence(cfg DBFenceConfig) *DBFence {
+	allowed := make(map[string]bool, len(cfg.AllowedHosts))
+	for _, h := range cfg.AllowedHosts {
+		if ch := cleanHost(h); ch != "" {
+			allowed[ch] = true
+		}
+	}
+	return &DBFence{allowedHosts: allowed}
+}
+
+func (f *DBFence) IsAllowedHost(host string) bool {
+	h := cleanHost(host)
+	if h == "" {
+		return false
+	}
+	if defaultLoopbackHosts[h] {
+		return true
+	}
+	if f == nil {
+		return false
+	}
+	return f.allowedHosts[h]
+}
+
+func (f *DBFence) ClassifyDestination(tool string, args map[string]any, envCtx map[string]string) (string, bool, string) {
+	return classifyDatabaseDestination(tool, args, envCtx, f.IsAllowedHost)
+}
+
+func (f *DBFence) CheckDestination(tool string, args map[string]any) error {
+	host, blocked, reason := f.ClassifyDestination(tool, args, nil)
+	if blocked {
+		return fmt.Errorf("%w: remote database host %q is refused by production connection fence (reason=%s)", ErrProductionDBBlock, host, reason)
+	}
+	return nil
+}
+
 // AllowDBHost explicitly whitelists database host identifiers (e.g. container service aliases).
 func AllowDBHost(hosts ...string) {
 	allowedDBHostsMu.Lock()
@@ -91,12 +145,11 @@ func cleanHost(host string) string {
 	return strings.Trim(h, "[]")
 }
 
-// IsLocalDBHost reports whether a database host is a permitted local development endpoint.
 func IsLocalDBHost(host string) bool {
-	return isAllowedDBHost(host, nil)
+	return isDefaultAllowedDBHost(host)
 }
 
-func isAllowedDBHost(host string, extraAllowed []string) bool {
+func isDefaultAllowedDBHost(host string) bool {
 	h := cleanHost(host)
 	if h == "" {
 		return false
@@ -104,25 +157,10 @@ func isAllowedDBHost(host string, extraAllowed []string) bool {
 	if defaultLoopbackHosts[h] {
 		return true
 	}
-	for _, a := range extraAllowed {
-		if cleanHost(a) == h {
-			return true
-		}
-	}
 	allowedDBHostsMu.RLock()
 	allowed := configuredDBHostsSet[h]
 	allowedDBHostsMu.RUnlock()
-	if allowed {
-		return true
-	}
-	if env := os.Getenv("FAK_ALLOWED_DB_HOSTS"); env != "" {
-		for _, part := range strings.Split(env, ",") {
-			if cleanHost(part) == h {
-				return true
-			}
-		}
-	}
-	return false
+	return allowed
 }
 
 var (
@@ -147,97 +185,64 @@ func hasExplicitHostInCmd(cmd string) bool {
 	return cliHostRE.MatchString(cmd) || dbEnvVarRE.MatchString(cmd) || dbURLRE.MatchString(cmd)
 }
 
-func extractExtraAllowed(args map[string]any) []string {
-	var out []string
-	for _, k := range []string{"allowed_db_hosts", "allowed_hosts", "db_allowed_hosts"} {
-		v, ok := args[k]
-		if !ok || v == nil {
-			continue
-		}
-		switch val := v.(type) {
-		case []string:
-			out = append(out, val...)
-		case []any:
-			for _, item := range val {
-				if s, ok := item.(string); ok && s != "" {
-					out = append(out, s)
-				}
-			}
-		case string:
-			for _, item := range strings.Split(val, ",") {
-				s := strings.TrimSpace(item)
-				if s != "" {
-					out = append(out, s)
-				}
-			}
-		}
-	}
-	return out
-}
-
-// ClassifyDatabaseDestination inspects tool arguments or command text for database connection endpoints.
-// If a non-local/production destination is detected, it returns the target host, true, and the refusal reason.
 func ClassifyDatabaseDestination(tool string, args map[string]any) (string, bool, string) {
 	return ClassifyDatabaseDestinationWithContext(tool, args, nil)
 }
 
-// ClassifyDBDestination is an alias for ClassifyDatabaseDestination.
 func ClassifyDBDestination(tool string, args map[string]any) (string, bool, string) {
 	return ClassifyDatabaseDestinationWithContext(tool, args, nil)
 }
 
-// ClassifyDatabaseDestinationWithContext inspects tool arguments, command text, and environment context
-// for database connection endpoints.
-func ClassifyDatabaseDestinationWithContext(tool string, args map[string]any, envCtx map[string]string) (string, bool, string) {
-	extraAllowed := extractExtraAllowed(args)
+func ClassifyDatabaseDestinationWithConfig(tool string, args map[string]any, envCtx map[string]string, cfg DBFenceConfig) (string, bool, string) {
+	return NewDBFence(cfg).ClassifyDestination(tool, args, envCtx)
+}
 
-	// 1. Inspect structured connection arguments in args
+func ClassifyDatabaseDestinationWithContext(tool string, args map[string]any, envCtx map[string]string) (string, bool, string) {
+	return classifyDatabaseDestination(tool, args, envCtx, isDefaultAllowedDBHost)
+}
+
+func classifyDatabaseDestination(tool string, args map[string]any, envCtx map[string]string, isAllowed func(string) bool) (string, bool, string) {
 	for _, key := range []string{"database_url", "db_url", "connection_string", "url", "endpoint", "postgres_url", "DATABASE_URL", "POSTGRES_URL"} {
 		if val, ok := args[key]; ok {
 			if s, ok := val.(string); ok && s != "" {
-				if host, blocked := checkDBConnectionString(s, extraAllowed); blocked {
+				if host, blocked := checkDBConnectionString(s, isAllowed); blocked {
 					return host, true, ReasonProductionDBBlock
 				}
 			}
 		}
 	}
 
-	// 2. Inspect direct host arguments in args
 	for _, key := range []string{"host", "hostname", "db_host", "pghost", "pghostaddr", "mysql_host", "PGHOST", "PGHOSTADDR", "MYSQL_HOST"} {
 		if val, ok := args[key]; ok {
 			if s, ok := val.(string); ok && s != "" {
 				h := cleanHost(s)
-				if h != "" && !isAllowedDBHost(h, extraAllowed) {
+				if h != "" && !isAllowed(h) {
 					return s, true, ReasonProductionDBBlock
 				}
 			}
 		}
 	}
 
-	// 2b. Inspect PGDATABASE if it carries a connection URL
 	for _, key := range []string{"pgdatabase", "PGDATABASE"} {
 		if val, ok := args[key]; ok {
 			if s, ok := val.(string); ok && strings.Contains(s, "://") {
-				if host, blocked := checkDBConnectionString(s, extraAllowed); blocked {
+				if host, blocked := checkDBConnectionString(s, isAllowed); blocked {
 					return host, true, ReasonProductionDBBlock
 				}
 			}
 		}
 	}
 
-	// 3. Inspect environment maps or slices embedded in args
 	for _, envKey := range []string{"env", "environment", "env_vars", "envvars"} {
 		if rawEnv, ok := args[envKey]; ok && rawEnv != nil {
-			if host, blocked := checkEmbeddedEnv(rawEnv, extraAllowed); blocked {
+			if host, blocked := checkEmbeddedEnv(rawEnv, isAllowed); blocked {
 				return host, true, ReasonProductionDBBlock
 			}
 		}
 	}
 
-	// 4. Inspect command text for CLI flags, inline env vars, or inline connection URLs
 	cmd := extractCommandString(args)
 	if cmd != "" {
-		// 4a. Environment variables in command string (e.g. export PGHOST=..., PGHOST=... psql)
 		for _, m := range dbEnvVarRE.FindAllStringSubmatch(cmd, -1) {
 			if len(m) > 1 {
 				varName := strings.ToUpper(m[1])
@@ -253,16 +258,16 @@ func ClassifyDatabaseDestinationWithContext(tool string, args map[string]any, en
 					switch varName {
 					case "PGHOST", "PGHOSTADDR", "MYSQL_HOST":
 						h := cleanHost(val)
-						if h != "" && !isAllowedDBHost(h, extraAllowed) {
+						if h != "" && !isAllowed(h) {
 							return h, true, ReasonProductionDBBlock
 						}
 					case "DATABASE_URL", "POSTGRES_URL":
-						if host, blocked := checkDBConnectionString(val, extraAllowed); blocked {
+						if host, blocked := checkDBConnectionString(val, isAllowed); blocked {
 							return host, true, ReasonProductionDBBlock
 						}
 					case "PGDATABASE":
 						if strings.Contains(val, "://") {
-							if host, blocked := checkDBConnectionString(val, extraAllowed); blocked {
+							if host, blocked := checkDBConnectionString(val, isAllowed); blocked {
 								return host, true, ReasonProductionDBBlock
 							}
 						}
@@ -271,30 +276,27 @@ func ClassifyDatabaseDestinationWithContext(tool string, args map[string]any, en
 			}
 		}
 
-		// 4b. URLs in command line
 		for _, m := range dbURLRE.FindAllStringSubmatch(cmd, -1) {
 			if len(m) > 0 {
-				if host, blocked := checkDBConnectionString(m[0], extraAllowed); blocked {
+				if host, blocked := checkDBConnectionString(m[0], isAllowed); blocked {
 					return host, true, ReasonProductionDBBlock
 				}
 			}
 		}
 
-		// 4c. CLI host flag (-h or --host)
 		for _, m := range cliHostRE.FindAllStringSubmatch(cmd, -1) {
 			if len(m) > 1 {
 				host := strings.Trim(m[1], `"'`)
 				h := cleanHost(host)
-				if h != "" && !isAllowedDBHost(h, extraAllowed) {
+				if h != "" && !isAllowed(h) {
 					return host, true, ReasonProductionDBBlock
 				}
 			}
 		}
 	}
 
-	// 5. Inspect environment context before permitting database executions
 	if isDBExecution(tool, cmd) && !hasExplicitHostInCmd(cmd) {
-		if host, blocked := checkContextEnv(envCtx, extraAllowed); blocked {
+		if host, blocked := checkContextEnv(envCtx, isAllowed); blocked {
 			return host, true, ReasonProductionDBBlock
 		}
 	}
@@ -302,18 +304,18 @@ func ClassifyDatabaseDestinationWithContext(tool string, args map[string]any, en
 	return "", false, ""
 }
 
-func checkEmbeddedEnv(raw any, extraAllowed []string) (string, bool) {
+func checkEmbeddedEnv(raw any, isAllowed func(string) bool) (string, bool) {
 	switch env := raw.(type) {
 	case map[string]string:
 		for k, v := range env {
-			if h, blocked := checkEnvKeyValue(k, v, extraAllowed); blocked {
+			if h, blocked := checkEnvKeyValue(k, v, isAllowed); blocked {
 				return h, true
 			}
 		}
 	case map[string]any:
 		for k, v := range env {
 			if s, ok := v.(string); ok {
-				if h, blocked := checkEnvKeyValue(k, s, extraAllowed); blocked {
+				if h, blocked := checkEnvKeyValue(k, s, isAllowed); blocked {
 					return h, true
 				}
 			}
@@ -321,7 +323,7 @@ func checkEmbeddedEnv(raw any, extraAllowed []string) (string, bool) {
 	case []string:
 		for _, entry := range env {
 			if k, v, ok := parseEnvEntry(entry); ok {
-				if h, blocked := checkEnvKeyValue(k, v, extraAllowed); blocked {
+				if h, blocked := checkEnvKeyValue(k, v, isAllowed); blocked {
 					return h, true
 				}
 			}
@@ -330,7 +332,7 @@ func checkEmbeddedEnv(raw any, extraAllowed []string) (string, bool) {
 		for _, item := range env {
 			if entry, ok := item.(string); ok {
 				if k, v, ok := parseEnvEntry(entry); ok {
-					if h, blocked := checkEnvKeyValue(k, v, extraAllowed); blocked {
+					if h, blocked := checkEnvKeyValue(k, v, isAllowed); blocked {
 						return h, true
 					}
 				}
@@ -348,7 +350,7 @@ func parseEnvEntry(entry string) (string, string, bool) {
 	return strings.TrimSpace(entry[:idx]), strings.TrimSpace(entry[idx+1:]), true
 }
 
-func checkEnvKeyValue(key, val string, extraAllowed []string) (string, bool) {
+func checkEnvKeyValue(key, val string, isAllowed func(string) bool) (string, bool) {
 	uk := strings.ToUpper(strings.TrimSpace(key))
 	v := strings.TrimSpace(val)
 	if v == "" {
@@ -357,16 +359,16 @@ func checkEnvKeyValue(key, val string, extraAllowed []string) (string, bool) {
 	switch uk {
 	case "PGHOST", "PGHOSTADDR", "MYSQL_HOST":
 		h := cleanHost(v)
-		if h != "" && !isAllowedDBHost(h, extraAllowed) {
+		if h != "" && !isAllowed(h) {
 			return h, true
 		}
 	case "DATABASE_URL", "POSTGRES_URL":
-		if host, blocked := checkDBConnectionString(v, extraAllowed); blocked {
+		if host, blocked := checkDBConnectionString(v, isAllowed); blocked {
 			return host, true
 		}
 	case "PGDATABASE":
 		if strings.Contains(v, "://") {
-			if host, blocked := checkDBConnectionString(v, extraAllowed); blocked {
+			if host, blocked := checkDBConnectionString(v, isAllowed); blocked {
 				return host, true
 			}
 		}
@@ -374,7 +376,7 @@ func checkEnvKeyValue(key, val string, extraAllowed []string) (string, bool) {
 	return "", false
 }
 
-func checkContextEnv(envCtx map[string]string, extraAllowed []string) (string, bool) {
+func checkContextEnv(envCtx map[string]string, isAllowed func(string) bool) (string, bool) {
 	lookup := func(k string) string {
 		if envCtx != nil {
 			if v, ok := envCtx[k]; ok {
@@ -390,14 +392,14 @@ func checkContextEnv(envCtx map[string]string, extraAllowed []string) (string, b
 	for _, k := range []string{"PGHOST", "PGHOSTADDR", "MYSQL_HOST"} {
 		if val := lookup(k); val != "" {
 			h := cleanHost(val)
-			if h != "" && !isAllowedDBHost(h, extraAllowed) {
+			if h != "" && !isAllowed(h) {
 				return h, true
 			}
 		}
 	}
 	for _, k := range []string{"DATABASE_URL", "POSTGRES_URL"} {
 		if val := lookup(k); val != "" {
-			if host, blocked := checkDBConnectionString(val, extraAllowed); blocked {
+			if host, blocked := checkDBConnectionString(val, isAllowed); blocked {
 				return host, true
 			}
 		}
@@ -405,7 +407,6 @@ func checkContextEnv(envCtx map[string]string, extraAllowed []string) (string, b
 	return "", false
 }
 
-// CheckDBDestination validates that database targets in the tool call remain strictly local.
 func CheckDBDestination(tool string, args map[string]any) error {
 	host, blocked, reason := ClassifyDBDestination(tool, args)
 	if blocked {
@@ -414,41 +415,37 @@ func CheckDBDestination(tool string, args map[string]any) error {
 	return nil
 }
 
-// CheckDBFence validates that database targets in the tool call remain strictly local.
 func CheckDBFence(tool string, args map[string]any) error {
 	return CheckDBDestination(tool, args)
 }
 
-func checkDBConnectionString(raw string, extraAllowed []string) (string, bool) {
+func checkDBConnectionString(raw string, isAllowed func(string) bool) (string, bool) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
 		return "", false
 	}
 
-	// Handle host=... in key-value connection strings (libpq format)
 	if strings.Contains(raw, "host=") {
 		for _, part := range strings.Fields(raw) {
 			if strings.HasPrefix(strings.ToLower(part), "host=") {
 				h := cleanHost(part[5:])
-				if h != "" && !isAllowedDBHost(h, extraAllowed) {
+				if h != "" && !isAllowed(h) {
 					return h, true
 				}
 			}
 		}
 	}
 
-	// Try standard url.Parse first
 	if u, err := url.Parse(raw); err == nil && u.Hostname() != "" {
 		h := cleanHost(u.Hostname())
 		if h != "" {
-			if !isAllowedDBHost(h, extraAllowed) {
+			if !isAllowed(h) {
 				return h, true
 			}
 			return h, false
 		}
 	}
 
-	// Fallback slicing for custom/unparseable URI formats
 	idx := strings.Index(raw, "://")
 	if idx == -1 {
 		return "", false
@@ -467,7 +464,7 @@ func checkDBConnectionString(raw string, extraAllowed []string) (string, bool) {
 	if h == "" {
 		return "", false
 	}
-	if !isAllowedDBHost(h, extraAllowed) {
+	if !isAllowed(h) {
 		return h, true
 	}
 	return h, false

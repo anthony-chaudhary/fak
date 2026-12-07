@@ -3,6 +3,7 @@ package adjudicator
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
@@ -64,18 +65,14 @@ func MissionContractFromContext(ctx context.Context) *MissionContract {
 	return nil
 }
 
-// resolveMissionContract discovers the active mission contract for a tool call (#12276).
-// It checks in precedence order:
-// 1. ToolCall.Meta ("mission_contract" JSON, or "write_set" / "extract_into" lists)
-// 2. Request context (via MissionContractFromContext)
-// 3. Adjudicator instance default (via GetMissionContract)
-func (a *Adjudicator) resolveMissionContract(ctx context.Context, c *abi.ToolCall) *MissionContract {
+func (a *Adjudicator) resolveMissionContract(ctx context.Context, c *abi.ToolCall) (*MissionContract, error) {
 	if c != nil && c.Meta != nil {
 		if raw, ok := c.Meta["mission_contract"]; ok && raw != "" {
 			var mc MissionContract
-			if err := json.Unmarshal([]byte(raw), &mc); err == nil {
-				return &mc
+			if err := json.Unmarshal([]byte(raw), &mc); err != nil {
+				return nil, fmt.Errorf("malformed mission_contract metadata: %w", err)
 			}
+			return &mc, nil
 		}
 		wsRaw, hasWS := c.Meta["write_set"]
 		if !hasWS {
@@ -86,16 +83,17 @@ func (a *Adjudicator) resolveMissionContract(ctx context.Context, c *abi.ToolCal
 			eiRaw, hasEI = c.Meta["mission_extract_into"]
 		}
 		if hasWS || hasEI {
-			parseList := func(val string) []string {
+			parseList := func(field, val string) ([]string, error) {
 				val = strings.TrimSpace(val)
 				if val == "" {
-					return nil
+					return nil, nil
 				}
-				if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
+				if strings.HasPrefix(val, "[") {
 					var list []string
-					if err := json.Unmarshal([]byte(val), &list); err == nil {
-						return list
+					if err := json.Unmarshal([]byte(val), &list); err != nil {
+						return nil, fmt.Errorf("malformed %s metadata: %w", field, err)
 					}
+					return list, nil
 				}
 				var list []string
 				for _, item := range strings.Split(val, ",") {
@@ -104,25 +102,44 @@ func (a *Adjudicator) resolveMissionContract(ctx context.Context, c *abi.ToolCal
 						list = append(list, item)
 					}
 				}
-				return list
+				return list, nil
+			}
+			ws, err := parseList("write_set", wsRaw)
+			if err != nil {
+				return nil, err
+			}
+			ei, err := parseList("extract_into", eiRaw)
+			if err != nil {
+				return nil, err
 			}
 			return &MissionContract{
-				WriteSet:    parseList(wsRaw),
-				ExtractInto: parseList(eiRaw),
-			}
+				WriteSet:    ws,
+				ExtractInto: ei,
+			}, nil
 		}
 	}
 	if ctx != nil {
 		if mc := MissionContractFromContext(ctx); mc != nil {
-			return mc
+			return mc, nil
 		}
 	}
-	return a.GetMissionContract()
+	return a.GetMissionContract(), nil
 }
 
-// missionWriteSetVerdict enforces dynamic mission write-set and asymmetric directory extraction boundaries (#12276).
 func (a *Adjudicator) missionWriteSetVerdict(ctx context.Context, p Policy, c *abi.ToolCall, lowerTool string, args map[string]any) (abi.Verdict, bool) {
-	mc := a.resolveMissionContract(ctx, c)
+	mc, err := a.resolveMissionContract(ctx, c)
+	if err != nil {
+		return abi.Verdict{
+			Kind:    abi.VerdictDeny,
+			Reason:  abi.ReasonMalformed,
+			By:      "monitor/mission-writeset",
+			Payload: abi.WitnessPayload{Claim: err.Error()},
+			Meta: map[string]string{
+				"rule":        "mission_contract_malformed",
+				"description": err.Error(),
+			},
+		}, true
+	}
 	if mc == nil {
 		return abi.Verdict{}, false
 	}

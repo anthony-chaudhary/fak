@@ -383,13 +383,33 @@ func TestDBFenceWhitelisting(t *testing.T) {
 		t.Fatalf("expected postgres to be blocked after ResetAllowedDBHosts")
 	}
 
-	// Per-request whitelisting via tool args
-	argsWithAllow := map[string]any{
-		"command":          "psql postgres://user:pass@postgres:5432/app",
-		"allowed_db_hosts": []string{"postgres"},
+	for _, key := range []string{"allowed_db_hosts", "allowed_hosts", "db_allowed_hosts"} {
+		argsWithUntrustedAllow := map[string]any{
+			"command": "psql postgres://user:pass@postgres:5432/app",
+			key:       []string{"postgres"},
+		}
+		host, blocked, reason := ClassifyDBDestination("bash", argsWithUntrustedAllow)
+		if !blocked || host != "postgres" || reason != ReasonProductionDBBlock {
+			t.Fatalf("untrusted args[%q] bypassed db fence: host=%q blocked=%v reason=%q", key, host, blocked, reason)
+		}
 	}
-	if host, blocked, reason := ClassifyDBDestination("bash", argsWithAllow); blocked {
-		t.Fatalf("expected per-request allowed_db_hosts to permit postgres, got blocked: %s (%s)", host, reason)
+
+	fence := NewDBFence(DBFenceConfig{AllowedHosts: []string{"postgres"}})
+	if host, blocked, reason := fence.ClassifyDestination("bash", cmdPostgres, nil); blocked {
+		t.Fatalf("expected explicit DBFenceConfig to permit postgres, got blocked: %s (%s)", host, reason)
+	}
+	if err := fence.CheckDestination("bash", cmdPostgres); err != nil {
+		t.Fatalf("expected explicit DBFence.CheckDestination to permit postgres, got: %v", err)
+	}
+	argsBypassConfiguredFence := map[string]any{
+		"command":          "psql postgres://user:pass@prod-db.example.com:5432/app",
+		"allowed_db_hosts": []string{"prod-db.example.com"},
+	}
+	if host, blocked, reason := fence.ClassifyDestination("bash", argsBypassConfiguredFence, nil); !blocked || host != "prod-db.example.com" || reason != ReasonProductionDBBlock {
+		t.Fatalf("expected explicit DBFence to block prod-db.example.com despite untrusted args, got host=%q blocked=%v reason=%q", host, blocked, reason)
+	}
+	if host, blocked, reason := ClassifyDatabaseDestinationWithConfig("bash", cmdPostgres, nil, DBFenceConfig{AllowedHosts: []string{"postgres"}}); blocked {
+		t.Fatalf("expected ClassifyDatabaseDestinationWithConfig to permit postgres, got blocked: %s (%s)", host, reason)
 	}
 }
 
