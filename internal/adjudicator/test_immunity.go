@@ -575,17 +575,86 @@ func shellCreatesNewTestFile(args map[string]any, target string) bool {
 	if _, err := os.Stat(resolved); !os.IsNotExist(err) {
 		return false
 	}
-	if shellDestroysOrMoves(args) {
+	if cmd, _ := commandArg(args); !shellIsPlainFileCreation(cmd, target) {
 		return false
 	}
 	return !indexedOrUnknown(resolved)
 }
 
-var shellDestroyMovePattern = regexp.MustCompile(`(?i)(^|[\s;&|(])(rm|unlink|del|erase|rmdir|mv|move|rename|ren|git|remove-item|move-item|rename-item)([\s;&|)]|$)`)
+const shellCreateFile = `([\w./-]+)`
 
-func shellDestroysOrMoves(args map[string]any) bool {
-	cmd, _ := commandArg(args)
-	return shellDestroyMovePattern.MatchString(cmd)
+const shellCreateHeredoc = `(?:\s*<<-?\s*(?:'(\w+)'|"(\w+)"|(\w+)))?`
+
+const shellCreateArgs = "[^;&|<>`$()\\\\]*"
+
+var shellCreateRedirect = regexp.MustCompile(`^\s*(?:cat|echo|printf)(?:\s|$)` + shellCreateArgs + `>>?\s*` + shellCreateFile + shellCreateHeredoc + `\s*$`)
+
+var shellCreateTee = regexp.MustCompile(`^\s*tee\s+` + shellCreateFile + shellCreateHeredoc + `\s*$`)
+
+var shellCreatePipeTee = regexp.MustCompile(`^\s*(?:echo|printf)\s` + shellCreateArgs + `\|\s*tee\s+` + shellCreateFile + `\s*$`)
+
+func shellQuotesClosed(line string) bool {
+	var open rune
+	for _, r := range line {
+		switch {
+		case open == 0 && (r == '\'' || r == '"'):
+			open = r
+		case open == r:
+			open = 0
+		}
+	}
+	return open == 0
+}
+
+func shellIsPlainFileCreation(cmd, target string) bool {
+	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(cmd, "\r\n", "\n")), "\n")
+	if !shellQuotesClosed(lines[0]) {
+		return false
+	}
+	var m []string
+	for _, re := range []*regexp.Regexp{shellCreateRedirect, shellCreateTee, shellCreatePipeTee} {
+		if m = re.FindStringSubmatch(lines[0]); m != nil {
+			break
+		}
+	}
+	if m == nil {
+		return false
+	}
+	if !strings.EqualFold(path.Clean(filepath.ToSlash(m[1])), path.Clean(filepath.ToSlash(target))) {
+		return false
+	}
+	rest := lines[1:]
+	if len(m) > 4 {
+		delim, quoted := m[2], true
+		if delim == "" {
+			delim = m[3]
+		}
+		if delim == "" {
+			delim, quoted = m[4], false
+		}
+		if delim != "" {
+			end := -1
+			for i, l := range rest {
+				if strings.TrimSpace(l) == delim {
+					end = i
+					break
+				}
+				if !quoted && strings.ContainsAny(l, "$`\\") {
+					return false
+				}
+			}
+			if end < 0 {
+				return false
+			}
+			rest = rest[end+1:]
+		}
+	}
+	for _, l := range rest {
+		if strings.TrimSpace(l) != "" {
+			return false
+		}
+	}
+	return true
 }
 
 // HeadTrackedProbe reports whether the git HEAD tree of repoDir tracks the repo-relative

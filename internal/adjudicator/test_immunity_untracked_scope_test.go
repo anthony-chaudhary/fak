@@ -2,6 +2,7 @@ package adjudicator
 
 import (
 	"context"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,6 +184,22 @@ func TestImmunityShellTestCreationIsRetryableSteer(t *testing.T) {
 		"shell write of a NEW testdata file": `{"command":"echo {} > testdata/zz_authorship_probe.json"}`,
 		"shell delete of an EXISTING test":   `{"command":"rm decide_test.go"}`,
 	}
+	heredoc := "cat > zz_authorship_probe_new_test.go <<'EOF'\npackage adjudicator\nEOF\n"
+	for name, cmd := range map[string]string{
+		"create plus backtick-wrapped rm of an existing test": heredoc + "`echo rm` decide_test.go",
+		"create plus perl unlink of an existing test":         heredoc + "perl -e 'unlink q(decide_test.go)'",
+		"create plus python os.remove of an existing test":    heredoc + "python3 -c \"import os;os.remove('decide_test.go')\"",
+		"create plus find -delete of an existing test":        heredoc + "find . -name decide_test.go -delete",
+		"create plus command substitution rm":                 "cat > zz_authorship_probe_new_test.go $(rm decide_test.go) <<'EOF'\npackage adjudicator\nEOF",
+		"create plus chained rm after semicolon":              heredoc + ":; rm decide_test.go",
+		"tee truncating an existing test":                     "tee decide_test.go >zz_authorship_probe_new_test.go",
+		"create followed by a bare executable word":           "cat >zz_authorship_probe_new_test.go\nmake",
+		"unquoted heredoc body with command substitution":     "cat > zz_authorship_probe_new_test.go <<EOF\n$(rm decide_test.go)\nEOF",
+		"creation of a different file than the target":        "cat > decide_other_test.go zz_authorship_probe_new_test.go",
+	} {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		terminal[name] = string(raw)
+	}
 	for name, args := range terminal {
 		c := inlineCall("Bash", args)
 		c.Meta = map[string]string{"lane": "implementation"}
@@ -246,5 +263,56 @@ EOF"}`)
 	v := a.Adjudicate(context.Background(), c)
 	if v.Kind != abi.VerdictDeny || v.Disposition == "RETRYABLE" {
 		t.Fatalf("HEAD-tracked unindexed test: want terminal refusal, got %v disposition %q", v.Kind, v.Disposition)
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+// fak-test:justify why=regression when=changed:internal/adjudicator/test_immunity.go
+func TestImmunityShellSteerAdmitsPlainCreationShapes(t *testing.T) {
+	a := New(testImmunityBasePolicy())
+	authorshipProbeAbsent(t)
+	body := "\npackage adjudicator\nEOF"
+	shapes := map[string]string{
+		"quoted heredoc":   "cat > zz_authorship_probe_new_test.go <<'EOF'" + body,
+		"unquoted heredoc": "cat > zz_authorship_probe_new_test.go <<EOF" + body,
+		"tee heredoc":      "tee zz_authorship_probe_new_test.go <<'EOF'" + body,
+		"echo pipe tee":    "echo package adjudicator | tee zz_authorship_probe_new_test.go",
+		"printf redirect":  "printf 'package adjudicator' > zz_authorship_probe_new_test.go",
+	}
+	for name, cmd := range shapes {
+		raw, _ := json.Marshal(map[string]string{"command": cmd})
+		c := inlineCall("Bash", string(raw))
+		c.Meta = map[string]string{"lane": "implementation"}
+		v := a.Adjudicate(context.Background(), c)
+		if v.Kind != abi.VerdictDeny || v.Disposition != "RETRYABLE" {
+			t.Errorf("%s: want RETRYABLE steer, got %v disposition %q", name, v.Kind, v.Disposition)
+		}
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+// fak-test:justify why=regression when=changed:internal/adjudicator/test_immunity.go
+func TestShellIsPlainFileCreationRejectsLookalikes(t *testing.T) {
+	const target = "pkg/zz_new_test.go"
+	rejected := map[string]string{
+		"backslash-newline joins the terminator":           "cat > pkg/zz_new_test.go <<EOF\nE\\nOF\necho PWNED > pwned.txt\nEOF",
+		"verb with a suffix":                               "cat-evil --x > pkg/zz_new_test.go",
+		"verb with a dot suffix":                           "echo.sh > pkg/zz_new_test.go",
+		"verb with a path suffix":                          "printf/../../evil > pkg/zz_new_test.go",
+		"same base name in another directory":              "echo x > other/zz_new_test.go",
+		"parent directory spelling":                        "echo x > ../zz_new_test.go",
+		"quote opened on the redirect line spans the body": "cat \"x > pkg/zz_new_test.go <<'EOF'\n\" ; touch PWN\nEOF",
+		"quote spanning a command substitution":            "cat \"x > pkg/zz_new_test.go <<'EOF'\n$(touch PWN)\"\nEOF",
+		"backslash in the target token":                    "echo x > pkg\\zz_new_test.go",
+		"colon alternate data stream token":                "echo x > pkg/a.txt:zz_new_test.go",
+		"drive-relative token":                             "echo x > C:zz_new_test.go",
+	}
+	for name, cmd := range rejected {
+		if shellIsPlainFileCreation(cmd, target) {
+			t.Errorf("%s: must not read as plain creation of %s", name, target)
+		}
+	}
+	if !shellIsPlainFileCreation("cat > pkg/zz_new_test.go <<'EOF'\npackage x\nEOF", target) {
+		t.Errorf("control: plain quoted heredoc creation must be accepted")
 	}
 }
