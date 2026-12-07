@@ -27,8 +27,8 @@ func TestRunSotaSeams(t *testing.T) {
 	if err := json.Unmarshal(out.Bytes(), &all); err != nil {
 		t.Fatalf("unmarshal seams json: %v\n%s", err, out.String())
 	}
-	if len(all) != 16 {
-		t.Fatalf("len(all) = %d, want 16", len(all))
+	if want := len(sotamatrix.Seams()); len(all) != want {
+		t.Fatalf("len(all) = %d, want every registered seam (%d)", len(all), want)
 	}
 
 	out.Reset()

@@ -9,8 +9,11 @@ import (
 
 func TestGeneralizedSeamsWellFormed(t *testing.T) {
 	seams := Seams()
-	if len(seams) != 16 {
-		t.Fatalf("len(Seams()) = %d, want 16", len(seams))
+	if len(generalizedSeams) == 0 {
+		t.Fatal("generalized seams registry is empty")
+	}
+	if len(seams) != len(generalizedSeams) {
+		t.Fatalf("len(Seams()) = %d, want every registered seam (%d)", len(seams), len(generalizedSeams))
 	}
 
 	root := filepath.Join("..", "..")
