@@ -78,9 +78,7 @@ result out of context"; fak has no ambition to schedule batches across GPUs.
 The one place the layers touch is cost, and fak is honest about it: putting an adjudicator
 on the call path is not free. The measured guard tax is about **362 ns per decision**
 (in-process, Apple M3 Pro — no network hop), and the gateway/adjudication overhead converges
-toward roughly **3% at saturation**. That is the price of the boundary, and it is the shape
-of the product rather than a bug to hide: fak buys you governance for a few percent of
-throughput, it does not buy you throughput.
+toward roughly **3% at saturation** in a single run (Qwen3.6-27B, 8-GPU SGLang: fak-gateway 1,074.4 vs raw SGLang 1,103.2 completion tok/s at 128 concurrent requests; corrected 2026-12-07). That is the price of the boundary, and it is the shape of the product rather than a bug to hide. The gateway cost depends on load: at 8 concurrent requests the same run measured 249.6 vs 415.4 tok/s, and at 64 it measured 1,085.6 vs 1,451.6 tok/s, about 25% lower (corrected 2026-12-07: the few-percent figure holds only at saturation).
 
 ## Single binary vs a multi-process governance stack
 
@@ -138,15 +136,14 @@ This is a complement page, not a takedown, so the gaps belong on it:
   the in-kernel local-model path. When the model lives behind vLLM/SGLang, the engine owns
   the KV cache, so that evictor is a no-op by design — a quarantined result is still paged
   out before the model reads it. (Both fak and the engines do prefix caching; the honest
-  cross-worker delta is small and lives in the
+  cross-worker delta is a modeled token count (211.6K vs 174.1K prefill tokens at 4 workers on a 5-instance SWE-bench smoke test; no committed raw token-count file; not a timed run against vLLM or SGLang; corrected 2026-12-07) and lives in the
   [long-form comparison](../../fak-vs-alternatives-comparison.md), not here.)
 - **The novelty is assembly, not invention.** A 29-claim prior-art audit scored **0/29
   novel**. Every primitive fak uses — default-deny capability gates, KV reuse, audit
   journals — is established; the contribution is putting them in one in-process gate at the
   tool-call boundary. See [`CLAIMS.md`](../../../CLAIMS.md).
 
-Any performance figure lives in the deeper docs and is witnessed there (the tuned ~4.1×
-warm-cache reuse number, never a naive multiple). This page makes no new benchmark claim,
+Any performance figure lives in the deeper docs and is witnessed there (fak's own per-agent KV arm, 4,697 s vs 1,139 s fused on one session; not an external engine; corrected 2026-12-07; never a naive multiple). This page makes no new benchmark claim,
 no tokens/sec claim against a serving engine, and no market-adoption claim.
 
 ## Cross-references

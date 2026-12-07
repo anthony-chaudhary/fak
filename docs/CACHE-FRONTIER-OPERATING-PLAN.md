@@ -15,7 +15,7 @@ pointed at one product outcome:
 
 The risk this page addresses is simple: the repo already contains the pieces, but they
 are spread across benchmark packets, explainers, demos, scorecards, and operational
-runbooks. A large SOTA multi-agent reuse win can get treated like just another artifact
+runbooks. A large multi-agent reuse win (measured against fak's own arms, not a named SOTA system; corrected 2026-12-07) can get treated like just another artifact
 while lower-leverage hygiene work keeps moving. The rule here is that cache-frontier work
 is not done until it advances at least one of these product lanes:
 
@@ -47,7 +47,7 @@ subsystem but leaves no dogfood, demo, surface, or evidence belongs behind work 
 
 | Track | Current proof | Product surface today | Product gap |
 |---|---|---|---|
-| **Multi-agent reuse win** | [`SESSION-VALUE-STACK-RESULTS.md`](benchmarks/SESSION-VALUE-STACK-RESULTS.md) reports the 50-turn x 5-agent value stack: 60.3x vs naive, 4.1x vs tuned per-agent KV, with the baseline fence in the same doc. | `go run ./cmd/ctxdemo -bars`, `go run ./cmd/turntaxdemo -print`, and the benchmark authority row. | Make this the first cache demo story, not a buried benchmark packet. Tie every multi-agent dogfood run to a cache-value row and a demo/update artifact. |
+| **Multi-agent reuse win** | [`SESSION-VALUE-STACK-RESULTS.md`](benchmarks/SESSION-VALUE-STACK-RESULTS.md) reports the 50-turn x 5-agent value stack on Qwen2.5-1.5B Q8, Apple M3 Pro: fused 1,138.9 s vs fak's own per-agent KV arm 4,697.3 s (both live, serial decode baseline) and vs a computed naive stateless arm 68,726 s (anchor-scaled; corrected 2026-12-07 from "60.3x" and "4.1x", which are shape- and anchor-dependent), with the baseline fence in the same doc. | `go run ./cmd/ctxdemo -bars`, `go run ./cmd/turntaxdemo -print`, and the benchmark authority row. | Make this the first cache demo story, not a buried benchmark packet. Tie every multi-agent dogfood run to a cache-value row and a demo/update artifact. |
 | **O(1) context + query** | [`o1-context-window-economics.md`](explainers/o1-context-window-economics.md) gives the measured proxy-path crossover; `internal/ctxplan` keeps the lossless store plus bounded view; `contextq` and the MCP `fak_memory_query` surface expose query composition. | `go run ./cmd/ctxplandemo -selfcheck`, `go run ./cmd/memqdemo`, `fak_memory_query` through MCP/gateway. | Promote one operator-facing "ask the session memory" path that uses our own repo sessions, not only synthetic demos. |
 | **Provider-cache preservation** | `CLAIMS.md` entries for cache-prefix-preserving compaction and oversized result elision; [`cache-value-rollup.md`](cache-value-rollup.md) separates WITNESSED kernel reuse from OBSERVED dollar savings. | `fak manage`, `fak serve`, `fak nightrun score --json`, current-tree `fak cachevalue report --since YYYY-MM-DD` when that subcommand is available, and the **`--managed-cache` posture** (AUTO by default on API-key-billed Anthropic — upgrades the stable-prefix `cache_control` breakpoint to the 1h TTL tier; passive on subscription-OAuth/passthrough; startup banner + witness metric `fak_gateway_cache_ttl_upgrade_total`, epic #1844 C6). | Make the weekly cache-value card the default review artifact. Track 2 provider-dollar join must stay separate from Track 1 kernel reuse. |
 | **Addressable KV deletion/quarantine** | [`addressable-kv-cache.md`](explainers/addressable-kv-cache.md), `unseedemo`, `deletioncert`, and the KV-MMU claims prove poison/secret removal and deletion certificates under their stated witnesses. | `go run ./cmd/unseedemo -print`, `go run ./cmd/deletioncert -selfcheck`, context debugger. | Connect the deletion/quarantine demo to the O(1) context/query product so "remove this span, then query the surviving history" is a natural workflow. |
@@ -67,7 +67,7 @@ without blending their evidence planes.
 | **Cache demo front door** | [`run-the-demos.md#cache-frontier-walkthrough`](run-the-demos.md#cache-frontier-walkthrough) groups `ctxdemo -bars`, `turntaxdemo -print`, `ctxplandemo -selfcheck`, `memqdemo`, `unseedemo -print`, and the cache ledger into one local path. | Run the walkthrough on a clean machine and capture which commands pass, fail, or need a current-tree build. | A new user can run the cache story without reading five separate docs. |
 | **Dogfood ledger** | Keep `fak manage` / `fak serve` sessions writing cache-value rows and make the weekly review start from the ledger, not anecdotes. | `fak nightrun score --json` plus `fak cachevalue report --since <week>` on the current tree. | Each "cache is paying off" statement is backed by WITNESSED reuse or OBSERVED dollars, never a blended number. |
 | **O(1) query product** | Pick the one path we want agents to use first: MCP `fak_memory_query`, a `fak` CLI verb, or context debugger integration. | A real fak session image can be queried for "what changed / what matters / expand this ref" with a bounded resident view. | Our own agents can query their prior work instead of relying on a growing transcript or stale recall. |
-| **Multi-agent productization** | Treat the 50-turn x 5-agent result as the flagship value-stack, with tuned-baseline fence attached. | A recurring dogfood run records the same geometry class or explains why the shape differs. | The SOTA win appears in demos, status updates, and planning intake as a product lane, not only as a benchmark result. |
+| **Multi-agent productization** | Treat the 50-turn x 5-agent result as the flagship value-stack, with tuned-baseline fence attached. | A recurring dogfood run records the same geometry class or explains why the shape differs. | The reuse win appears in demos, status updates, and planning intake as a product lane, not only as a benchmark result. (Corrected 2026-12-07: "SOTA" removed; no named-engine comparison backs it.) |
 | **Salience guard** | Route cache-frontier tasks through this page during planning. | Each new issue/doc/update names which of Dogfood, Demo, Product surface, Evidence it moves. | Operational hygiene cannot silently outrank the cache frontier unless it unblocks one of the four lanes. |
 
 ## Intake rule for agents
@@ -117,7 +117,7 @@ thin Track-1 `run` evidence and the missing Track-2 provider-dollar ledger.
 
 ## Decision fences
 
-- Quote the 50-turn x 5-agent win only with its baseline: **60.3x vs naive and 4.1x vs tuned per-agent KV** are different claims.
+- Quote the 50-turn x 5-agent win only with its baseline and absolute times: **1,138.9 s fused vs 4,697.3 s fak per-agent KV (both live, serial decode) vs 68,726 s naive stateless (computed and scaled by a prefill anchor of 1.56; 45,023 s unanchored)** are different claims. Corrected 2026-12-07: a 2026-07-04 run at D=20, R=12 measured 920.7 s vs 865.4 s (1.06 ratio) with decode flat at 795.2 s vs 799.8 s, so the headline's decode-dominated gap is not reproduced at that shape.
 - Do not turn Track-1 kernel reuse into Track-2 dollar savings. A dollar claim needs the
   provider/billing join.
 - Do not call O(1) context a quality win until the task-success or faithfulness witness is

@@ -65,7 +65,7 @@ var cudaKernelProfileOn bool
 
 // graphEnabled gates the reusable CUDA-graph decode path (FAK_CUDA_GRAPH=1, or a host's
 // EnableCUDAGraph). The path ships: it instantiates one exec and patches each later token's
-// capture in with cudaGraphExecUpdate (7.5 -> 119-120 tok/s on SmolLM2-135M under WSL2,
+// capture in with cudaGraphExecUpdate (7.5 -> 119-120 tok/s on SmolLM2-135M under WSL2; no committed raw for either figure,
 // GPU.md §3b). It stays OFF by default until graph replay shows bit-exact parity and no
 // tok/s regression on CUDA 13.x hardware (P-06, fak#13985): a sm_80 native-Linux run
 // measured 56.6 off vs 55.7 on, and #4370 records a CUDA 13.0 graph/eager divergence. When

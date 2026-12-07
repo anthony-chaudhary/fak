@@ -35,7 +35,7 @@ DEFAULT_DATA = os.path.join(ROOT, "tools", "hero_benchmark.data.json")
 
 # Role -> bar fill for the cost-collapse hero chart (white-bg house palette).
 ROLE_FILL = {"naive": "#6a7685", "sota": "#1c7c92", "fak": "#2e8b57"}
-ROLE_SHORT = {"naive": "Naive re-prefill", "sota": "Tuned SOTA cache", "fak": "fak fused"}
+ROLE_SHORT = {"naive": "Naive re-prefill", "sota": "fak warm-KV (own arm)", "fak": "fak fused"}
 
 
 # --------------------------------------------------------------------------- #
@@ -180,7 +180,7 @@ def svg_hero(d: dict) -> str:
     ctx_line = f'vs {sec["value"]} · {base_short}'
     small_line = " · ".join(x for x in (vendor, delta_small) if x)
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1060" viewBox="0 0 1600 1060" role="img" aria-labelledby="title desc">
-  <title id="title">fak hero benchmark — agent-fleet serving efficiency vs the SOTA serving floor</title>
+  <title id="title">fak hero benchmark — agent-fleet serving efficiency vs its stated baselines</title>
   <desc id="desc">{esc(h["statement"].replace("**", "").replace("`", "").replace("*", ""))}</desc>
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
@@ -302,7 +302,7 @@ def svg_leaderboard(d: dict) -> str:
 
     legend_y = rows_top + n * pitch + 6
     return f'''<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="{height}" viewBox="0 0 1600 {height}" role="img" aria-labelledby="title desc">
-  <title id="title">fak SOTA benchmark leaderboard — fak's number bolded where it leads the SOTA baseline</title>
+  <title id="title">fak benchmark leaderboard — fak's number bolded where it beats the stated baseline</title>
   <desc id="desc">{esc(lb["subtitle"])}</desc>
   <defs>
     <linearGradient id="bg2" x1="0" y1="0" x2="1" y2="1">
@@ -330,7 +330,7 @@ def svg_leaderboard(d: dict) -> str:
   <rect width="1600" height="{height}" fill="url(#bg2)"/>
   <rect x="32" y="24" width="1536" height="{height - 48}" rx="10" fill="#ffffff" opacity="0.62"/>
 
-  <text x="64" y="76" class="kicker">SOTA BENCHMARK LEADERBOARD</text>
+  <text x="64" y="76" class="kicker">BENCHMARK LEADERBOARD</text>
   <text x="64" y="120" class="title">{esc(lb["heading"])}</text>
   <text x="64" y="150" class="subtitle">{esc(lb["subtitle"])}</text>
 
@@ -338,14 +338,14 @@ def svg_leaderboard(d: dict) -> str:
   <text x="80" y="206" class="hcol">#</text>
   <text x="132" y="206" class="hcol">BENCHMARK</text>
   <text x="600" y="206" class="hcol">REGIME</text>
-  <text x="800" y="206" class="hcol">SOTA BASELINE</text>
+  <text x="800" y="206" class="hcol">STATED BASELINE</text>
   <text x="1168" y="206" class="hcol">fak RESULT</text>
   <text x="1436" y="206" class="hcol">LEAD?</text>
 
 {chr(10).join(body)}
 
   <rect x="64" y="{legend_y}" width="22" height="22" rx="4" fill="#edf7f0" stroke="#85bc98"/>
-  <text x="96" y="{legend_y + 17}" class="legend"><tspan style="font-weight:900;fill:#2e8b57;">Bold green</tspan> = fak leads the SOTA baseline.</text>
+  <text x="96" y="{legend_y + 17}" class="legend"><tspan style="font-weight:900;fill:#2e8b57;">Bold green</tspan> = fak beats the stated baseline.</text>
   <rect x="520" y="{legend_y}" width="22" height="22" rx="4" fill="#fff5e8" stroke="#dfbd78"/>
   <text x="552" y="{legend_y + 17}" class="legend">Amber = fak trails (single-stream raw throughput) — shown honestly.</text>
   <text x="1180" y="{legend_y + 17}" class="small">All numbers trace to {esc(d["meta"]["authority"])}.</text>
@@ -411,6 +411,10 @@ def render_doc(d: dict) -> str:
 
     return f'''# {m["title"]}
 
+## Audit correction (2026-12-07)
+
+{d["audit_correction_md"]}
+
 **Date:** {m["as_of"]} · **Status:** ✅ {m["version"]} shipped · **Authority:** every number here traces to
 [`{m["authority"]}`]({os.path.basename(m["authority"])}) (commit + JSON artifact).
 
@@ -420,7 +424,7 @@ def render_doc(d: dict) -> str:
 > generator when a benchmark changes — do not hand-edit this doc or the two SVGs.
 
 > **The frontier-lab move, done honestly.** When a frontier lab ships a model it leads with one
-> headline number, a hero chart against its top-3 competitors, and a table of benchmarks with
+> headline number, a hero chart against its stated baselines, and a table of benchmarks with
 > its own number **bolded where it wins** — each cell the **absolute measured score** (e.g.
 > "77.2%"), the competitor's score beside it, *not* a "5× better than a weak baseline" claim —
 > and the good ones also show the benchmarks they *lose*
@@ -438,10 +442,10 @@ apples-to-oranges con. `fak` is an **agent-serving kernel**, and the axis it is 
 **agent-fleet serving efficiency**: how much of a multi-agent, multi-turn workload's *shared* prefill
 work it can do **once** instead of every turn, for every agent.
 
-So the "frontier" here is the set of **SOTA serving systems** — SGLang, vLLM, llama.cpp — and the
-hero result is measured against the best already-shipped one, **not a strawman**. One honest caveat
-up front: the fleet baseline reproduces that warm-KV reuse *discipline* on `fak`'s **own** kernel
-(both arms, kernel held constant), so the headline 4.1× isolates **reuse**, not kernel speed — the
+The named serving systems — SGLang, vLLM, llama.cpp — are the reference points. Corrected 2026-12-07:
+only the llama.cpp rows were measured on this box; SGLang and vLLM were not run. The fleet baseline is
+`fak`'s **own** per-agent warm-KV arm on `fak`'s own kernel (both arms, kernel held constant). The
+19.0 vs 78.3 minute gap mixes prefill-token reuse with batched decode, so it is not reuse alone; the
 next section spells that out.
 
 ---
@@ -468,26 +472,26 @@ xychart-beta
 
 ---
 
-{be_section}## The chart: top-3 SOTA comparison
+{be_section}## The chart: fleet serving time against stated baselines
 
 {t3["intro_md"]}
 
-| # | SOTA system | What it ships (the floor) | Where `fak` sits |
+| # | Stated baseline | What it ships (the floor) | Where `fak` sits |
 |---|---|---|---|
 {t3_rows}
 
-**Read:** on the cross-agent reuse axis, #1 and #2 define the floor `fak` clears by 4.1×; #3 is the
-honest place `fak` is behind. That is the whole comparison in one line.
+**Read:** #1 and #2 were not run on this box, so no measured win over them is claimed; the 78-min floor is
+`fak`'s own warm-KV arm. #3 is the only measured llama.cpp comparison, and `fak` trails there on CPU-only runs.
 
 ---
 
-## The SOTA benchmark leaderboard
+## Benchmark leaderboard (stated baselines)
 
-![SOTA leaderboard: fak's number bolded where it leads]({lb_rel})
+![Benchmark leaderboard: fak's number bolded where it beats the stated baseline]({lb_rel})
 
 {d["leaderboard"]["note_md"]}
 
-| # | Benchmark | Regime | SOTA baseline | `fak` result | Lead? |
+| # | Benchmark | Regime | Stated baseline | `fak` result | Lead? |
 |---|---|---|---|---:|:---:|
 {t10}
 

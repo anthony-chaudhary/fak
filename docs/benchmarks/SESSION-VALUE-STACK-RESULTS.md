@@ -1,18 +1,18 @@
 ---
 title: "Session Value Stack: Reuse Win on M3 Pro"
-description: "Measures the fused agent kernel's net work-reuse value-add (60.3x vs naive, 4.1x vs tuned) on a realistic 50-turn, multi-agent session on Apple M3 Pro."
+description: "Measures the fused agent kernel's wall-clock against a computed naive re-prefill arm (68,726 s vs 1,139 s) and fak's own per-agent KV arm (4,697 s vs 1,139 s) on a realistic 50-turn, multi-agent session on Apple M3 Pro (corrected 2026-12-07)."
 ---
 
 # SESSION-VALUE-STACK-RESULTS — the net value-add of the fused agent kernel on a realistic multi-agent session, measured on Apple M3 Pro
 
-> **📊 AUTHORITY:** This document's session value-stack results (60.3× vs naive) are centrally
+> **📊 AUTHORITY:** This document's session value-stack results (computed naive arm 68,726 s vs fused 1,139 s; corrected 2026-12-07) are centrally
 > indexed in **[BENCHMARK-AUTHORITY.md](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md)** alongside all other benchmark
 > claims. That document is the single source of truth with full traceability.
 
 > **What this answers.** The single-stream and batched head-to-heads
 > (`MODEL-BASELINE-RESULTS.md`, `M3-LLAMACPP-RESULTS.md`, `LLAMACPP-HEADTOHEAD-RESULTS.md`)
 > already settled the *throughput* question honestly: fak's pure-Go forward pass is **in the
-> race** with llama.cpp single-stream (≈0.46× decode / 0.15× prefill on M3 Q8_0) but **not
+> race** with llama.cpp single-stream (38.1 vs 52.4 tok/s decode and 240.4 vs 412.5 tok/s prefill at equal 12 threads on Qwen2.5-1.5B Q8_0; corrected 2026-12-07, since the earlier 0.46× and 0.15× M3 figures had no committed raw artifact) but **not
 > faster** — the moat was never raw tok/s. This document measures the axis that *is* the
 > point: on a **realistic long, multi-agent session** (the "50+ turns, 5+ agents" regime),
 > how much total work does the fused kernel's **reuse** save versus what a naive per-turn
@@ -26,7 +26,7 @@ description: "Measures the fused agent kernel's net work-reuse value-add (60.3x 
 
 ## Measurement Status
 
-- Dataset: synthetic-but-fixed `cmd/sessionbench` multi-agent workload shapes (headline T=50, C=5, P=2048, D=32, R=64; scaling sweep T=8/16/32, C=4, P=512, D=24, R=48).
+- Dataset: synthetic-but-fixed `cmd/sessionbench` multi-agent workload shapes (headline T=50, C=5, P=2048, D=32, R=64; scaling sweep T=10/20 committed, C=4, P=512, D=24, R=48; T=8/16/32 rows struck 2026-12-07).
 - Model: Qwen2.5-1.5B-Instruct Q8_0 for the headline; SmolLM2-135M Q8_0 for the scaling sweep; Apple M3 Pro host.
 - Runs: live B/C arms and prefill samples were executed by `cmd/sessionbench`; full-scale arm A is computed from measured sampled prefill costs and validated by a smaller fully-live A run.
 - Artifacts: `experiments/session/headline-qwen-50x5.json`, `experiments/session/smoke-smollm2.json`, and the high-T artifacts indexed from `BENCHMARK-AUTHORITY.md`.
@@ -80,33 +80,36 @@ right next to `A/C` so the headline is never read out of its baseline.
 prefill attention is O(L²) — a linear model would badly under-price arm A's long-context
 re-prefills:
 
-| prefill length L | wall-clock | tok/s | linear prediction from L=256 |
-|---:|---:|---:|---:|
-| 256 | 0.65 s | 396 | — |
-| 512 | 2.12 s | 241 | 1.29 s |
-| 896 | 4.27 s | 210 | 2.26 s |
-| 1536 | 9.24 s | 166 | 3.88 s |
-| 2176 | 13.90 s | 157 | 5.49 s |
-| 2816 | 20.38 s | 138 | 7.11 s (actual is **2.9×** this) |
+| prefill length L | wall-clock | tok/s |
+|---:|---:|---:|
+| 256 | 0.89 s | 288 |
+| 512 | 2.24 s | 229 |
+| 680 | 2.98 s | 228 |
+| 1104 | 5.87 s | 188 |
+| 1528 | 9.98 s | 153 |
+| 1952 | 14.40 s | 136 |
+
+(Corrected 2026-12-07: the earlier table (0.65 s to 20.38 s, with a linear-prediction ratio) did not match `experiments/session/smoke-smollm2.json` `prefill_model`; the samples above are read from that artifact.)
 
 The harness sums the **measured** curve over arm A's exact per-turn contexts, so its
 re-prefill cost is grounded, not extrapolated from a single rate.
 
-## Results — the scaling sweep (SmolLM2-135M, full live B/C, P=512, D=24, R=48)
+## Results — the committed SmolLM2-135M sweep (full live B/C, P=512, D=24, R=48; T=10 and T=20 only)
 
-The value-add **grows with session length**, exactly as the O(T²) re-prefill predicts:
+In the committed smoke artifact the net value-add rises with session length (corrected 2026-12-07:
+the earlier 'grows exactly as the O(T²) re-prefill predicts' table had T=8/16/32 rows with no
+committed artifact, and those rows are struck):
 
 | T (turns) | C (agents) | A naive | B tuned | C fak | **net vs naive (A/C)** | vs tuned (B/C) | turn-tax (A/B) |
 |---:|---:|---:|---:|---:|---:|---:|---:|
-| 8 | 4 | 135.1 s | 32.4 s | 12.0 s | **11.2×** | 2.70× | 4.2× |
-| 16 | 4 | 409.4 s | 67.9 s | 28.2 s | **14.5×** | 2.41× | 6.0× |
-| 32 | 4 | 1220.0 s | 137.4 s | 110.8 s | **11.0×** | 1.24× | 8.9× |
+| 10 | 4 | 193.4 s | 45.7 s | 18.4 s | **10.5×** | 2.48× | 4.2× |
+| 20 | 4 | 648.0 s | 101.4 s | 46.2 s | **14.0×** | 2.19× | 6.4× |
 
-The vs-tuned (B/C) number holds steady at **~2.4–2.7×** (prefix-reuse + decode batching — the
-genuine marginal value over an already-warm KV cache), while the turn-tax (A/B) **grows with
-T** as naive's O(T²) re-prefill compounds. The headline below uses a **4× larger prefix
-(P=2048)**, which raises both: in arm A every agent re-prefills the *full* prefix every turn
-(prefix cost ~C·T·P), while fak pays it once.
+The vs-tuned (B/C) ratio is not steady in the committed data: 2.48× at T=10 and 2.19× at T=20
+(prefix-reuse + decode batching, the marginal value over an already-warm KV cache), while the
+turn-tax (A/B) rises from 4.2× to 6.4× as naive's O(T²) re-prefill compounds. The headline below
+uses P=2048 together with a different model (Qwen2.5-1.5B), T=50 and C=5; no run varies P alone,
+so the larger headline ratios cannot be attributed to the prefix (corrected 2026-12-07).
 
 ## Results — the headline (Qwen2.5-1.5B-Instruct, the realistic model, 50 turns × 5 agents)
 
@@ -116,15 +119,15 @@ T** as naive's O(T²) re-prefill compounds. The headline below uses a **4× larg
 | arm A (naive-stateless) | 68,726 s (computed) |
 | arm B (per-agent-KV, tuned single-tenant) | 4,697 s |
 | arm C (fak fused) | 1,139 s |
-| **net value-add vs naive (A/C)** | **60.3×** |
-| net value-add vs tuned single-tenant (B/C) | 4.1× |
+| **net value-add vs naive (A/C)** | **60.3×** (computed arm A 68,726 s vs live arm C 1,139 s; 39.5× without the 1.56 prefill anchor; corrected 2026-12-07) |
+| net value-add vs tuned single-tenant (B/C) | 4.1× (4,697 s vs 1,139 s; fak's own per-agent-KV path on the same kernel, serial decode; no external engine run; corrected 2026-12-07) |
 | turn-tax (A/B) | 14.6× |
 
 ### Methodology validation (computed arm A vs arm A run fully live)
 
 | metric | value |
 |---|---|
-| anchored_computed_over_live | 1.004 |
+| anchored_computed_over_live | 1.004 (validation shape T=6, C=2, P=512, prefill anchor 0.85; uncalibrated 1.18; corrected 2026-12-07: not the headline shape, whose anchor is 1.56) |
 | decode_A_over_B | 1.001 |
 
 ## The honest scoping (read before quoting the headline)
@@ -133,19 +136,21 @@ T** as naive's O(T²) re-prefill compounds. The headline below uses a **4× larg
   turn, one process per agent, no batching. This is **not** a strawman: it is exactly what a
   stateless-API call or `llama-cli -p <full prompt>` per turn does, and it is the common shape
   for hand-rolled local agent loops. But it must be quoted **as** the naive comparison.
-- **Vs a *tuned* single-tenant stack** (prompt-cache / persistent KV, the B arm) the win is
-  **~2–3×** — prefix-reuse + decode batching, the genuine marginal value over "already having
-  a KV cache." This is consistent with the repo's standing honesty bound (the serving win vs a
-  tuned SGLang is ~2–2.5×; `TURN-TAX-RESULTS.md` §3.1).
+- **Vs a *tuned* single-tenant stack** (prompt-cache / persistent KV, the B arm) the headline
+  win is **4.1×** (4,697 s vs 1,139 s), and the smaller committed configs give 1.2–2.5× (smoke
+  SmolLM2 2.48 and 2.19; smoke Qwen T=8/16 1.35 and 1.22; high-T 1.33–1.44). The B arm is fak's
+  own per-agent-KV path, not an external engine. The repo's separate reference (`TURN-TAX-RESULTS.md`
+  §3.1) cites about 2–2.5× against a tuned SGLang plus harness; that is a different baseline and is
+  not measured here (corrected 2026-12-07: the earlier "~2–3×" is not what the artifacts show).
 - **No single lever is novel** — continuous batching, prefix/KV reuse, and prompt caching are
   all established. The contribution is the **integrated kernel** that delivers all of them
   **correctly, in one binary, while preserving per-agent KV ownership** (every agent can
   `Evict`/`Clone` its own span) — the property a shared-slot serving engine structurally
   cannot offer, and the one the safety floor below is built on.
 - **fak is not faster than llama.cpp.** A tuned `llama-server` with parallel slots batches and
-  reuses KV too; on raw throughput it is ahead (`M3-LLAMACPP-RESULTS.md`). The value-stack here
+  may also batch and reuse KV; that is not measured here (corrected 2026-12-07: `M3-LLAMACPP-RESULTS.md` is single-stream only), while single-stream CPU decode at equal 12 threads favours llama.cpp (52.4 vs 38.1 tok/s, Qwen2.5-1.5B Q8_0). The value-stack here
   is the *reuse-vs-redo* axis within a fixed engine, not a throughput head-to-head. The raw
-  single-stream gap (decode ≈0.46×, prefill ≈0.15× on M3 Q8_0) is a separate, honestly-reported
+  single-stream gap (38.1 vs 52.4 tok/s decode, 240.4 vs 412.5 tok/s prefill at equal 12 threads, Qwen2.5-1.5B Q8_0) is a separate, honestly-reported
   axis; the prefill half is being closed from the GPU side by the opt-in Metal GEMM lane
   (`internal/metalgemm`, `-tags fakmetal`, default build stays pure-Go) — that work is
   orthogonal to and composes with the reuse stack measured here.
@@ -180,7 +185,7 @@ becoming expensive garbage (every regime). The second is the non-optional one.
 | arm-A decode == arm-B decode (no double-count) | `decode_A_over_B ≈ 1.0` in `live_validate` | "arm A's decode is padded" |
 | the value-stack arithmetic is correct | `go test ./cmd/sessionbench` (interpolation, closed-form quadratic, extrapolation) | "the count formula is wrong" |
 | the safety floor is real and not inflated | `fak turntax --suite turntax-airline` (1→0, 1→0) + `turntax-happy` (saves 0) | "the floor is a fixed discount / cherry-picked" |
-| contention did not bias the headline | `prefill_anchor` per cell re-scales the sampled model to arm B's live prefix prefill | "the number is a busy-box artifact" |
+| contention was calibrated, not shown absent | `prefill_anchor` = 1.56 on the headline re-scales arm A's sampled prefill to arm B's live prefix prefill (a 56% correction; uncalibrated the headline is 39.5×; corrected 2026-12-07) | "the number is a busy-box artifact" |
 
 The literal `dos verify` truth-syscall over the ship commit runs on the Windows DOS host
 (the `dos` package is not installed on this Mac); here the discipline is the
@@ -210,6 +215,6 @@ go test ./internal/model/ -run 'TestBatchedDecodeMatchesSerial|TestBatchFromPref
 ## Bottom line
 
 > On a 50-turn, 5-agent session (Qwen2.5-1.5B-Instruct, Q8_0, M3 Pro), the fused kernel
-> does **60.3× less work than a naive re-prefill-every-turn pattern and 4.1× less than a tuned single-tenant setup with per-agent KV** (68,726 s vs 1,139 s; 4,697 s vs 1,139 s).
+> has a fused wall-clock of **1,139 s versus 68,726 s for a computed naive re-prefill-every-turn pattern (60.3×; 39.5× without the prefill calibration) and 4,697 s for fak's own per-agent-KV path (4.1×)** (corrected 2026-12-07: the measure is wall-clock, arm A is computed, and the tuned baseline is fak's own path).
 > The win comes from **prefix reuse** (prefilled once, not 5×) **+ decode batching** (one weight
-> stream serves all agents) while preserving per-agent KV ownership.
+> stream serves all agents) while preserving per-agent KV ownership; the decode-batching share is measured (2,878 s serial vs 452 s batched), so reuse alone is not the whole gap.

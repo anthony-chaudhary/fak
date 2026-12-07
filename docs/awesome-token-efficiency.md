@@ -312,7 +312,7 @@ fak's.
 - **ChunkAttention** — chunked K/V in a prefix tree for runtime prefix sharing. [arXiv:2402.15220](https://arxiv.org/abs/2402.15220). **fak: ➖** engine kernel.
 - **Cross-agent / cross-session shared prefill** — do shared prefill once; later agents
   read it for free. **fak: ✅⭐** the [cache-efficient fleets](explainers/kv-cache-agentic-context.md)
-  result — ~4× fewer tokens vs a tuned warm-cache stack on a 50-turn × 5-agent run.
+  result — 1.46× fewer prefill tokens (17,728 vs 25,920) and 1,139 s vs 4,697 s wall-clock against fak's own per-agent KV arm on a 50-turn × 5-agent run (Qwen2.5-1.5B Q8; corrected 2026-12-07: "~4× fewer tokens" was wrong, the token ratio is 1.46×, and the baseline is fak's own arm, not an external engine).
 
 ## B5. KV offloading / transport / disaggregation (lossless movement)
 

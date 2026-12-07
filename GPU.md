@@ -4,10 +4,11 @@
 > (`IN-KERNEL-MODEL-DESIGN.md`) was waiting for. GPU was **SIMULATED / forbidden to
 > claim**. It now isn't: a modular CUDA backend behind the frozen `compute.Backend` seam
 > runs a real Llama decode forward pass on this box's RTX 4070, **witnessed against the CPU
-> reference**, and — with a reusable CUDA graph — **decodes at parity with `llama.cpp` Q8_0
-> (≈120 tok/s) on a model that fits the GPU** (§3b). Every number below is from a real run
-> captured in the test/bench output, not asserted; the one honest caveat (the parity path is
-> gated + uses a fixed-capacity KV) is stated just as plainly.
+> reference**, and — with a reusable CUDA graph — **decodes SmolLM2-135M at 119–120 tok/s (f32)
+> on a model that fits the GPU** (§3b). No same-GPU `llama.cpp` run is committed, so no parity
+> claim is made (corrected 2026-12-07). The numbers in §3b and the `llama.cpp` rows are prose-only
+> with no committed captured output (corrected 2026-12-07). The one honest caveat (the graph path is
+> gated and uses a fixed-capacity KV) is stated below.
 
 ## 0. What shipped (this lane)
 
@@ -17,7 +18,7 @@
 | Registered as **Approx** peer `"cuda"`; `cpu-ref` stays the Reference Default | `cuda.go:init` | **shipped** |
 | Device-resident KV cache (VRAM K/Kraw/V; on-device AppendKV/Clone) | `cuda.go:cudaKV` | **shipped** (Evict via host round-trip, deferred → #39) |
 | Model leaf runs decode through the HAL — same model on CPU (bit-exact) or GPU (Approx) | `internal/model/hal.go` | **shipped** |
-| **Reusable CUDA graph (`cudaGraphExecUpdate`) + kernel KV-append + cross-session weight share → decode parity with llama.cpp Q8_0 (≈120 tok/s)** | `cuda_kernels.cu`, `cuda.go` | **shipped, gated `FAK_CUDA_GRAPH=1`** (§3b) |
+| **Reusable CUDA graph (`cudaGraphExecUpdate`) + kernel KV-append + cross-session weight share → decode 119–120 tok/s f32 (no same-GPU llama.cpp run; parity not claimed, corrected 2026-12-07)** | `cuda_kernels.cu`, `cuda.go` | **shipped, gated `FAK_CUDA_GRAPH=1`** (§3b) |
 | No-sudo WSL CUDA toolchain + two-step nvcc→static-lib→cgo build | `setup_cuda_wsl.sh`, `fak-dev build-cuda legacy` | **shipped** |
 | Default `go build` stays one **pure-Go** artifact; CUDA is opt-in `-tags cuda` | — | **verified** |
 
@@ -132,14 +133,14 @@ inspecting older artifacts.
   still one pure-Go binary (`GoFiles=[compute.go cpuref.go]`; `cuda.go` is a CgoFile only
   under `-tags cuda`).
 
-## 3. Parity baseline — `llama.cpp` CUDA on this 4070 (measured)
+## 3. Baseline — `llama.cpp` CUDA on this 4070 (inline run output, no committed raw)
 
 > The model is **Qwen2.5-7B-Instruct Q4_K_M** — the GPU parity target chosen in
 > `GPU-MODEL-PICK.md` (strongest agentic model that fully fits 8 GB; weights ~4.68 GB,
 > ~1.6–1.8 GiB headroom at 4–8K ctx). `llama.cpp` is built with CUDA from source in the
 > same WSL+CUDA environment the fak backend uses, so the GPU + passthrough are identical.
 
-**Measured** (RTX 4070 Laptop, 8188 MiB / 7090 free, sm_89, CUDA 12.6, WSL2;
+**Inline run output, no committed raw** (RTX 4070 Laptop, 8188 MiB / 7090 free, sm_89, CUDA 12.6, WSL2;
 `llama-bench -ngl 99` full GPU offload, median of 5 — a cold first invocation read low
 and was discarded):
 
@@ -163,9 +164,11 @@ path yet. A 7B head-to-head is gated on the loaders (GGUF + quant-on-load) plus 
 GEMM, [tracked in the issue tracker](https://github.com/anthony-chaudhary/fak/issues).
 What this session delivers is
 the **baseline to beat** (above) and a **witnessed modular GPU path** (§1) to grow toward
-it — not a parity claim fak has not yet earned. (For the CPU axis, the existing
-`LLAMACPP-HEADTOHEAD-RESULTS.md` already measures fak at-best-parity / otherwise-behind
-llama.cpp on SmolLM2-135M; this GPU doc is the orthogonal GPU axis.)
+it — not a parity claim fak has not yet earned. (For the CPU axis, `LLAMACPP-HEADTOHEAD-RESULTS.md`
+measures single-stream decode at 7.7 ms/token for fak vs 6.9 ms/token for llama.cpp, fak 1.12× behind,
+on SmolLM2-135M Q8_0 with the llama-cpp-python 0.3.30 CPU wheel on a 16-core Zen5 box; its batched row is
+internally inconsistent and unresolved; this GPU doc is the orthogonal GPU axis. Corrected 2026-12-07:
+CPU only, not llama-server.)
 
 ## 3b. The head-to-head fak CAN run today — SmolLM2-135M, GPU, same box
 
@@ -181,13 +184,13 @@ steps.
 | `llama.cpp` | Q8_0 | 120 ± 15 | — |
 | `llama.cpp` | F16 | 261 ± 10 | — |
 
-**Decode throughput parity REACHED.** With the reusable-graph path, fak-CUDA decodes at
-**~120 tok/s — dead even with `llama.cpp` Q8_0 (120 tok/s)** on a model that fits the GPU,
-and at higher *precision* (fak runs **f32**; llama.cpp Q8_0 is 8-bit, so fak moves 4× the
-weight bytes per token and still matches it). Against llama.cpp **F16** (261, 2-byte weights)
-fak f32 is ~46% — the residual is the f32-vs-f16 memory-bandwidth difference, the lever
-issue #34 (fp16) addresses, not an architecture gap. Output parity also holds (greedy
-argmax-exact vs the reference). **Getting here was a 16× decode speedup (7.5 → 120 tok/s).**
+**Decode throughput: 119–120 tok/s, no witnessed llama.cpp comparison (parity struck, corrected 2026-12-07).**
+With the reusable-graph path, fak-CUDA decodes SmolLM2-135M at ~120 tok/s in f32 (batch-1, WSL2,
+RTX 4070 Laptop; no committed raw artifact). The llama.cpp Q8_0 (120 ± 15 tok/s) and F16 (261 ± 10 tok/s)
+rows have no committed raw artifact, so neither the parity claim nor the f32-vs-F16 ratio is witnessed, and
+the f32-vs-f16 bandwidth attribution is untested. f32 moves more weight bytes per token than Q8_0, so the
+precisions differ. Output parity also holds (greedy argmax-exact vs the reference). **The graph path moved
+decode from 7.5 to 119–120 tok/s on the same box (no committed raw artifact for either number).**
 
 **Step 1 — the diagnosis (a microbench of the bare WSL CUDA floor).** fak's compute is
 trivial (a 135M token is ~270 MFLOP, microseconds on a 4070); the cost was **CUDA-API
@@ -200,9 +203,11 @@ GEMVs, one device sync at the end):
 | kernel launch + sync | 0.283 ms |
 | cuBLAS sgemm GEMV (1×2048×2048) | **0.134 ms** |
 
-⇒ the ~210 cuBLAS GEMVs/token alone floor an op-per-call decode at **~80 ms ≈ 12 tok/s**,
-*independent of compute*. So the op-per-call backend cannot reach llama.cpp on WSL — the
-fix had to collapse the ~600 host CUDA calls/token into ~one. (Cleaning the non-compute
+⇒ the ~210 cuBLAS GEMVs/token cost about **28 ms** (210 × 0.134 ms, a ceiling near 36 tok/s), and
+~600 launches at 0.071 ms add about 43 ms, so about **71 ms (about 14 tok/s)** if the two costs are additive.
+(Corrected 2026-12-07: the earlier "~80 ms ≈ 12 tok/s" did not follow from the stated per-op costs.) These
+are prose estimates with no microbench output file, and whether op-per-call can reach llama.cpp on WSL is
+untested here. The fix collapsed the ~600 host CUDA calls/token toward one. (Cleaning the non-compute
 overhead — resident weight cache, pooled allocator + recycling, async copies, single stream
 — first took it 2.7 → 7.5 t/s and confirmed the residual *was* the launch count.)
 
@@ -222,21 +227,21 @@ graph replayable across the whole growing decode, so the per-token cost is one l
    it every session re-uploaded the whole model and VRAM exhausted mid-bench, which had been
    masking the decode result entirely.
 
-Result: **7.5 → 119–120 tok/s decode (16×), at parity with `llama.cpp` Q8_0.** It ships
+Result: **7.5 → 119–120 tok/s decode on the same box (no committed raw artifact; no same-GPU llama.cpp run, so no parity claim; corrected 2026-12-07).** It ships
 gated `FAK_CUDA_GRAPH=1` with one honest caveat: a capturing session's device KV is
 **fixed-capacity** so capture never hits a `cudaMalloc`. The capacity defaults to 1024
 positions and `fak serve` raises it to the resolved context (`SetCUDAGraphKVCapacity`) for
 both `FAK_CUDA_GRAPH=1` and `--cuda-graph`; sessions that cannot capture stay growable.
 Lifting it to dynamic/ring is the follow-up (dynamic/ring device KV), and fp16 is the lever
-to also reach the F16 number. Native-Linux (no WSL per-call tax) would start from a far lower floor.
+to also reach the F16 number. Native Linux has not been measured here; the only floor measured is the WSL bare-launch cost of 0.071 ms per kernel (corrected 2026-12-07: untested prediction removed).
 
 Reproduce: fak `FAK_CUDA_GRAPH=1 go run -tags cuda ./cmd/modelbench -dir
 internal/model/.cache/smollm2-135m -backend cuda` (or `go run ./cmd/fak-dev build-cuda legacy
 bench`); llama `llama-bench -m SmolLM2-135M-Instruct-{f16,Q8_0}.gguf -ngl 99 -n 128`.
 
-## 4. What's still open (decode parity reached; these extend it)
+## 4. What's still open (decode parity not claimed; these extend it)
 
-Decode parity with `llama.cpp` Q8_0 is **reached** on a fitting small model (§3b). These
+Decode parity with `llama.cpp` Q8_0 is **not claimed** (corrected 2026-12-07: no same-GPU llama.cpp run is committed) for the fitting small model (§3b). These
 follow-ups extend it — to the F16 number, to a 7B, and to a non-gated default — tracked in
 the [issue tracker](https://github.com/anthony-chaudhary/fak/issues):
 
@@ -261,15 +266,15 @@ baseline on Qwen2.5-7B-Q4_K_M, same batch-1 protocol — is tracked in the
 - **Modularity held the line.** Adding the GPU was a new `Backend` registration + a build
   tag; the forward loop and the default pure-Go artifact were untouched, exactly as the HAL
   was designed for.
-- **Decode throughput parity: REACHED.** On SmolLM2-135M (a model that fully fits the GPU),
-  fak-CUDA decodes at **119–120 tok/s — even with `llama.cpp` Q8_0 (120)** — and at higher
-  precision (fak f32 vs llama Q8_0), with output (greedy) parity too. That is a **16× jump
-  (7.5 → 120 tok/s)** this session, via a reusable CUDA graph: `cudaGraphExecUpdate`
+- **Decode throughput: 119–120 tok/s, parity not claimed (corrected 2026-12-07).** On SmolLM2-135M (a model
+  that fully fits the GPU), fak-CUDA decodes at **119–120 tok/s in f32**, with output (greedy) parity. No
+  same-GPU llama.cpp run is committed, so the Q8_0 (120 ± 15) comparison is unwitnessed. The move from
+  7.5 to 119–120 tok/s this session (no committed raw artifact for either number) came via a reusable CUDA graph: `cudaGraphExecUpdate`
   (instantiate-once), a kernel-form positioned KV-append (so the graph stays patchable as
   the cache grows), and cross-session weight sharing (so VRAM stops exhausting). The
   diagnosis that drove it was a microbench proving the op-per-call path is launch-bound on
-  WSL (~80 ms/token floor) — the kernel-program boundary, now crossed. vs llama.cpp **F16**
-  (261) fak f32 is ~46%, an f32-vs-f16 bandwidth gap (#34), not architecture.
+  WSL (predicted floor ~71 ms/token, a prose estimate). The F16 comparison (261 tok/s) has no
+  committed raw artifact, so the f32-vs-f16 bandwidth gap (#34) is an untested attribution.
 - **Honest caveat:** the parity path is gated `FAK_CUDA_GRAPH=1` and uses a fixed-capacity
   device KV (1024 positions by default, raised to the serve's resolved context, so capture
   never hits a `cudaMalloc`); making it dynamic is the follow-up (#39), and default-on waits

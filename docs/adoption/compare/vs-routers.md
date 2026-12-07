@@ -137,7 +137,7 @@ This is a complement page, not a takedown, so the gaps belong on it:
   Every primitive fak uses is established; the contribution is putting them in one in-process
   gate at the tool-call boundary. See [`CLAIMS.md`](../../../CLAIMS.md).
 
-Any performance figure lives in the deeper docs and is witnessed there (the tuned ~4.1×,
+Any performance figure lives in the deeper docs and is witnessed there (fak's own per-agent KV arm 4,697 s vs fused 1,139 s on one 50-turn × 5-agent session; corrected 2026-12-07:
 not the naive multiple); this page makes no new benchmark claim and no market-adoption
 claim.
 

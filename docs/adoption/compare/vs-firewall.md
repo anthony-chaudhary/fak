@@ -86,8 +86,7 @@ A network firewall screens traffic from the outside, and many deployments fail *
 the box crashes or times out — traffic keeps flowing. fak puts the check on the *same call
 path* as the tool call, in one address space, with no inter-process hop. It is something the
 call passes *through*, and it is default-deny, so a break does not silently open the gate. The
-measured cost of that in-path check is about **362 ns per decision** (Apple M3 Pro), which is
-free at the timescale of any real tool. The fail-open-vs-fail-closed contrast is spelled out
+measured cost of that in-path check is about **362 ns per decision** (Apple M3 Pro; Decide-only microbenchmark, median of 8 runs, range 359–376 ns; the in-process fak bench loop measured 2,427 ns p50 on the same machine; corrected 2026-12-07). No committed tool-latency artifact supports a claim that this is free at the timescale of a real tool. The fail-open-vs-fail-closed contrast is spelled out
 in the [FAQ](../../FAQ.md#how-is-fak-different-from-a-normal-firewall-or-api-gateway).
 
 ### 4. It judges the result coming back, not just the call going out

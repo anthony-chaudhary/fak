@@ -128,7 +128,7 @@ server, not to replace it. fak's own gaps are on the table — the KV evictor is
 a proxy/subscription seat (note 3), and the novelty is assembly, not invention (a 29-claim
 prior-art audit scored 0/29 novel; see [`CLAIMS.md`](../../../CLAIMS.md)). Cache and
 performance figures live in the deeper docs and are witnessed numbers there (the tuned
-~4.1×, not the naive multiple); this page makes no new benchmark claim.
+4,697 s vs 1,139 s on fak's own per-agent KV arm vs fused arm, not the naive multiple; corrected 2026-12-07); this page makes no new benchmark claim.
 
 ## Where the depth lives
 

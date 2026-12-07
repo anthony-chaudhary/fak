@@ -157,13 +157,13 @@ DOS provides three syscall-level primitives for benchmark verification:
 
 | Regime | Measures | Baseline | Example |
 |---|---|---|---|---|
-| **Raw throughput** | tok/s | None (single-stream) | fak: 7.8 tok/s vs llama.cpp: 127 tok/s |
-| **Reuse efficiency** | Cache hit rate | Zero cache | 86.7% hit rate (inside SGLang 50-99% band) |
-| **Live speedup** | Wall-clock ratio | Full re-prefill | 4.87× (SmolLM2-135M, agents workload) |
-| **Session value-add** | Total work saved | Naive stateless | 5.3–7.4× (SmolLM2-135M, re-measured — see [BENCHMARK-AUTHORITY.md F1](BENCHMARK-AUTHORITY.md#f1--tombstone-note-2026-06-19-governance-rule-4)) |
+| **Raw throughput** | tok/s | None (single-stream) | fak pure CUDA kernel: 127.8 tok/s decode, SmolLM2-135M Q8, A100 sm_80; no llama.cpp arm located (corrected 2026-12-07: the prior row swapped fak's 127.8 tok/s with its 7.8 ms/token and cited an unsourced llama.cpp 127 tok/s) |
+| **Reuse efficiency** | Cache hit rate | Zero cache | 86.7% hit rate on the agents workload (SmolLM2-135M Q8, 30 requests; 0% with no cache). SGLang's 50-99% range is a literature band across other workloads and was not re-run here (corrected 2026-12-07: band is not a same-workload SGLang measurement) |
+| **Live speedup** | Wall-clock ratio | Full re-prefill | 4.58× (SmolLM2-135M Q8, agents workload, 11,282 ms to 2,465 ms, Mac M3 Pro; artifact radixbench-smollm2-135m-q8-agents-fresh-20260619.json) (corrected 2026-12-07: 4.87× was one contended 20-thread run, superseded by the 12-thread 2026-06-19 ladder) |
+| **Session value-add** | Total work saved | Naive stateless (arm A computed, not run) | 24.9× (T=64) to 139.3× (T=512), SmolLM2-135M Q8, 2 agents, P=512, D=4, R=8; artifacts experiments/session/highT-smollm2-135m-*-fresh-20260619.json (corrected 2026-12-07: the 5.3–7.4× figure is struck in BENCHMARK-AUTHORITY.md because its raw artifact was never tracked) |
 
-**Never mix regimes.** A 4.87× live speedup is NOT comparable to a 5.3× session value-add —
-they measure different baselines.
+**Never mix regimes.** A 4.58× live speedup (11,282 ms to 2,465 ms) is NOT comparable to a 24.9× session value-add at T=64 (vs a computed naive stateless arm) —
+they measure different baselines. (corrected 2026-12-07: 4.87× superseded by the 4.58× ladder value; 5.3× struck.)
 
 ---
 
@@ -174,7 +174,7 @@ they measure different baselines.
 **What this means:**
 - Deterministic metrics (token counts, cache hit rates, cell counts) are **hardware-independent** — they reproduce exactly on any machine because they count discrete events.
 - Live wall-clock ratios are **single-box** — they are authoritative *as within-run ratios* because the baseline and optimized arms run back-to-back on the same box under the same conditions.
-- Within-run ratios may vary across hardware (e.g., 4.87× on Mac M3, 2.60× on x86_64 for the same 135M RadixAttention benchmark), but the *trend* is hardware-independent (climbs toward the 7.50× token-speedup ceiling as model size grows).
+- Within-run ratios may vary across hardware: 4.58× on Mac M3 Pro (committed 2026-06-19 ladder, 12 threads) versus a Windows x86_64 run on the same 135M agents workload (32 threads) with no committed raw JSON, so no x86 timing or ratio is cited (corrected 2026-12-07: the 4.87× Mac point was a superseded contended run; the earlier x86 timings and ratio are unbacked until their raw JSON is committed). The model-size live trend (4.58× to 5.40× to 6.20× to 6.95×, SmolLM2-135M to Qwen2.5-1.5B, one box) approaches the 7.50× deterministic token ceiling; a cross-hardware trend is not measured.
 
 **Governance rule:** When citing wall-clock ratios, always specify whether they are:
 1. **Within-run** (same box, same run — authoritative for the trend)
@@ -187,7 +187,7 @@ they measure different baselines.
 To prevent benchmark inflation:
 
 1. **One primary number per result.** The headline must be a single, defensible number.
-2. **Baseline must be stated.** "4.87× speedup" means nothing without "vs full re-prefill."
+2. **Baseline must be stated.** "4.58× speedup" means nothing without "vs full re-prefill." (corrected 2026-12-07: the earlier 4.87× example was one contended run superseded by the 4.58× ladder value)
 3. **No cherry-picking.** Report the regime that matters, not the best-looking number.
 4. **Tombstone old claims.** When numbers change, old claims are marked ❌, not silently deleted.
 5. **Reproduction required.** Every claim must have a command that reproduces it.
@@ -254,24 +254,24 @@ industry scorecard is the *referee*.
 ### What Happened
 
 1. **Run:** `go run ./cmd/radixbench ...` → `radixbench-smollm2-135m-q8.json`
-2. **Commit:** `a200c3d` with JSON + doc changes
-3. **Audit:** `dos_commit_audit a200c3d` → OK (diff-witnessed)
-4. **Document:** Updated BENCHMARK-AUTHORITY.md with 4.87× entry
+2. **Commit:** `a200c3d` with JSON + doc changes (corrected 2026-12-07: a200c3d does not resolve in the fak clone; commit unverified)
+3. **Audit:** `dos_commit_audit a200c3d` → OK (diff-witnessed) (corrected 2026-12-07: audit result not re-verified; commit hash unresolved)
+4. **Document:** Updated BENCHMARK-AUTHORITY.md with a 4.87× entry (corrected 2026-12-07: 4.87× was one contended 20-thread run; the headline is the 4.58× ladder value, with 4.87× kept as superseded provenance)
 5. **Cross-ref:** Added links from RADIXATTENTION-RESULTS.md
 6. **Ship:** Pushed to `origin/master`
 
 ### Traceability Chain
 
 ```
-Claim: 4.87× live speedup on SmolLM2-135M Q8
+Claim: 4.87× live speedup on SmolLM2-135M Q8 (superseded; headline is 4.58×, corrected 2026-12-07)
   │
-  ├─ Commit: a200c3d
-  │   └─ dos_commit_audit → OK (diff-witnessed)
+  ├─ Commit: a200c3d (does not resolve in the clone as of 2026-12-07)
+  │   └─ dos_commit_audit result not re-verified
   │
   ├─ Artifact: fak/experiments/radixattention/radixbench-smollm2-135m-q8.json
   │   ├─ live_baseline_ms: 240,994
   │   ├─ live_radix_ms: 49,452
-  │   └─ live_prefill_speedup: 4.87
+  │   └─ live_prefill_speedup: 4.87 (superseded contended run; headline 4.58× is the 2026-06-19 ladder)
   │
   ├─ Authority: fak/BENCHMARK-AUTHORITY.md
   │   └─ Entry in Quick Reference table
