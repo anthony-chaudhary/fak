@@ -745,6 +745,7 @@ func evaluateWithHints(toolName string, toolInput map[string]any, workspaceRoot 
 		violations := ClassifyBuildCacheClean(command)
 		violations = append(violations, classifyCommand(command, workspaceRoot, safeRoots)...)
 		violations = append(violations, classifyInteractive(command)...)
+		violations = append(violations, ClassifyDestructiveGit(command)...)
 		violations = append(violations, classifyWorkspaceCd(command, workspaceRoot)...)
 		violations = append(violations, foregroundSleeps(command, toolInput, hints)...)
 		violations = append(violations, classifyForegroundNetworkLoop(command)...)

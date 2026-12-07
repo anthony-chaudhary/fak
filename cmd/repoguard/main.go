@@ -334,6 +334,7 @@ func runCheck(command, workspace string, asJSON bool, stdout io.Writer, sleepThr
 	safeRoots := repoguard.SafeRootsForWorkspace(ws)
 	violations := repoguard.ClassifyCommand(command, ws, safeRoots)
 	violations = append(violations, repoguard.ClassifyInteractive(command)...)
+	violations = append(violations, repoguard.ClassifyDestructiveGit(command)...)
 	violations = append(violations, repoguard.ClassifySleepWaitThreshold(command, sleepThresholdS)...)
 	violations = append(violations, repoguard.ClassifyForegroundNetworkLoop(command)...)
 	violations = append(violations, repoguard.ClassifyForegroundPowerShellInventory(command)...)

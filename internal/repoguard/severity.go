@@ -79,6 +79,7 @@ var defaultSeverity = map[string]Severity{
 	guardReason:                         SeverityRecord, // OUT_OF_TREE_WRITE: routine cross-repo work; a placement convention
 	ReasonLiveMonitorOutputRead:         SeverityRecord, // niche, harmless-if-wrong anti-pattern
 	ReasonInteractiveHang:               SeverityWarn,   // the non-interactive-form hint avoids a wasted turn
+	ReasonDestructiveGit:                SeverityWarn,   // fail-open: the non-destructive equivalent is advisory, never a hard block
 	ReasonForegroundSleep:               SeverityWarn,   // the background-wait hint avoids a wasted turn
 	ReasonWorkspacePathUnmapped:         SeverityWarn,   // the correct-path hint avoids a wasted turn
 	ReasonForegroundNetworkLoop:         SeverityWarn,   // the batch/background hint avoids a killed-mid-loop turn
