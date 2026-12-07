@@ -12,8 +12,21 @@ type PrefillChunkBounds struct {
 var DefaultPrefillChunkBounds = PrefillChunkBounds{
 	FlagName: "native-qwen-q4k-prefill-chunk-tokens",
 	Default:  512,
-	Min:      128,
+	Min:      64,
 	Max:      8192,
+}
+
+func ContextScaledPrefillChunk(ctxTokens, requested int) int {
+	if requested > 0 {
+		return requested
+	}
+	if ctxTokens >= 1048576 {
+		return 64
+	}
+	if ctxTokens >= 524288 {
+		return 256
+	}
+	return DefaultPrefillChunkBounds.Default
 }
 
 func ValidatePrefillChunkTokens(flagName string, tokens, minTokens, maxTokens int) error {
@@ -113,7 +126,7 @@ func (p PrefillChunkPlanner) ChunkLadder(want int) []int {
 		base = 512
 	}
 	ladder := []int{want}
-	for _, rung := range []int{1024, base, 256, 128} {
+	for _, rung := range []int{1024, base, 256, 128, 64} {
 		if rung < want {
 			ladder = append(ladder, rung)
 		}

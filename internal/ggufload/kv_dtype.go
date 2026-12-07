@@ -17,6 +17,7 @@ const (
 	KVDTypeF32   = ServeKVF32
 	KVDTypeF16   = ServeKVF16
 	KVDTypeQ8_0  = ServeKVQ8_0
+	KVDTypeQ4_0  = ServeKVQ4_0
 	KVDTypeFP8   = ServeKVFP8
 	KVDTypeNVFP4 = ServeKVNVFP4
 	KVDTypeAsym  = ServeKVAsym
@@ -38,6 +39,8 @@ func (d KVDTypeDescriptor) Precision() kvcache.Precision {
 		return kvcache.PrecisionFP16
 	case KVDTypeQ8_0:
 		return kvcache.PrecisionQ8_0
+	case KVDTypeQ4_0:
+		return kvcache.PrecisionQ4_0
 	case KVDTypeFP8:
 		return kvcache.PrecisionFP8
 	case KVDTypeNVFP4:
@@ -81,6 +84,7 @@ func (d KVDTypeDescriptor) PerTokenBytes() int64 {
 type KVDTypeCapabilities struct {
 	F16   bool
 	Q8_0  bool
+	Q4_0  bool
 	FP8   bool
 	NVFP4 bool
 	Asym  bool
@@ -128,6 +132,17 @@ func ResolveKVDType(caps KVDTypeCapabilities, req KVDType) KVDType {
 		}
 		return KVDTypeF32
 	case KVDTypeQ8_0:
+		if caps.Q8_0 {
+			return KVDTypeQ8_0
+		}
+		if caps.F16 {
+			return KVDTypeF16
+		}
+		return KVDTypeF32
+	case KVDTypeQ4_0:
+		if caps.Q4_0 {
+			return KVDTypeQ4_0
+		}
 		if caps.Q8_0 {
 			return KVDTypeQ8_0
 		}
@@ -201,6 +216,8 @@ func (a *KVDTypeIngressAdapter) Encode(src []float32, tokens int) (codes, scales
 		return out, nil, false, nil
 	case KVDTypeQ8_0:
 		return encodeQ8_0KV(src, a.Desc.KVHeads, a.Desc.HeadDim, tokens)
+	case KVDTypeQ4_0:
+		return encodeQ4_0KV(src, a.Desc.KVHeads, a.Desc.HeadDim, tokens)
 	case KVDTypeFP8:
 		return encodeFP8KV(src, a.Desc.KVHeads, a.Desc.HeadDim, tokens)
 	case KVDTypeNVFP4:
@@ -239,6 +256,8 @@ func (a *KVDTypeIngressAdapter) Decode(codes, scales []byte, tokens int) ([]floa
 		return out, nil
 	case KVDTypeQ8_0:
 		return decodeQ8_0KV(codes, scales, a.Desc.KVHeads, a.Desc.HeadDim, tokens)
+	case KVDTypeQ4_0:
+		return decodeQ4_0KV(codes, scales, a.Desc.KVHeads, a.Desc.HeadDim, tokens)
 	case KVDTypeFP8:
 		return decodeFP8KV(codes, scales, a.Desc.KVHeads, a.Desc.HeadDim, tokens)
 	case KVDTypeNVFP4:
@@ -276,7 +295,7 @@ func encodeQ8_0KV(src []float32, kvHeads, headDim, tokens int) (codes, scales []
 			sc := amax / 127.0
 			scOff := (v*groupsPerVec + g) * 4
 			binary.LittleEndian.PutUint32(scales[scOff:], math.Float32bits(sc))
-			if sc == 0 {
+			if sc == 0 || math.IsNaN(float64(sc)) || math.IsInf(float64(sc), 0) {
 				continue
 			}
 			inv := 1.0 / sc
@@ -313,6 +332,110 @@ func decodeQ8_0KV(codes, scales []byte, kvHeads, headDim, tokens int) ([]float32
 			}
 			for i := start; i < end; i++ {
 				out[vBase+i] = float32(int8(codes[vBase+i])) * sc
+			}
+		}
+	}
+	return out, nil
+}
+
+func encodeQ4_0KV(src []float32, kvHeads, headDim, tokens int) (codes, scales []byte, overflow bool, err error) {
+	groupsPerVec := (headDim + 31) / 32
+	bytesPerVec := (headDim + 1) / 2
+	totalVecs := tokens * kvHeads
+	codes = make([]byte, totalVecs*bytesPerVec)
+	scales = make([]byte, totalVecs*groupsPerVec*2)
+	for v := 0; v < totalVecs; v++ {
+		vBase := v * headDim
+		codeBase := v * bytesPerVec
+		for g := 0; g < groupsPerVec; g++ {
+			start := g * 32
+			end := start + 32
+			if end > headDim {
+				end = headDim
+			}
+			var amax float32
+			for i := start; i < end; i++ {
+				val := src[vBase+i]
+				if math.IsNaN(float64(val)) || math.IsInf(float64(val), 0) {
+					overflow = true
+					continue
+				}
+				av := float32(math.Abs(float64(val)))
+				if av > amax {
+					amax = av
+				}
+			}
+			scaleVal := amax / 7.0
+			if scaleVal > 65504.0 {
+				scaleVal = 65504.0
+				overflow = true
+			}
+			scBits := float32ToFloat16Bits(scaleVal)
+			scOff := (v*groupsPerVec + g) * 2
+			binary.LittleEndian.PutUint16(scales[scOff:], scBits)
+			sc := float16BitsToFloat32(scBits)
+			if sc == 0 || math.IsNaN(float64(sc)) || math.IsInf(float64(sc), 0) {
+				if amax > 0 {
+					overflow = true
+				}
+				continue
+			}
+			inv := 1.0 / sc
+			for i := start; i < end; i++ {
+				val := src[vBase+i]
+				var q int
+				if !math.IsNaN(float64(val)) && !math.IsInf(float64(val), 0) {
+					q = int(math.Round(float64(val * inv)))
+					if q > 7 {
+						q = 7
+					} else if q < -8 {
+						q = -8
+					}
+				}
+				nib := byte(q + 8)
+				byteIdx := codeBase + i/2
+				if i%2 == 0 {
+					codes[byteIdx] = (codes[byteIdx] & 0xf0) | (nib & 0x0f)
+				} else {
+					codes[byteIdx] = (codes[byteIdx] & 0x0f) | ((nib & 0x0f) << 4)
+				}
+			}
+		}
+	}
+	return codes, scales, overflow, nil
+}
+
+func decodeQ4_0KV(codes, scales []byte, kvHeads, headDim, tokens int) ([]float32, error) {
+	groupsPerVec := (headDim + 31) / 32
+	bytesPerVec := (headDim + 1) / 2
+	totalVecs := tokens * kvHeads
+	if len(codes) != totalVecs*bytesPerVec || len(scales) != totalVecs*groupsPerVec*2 {
+		return nil, fmt.Errorf("kv_dtype: q4_0 size mismatch")
+	}
+	out := make([]float32, totalVecs*headDim)
+	for v := 0; v < totalVecs; v++ {
+		vBase := v * headDim
+		codeBase := v * bytesPerVec
+		for g := 0; g < groupsPerVec; g++ {
+			scOff := (v*groupsPerVec + g) * 2
+			sc := float16BitsToFloat32(binary.LittleEndian.Uint16(scales[scOff:]))
+			if sc == 0 || math.IsNaN(float64(sc)) || math.IsInf(float64(sc), 0) {
+				continue
+			}
+			start := g * 32
+			end := start + 32
+			if end > headDim {
+				end = headDim
+			}
+			for i := start; i < end; i++ {
+				b := codes[codeBase+i/2]
+				var nib byte
+				if i%2 == 0 {
+					nib = b & 0x0f
+				} else {
+					nib = (b >> 4) & 0x0f
+				}
+				out[vBase+i] = float32(int(nib)-8) * sc
 			}
 		}
 	}

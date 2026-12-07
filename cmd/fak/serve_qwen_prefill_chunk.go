@@ -7,7 +7,7 @@ import (
 const (
 	nativeQwenQ4KPrefillChunkFlag    = "native-qwen-q4k-prefill-chunk-tokens"
 	defaultNativeQwenQ4KPrefillChunk = 512
-	minNativeQwenQ4KPrefillChunk     = 128
+	minNativeQwenQ4KPrefillChunk     = 64
 	maxNativeQwenQ4KPrefillChunk     = 8192
 )
 

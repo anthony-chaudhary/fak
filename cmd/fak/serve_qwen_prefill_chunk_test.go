@@ -52,7 +52,7 @@ func TestServeNativeQwenQ4KPrefillChunkRefusesOutOfRangeBeforePropagation(t *tes
 			if got := os.Getenv("FAK_INKERNEL_QWEN_Q4K_PREFILL_CHUNK_TOKENS"); got != ambient {
 				t.Fatalf("refusal propagated %q, want ambient %q preserved", got, ambient)
 			}
-			want := "want 128..8192"
+			want := "want 64..8192"
 			if !strings.Contains(err.Error(), nativeQwenQ4KPrefillChunkFlag) || !strings.Contains(err.Error(), want) {
 				t.Fatalf("error = %q, want flag and %q", err, want)
 			}
@@ -66,7 +66,7 @@ func TestServeNativeQwenQ4KPrefillChunkRefusesAtStartupBeforeLoad(t *testing.T) 
 		return
 	}
 
-	for _, value := range []string{"127", "8193"} {
+	for _, value := range []string{"63", "8193"} {
 		t.Run(value, func(t *testing.T) {
 			cmd := exec.Command(os.Args[0], "-test.run=^TestServeNativeQwenQ4KPrefillChunkRefusesAtStartupBeforeLoad$")
 			cmd.Env = append(os.Environ(), "FAK_TEST_NATIVE_QWEN_Q4K_PREFILL_CHUNK_TOKENS="+value)
@@ -75,7 +75,7 @@ func TestServeNativeQwenQ4KPrefillChunkRefusesAtStartupBeforeLoad(t *testing.T) 
 			if !errors.As(err, &exitErr) || exitErr.ExitCode() != 2 {
 				t.Fatalf("startup with %s exit = %v; output:\n%s", value, err, output)
 			}
-			want := fmt.Sprintf("--%s=%s: want 128..8192", nativeQwenQ4KPrefillChunkFlag, value)
+			want := fmt.Sprintf("--%s=%s: want 64..8192", nativeQwenQ4KPrefillChunkFlag, value)
 			if !strings.Contains(string(output), want) {
 				t.Fatalf("startup with %s omitted pre-load refusal %q:\n%s", value, want, output)
 			}

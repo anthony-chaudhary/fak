@@ -300,3 +300,37 @@ func TestServeV41EngramLookAheadConfig(t *testing.T) {
 		t.Fatal("serve-only route advertised by unsupported guard")
 	}
 }
+
+func TestValidateServeKVPrecisionQ4_0(t *testing.T) {
+	for _, raw := range []string{"q4_0", "Q4_0", "q4"} {
+		t.Run("flag_"+raw, func(t *testing.T) {
+			t.Setenv("FAK_UP_KV_PRECISION", "")
+			if err := validateServeKVPrecision(raw); err != nil {
+				t.Fatalf("validateServeKVPrecision(%q) = %v, want nil", raw, err)
+			}
+			prec, ok := resolveKVPrecisionValue(raw)
+			if !ok || prec != model.KVPrecisionQ4_0 {
+				t.Fatalf("resolveKVPrecisionValue(%q) = (%q, %t), want (%q, true)", raw, prec, ok, model.KVPrecisionQ4_0)
+			}
+		})
+	}
+
+	t.Run("env_q4_0", func(t *testing.T) {
+		t.Setenv("FAK_UP_KV_PRECISION", "q4_0")
+		if err := validateServeKVPrecision(""); err != nil {
+			t.Fatalf("validateServeKVPrecision(env=q4_0) = %v, want nil", err)
+		}
+		prec, ok := resolveKVPrecisionValue("")
+		if !ok || prec != model.KVPrecisionQ4_0 {
+			t.Fatalf("resolveKVPrecisionValue(env=q4_0) = (%q, %t), want (%q, true)", prec, ok, model.KVPrecisionQ4_0)
+		}
+	})
+
+	t.Run("invalid_mentions_q4_0", func(t *testing.T) {
+		t.Setenv("FAK_UP_KV_PRECISION", "")
+		err := validateServeKVPrecision("q3_0")
+		if err == nil || !strings.Contains(err.Error(), "q4_0") {
+			t.Fatalf("validateServeKVPrecision(q3_0) = %v, want error mentioning q4_0", err)
+		}
+	})
+}
