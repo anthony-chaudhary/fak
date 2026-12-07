@@ -52,8 +52,8 @@ extern "C" int fcuda_kslot_argmax_f32(void *kern, const float *dLogits, int n) {
   fcuda_hr_result_t rc = g_hr_api.launch_kernel(
       (fcuda_hr_function_t)kern, 1, 1, 1, 256, 1, 1, 0, (void *)g_stream, args, nullptr);
   if (rc != 0) return -(1000 + (int)rc);
-  fcuda_ts_untimed_transfer();
   int hIdx = -1;
+  fcuda_ts_untimed_transfer();
   cudaError_t e = cudaMemcpy(&hIdx, g_argmax_idx, sizeof(int), cudaMemcpyDeviceToHost);
   if (e != cudaSuccess) { cudaGetLastError(); return -(1000 + (int)e); }
   g_host_bytes += sizeof(int);
@@ -104,8 +104,8 @@ extern "C" int fcuda_kslot_argmax_f32(void *kern, const float *dLogits, int n) {
   void *args[] = {(void *)&l, (void *)&count, (void *)&out};
   cudaError_t e = cudaLaunchKernel((const void *)(cudaKernel_t)kern, dim3(1), dim3(256), args, 0, g_stream);
   if (e != cudaSuccess) { cudaGetLastError(); return -(1000 + (int)e); }
-  fcuda_ts_untimed_transfer();
   int hIdx = -1;
+  fcuda_ts_untimed_transfer();
   e = cudaMemcpy(&hIdx, g_argmax_idx, sizeof(int), cudaMemcpyDeviceToHost);
   if (e != cudaSuccess) { cudaGetLastError(); return -(1000 + (int)e); }
   g_host_bytes += sizeof(int);

@@ -383,7 +383,8 @@ extern "C" int fcuda_pinned_ring_submit(int slot, uint64_t gen, void *d, size_t 
   bool copy_attempted = false;
   if (!st) {
     copy_attempted = true;
-    st = fcuda_async_status(cudaMemcpyAsync(d, s.host, n, cudaMemcpyHostToDevice, cs), "ring memcpy");
+    FCUDA_TS("h2d_upload", 1,
+      st = fcuda_async_status(cudaMemcpyAsync(d, s.host, n, cudaMemcpyHostToDevice, cs), "ring memcpy"));
   }
   if (!st) st = fcuda_async_status(cudaEventRecord(s.done, cs), "ring done record");
   if (st) {
