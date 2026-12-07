@@ -19,7 +19,14 @@ var (
 	// both properties are load-bearing (a lowercase `/users/<operator>` literal in an exempt
 	// _test.go fixture was published while this gate reported the tree clean).
 	macPathRE = regexp.MustCompile(`(?:^|[^A-Za-z0-9._-])(/[Uu][Ss][Ee][Rr][Ss]/([A-Za-z][A-Za-z0-9._-]{1,}))`)
-	mslHostRE = regexp.MustCompile(`(?i)\bmsl-[a-z0-9][a-z0-9-]*`)
+	// msl-* internal host. A bare `msl-<word>` is NOT a host: `msl-audit` is the public fak-dev
+	// verb (cmd/fak-dev, internal/devcmd, internal/devindex), and it tripped this gate on six
+	// public lines. A real internal host is recognised by one of three shapes instead:
+	//   - a digit in the label (msl-gpu3, msl-build-07): host numbering, never a verb name;
+	//   - a dot-qualified name (msl-mini.corp): a DNS hostname, not a bare command word;
+	//   - a host context prefix (user@msl-hub, //msl-hub, ssh msl-hub): an address, not prose.
+	// RE2 has no lookahead, so the three alternatives are written out in full.
+	mslHostRE = regexp.MustCompile(`(?i)(?:\bmsl-[a-z0-9-]*[0-9][a-z0-9-]*|\bmsl-[a-z0-9][a-z0-9-]*(?:\.[a-z0-9][a-z0-9-]*)+|(?:@|//|\bssh\s+)msl-[a-z0-9][a-z0-9-]*)`)
 	// The first label must be at least 3 characters, matching the Python LAB_HOST. A 1-2
 	// character DNS label is not a hostname convention, and it is exactly the shape a Go
 	// field selector takes: the tree carries `tt.lab` (a struct field in internal/devindex),
