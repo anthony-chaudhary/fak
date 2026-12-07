@@ -222,6 +222,10 @@ func commandRunnerEnv(overlay map[string]string) CommandRunner {
 				cmd.Env = isolatedGitEnv()
 			}
 			cmd.Env = witnessGoBuildEnv(cmd.Env)
+			if pinned, releasePinned := PinnedGoWork(dir, cmd.Env); pinned != "" {
+				defer releasePinned()
+				cmd.Env = computebuild.MergeEnviron(cmd.Env, map[string]string{"GOWORK": pinned})
+			}
 		}
 		if buildlease.IsGoBuild(argv[0], argv[1:]) {
 			lease, err := buildlease.Acquire(ctx, buildlease.Options{
