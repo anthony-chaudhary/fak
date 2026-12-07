@@ -604,6 +604,9 @@ concurrent = [
   "epistemicscore", "kvcache", "timingspan", "launchvisual", "routing",
   "buildlease", "claudeprofile", "commentgate", "enginegallery", "engineinit", "enginekit",
   "mtpeval", "openaibase", "runtimestate", "slopscore", "spec", "stabilityscore",
+  "actionsrunway", # internal/actionsrunway: the action-runway forecaster leaf.
+  "contextfs",     # internal/contextfs: the context filesystem leaf.
+  "incidentrsi",   # internal/incidentrsi: the incident RSI bridge leaf.
   # new-leaf:lane -- `fak new-leaf` inserts a generated leaf lane above
 ]
 # `dos.toml` edits change the lane/refusal taxonomy that dispatchers rely on, so
@@ -818,6 +821,9 @@ autopick = [
 # stripped to the real layout, and the leaves that existed in internal/ but had no
 # lane are added, so arbitrate now actually detects same-tree collisions.
 [lanes.trees]
+actionsrunway = ["internal/actionsrunway/**"]
+contextfs = ["internal/contextfs/**"]
+incidentrsi = ["internal/incidentrsi/**"]
 layoutoracle = ["internal/layoutoracle/**"]
 benchsweep = ["internal/benchsweep/**"]
 servelaunch = ["internal/servelaunch/**"]
