@@ -1003,6 +1003,14 @@ jobs:
       - name: install pinned OpenAPI validator
         run: python -m pip install --quiet --disable-pip-version-check PyYAML==6.0.2 openapi-spec-validator==0.7.2
 
+      # Plot and image tool tests (fanout/fleet/turntax/heatmap plots, social-preview and
+      # hero-video renderers, turn-agent plot) import numpy/scipy/matplotlib/Pillow at module
+      # load. The runner's system python ships none of them, so the --run discovery below
+      # failed at import (ModuleNotFoundError). Pinned to the versions these tests were
+      # witnessed against; installed here so the gated-tool discovery run can import them.
+      - name: install pinned plot and image deps for tool tests
+        run: python -m pip install --quiet --disable-pip-version-check numpy==2.2.6 scipy==1.16.1 matplotlib==3.10.5 pillow==11.3.0
+
       # Skill-frontmatter lint: the load-bearing Claude-only SKILL.md frontmatter keys
       # (allowed-tools / disable-model-invocation / user-invocable) that opencode silently
       # drops when a skill is cross-loaded into a mixed Claude+opencode fleet — so a
