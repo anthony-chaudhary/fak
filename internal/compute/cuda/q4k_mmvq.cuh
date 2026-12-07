@@ -397,6 +397,9 @@ static int fcuda_q4k_mmvq_matmul(const uint8_t *dQ4K, const float *dX, float *dY
     FCUDA_TS("quantize_q8_1", qgrid, quantize_q8_1<<<qgrid, 256, 0, g_stream>>>(dX, g_q4k_mmvq_y, in));
     switch (P) {
     case 1: {
+        if (fcuda_hotreload_try_q4k_mmvq(dQ4K, g_q4k_mmvq_y, dY, in, out)) {
+            break;
+        }
         dim3 grid((out + calc_rows_per_block(1) - 1) / calc_rows_per_block(1)), block(warp_size, calc_nwarps(1));
         FCUDA_TS("k_q4k_mmvq_gemv", grid, mul_mat_vec_q<1><<<grid, block, 0, g_stream>>>(dQ4K, g_q4k_mmvq_y, dY, in, out));
         break;
@@ -414,6 +417,10 @@ static int fcuda_q4k_mmvq_matmul(const uint8_t *dQ4K, const float *dX, float *dY
     }
     ++g_q4k_mmvq_launches;
     return 0;
+}
+
+extern "C" int fcuda_q4k_mmvq_matmul_f32(const uint8_t *dQ4K, const float *dX, float *dY, int out, int in, int P) {
+    return fcuda_q4k_mmvq_matmul(dQ4K, dX, dY, out, in, P);
 }
 
 static int fcuda_q6k_mmvq_matmul(const uint8_t *dQ6K, const float *dX, float *dY, int out, int in, int P) {

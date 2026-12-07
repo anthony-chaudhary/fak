@@ -221,6 +221,7 @@ func HotReloadCUDAKernel(ctx context.Context, req CUDAHotReloadRequest) (CUDAHot
 	receipt.Generation = newGen
 	receipt.Status = "applied"
 	receipt.Launches = uint64(C.fcuda_hotreload_launches(C.int(slotIdx)))
+	C.fcuda_hotreload_reset_launches(C.int(slotIdx))
 	return receipt, nil
 }
 
@@ -839,6 +840,9 @@ func runCUDAHotReloadOpBench(slotIdx, iters int) ([]float32, float64, error) {
 	case cudaHRSlotQ4KGEMV:
 		const outDim, inDim, p = 32, 256, 1
 		const q4kBlockBytes = 144
+		prevArm := C.fcuda_get_q4k_decode_arm()
+		C.fcuda_set_q4k_decode_arm(0)
+		defer C.fcuda_set_q4k_decode_arm(prevArm)
 		wBytes := outDim * (inDim / 256) * q4kBlockBytes
 		w := make([]byte, wBytes)
 		for row := 0; row < outDim; row++ {
@@ -1066,7 +1070,7 @@ func runCUDAHotReloadOpBench(slotIdx, iters int) ([]float32, float64, error) {
 		us := float64(time.Since(start).Nanoseconds()) / float64(iters) / 1000.0
 		return out, us, nil
 
-	case cudaHRSlotGDNDecode:
+	case cudaHRSlotGDNDecode, cudaHRSlotGDNSSMDecode:
 		const hidden, nK, nV, kHd, vHd, convKernel = 256, 2, 2, 128, 128, 4
 		const convDim = 2*nK*kHd + nV*vHd
 		const valueDim = nV * vHd
@@ -1474,6 +1478,137 @@ func runCUDAHotReloadOpBench(slotIdx, iters int) ([]float32, float64, error) {
 			if err := runOne(); err != nil {
 				return nil, 0, err
 			}
+		}
+		C.fcuda_sync()
+		us := float64(time.Since(start).Nanoseconds()) / float64(iters) / 1000.0
+		return out, us, nil
+
+	case cudaHRSlotQ4KMMVQ:
+		const outDim, inDim, p = 32, 256, 1
+		const q4kBlockBytes = 144
+		wBytes := outDim * (inDim / 256) * q4kBlockBytes
+		w := make([]byte, wBytes)
+		for row := 0; row < outDim; row++ {
+			off := row * q4kBlockBytes
+			w[off] = 0x00
+			w[off+1] = 0x3C
+			w[off+2] = 0x00
+			w[off+3] = 0x38
+			for j := 4; j < q4kBlockBytes; j++ {
+				w[off+j] = byte((row*7 + j) & 0xFF)
+			}
+		}
+		x := make([]float32, inDim)
+		for i := range x {
+			x[i] = float32(((i*11)%43)-21) * 0.05
+		}
+		dW := C.fcuda_malloc(C.size_t(wBytes))
+		dX := C.fcuda_malloc(C.size_t(inDim * 4))
+		dY := C.fcuda_malloc(C.size_t(outDim * 4))
+		if dW == nil || dX == nil || dY == nil {
+			if dW != nil {
+				C.fcuda_free(dW)
+			}
+			if dX != nil {
+				C.fcuda_free(dX)
+			}
+			if dY != nil {
+				C.fcuda_free(dY)
+			}
+			return nil, 0, errors.New("fcuda_malloc failed")
+		}
+		defer C.fcuda_free(dW)
+		defer C.fcuda_free(dX)
+		defer C.fcuda_free(dY)
+
+		if rc := C.fcuda_h2d_checked(dW, unsafe.Pointer(&w[0]), C.size_t(wBytes)); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d q4k failed: %d", int(rc))
+		}
+		if rc := C.fcuda_h2d_checked(dX, unsafe.Pointer(&x[0]), C.size_t(inDim*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d x failed: %d", int(rc))
+		}
+
+		if rc := C.fcuda_q4k_mmvq_matmul_f32((*C.uint8_t)(dW), (*C.float)(dX), (*C.float)(dY), C.int(outDim), C.int(inDim), C.int(p)); rc != 0 {
+			return nil, 0, fmt.Errorf("fcuda_q4k_mmvq_matmul_f32 failed: %d", int(rc))
+		}
+		C.fcuda_sync()
+
+		out := make([]float32, outDim)
+		if rc := C.fcuda_d2h_checked(unsafe.Pointer(&out[0]), dY, C.size_t(outDim*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("d2h y failed: %d", int(rc))
+		}
+
+		start := time.Now()
+		for i := 0; i < iters; i++ {
+			if rc := C.fcuda_q4k_mmvq_matmul_f32((*C.uint8_t)(dW), (*C.float)(dX), (*C.float)(dY), C.int(outDim), C.int(inDim), C.int(p)); rc != 0 {
+				return nil, 0, fmt.Errorf("fcuda_q4k_mmvq_matmul_f32 failed: %d", int(rc))
+			}
+		}
+		C.fcuda_sync()
+		us := float64(time.Since(start).Nanoseconds()) / float64(iters) / 1000.0
+		return out, us, nil
+
+	case cudaHRSlotQ6KLMHead:
+		const outDim, inDim, p = 32, 256, 1
+		const q6kBlockBytes = 210
+		wBytes := outDim * (inDim / 256) * q6kBlockBytes
+		w := make([]byte, wBytes)
+		for row := 0; row < outDim; row++ {
+			off := row * q6kBlockBytes
+			for j := 0; j < 192; j++ {
+				w[off+j] = byte((row*13 + j*3 + 5) & 0xFF)
+			}
+			for j := 192; j < 208; j++ {
+				v := ((row + j) % 15) - 7
+				if v == 0 {
+					v = 1
+				}
+				w[off+j] = byte(int8(v))
+			}
+			w[off+208] = 0x00
+			w[off+209] = 0x3C
+		}
+		x := make([]float32, inDim)
+		for i := range x {
+			x[i] = float32(((i*17)%47)-23) * 0.01
+		}
+		dW := C.fcuda_malloc(C.size_t(wBytes))
+		dX := C.fcuda_malloc(C.size_t(inDim * 4))
+		dY := C.fcuda_malloc(C.size_t(outDim * 4))
+		if dW == nil || dX == nil || dY == nil {
+			if dW != nil {
+				C.fcuda_free(dW)
+			}
+			if dX != nil {
+				C.fcuda_free(dX)
+			}
+			if dY != nil {
+				C.fcuda_free(dY)
+			}
+			return nil, 0, errors.New("fcuda_malloc failed")
+		}
+		defer C.fcuda_free(dW)
+		defer C.fcuda_free(dX)
+		defer C.fcuda_free(dY)
+
+		if rc := C.fcuda_h2d_checked(dW, unsafe.Pointer(&w[0]), C.size_t(wBytes)); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d q6k failed: %d", int(rc))
+		}
+		if rc := C.fcuda_h2d_checked(dX, unsafe.Pointer(&x[0]), C.size_t(inDim*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d x failed: %d", int(rc))
+		}
+
+		C.fcuda_q6k_matmul_f32((*C.uint8_t)(dW), (*C.float)(dX), (*C.float)(dY), C.int(outDim), C.int(inDim), C.int(p))
+		C.fcuda_sync()
+
+		out := make([]float32, outDim)
+		if rc := C.fcuda_d2h_checked(unsafe.Pointer(&out[0]), dY, C.size_t(outDim*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("d2h y failed: %d", int(rc))
+		}
+
+		start := time.Now()
+		for i := 0; i < iters; i++ {
+			C.fcuda_q6k_matmul_f32((*C.uint8_t)(dW), (*C.float)(dX), (*C.float)(dY), C.int(outDim), C.int(inDim), C.int(p))
 		}
 		C.fcuda_sync()
 		us := float64(time.Since(start).Nanoseconds()) / float64(iters) / 1000.0

@@ -1329,6 +1329,7 @@ extern "C" int fcuda_qwen35_gdn_decode_f32(
     status = qwen35_gdn_launch_status(5);
     if (status != 0) return qwen35_gdn_drain_after_error(status);
   } else if (!g_qwen35_gdn_decode_global_state_test &&
+      !fcuda_hotreload_active(FCUDA_HR_GDN_SSM_DECODE) &&
       fak_gdn_vllm::eligible(getenv("FAK_CUDA_GDN_POST_CONV"), 1, nK, nV, kHd, vHd, g_capture_open)) {
     status = qwen35_gdn_launch_status(4);
     if (status != 0) return qwen35_gdn_drain_after_error(status);
@@ -1346,18 +1347,23 @@ extern "C" int fcuda_qwen35_gdn_decode_f32(
     bool registerState = !g_qwen35_gdn_decode_global_state_test &&
                          kHd <= kQwen35GDNDecodeRegisterMaxKeyHeadDim &&
                          vThreads <= kQwen35GDNDecodeRegisterMaxThreads;
-    if (registerState) {
-      FCUDA_TS("k_qwen35_gdn_recurrent_gated_norm_regstate", nV, k_qwen35_gdn_recurrent_gated_norm_regstate<<<nV, vThreads, (size_t)vThreads * sizeof(float), g_stream>>>(
-          dConvOut, dQNorm, dKNorm, dZ, dB, dA, dALog, dDtBias, dNorm,
-          dRecurrentState, dCore, nK, nV, kHd, vHd, rmsEps));
-    } else {
-      FCUDA_TS("k_qwen35_gdn_recurrent_gated_norm", nV, k_qwen35_gdn_recurrent_gated_norm<<<nV, vThreads, (size_t)vThreads * sizeof(float), g_stream>>>(
-          dConvOut, dQNorm, dKNorm, dZ, dB, dA, dALog, dDtBias, dNorm,
-          dRecurrentState, dCore, nK, nV, kHd, vHd, rmsEps));
+    bool hrSSM = fcuda_hotreload_try_gdn_ssm_decode(
+        dConvOut, dQNorm, dKNorm, dZ, dB, dA, dALog, dDtBias, dNorm,
+        dRecurrentState, dCore, nK, nV, kHd, vHd, rmsEps) != 0;
+    if (!hrSSM) {
+      if (registerState) {
+        FCUDA_TS("k_qwen35_gdn_recurrent_gated_norm_regstate", nV, k_qwen35_gdn_recurrent_gated_norm_regstate<<<nV, vThreads, (size_t)vThreads * sizeof(float), g_stream>>>(
+            dConvOut, dQNorm, dKNorm, dZ, dB, dA, dALog, dDtBias, dNorm,
+            dRecurrentState, dCore, nK, nV, kHd, vHd, rmsEps));
+      } else {
+        FCUDA_TS("k_qwen35_gdn_recurrent_gated_norm", nV, k_qwen35_gdn_recurrent_gated_norm<<<nV, vThreads, (size_t)vThreads * sizeof(float), g_stream>>>(
+            dConvOut, dQNorm, dKNorm, dZ, dB, dA, dALog, dDtBias, dNorm,
+            dRecurrentState, dCore, nK, nV, kHd, vHd, rmsEps));
+      }
     }
     status = qwen35_gdn_launch_status(5);
     if (status != 0) return qwen35_gdn_drain_after_error(status);
-    if (registerState) g_qwen35_gdn_decode_register_state_launches++;
+    if (!hrSSM && registerState) g_qwen35_gdn_decode_register_state_launches++;
   }
 
   if (!qwen35_gdn_out_proj_warp_launch(dOutW, dOutWScale, outWQ8, dCore, dOut, hidden, valueDim, 1)) {

@@ -760,6 +760,7 @@ extern "C" void fcuda_set_q4k_prefill_arm(int arm) { g_q4k_prefill_arm = arm; }
 // 0 f32 (k_q4k_gemm, f32 activation), 1 mmvq (llama.cpp q8_1 DP4A, cuda/q4k_mmvq.cuh, default).
 static int g_q4k_decode_arm = 1;
 extern "C" void fcuda_set_q4k_decode_arm(int arm) { g_q4k_decode_arm = arm; }
+extern "C" int fcuda_get_q4k_decode_arm(void) { return g_q4k_decode_arm; }
 static int fcuda_q4k_fp8lt_matmul(const uint8_t *, const float *, float *, int, int, int);
 
 extern "C" int fcuda_q4k_matmul_f32(const uint8_t *dQ4K, const float *dX, float *dY,
@@ -1040,6 +1041,9 @@ extern "C" void fcuda_q5k_matmul_f32(const uint8_t *w, const float *x, float *y,
 }
 extern "C" void fcuda_q6k_matmul_f32(const uint8_t *w, const float *x, float *y,
                                       int o, int i, int p) {
+  if (p == 1 && fcuda_hotreload_try_q6k_lm_head((const unsigned char *)w, x, y, o, i, p)) {
+    return;
+  }
   if (p >= 4) {
     // Division-first ceil avoids overflowing p near the C ABI's int limit.
     int tiles = p / 4 + (p % 4 != 0);
@@ -1221,6 +1225,9 @@ static int g_q6k_decode_arm = 0;
 extern "C" void fcuda_set_q6k_decode_arm(int arm) { g_q6k_decode_arm = arm; }
 
 extern "C" int fcuda_q6k_matmul_checked_f32(const uint8_t *w, const float *x, float *y, int out, int in, int p) {
+    if (p == 1 && fcuda_hotreload_try_q6k_lm_head((const unsigned char *)w, x, y, out, in, p)) {
+        return 0;
+    }
 #ifdef FAK_CUDA_Q56K_MMVQ_QUALIFICATION
     if (p < 4) return q56k_mmvq_run<fak_q4k_mmvq::dot_q6>(w,x,y,out,in,p,6);
 #endif

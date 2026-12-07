@@ -98,7 +98,10 @@ const (
 	cudaHRSlotRoutedExpertGEMV = 9
 	cudaHRSlotQKNormRoPECache  = 10
 	cudaHRSlotPLEHash          = 11
-	cudaHRSlotCount            = 12
+	cudaHRSlotQ4KMMVQ          = 12
+	cudaHRSlotQ6KLMHead        = 13
+	cudaHRSlotGDNSSMDecode     = 14
+	cudaHRSlotCount            = 15
 )
 
 var cudaHRSlotActiveMask atomic.Uint32
@@ -142,6 +145,9 @@ var cudaHROpNames = [cudaHRSlotCount]string{
 	"routed_expert_gemv",
 	"qknorm_rope_cache",
 	"ple_hash",
+	"q4k_mmvq",
+	"q6k_lm_head",
+	"gdn_ssm_decode",
 }
 
 func parseCUDAHotReloadSlot(op string) (int, string, error) {
@@ -170,8 +176,14 @@ func parseCUDAHotReloadSlot(op string) (int, string, error) {
 		return cudaHRSlotQKNormRoPECache, "qknorm_rope_cache", nil
 	case "ple_hash":
 		return cudaHRSlotPLEHash, "ple_hash", nil
+	case "q4k_mmvq":
+		return cudaHRSlotQ4KMMVQ, "q4k_mmvq", nil
+	case "q6k_lm_head":
+		return cudaHRSlotQ6KLMHead, "q6k_lm_head", nil
+	case "gdn_ssm_decode":
+		return cudaHRSlotGDNSSMDecode, "gdn_ssm_decode", nil
 	default:
-		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, flash_attention, gdn_decode, routed_expert_gemv, qknorm_rope_cache, or ple_hash)", op)
+		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, flash_attention, gdn_decode, routed_expert_gemv, qknorm_rope_cache, ple_hash, q4k_mmvq, q6k_lm_head, or gdn_ssm_decode)", op)
 	}
 }
 
@@ -627,7 +639,7 @@ func runNVCCCompile(ctx context.Context, sourcePath, sourceCode string, srcBytes
 }
 
 func CompileCUDAHotReloadPTX(ctx context.Context, sourcePath, sourceCode, arch string) ([]byte, time.Duration, error) {
-	arch = strings.TrimSpace(arch)
+	arch = strings.ToLower(strings.TrimSpace(arch))
 	var srcBytes []byte
 	if strings.TrimSpace(sourceCode) != "" {
 		srcBytes = []byte(sourceCode)

@@ -39,10 +39,14 @@ func TestCUDAHotReloadSlotParsingAndDefaults(t *testing.T) {
 		{"routed_expert_gemv", cudaHRSlotRoutedExpertGEMV, "routed_expert_gemv", false},
 		{"qknorm_rope_cache", cudaHRSlotQKNormRoPECache, "qknorm_rope_cache", false},
 		{"ple_hash", cudaHRSlotPLEHash, "ple_hash", false},
+		{"q4k_mmvq", cudaHRSlotQ4KMMVQ, "q4k_mmvq", false},
+		{"Q4K_MMVQ", cudaHRSlotQ4KMMVQ, "q4k_mmvq", false},
+		{"q6k_lm_head", cudaHRSlotQ6KLMHead, "q6k_lm_head", false},
+		{"gdn_ssm_decode", cudaHRSlotGDNSSMDecode, "gdn_ssm_decode", false},
 		{"unknown", -1, "", true},
 	}
-	if len(cudaHROpNames) != cudaHRSlotCount || cudaHRSlotCount != 12 {
-		t.Fatalf("cudaHROpNames len=%d count=%d, want 12", len(cudaHROpNames), cudaHRSlotCount)
+	if len(cudaHROpNames) != cudaHRSlotCount || cudaHRSlotCount != 15 {
+		t.Fatalf("cudaHROpNames len=%d count=%d, want 15", len(cudaHROpNames), cudaHRSlotCount)
 	}
 	for _, tc := range cases {
 		idx, name, err := parseCUDAHotReloadSlot(tc.in)
@@ -67,7 +71,7 @@ func TestCUDAHotReloadSlotParsingAndDefaults(t *testing.T) {
 	if req.benchmarkItersOrDefault() != 50 {
 		t.Fatalf("benchmarkItersOrDefault() = %d, want 50", req.benchmarkItersOrDefault())
 	}
-	for _, op := range []string{"rmsnorm", "gdn_decode", "routed_expert_gemv", "qknorm_rope_cache", "ple_hash"} {
+	for _, op := range []string{"rmsnorm", "gdn_decode", "routed_expert_gemv", "qknorm_rope_cache", "ple_hash", "q4k_mmvq", "q6k_lm_head", "gdn_ssm_decode"} {
 		if got := defaultCUDAHotReloadSymbol(op); got != "k_"+op {
 			t.Fatalf("defaultCUDAHotReloadSymbol(%s) = %q, want k_%s", op, got, op)
 		}
@@ -104,6 +108,7 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"fcuda_hotreload_bind_slot",
 		"fcuda_hotreload_unload",
 		"fcuda_hotreload_launches",
+		"fcuda_hotreload_reset_launches",
 		"fcuda_hotreload_active",
 	}
 	for _, fn := range fns {
@@ -128,8 +133,13 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"FCUDA_HR_ROUTED_EXPERT_GEMV = 9",
 		"FCUDA_HR_QKNORM_ROPE_CACHE = 10",
 		"FCUDA_HR_PLE_HASH = 11",
-		"FCUDA_HR_SLOT_COUNT = 12",
+		"FCUDA_HR_Q4K_MMVQ = 12",
+		"FCUDA_HR_Q6K_LM_HEAD = 13",
+		"FCUDA_HR_GDN_SSM_DECODE = 14",
+		"FCUDA_HR_SLOT_COUNT = 15",
 		"fcuda_hotreload_try_ple_hash",
+		"fcuda_get_q4k_decode_arm",
+		"fcuda_q4k_mmvq_matmul_f32",
 	}
 	for _, sym := range enums {
 		if !strings.Contains(string(hdr), sym) {
@@ -151,6 +161,7 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"fcuda_hotreload_bind_slot",
 		"fcuda_hotreload_unload",
 		"fcuda_hotreload_launches",
+		"fcuda_hotreload_reset_launches",
 		"fcuda_hotreload_active",
 		"fcuda_hotreload_active_mask",
 		"fcuda_hotreload_graph_generation",
@@ -167,6 +178,9 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"fcuda_hotreload_try_routed_expert_gemv",
 		"fcuda_hotreload_try_qknorm_rope_cache",
 		"fcuda_hotreload_try_ple_hash",
+		"fcuda_hotreload_try_q4k_mmvq",
+		"fcuda_hotreload_try_q6k_lm_head",
+		"fcuda_hotreload_try_gdn_ssm_decode",
 	} {
 		if !strings.Contains(linuxSection, helper) {
 			t.Fatalf("cuda/hotreload_ptx.cuh linux section missing %s", helper)
@@ -188,13 +202,42 @@ func TestNVRTCArchFlagNormalization(t *testing.T) {
 		{"sm_103", "--gpu-architecture=compute_103"},
 		{"sm_103a", "--gpu-architecture=compute_103a"},
 		{" SM_103A ", "--gpu-architecture=compute_103a"},
+		{"sm_103f", "--gpu-architecture=compute_103f"},
+		{" SM_103F ", "--gpu-architecture=compute_103f"},
 		{"sm_120", "--gpu-architecture=compute_120"},
 		{"compute_103", "--gpu-architecture=compute_103"},
 		{"compute_103a", "--gpu-architecture=compute_103a"},
+		{"compute_103f", "--gpu-architecture=compute_103f"},
 	}
 	for _, tc := range cases {
 		if got := nvrtcArchFlag(tc.in); got != tc.want {
 			t.Fatalf("nvrtcArchFlag(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	resetPTXTestCaches()
+	t.Cleanup(resetPTXTestCaches)
+	t.Setenv("FAK_PTX_CACHE_DIR", t.TempDir())
+	var seenArches []string
+	origFn := ptxCompileFunc
+	ptxCompileFunc = func(_ context.Context, _, _ string, _ []byte, arch string) ([]byte, error) {
+		seenArches = append(seenArches, arch)
+		return []byte(".version 8.7\n.target " + arch + "\n"), nil
+	}
+	t.Cleanup(func() { ptxCompileFunc = origFn })
+	for _, arch := range []string{"sm_103", "SM_103", "sm_103a", "sm_103f", "compute_103"} {
+		ptx, _, err := CompileCUDAHotReloadPTX(context.Background(), "", `extern "C" __global__ void k_sm103() {}`, arch)
+		if err != nil || len(ptx) == 0 {
+			t.Fatalf("CompileCUDAHotReloadPTX(%q) = (%d bytes, %v)", arch, len(ptx), err)
+		}
+	}
+	wantCompiled := []string{"sm_103", "sm_103a", "sm_103f", "compute_103"}
+	if len(seenArches) != len(wantCompiled) {
+		t.Fatalf("compiled arches = %v, want %v", seenArches, wantCompiled)
+	}
+	for i, w := range wantCompiled {
+		if seenArches[i] != w {
+			t.Fatalf("compiled arch[%d] = %q, want %q", i, seenArches[i], w)
 		}
 	}
 }
@@ -721,14 +764,22 @@ func TestCUDAHotReloadHybridSlotsWiring(t *testing.T) {
 		needle string
 	}{
 		{filepath.Join("cuda", "qwen35_gdn.cuh"), "fcuda_hotreload_try_gdn_decode("},
+		{filepath.Join("cuda", "qwen35_gdn.cuh"), "fcuda_hotreload_try_gdn_ssm_decode("},
+		{filepath.Join("cuda", "qwen35_gdn.cuh"), "!fcuda_hotreload_active(FCUDA_HR_GDN_SSM_DECODE)"},
 		{filepath.Join("cuda", "gdn_decode_vllm.cuh"), "fcuda_hotreload_try_gdn_decode("},
+		{filepath.Join("cuda", "q4k_mmvq.cuh"), "fcuda_hotreload_try_q4k_mmvq("},
+		{filepath.Join("cuda", "quant_matmul.cuh"), "fcuda_hotreload_try_q6k_lm_head("},
 		{filepath.Join("cuda", "inkling2_expert_gemv.cuh"), "fcuda_hotreload_try_routed_expert_gemv("},
 		{filepath.Join("cuda", "qwen35_qknorm_rope_cache_vllm.cuh"), "fcuda_hotreload_try_qknorm_rope_cache("},
 		{"cuda_qwen4exp_ple_hash_cuda.go", "C.fcuda_hotreload_try_ple_hash("},
-		{"cuda_hotreload_cuda.go", "case cudaHRSlotGDNDecode:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotGDNDecode, cudaHRSlotGDNSSMDecode:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotRoutedExpertGEMV:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotQKNormRoPECache:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotPLEHash:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ4KMMVQ:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ6KLMHead:"},
+		{"cuda_hotreload_cuda.go", "C.fcuda_hotreload_reset_launches(C.int(slotIdx))"},
+		{"cuda_hotreload_cuda.go", "C.fcuda_set_q4k_decode_arm(0)"},
 	}
 	for _, chk := range checks {
 		b, err := os.ReadFile(chk.file)
@@ -891,6 +942,9 @@ func TestCUDAHotReloadDecodeSlotsWiringAndParity(t *testing.T) {
 		{"q8_0_gemv", cudaHRSlotQ80GEMV, "k_q8_0_gemv"},
 		{"rope", cudaHRSlotRoPE, "k_rope"},
 		{"flash_attention", cudaHRSlotFlashAttention, "k_flash_attention"},
+		{"q4k_mmvq", cudaHRSlotQ4KMMVQ, "k_q4k_mmvq"},
+		{"q6k_lm_head", cudaHRSlotQ6KLMHead, "k_q6k_lm_head"},
+		{"gdn_ssm_decode", cudaHRSlotGDNSSMDecode, "k_gdn_ssm_decode"},
 	}
 	for _, tc := range ops {
 		idx, name, err := parseCUDAHotReloadSlot(tc.op)

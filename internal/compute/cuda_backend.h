@@ -480,6 +480,7 @@ unsigned long long fcuda_q8_mmq_launch_count(void);
  * (llama.cpp q8_1 DP4A, cuda/q4k_mmvq.cuh). The mmvq arm returns 80001 when its persistent q8_1
  * scratch misses and 80006 for a shape it refuses; nothing is launched on either. */
 void fcuda_set_q4k_decode_arm(int arm);
+int fcuda_get_q4k_decode_arm(void);
 /* Shared private-stream terminal state, present in every native build profile.
  * Caller holds cudaMu; this is not a lock-free Ready/telemetry query. Nonzero
  * refuses further operand submission until process teardown. Feature macros
@@ -517,6 +518,7 @@ int fcuda_q4k_qkv_async_f32(
     int outQ, int outK, int outV, int in, void *workspace, size_t workspaceBytes);
 /* fcuda_q4k_mmvq_launch_count counts mmvq-arm GEMV launches (parity witness). */
 unsigned long long fcuda_q4k_mmvq_launch_count(void);
+int fcuda_q4k_mmvq_matmul_f32(const uint8_t *dQ4K, const float *dX, float *dY, int out, int in, int P);
 /* Counts accepted fp8lt GEMM enqueues; a synchronized read is still required. */
 unsigned long long fcuda_q4k_fp8lt_launch_count(void);
 
@@ -1272,7 +1274,10 @@ enum {
   FCUDA_HR_ROUTED_EXPERT_GEMV = 9,
   FCUDA_HR_QKNORM_ROPE_CACHE = 10,
   FCUDA_HR_PLE_HASH = 11,
-  FCUDA_HR_SLOT_COUNT = 12
+  FCUDA_HR_Q4K_MMVQ = 12,
+  FCUDA_HR_Q6K_LM_HEAD = 13,
+  FCUDA_HR_GDN_SSM_DECODE = 14,
+  FCUDA_HR_SLOT_COUNT = 15
 };
 int fcuda_hotreload_available(void);
 int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, const char *symbol,
@@ -1280,6 +1285,7 @@ int fcuda_hotreload_load_ptx(int slot, const void *image, size_t image_bytes, co
 int fcuda_hotreload_bind_slot(int slot, void *mod, void *fn, int block_dim, int shared_mem_bytes);
 int fcuda_hotreload_unload(int slot);
 uint64_t fcuda_hotreload_launches(int slot);
+void fcuda_hotreload_reset_launches(int slot);
 int fcuda_hotreload_active(int slot);
 int fcuda_hotreload_try_ple_hash(
     const int64_t *input_ids, const int64_t *ngram_context,

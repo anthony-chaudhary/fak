@@ -227,10 +227,14 @@ extern "C" __global__ void k_rmsnorm(const float *X, const float *W, float *Y, i
 		t.Fatalf("HotReloadCUDAKernel: rec=%+v err=%v", rec, err)
 	}
 
-	launchesBefore := rec.Launches
+	_, statusesBefore := CUDAHotReloadStatus()
+	launchesBefore := statusesBefore[cudaHRSlotRMSNorm].LiveDecodeLaunches
+	if launchesBefore != 0 {
+		t.Fatalf("expected live_decode_launches == 0 immediately after commit, got %d", launchesBefore)
+	}
 	swappedOut := runGraphStep()
 	_, statuses := CUDAHotReloadStatus()
-	launchesAfter := statuses[cudaHRSlotRMSNorm].Launches
+	launchesAfter := statuses[cudaHRSlotRMSNorm].LiveDecodeLaunches
 	if launchesAfter <= launchesBefore {
 		t.Fatalf("expected recaptured graph to launch hot-reloaded kernel: before=%d after=%d", launchesBefore, launchesAfter)
 	}
@@ -279,6 +283,14 @@ func runHotReloadSlotParityCase(t *testing.T, op, symbol string, blockDim int, g
 	}
 	if rec.Status != "applied" || !rec.ParityPassed || rec.MaxAbsDiff > 1e-4 || rec.Launches == 0 {
 		t.Fatalf("unexpected good %s receipt: %+v", op, rec)
+	}
+	slotIdx, _, err := parseCUDAHotReloadSlot(op)
+	if err != nil {
+		t.Fatalf("parseCUDAHotReloadSlot(%s): %v", op, err)
+	}
+	_, statuses := CUDAHotReloadStatus()
+	if statuses[slotIdx].LiveDecodeLaunches != 0 {
+		t.Fatalf("expected %s live_decode_launches == 0 immediately after commit, got %d", op, statuses[slotIdx].LiveDecodeLaunches)
 	}
 
 	badRec, err := HotReloadCUDAKernel(ctx, CUDAHotReloadRequest{
@@ -488,6 +500,216 @@ extern "C" __global__ void k_flash_attention(const float *Q, const float *K, con
   int h = blockIdx.x;
   if (h >= nH) return;
   for (int d = threadIdx.x; d < hd; d += blockDim.x) Out[(size_t)h * hd + d] = 0.f;
+}
+`)
+
+	runHotReloadSlotParityCase(t, "q4k_mmvq", "k_q4k_mmvq", 128, `
+static __device__ __forceinline__ float f16_to_f32(unsigned short h) {
+  unsigned int s = (unsigned int)(h & 0x8000u) << 16;
+  unsigned int e = (h >> 10) & 0x1fu;
+  unsigned int m = h & 0x03ffu;
+  if (e == 0u) {
+    if (m == 0u) return __uint_as_float(s);
+    while ((m & 0x0400u) == 0u) { m <<= 1; e--; }
+    e++;
+    m &= ~0x0400u;
+  } else if (e == 31u) {
+    return __uint_as_float(s | 0x7f800000u | (m << 13));
+  }
+  return __uint_as_float(s | ((e + 112u) << 23) | (m << 13));
+}
+struct blk_q4k { unsigned short d; unsigned short dmin; unsigned char scales[12]; unsigned char qs[128]; };
+struct blk_q8_1 { unsigned short d; unsigned short s; signed char qs[32]; };
+extern "C" __global__ void k_q4k_mmvq(const void *vx, const void *vy, float *dst, int ncols_x, int nrows_x) {
+  int row = blockIdx.x;
+  if (row >= nrows_x) return;
+  int tid = 32 * threadIdx.y + threadIdx.x;
+  int blocks_per_row = ncols_x / 256;
+  const blk_q4k *wrow = ((const blk_q4k *)vx) + (size_t)row * blocks_per_row;
+  const blk_q8_1 *y = (const blk_q8_1 *)vy;
+  float tmp = 0.0f;
+  for (int kbx = tid / 16; kbx < blocks_per_row; kbx += 8) {
+    int iqs = 2 * (tid % 16);
+    const blk_q4k *bq4 = wrow + kbx;
+    const blk_q8_1 *bq8 = y + kbx * 8;
+    int bq8_offset = 2 * ((iqs / 2) / 4);
+    const int *q4 = (const int *)(bq4->qs + 16 * bq8_offset + 4 * ((iqs / 2) % 4));
+    int v0 = q4[0], v1 = q4[4];
+    const unsigned short *scales = (const unsigned short *)bq4->scales;
+    unsigned short aux[2];
+    int j = bq8_offset / 2;
+    if (j < 2) {
+      aux[0] = scales[j + 0] & 0x3f3f;
+      aux[1] = scales[j + 2] & 0x3f3f;
+    } else {
+      aux[0] = ((scales[j + 2] >> 0) & 0x0f0f) | ((scales[j - 2] & 0xc0c0) >> 2);
+      aux[1] = ((scales[j + 2] >> 4) & 0x0f0f) | ((scales[j - 0] & 0xc0c0) >> 2);
+    }
+    const unsigned char *sc = (const unsigned char *)aux;
+    const unsigned char *m = sc + 2;
+    float sumf_d = 0.0f, sumf_m = 0.0f;
+    for (int i = 0; i < 2; ++i) {
+      const blk_q8_1 *bq8i = bq8 + bq8_offset + i;
+      float d8 = f16_to_f32(bq8i->d);
+      const int *q8 = (const int *)bq8i->qs + ((iqs / 2) % 4);
+      int u0 = q8[0], u1 = q8[4];
+      int v0i = (v0 >> (4 * i)) & 0x0F0F0F0F;
+      int v1i = (v1 >> (4 * i)) & 0x0F0F0F0F;
+      int dot1 = 0, dot2 = 0;
+      for (int b = 0; b < 4; ++b) {
+        int a0 = (v0i >> (8 * b)) & 0xff;
+        int a1 = (v1i >> (8 * b)) & 0xff;
+        int c0 = (signed char)((u0 >> (8 * b)) & 0xff);
+        int c1 = (signed char)((u1 >> (8 * b)) & 0xff);
+        dot1 += a0 * c0 + a1 * c1;
+        dot2 += c0 + c1;
+      }
+      sumf_d += d8 * (float)(dot1 * (int)sc[i]);
+      sumf_m += d8 * (float)(dot2 * (int)m[i]);
+    }
+    tmp += f16_to_f32(bq4->d) * sumf_d - f16_to_f32(bq4->dmin) * sumf_m;
+  }
+  __shared__ float sm[3][32];
+  if (threadIdx.y > 0) sm[threadIdx.y - 1][threadIdx.x] = tmp;
+  __syncthreads();
+  if (threadIdx.y > 0) return;
+  for (int l = 0; l < 3; ++l) tmp += sm[l][threadIdx.x];
+  for (int off = 16; off > 0; off >>= 1) tmp += __shfl_xor_sync(0xffffffffu, tmp, off);
+  if (threadIdx.x == 0) dst[row] = tmp;
+}
+`, `
+extern "C" __global__ void k_q4k_mmvq(const void *vx, const void *vy, float *dst, int ncols_x, int nrows_x) {
+  int row = blockIdx.x;
+  if (row < nrows_x && threadIdx.x == 0 && threadIdx.y == 0) dst[row] = 0.0f;
+}
+`)
+
+	runHotReloadSlotParityCase(t, "q6k_lm_head", "k_q6k_lm_head", 256, `
+static __device__ __forceinline__ float f16_to_f32(unsigned short h) {
+  unsigned int s = (unsigned int)(h & 0x8000u) << 16;
+  unsigned int e = (h >> 10) & 0x1fu;
+  unsigned int m = h & 0x03ffu;
+  if (e == 0u) {
+    if (m == 0u) return __uint_as_float(s);
+    while ((m & 0x0400u) == 0u) { m <<= 1; e--; }
+    e++;
+    m &= ~0x0400u;
+  } else if (e == 31u) {
+    return __uint_as_float(s | 0x7f800000u | (m << 13));
+  }
+  return __uint_as_float(s | ((e + 112u) << 23) | (m << 13));
+}
+extern "C" __global__ void k_q6k_lm_head(const unsigned char *W, const float *X, float *Y, int out, int in, int P) {
+  int lane = threadIdx.x & 31;
+  int o = blockIdx.x * 8 + (threadIdx.x >> 5);
+  int t = blockIdx.y;
+  if (o >= out || t >= P) return;
+  int nsb = in / 256;
+  float sum = 0.0f;
+  const unsigned char *wr = W + (size_t)o * nsb * 210;
+  for (int sb = 0; sb < nsb; ++sb) {
+    const unsigned char *b = wr + (size_t)sb * 210;
+    const unsigned char *ql = b;
+    const unsigned char *qh = b + 128;
+    const signed char *sc = (const signed char *)(b + 192);
+    float d = f16_to_f32(*(const unsigned short *)(b + 208));
+    const float *xb = X + (size_t)t * in + (size_t)sb * 256;
+    for (int h = 0; h < 2; ++h) {
+      int qo = h * 64, ho = h * 32, so = h * 8, base = h * 128;
+      int is = lane >> 4;
+      int q1 = (ql[qo + lane] & 15) | (((qh[ho + lane] >> 0) & 3) << 4);
+      int q2 = (ql[qo + lane + 32] & 15) | (((qh[ho + lane] >> 2) & 3) << 4);
+      int q3 = (ql[qo + lane] >> 4) | (((qh[ho + lane] >> 4) & 3) << 4);
+      int q4 = (ql[qo + lane + 32] >> 4) | (((qh[ho + lane] >> 6) & 3) << 4);
+      sum += d * (float)sc[so + is] * (q1 - 32) * xb[base + lane];
+      sum += d * (float)sc[so + is + 2] * (q2 - 32) * xb[base + lane + 32];
+      sum += d * (float)sc[so + is + 4] * (q3 - 32) * xb[base + lane + 64];
+      sum += d * (float)sc[so + is + 6] * (q4 - 32) * xb[base + lane + 96];
+    }
+  }
+  for (int z = 16; z > 0; z >>= 1) sum += __shfl_down_sync(0xffffffffu, sum, z);
+  if (lane == 0) Y[(size_t)t * out + o] = sum;
+}
+`, `
+extern "C" __global__ void k_q6k_lm_head(const unsigned char *W, const float *X, float *Y, int out, int in, int P) {
+  int lane = threadIdx.x & 31;
+  int o = blockIdx.x * 8 + (threadIdx.x >> 5);
+  int t = blockIdx.y;
+  if (o < out && t < P && lane == 0) Y[(size_t)t * out + o] = 0.0f;
+}
+`)
+
+	runHotReloadSlotParityCase(t, "gdn_ssm_decode", "k_gdn_ssm_decode", 128, `
+extern "C" __global__ void k_gdn_ssm_decode(
+    const float *convOut, const float *qNorm, const float *kNorm,
+    const float *z, const float *b, const float *a,
+    const float *aLog, const float *dtBias, const float *norm,
+    float *state, float *core,
+    int nK, int nV, int kHd, int vHd, float eps) {
+  int h = blockIdx.x;
+  int d = threadIdx.x;
+  if (h >= nV) return;
+  int repeat = nV / nK;
+  int kh = h / repeat;
+  int keyDim = nK * kHd;
+  __shared__ float headScalar[3];
+  if (d == 0) {
+    float headBeta = 1.0f / (1.0f + (float)exp((double)-b[h]));
+    float aa = (float)exp((double)aLog[h]);
+    float x = a[h] + dtBias[h];
+    float dt = x > 20.0f ? x : (float)log1p(exp((double)x));
+    headScalar[0] = headBeta;
+    headScalar[1] = (float)exp((double)(-aa * dt));
+  }
+  __syncthreads();
+  float beta = headScalar[0];
+  float decay = headScalar[1];
+  float readout = 0.0f;
+  if (d < vHd) {
+    float kvmem = 0.0f;
+    for (int i = 0; i < kHd; i++) {
+      size_t si = ((size_t)h * kHd + i) * vHd + d;
+      float sd = state[si] * decay;
+      state[si] = sd;
+      kvmem += sd * kNorm[kh * kHd + i];
+    }
+    float v = convOut[2 * keyDim + h * vHd + d];
+    float delta = (v - kvmem) * beta;
+    for (int i = 0; i < kHd; i++) {
+      size_t si = ((size_t)h * kHd + i) * vHd + d;
+      float sd = state[si] + kNorm[kh * kHd + i] * delta;
+      state[si] = sd;
+      readout += sd * qNorm[kh * kHd + i];
+    }
+    core[h * vHd + d] = readout;
+  }
+  extern __shared__ float ss[];
+  ss[d] = d < vHd ? readout * readout : 0.0f;
+  __syncthreads();
+  for (int off = blockDim.x / 2; off > 0; off >>= 1) {
+    if (d < off) ss[d] += ss[d + off];
+    __syncthreads();
+  }
+  if (d == 0) headScalar[2] = (float)(1.0 / sqrt((double)ss[0] / (double)vHd + (double)eps));
+  __syncthreads();
+  if (d < vHd) {
+    float inv = headScalar[2];
+    int vd = h * vHd + d;
+    float zv = z[vd];
+    float silu = zv / (1.0f + (float)exp((double)-zv));
+    core[vd] = norm[d] * (readout * inv) * silu;
+  }
+}
+`, `
+extern "C" __global__ void k_gdn_ssm_decode(
+    const float *convOut, const float *qNorm, const float *kNorm,
+    const float *z, const float *b, const float *a,
+    const float *aLog, const float *dtBias, const float *norm,
+    float *state, float *core,
+    int nK, int nV, int kHd, int vHd, float eps) {
+  int h = blockIdx.x;
+  int d = threadIdx.x;
+  if (h < nV && d < vHd) core[h * vHd + d] = 0.0f;
 }
 `)
 }
