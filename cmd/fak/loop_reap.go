@@ -28,6 +28,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/looporphan"
 	"github.com/anthony-chaudhary/fak/internal/looprecover"
 	"github.com/anthony-chaudhary/fak/internal/procguard"
+	"github.com/anthony-chaudhary/fak/pkg/procctl"
 )
 
 // --- injectable seams (overridden in tests so no live fleet is touched) --- //
@@ -262,9 +263,12 @@ func runLoopReap(stdout, stderr io.Writer, argv []string) int {
 	cfg.AllowUnfencedReap = *allowUnfenced
 	rep := looporphan.Plan(census, cfg)
 
-	// Belt-and-suspenders: never let the reaper kill itself or its own parent,
+	// Belt-and-suspenders: never let the reaper kill itself or any verified ancestor,
 	// regardless of what a marker matched.
-	protected := map[int]bool{os.Getpid(): true, os.Getppid(): true}
+	protected := map[int]bool{}
+	for _, pid := range procctl.CurrentAncestorPIDs() {
+		protected[pid] = true
+	}
 
 	var killed []loopReapKilled
 	if *doReap {

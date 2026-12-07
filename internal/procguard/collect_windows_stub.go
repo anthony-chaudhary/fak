@@ -2,6 +2,10 @@
 
 package procguard
 
+func collectWindowsCPUNative() ([]Proc, map[int]float64, bool, string) {
+	return nil, nil, false, ""
+}
+
 func collectWindowsRelationsNative() ([]Proc, bool, string) {
 	return nil, false, ""
 }

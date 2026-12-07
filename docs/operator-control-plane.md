@@ -161,3 +161,14 @@ The rest of `fak session` — `audit`, `compact-audit`, `gate-fatigue`, `reset-d
 ### Lifecycle refusal recovery schema
 
 Ordinary `409 session_paused`, `session_draining`, and `session_stopped` responses include a stable `recovery` object with `state`, `terminal`, `retryable`, `session_id`, and a typed `next_action`. A paused session is held, not killed: continuity remains available, retries stay disabled while paused, and clients resume it through the control API using `next_action: "resume"` and the returned session id. Draining advertises `wait_for_drain`; stopped is terminal and advertises `start_new_session`. Clients must branch on these tokens rather than parse message prose. The schema adds fields compatibly and never exposes configuration paths or command strings.
+
+## OS process-tree control (fak process-guard)
+
+When an operator needs to inspect, pause, or terminate raw OS processes outside the session loop boundary, `fak process-guard` exposes native zero-shell tree controls backed by [`pkg/procctl`](../pkg/procctl/types.go):
+
+- `fak process-guard triage [--top N] [--json]` — host memory pressure (`ok`/`warning`/`critical`), top RAM/thread consumers, descendants, orphans, runaways, and concrete suggested commands (`fak.procctl.triage/1`).
+- `fak process-guard tree [--pid PID] [--json]` — start-time-fenced process tree (`fak.procctl.tree/1`).
+- `fak process-guard stop <pid...> [--pid PID] [--tree=true] [--grace 2s] [--dry-run] [--json]` — refuses `PROTECTED_ANCESTOR`, `PROTECTED_SYSTEM`, and `PROTECTED_HOST_UI` (unless `--allow-host-ui`), verifies `START_TIME_MISMATCH`, interrupts then terminates post-order descendants, and verifies dead (`fak.procctl.action/1`).
+- `fak process-guard freeze <pid...> [--pid PID] [--tree=true] [--yield=true] [--dry-run] [--json]` and `thaw <pid...>` — suspends/resumes processes (`NtSuspendProcess`/`SIGSTOP` and `NtResumeProcess`/`SIGCONT`) with optional working-set memory yield.
+- `fak process-guard reap [--class all-safe|orphans|runaways|descendants|idle-shells|builds-tests] [--budget 16] [--min-age 5m] [--apply] [--json]` — dry-run by default; requires `--apply` to terminate eligible processes within `--budget`.
+

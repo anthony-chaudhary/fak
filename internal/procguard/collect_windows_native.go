@@ -34,6 +34,7 @@ var (
 	procGetExitCodeProcessGuard        = kernel32Procguard.NewProc("GetExitCodeProcess")
 	procTerminateProcessGuard          = kernel32Procguard.NewProc("TerminateProcess")
 	procReadProcessMemoryGuard         = kernel32Procguard.NewProc("ReadProcessMemory")
+	procGetProcessHandleCountGuard     = kernel32Procguard.NewProc("GetProcessHandleCount")
 	procNtQueryInformationProcessGuard = ntdllProcguard.NewProc("NtQueryInformationProcess")
 )
 
@@ -70,6 +71,71 @@ func collectWindowsRelationsNative() ([]Proc, bool, string) {
 		return nil, false, err
 	}
 	return rows, true, ""
+}
+
+func collectWindowsCPUNative() ([]Proc, map[int]float64, bool, string) {
+	h, _, err := procCreateToolhelp32SnapshotGuard.Call(th32csSnapProcess, 0)
+	if h == uintptr(syscall.InvalidHandle) || h == 0 {
+		return nil, nil, false, fmt.Sprintf("CreateToolhelp32Snapshot: %v", err)
+	}
+	defer syscall.CloseHandle(syscall.Handle(h))
+
+	var pe processEntry32WGuard
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	ok, _, err := procProcess32FirstWGuard.Call(h, uintptr(unsafe.Pointer(&pe)))
+	if ok == 0 {
+		return nil, nil, false, fmt.Sprintf("Process32FirstW: %v", err)
+	}
+
+	procs := []Proc{}
+	secs := map[int]float64{}
+	for {
+		pid := int(pe.ProcessID)
+		p := Proc{
+			PID:     pid,
+			Name:    stripExe(syscall.UTF16ToString(pe.ExeFile[:])),
+			Threads: IntPtr(int(pe.CntThreads)),
+		}
+		if pid > 0 && pid != 4 {
+			if ph, openErr := syscall.OpenProcess(processQueryLimitedInformation, false, uint32(pid)); openErr == nil && ph != 0 {
+				var create, exit, kernel, user syscall.Filetime
+				if r, _, _ := procGetProcessTimesGuard.Call(
+					uintptr(ph),
+					uintptr(unsafe.Pointer(&create)),
+					uintptr(unsafe.Pointer(&exit)),
+					uintptr(unsafe.Pointer(&kernel)),
+					uintptr(unsafe.Pointer(&user)),
+				); r != 0 {
+					if create.HighDateTime != 0 || create.LowDateTime != 0 {
+						p.Start = time.Unix(0, create.Nanoseconds()).UTC().Format(time.RFC3339Nano)
+					}
+					kTicks := uint64(kernel.HighDateTime)<<32 | uint64(kernel.LowDateTime)
+					uTicks := uint64(user.HighDateTime)<<32 | uint64(user.LowDateTime)
+					secs[pid] = float64(kTicks+uTicks) * 1e-7
+				}
+
+				var counters processMemoryCountersCommit
+				counters.CB = uint32(unsafe.Sizeof(counters))
+				if r, _, _ := procGetProcessMemoryInfo.Call(uintptr(ph), uintptr(unsafe.Pointer(&counters)), uintptr(counters.CB)); r != 0 {
+					p.WSMB = IntPtr(int(counters.WorkingSetSize / (1024 * 1024)))
+				}
+
+				var handles uint32
+				if r, _, _ := procGetProcessHandleCountGuard.Call(uintptr(ph), uintptr(unsafe.Pointer(&handles))); r != 0 {
+					p.Handles = IntPtr(int(handles))
+				}
+
+				_ = syscall.CloseHandle(ph)
+			}
+		}
+		procs = append(procs, p)
+
+		ok, _, _ = procProcess32NextWGuard.Call(h, uintptr(unsafe.Pointer(&pe)))
+		if ok == 0 {
+			break
+		}
+	}
+	return procs, secs, true, ""
 }
 
 func snapshotWindowsProcessesNative(withCommandLine bool) ([]Proc, string) {

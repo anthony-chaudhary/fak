@@ -107,6 +107,9 @@ func collectWindows() ([]Proc, string) {
 }
 
 func collectWindowsCPU() ([]Proc, map[int]float64, string) {
+	if procs, secs, handled, err := collectWindowsCPUNative(); handled {
+		return procs, secs, err
+	}
 	script := "Get-Process -ErrorAction SilentlyContinue | ForEach-Object { " +
 		"try { $st=''; try { $st=$_.StartTime.ToUniversalTime().ToString('o') } catch {}; " +
 		"[pscustomobject]@{ pid=$_.Id; name=$_.ProcessName; " +
