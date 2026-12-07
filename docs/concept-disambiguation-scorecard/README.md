@@ -15,20 +15,20 @@ The driver is the UNBOUNDED disambiguation-debt (drive it to 0) plus the positiv
 
 | Metric (primary = unbounded driver) | Value |
 |---|---|
-| **Disambiguation-debt (drive to 0)** | **2040** (clarity 1687 + coverage 353) |
+| **Disambiguation-debt (drive to 0)** | **409** (clarity 30 + coverage 379) |
 | **Crystal-clear concepts (and climbing)** | **1783** crystal of 4271 positioned |
-| **Confusable tokens positioned (covered / discovered)** | **4078 / 4431** (92.0% of the discovered confusable space) |
+| **Confusable tokens positioned (covered / discovered)** | **4233 / 4612** (91.8% of the discovered confusable space) |
 | **Undrawn twin-pairs (drive to 0)** | **3** of 324 confusable name-pairs |
 | **Ambiguous lookup names (drive to 0)** | **97** of 5629 indexed names |
 | As of | 2026-08-05 (fak 0.43.0) |
-| Legacy bounded score (saturates; not the driver) | 84.6/100 (grade B) |
+| Legacy bounded score (saturates; not the driver) | 86.9/100 (grade B) |
 
 > **Read this right.** The metric to optimize is the UNBOUNDED disambiguation-debt (drive it toward 0) and the counters that climb without a ceiling (crystal concepts, confusable tokens positioned). The bounded /100 score SATURATES - once the catalogued namespace is clean it sits near 100 and can no longer tell you how much confusable space is still un-disambiguated - so it is kept only as a labeled legacy line, not the driver.
 
 ## Standing at a glance
 
 ```text
-concept-disambiguation chart - 4271 concepts - score 84.6/100 (grade B) - disambiguation-debt 2040
+concept-disambiguation chart - 4271 concepts - score 86.9/100 (grade B) - disambiguation-debt 409
 
 clarity ladder (count of concepts, best -> fog):
   * crystal       ####################........ 1783
@@ -62,29 +62,29 @@ clarity mix by family (each cell = one concept):
   witness-proof    *******************************************************************************************ooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooooo (220 concept(s); 91 crystal)
 
 coverage by family (positioned / discovered):
-  plan             ##########################.. 668/731
-  context-ctx      ########################.... 317/365
-  session-runtime  #########################... 372/418
-  gateway-engine   #########################... 302/333
-  attention        #########################... 228/255
-  cache            ###########################. 430/454
-  pool             #######################..... 118/141
-  guard-gate       ###########################. 555/574
-  layout           ######################...... 52/66
-  loop             ##########################.. 141/154
-  support-maturity ##########################.. 134/147
-  policy-capability ###########################. 277/288
-  evict            #########################... 91/100
+  plan             ##########################.. 672/737
+  context-ctx      ########################.... 335/390
+  session-runtime  #########################... 384/435
+  gateway-engine   #########################... 315/352
+  attention        #########################... 231/258
+  cache            ##########################.. 455/482
+  pool             #######################..... 120/143
+  guard-gate       ###########################. 575/594
+  layout           ######################...... 56/71
+  support-maturity #########################... 146/161
+  loop             ##########################.. 146/159
+  policy-capability ###########################. 287/298
+  evict            ##########################.. 97/106
   render-materialize ###########################. 256/264
-  witness-proof    ###########################. 197/204
-  decision         ##########################.. 54/58
-  score-debt       ###########################. 140/143
+  witness-proof    ###########################. 206/213
+  decision         ##########################.. 67/71
+  score-debt       ###########################. 144/147
   cross-cluster    ............................ 0/0
   dev-tier         ............................ 0/0
   trajectory-control ............................ 0/0
   vfs              ............................ 0/0
 
-namespace coverage  [#############################...] 92.0%  (4078/4431 confusable tokens positioned)
+namespace coverage  [#############################...] 91.8%  (4233/4612 confusable tokens positioned)
 
 pairwise separation (of the name-pairs a reader cannot keep apart):
   mutual       ############################ 321
@@ -4420,7 +4420,6 @@ descendant. '!' = the head verdict reads clearer than the subtree supports.
 
      rolled       head         size debt  mix                  family / canonical
   !o defined     crystal        17    4  **ooooooooooooooo    score-debt / scorecard
-   o defined     defined         2    2  *o                   plan / MemoryPlan (compute)
   !o defined     crystal        30    0  *1 o29               score-debt / scorecard control pane
   !o defined     crystal        11    0  ***oooooooo          session-runtime / Session
   !o defined     crystal        10    0  ********oo           guard-gate / gate (decision point)
@@ -4457,6 +4456,7 @@ descendant. '!' = the head verdict reads clearer than the subtree supports.
    o defined     defined         2    0  oo                   context-ctx / ctxknobs (manual-overlay counter)
    o defined     defined         2    0  oo                   context-ctx / CtxStore (recall's ctxplan.Store adapter)
    o defined     defined         2    0  oo                   context-ctx / CtxValueReport
+   o defined     defined         2    0  *o                   plan / MemoryPlan (compute)
    o defined     defined         2    0  oo                   cache / anthropic_cachebp (offensive cache-breakpoint placement module)
    * crystal     crystal        24    0  ************************ loop / inkling2loop
    * crystal     crystal         5    0  *****                trajectory-control / trajectory control (trajctl)
@@ -4499,7 +4499,6 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 | | Abstraction | Rolled | Head declares | Subtree | Debt | Weakest descendant |
 |---|---|---|---|---:|---:|---|
 | o! | **scorecard** (`scorecard`) | defined | crystal | 17 | 4 | agent-readiness-scorecard = defined |
-| o | **MemoryPlan (compute)** (`x-plan-memoryplan`) | defined | defined | 2 | 2 | x-plan-memoryplan = defined |
 | o! | **scorecard control pane** (`control-pane`) | defined | crystal | 30 | 0 | grade-debt = defined |
 | o! | **Session** (`session`) | defined | crystal | 11 | 0 | budget = defined |
 | o! | **gate (decision point)** (`gate`) | defined | crystal | 10 | 0 | normgate = defined |
@@ -4536,6 +4535,7 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 | o | **ctxknobs (manual-overlay counter)** (`x-context-ctx-ctxknobs`) | defined | defined | 2 | 0 | x-context-ctx-ctxknobs = defined |
 | o | **CtxStore (recall's ctxplan.Store adapter)** (`x-context-ctx-ctxstore`) | defined | defined | 2 | 0 | x-context-ctx-ctxstore = defined |
 | o | **CtxValueReport** (`x-context-ctx-ctxvaluereport`) | defined | defined | 2 | 0 | x-context-ctx-ctxvaluereport = defined |
+| o | **MemoryPlan (compute)** (`x-plan-memoryplan`) | defined | defined | 2 | 0 | x-plan-memoryplan = defined |
 | o | **anthropic_cachebp (offensive cache-breakpoint placement module)** (`x4-cache-anthropiccachebp`) | defined | defined | 2 | 0 | x4-cache-anthropiccachebp = defined |
 | * | **inkling2loop** (`inkling2loop-model-family`) | crystal | crystal | 24 | 0 | inkling2-mixed-prefill-plan = crystal |
 | * | **trajectory control (trajctl)** (`trajctl-control-plane`) | crystal | crystal | 5 | 0 | trajctl-control-plane = crystal |
@@ -4554,10 +4554,9 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 
 | Group | KPI | Score | Debt | Detail |
 |---|---|---:|:--:|---|
-| honesty | `clarity_consistent` | 0 | 812 | 812 verdict overclaim(s) |
-| grounded | `anchored` | 0 | 806 | 806 missing/dangling anchor(s) |
-| grounded | `grounded` | 0 | 46 | 46 ungrounded concept(s) |
-| grounded | `alias_resolved` | 0 | 20 | 20 unresolvable alias(es) |
+| grounded | `grounded` | 0 | 16 | 16 ungrounded concept(s) |
+| honesty | `clarity_consistent` | 0 | 6 | 6 verdict overclaim(s) |
+| grounded | `alias_resolved` | 40 | 5 | 5 unresolvable alias(es) |
 | separation | `pair_separated` | 40 | 3 | 3 confusable pair(s) with no line drawn |
 | honesty | `kind_grounding_soft` | 60 | 0 | 31 kind/grounding mismatch |
 | honesty | `hierarchy_soft` | 70 | 0 | 34 hierarchy issue(s) |
@@ -4568,29 +4567,30 @@ abstraction overclaims (20) - head reads clearer than its subtree supports:
 | distinctness | `disambiguated` | 100 | 0 | every confusable concept names what it is NOT |
 | separation | `reference_resolves` | 100 | 0 | every distinct_from reference resolves to a real concept |
 | separation | `pair_mutual` | 100 | 0 | every confusable pair draws its line from both sides |
+| grounded | `anchored` | 100 | 0 | every crystal concept's distinction is anchored on disk |
 | indexed | `index_resolves` | 100 | 0 | every one of 5629 lookup name(s) resolves - 97 land on several concepts, all separated |
 
 ## Coverage by family (how much of each confusable space is positioned)
 
 | Family | Positioned | Discovered | Unpositioned |
 |---|---:|---:|---:|
-| plan | 668 | 731 | 63 |
-| context-ctx | 317 | 365 | 48 |
-| session-runtime | 372 | 418 | 46 |
-| gateway-engine | 302 | 333 | 31 |
-| attention | 228 | 255 | 27 |
-| cache | 430 | 454 | 24 |
-| pool | 118 | 141 | 23 |
-| guard-gate | 555 | 574 | 19 |
-| layout | 52 | 66 | 14 |
-| loop | 141 | 154 | 13 |
-| support-maturity | 134 | 147 | 13 |
-| policy-capability | 277 | 288 | 11 |
-| evict | 91 | 100 | 9 |
+| plan | 672 | 737 | 65 |
+| context-ctx | 335 | 390 | 55 |
+| session-runtime | 384 | 435 | 51 |
+| gateway-engine | 315 | 352 | 37 |
+| attention | 231 | 258 | 27 |
+| cache | 455 | 482 | 27 |
+| pool | 120 | 143 | 23 |
+| guard-gate | 575 | 594 | 19 |
+| layout | 56 | 71 | 15 |
+| support-maturity | 146 | 161 | 15 |
+| loop | 146 | 159 | 13 |
+| policy-capability | 287 | 298 | 11 |
+| evict | 97 | 106 | 9 |
 | render-materialize | 256 | 264 | 8 |
-| witness-proof | 197 | 204 | 7 |
-| decision | 54 | 58 | 4 |
-| score-debt | 140 | 143 | 3 |
+| witness-proof | 206 | 213 | 7 |
+| decision | 67 | 71 | 4 |
+| score-debt | 144 | 147 | 3 |
 | cross-cluster | 0 | 0 | 0 |
 | dev-tier | 0 | 0 | 0 |
 | trajectory-control | 0 | 0 | 0 |
