@@ -38,6 +38,22 @@ const RecoveryPivotAdmittedTool = "PIVOT_ADMITTED_TOOL"
 
 const RecoveryUseFileTools = "USE_FILE_TOOLS"
 
+const RecoveryDispatchSubagent = "DISPATCH_SUBAGENT"
+
+const subagentDispatchRemedy = "A subagent spawn cannot prove its write footprint, so it is refused and will be refused again. Do not re-propose this spawn. Delegate the step to an already-running lane, run the step in-process with admitted tools, or ask the operator to dispatch it."
+
+func subagentDispatchRefusal(tool string, v WireVerdict) WireVerdict {
+	if !subagentSpawnName(tool) {
+		return v
+	}
+	if v.Detail == nil {
+		v.Detail = make(map[string]string)
+	}
+	v.Detail["recovery"] = RecoveryDispatchSubagent
+	v.Detail["remedy"] = subagentDispatchRemedy
+	return v
+}
+
 const leaseAdmissionBy = "lease-admission"
 
 func defaultDenyOperatorRemedy(a ToolAdjudication) string {
@@ -48,6 +64,9 @@ func defaultDenyOperatorRemedy(a ToolAdjudication) string {
 			return "recovery=" + RecoveryUseFileTools + ": Legacy/untyped lease refusal; cause unavailable. Inspect actual claim and authority; use file tools only for a workspace file mutation."
 		}
 		failure := leaseAdmissionFailure(failureCode)
+		if failure == leaseFailureUnknownFootprint && subagentSpawnName(a.Tool) {
+			return "recovery=" + RecoveryDispatchSubagent
+		}
 		diagnostic, known := diagnosticForLeaseAdmissionFailure(failure)
 		if !known {
 			return "recovery=" + leaseRecoveryInspectAdmission + ": " + tool + " was refused by lease admission. Inspect the actual refusal claim and authority state before choosing a recovery; missing or unrecognized diagnostic metadata does not identify a failure class."

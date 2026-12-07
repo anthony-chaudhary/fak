@@ -15,7 +15,11 @@ func subagentSpawnTool(tool string) bool {
 }
 
 func (s *Server) subagentSpawnOperation(tool string) bool {
-	tool = strings.ToLower(canonicalToolName(tool, s.PolicyRuntime()))
+	return subagentSpawnName(canonicalToolName(tool, s.PolicyRuntime()))
+}
+
+func subagentSpawnName(tool string) bool {
+	tool = strings.ToLower(tool)
 	if strings.HasPrefix(tool, "mcp__") {
 		rest := strings.TrimPrefix(tool, "mcp__")
 		if i := strings.Index(rest, "__"); i > 0 && i+2 < len(rest) {

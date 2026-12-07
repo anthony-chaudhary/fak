@@ -567,3 +567,42 @@ func TestIFCSinkRefusalNoteSurfacesRemedy(t *testing.T) {
 		}
 	}
 }
+
+// fak-test:runtime fast est=10ms lane=default
+// fak-test:justify why=regression when=changed:internal/gateway/refusal_notes.go
+func TestLeaseAdmissionSubagentSpawnRefusalNamesDispatchAlternatives(t *testing.T) {
+	verdict := subagentDispatchRefusal("Agent", leaseAdmissionRefusal(abi.ReasonDefaultDeny, leaseFailureUnknownFootprint, "write footprint is unknown"))
+	adj := ToolAdjudication{ToolCallID: "call-agent", Tool: "Agent", Verdict: verdict}
+	surfaces := map[string]string{
+		"denySummary":      denySummary([]ToolAdjudication{adj}),
+		"adjudicationNote": adjudicationNote([]ToolAdjudication{adj}),
+		"deniedToolResult": deniedToolResult(adj),
+	}
+	for name, got := range surfaces {
+		if !strings.Contains(got, "recovery=DISPATCH_SUBAGENT") {
+			t.Errorf("%s missing typed token recovery=DISPATCH_SUBAGENT:\n%s", name, got)
+		}
+		if strings.Contains(got, "recovery=USE_FILE_TOOLS") {
+			t.Errorf("%s maps a subagent spawn to file tools:\n%s", name, got)
+		}
+		for _, want := range []string{"already-running lane", "in-process", "operator"} {
+			if !strings.Contains(got, want) {
+				t.Errorf("%s missing dispatch alternative %q:\n%s", name, want, got)
+			}
+		}
+	}
+	if cmd := OperatorRemedyCommand(adj); strings.Contains(cmd, "fak guard allow") {
+		t.Fatalf("subagent spawn operator remedy widens the floor instead of dispatch: %q", cmd)
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+// fak-test:justify why=regression when=changed:internal/gateway/refusal_notes.go
+func TestLeaseAdmissionUnknownFootprintNonSpawnKeepsFileToolRecovery(t *testing.T) {
+	verdict := leaseAdmissionRefusal(abi.ReasonDefaultDeny, leaseFailureUnknownFootprint, "write footprint is unknown")
+	adj := ToolAdjudication{ToolCallID: "call-bash", Tool: "bash", Verdict: verdict}
+	got := adjudicationNote([]ToolAdjudication{adj})
+	if !strings.Contains(got, "recovery=USE_FILE_TOOLS") || strings.Contains(got, "DISPATCH_SUBAGENT") {
+		t.Fatalf("non-spawn unknown footprint lost file-tool recovery:\n%s", got)
+	}
+}

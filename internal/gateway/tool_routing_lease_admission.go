@@ -21,7 +21,7 @@ func (s *Server) adjudicateLeaseAdmission(ctx context.Context, tool, rawArgs str
 		return WireVerdict{}, false
 	}
 	if !known || len(rawTargets) == 0 {
-		return leaseAdmissionRefusal(abi.ReasonDefaultDeny, leaseFailureUnknownFootprint, "write footprint is unknown"), true
+		return subagentDispatchRefusal(tool, leaseAdmissionRefusal(abi.ReasonDefaultDeny, leaseFailureUnknownFootprint, "write footprint is unknown")), true
 	}
 	admissionProvider := workspaceLeaseAdmissionProvider
 	if admissionProvider == nil {
