@@ -647,13 +647,12 @@ func ValidateQSAPerplexityParity(denseScores, sparseScores []float32) (float64, 
 	if len(denseScores) == 0 || len(sparseScores) == 0 {
 		return 0, errors.New("model: empty attention scores for parity check")
 	}
+	if len(denseScores) != len(sparseScores) {
+		return 0, fmt.Errorf("model: attention score length mismatch: dense=%d sparse=%d", len(denseScores), len(sparseScores))
+	}
 
 	var sumSqDiff, sumDense float64
-	n := len(sparseScores)
-	if len(denseScores) < n {
-		n = len(denseScores)
-	}
-	for i := 0; i < n; i++ {
+	for i := range denseScores {
 		d := float64(denseScores[i])
 		s := float64(sparseScores[i])
 		diff := d - s
@@ -662,7 +661,10 @@ func ValidateQSAPerplexityParity(denseScores, sparseScores []float32) (float64, 
 	}
 
 	if sumDense == 0 {
-		return 0, nil
+		if sumSqDiff == 0 {
+			return 0, nil
+		}
+		return 0, fmt.Errorf("model: QSA dense scores are all zero while sparse scores are non-zero (sumSqDiff=%g)", sumSqDiff)
 	}
 
 	relL2 := math.Sqrt(sumSqDiff / sumDense)

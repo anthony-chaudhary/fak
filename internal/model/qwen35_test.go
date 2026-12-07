@@ -509,3 +509,82 @@ func TestQwen35DoubleShiftNormProtection(t *testing.T) {
 		t.Fatalf("with mtp.* got %v want %v", got, base)
 	}
 }
+
+func TestValidateQSAPerplexityParity(t *testing.T) {
+	tests := []struct {
+		name      string
+		dense     []float32
+		sparse    []float32
+		wantErr   bool
+		wantRelL2 float64
+	}{
+		{
+			name:    "empty dense",
+			dense:   nil,
+			sparse:  []float32{1, 2},
+			wantErr: true,
+		},
+		{
+			name:    "empty sparse",
+			dense:   []float32{1, 2},
+			sparse:  nil,
+			wantErr: true,
+		},
+		{
+			name:    "dense shorter than sparse",
+			dense:   []float32{1, 2},
+			sparse:  []float32{1, 2, 3},
+			wantErr: true,
+		},
+		{
+			name:    "dense longer than sparse",
+			dense:   []float32{1, 2, 3},
+			sparse:  []float32{1, 2},
+			wantErr: true,
+		},
+		{
+			name:      "zero dense and zero sparse",
+			dense:     []float32{0, 0, 0},
+			sparse:    []float32{0, 0, 0},
+			wantErr:   false,
+			wantRelL2: 0,
+		},
+		{
+			name:    "zero dense and nonzero sparse",
+			dense:   []float32{0, 0, 0},
+			sparse:  []float32{0, 0.25, 0},
+			wantErr: true,
+		},
+		{
+			name:      "exact match",
+			dense:     []float32{1.5, -2.0, 3.25},
+			sparse:    []float32{1.5, -2.0, 3.25},
+			wantErr:   false,
+			wantRelL2: 0,
+		},
+		{
+			name:    "exceeds tolerance",
+			dense:   []float32{1.0, 1.0, 1.0},
+			sparse:  []float32{1.1, 1.0, 1.0},
+			wantErr: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ValidateQSAPerplexityParity(tc.dense, tc.sparse)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("ValidateQSAPerplexityParity(%v, %v) = (%g, nil), want error", tc.dense, tc.sparse, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("ValidateQSAPerplexityParity(%v, %v) unexpected error: %v", tc.dense, tc.sparse, err)
+			}
+			if got != tc.wantRelL2 {
+				t.Fatalf("ValidateQSAPerplexityParity(%v, %v) relL2 = %g, want %g", tc.dense, tc.sparse, got, tc.wantRelL2)
+			}
+		})
+	}
+}

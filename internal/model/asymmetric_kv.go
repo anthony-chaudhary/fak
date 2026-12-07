@@ -31,6 +31,15 @@ const (
 	KVPrecisionNVFP4 KVPrecision = "nvfp4"
 )
 
+func (p KVPrecision) Validate() error {
+	switch p {
+	case "", KVPrecisionFP32, KVPrecisionFP16, KVPrecisionBF16, KVPrecisionQ8_0, KVPrecisionQ4_0, KVPrecisionNVFP4:
+		return nil
+	default:
+		return fmt.Errorf("asymmetric_kv: unknown KV precision %q", p)
+	}
+}
+
 // ToKVCachePrecision maps model.KVPrecision to the shared kvcache.Precision descriptor.
 func (p KVPrecision) ToKVCachePrecision() kvcache.Precision {
 	switch p {
@@ -87,6 +96,13 @@ func ParseKVPrecision(s string) (KVPrecision, error) {
 	default:
 		return "", fmt.Errorf("unknown KV precision %q (must be fp32, fp16, bf16, q8_0, q4_0, or nvfp4)", s)
 	}
+}
+
+func KVVectorBytesChecked(dim int, prec KVPrecision) (int64, error) {
+	if err := prec.Validate(); err != nil {
+		return 0, err
+	}
+	return KVVectorBytes(dim, prec), nil
 }
 
 func KVVectorBytes(dim int, prec KVPrecision) int64 {

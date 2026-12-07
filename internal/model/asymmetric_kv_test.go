@@ -417,3 +417,53 @@ func TestFromKVQuantAsymmetric_OddDimensions(t *testing.T) {
 		}
 	}
 }
+
+func TestAsymmetricKVPrecisionValidateAndCheckedBytes(t *testing.T) {
+	tests := []struct {
+		name      string
+		prec      KVPrecision
+		dim       int
+		wantErr   bool
+		wantBytes int64
+	}{
+		{name: "empty default", prec: "", dim: 64, wantBytes: 256},
+		{name: "fp32", prec: KVPrecisionFP32, dim: 64, wantBytes: 256},
+		{name: "fp16", prec: KVPrecisionFP16, dim: 64, wantBytes: 128},
+		{name: "bf16", prec: KVPrecisionBF16, dim: 64, wantBytes: 128},
+		{name: "q8_0", prec: KVPrecisionQ8_0, dim: 64, wantBytes: 72},
+		{name: "q4_0", prec: KVPrecisionQ4_0, dim: 64, wantBytes: 48},
+		{name: "nvfp4", prec: KVPrecisionNVFP4, dim: 128, wantBytes: 72},
+		{name: "valid zero dim", prec: KVPrecisionFP16, dim: 0, wantBytes: 0},
+		{name: "unknown non-empty", prec: KVPrecision("int2"), dim: 64, wantErr: true},
+		{name: "unknown uppercase", prec: KVPrecision("FP16"), dim: 64, wantErr: true},
+		{name: "unknown with zero dim", prec: KVPrecision("bogus"), dim: 0, wantErr: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			err := tc.prec.Validate()
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("KVPrecision(%q).Validate() = nil, want error", tc.prec)
+				}
+				if got, cerr := KVVectorBytesChecked(tc.dim, tc.prec); cerr == nil {
+					t.Fatalf("KVVectorBytesChecked(%d, %q) = (%d, nil), want error", tc.dim, tc.prec, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("KVPrecision(%q).Validate() unexpected error: %v", tc.prec, err)
+			}
+			got, cerr := KVVectorBytesChecked(tc.dim, tc.prec)
+			if cerr != nil {
+				t.Fatalf("KVVectorBytesChecked(%d, %q) unexpected error: %v", tc.dim, tc.prec, cerr)
+			}
+			if got != tc.wantBytes {
+				t.Fatalf("KVVectorBytesChecked(%d, %q) = %d, want %d", tc.dim, tc.prec, got, tc.wantBytes)
+			}
+			if legacy := KVVectorBytes(tc.dim, tc.prec); legacy != tc.wantBytes {
+				t.Fatalf("KVVectorBytes(%d, %q) = %d, want %d", tc.dim, tc.prec, legacy, tc.wantBytes)
+			}
+		})
+	}
+}
