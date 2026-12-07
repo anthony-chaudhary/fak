@@ -26,7 +26,7 @@ func RunSessionPublish(stdout, stderr io.Writer, argv []string) int {
 	session := fs.String("session", "", "session id to publish under refs/fak/locks/session-<id>")
 	host := fs.String("host", "", "host/node label (default: os hostname)")
 	state := fs.String("state", "RUNNING", "session PCB state")
-	ttl := fs.Int64("ttl", 0, "descriptor lifetime in seconds (0 = no expiry)")
+	ttl := fs.Int64("ttl", 0, "descriptor lifetime in seconds (0 or negative = default sessionref TTL, 3600s)")
 	if code, done := parseFlagsRejectArgs(fs, argv, stderr); done {
 		return code
 	}
@@ -50,6 +50,10 @@ func RunSessionPublish(stdout, stderr io.Writer, argv []string) int {
 	}
 	if desc.PCBState == "" {
 		desc.PCBState = "RUNNING"
+	}
+	// Apply the same default the store persists, so the emitted descriptor equals the stored one.
+	if desc.TTLSecs <= 0 {
+		desc.TTLSecs = sessionref.DefaultSessionTTLSeconds
 	}
 	store := sessionref.NewInDir(*dir)
 	if _, err := store.PublishSession(context.Background(), desc); err != nil {

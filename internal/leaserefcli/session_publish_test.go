@@ -54,15 +54,16 @@ func TestSessionPublishLifecycle(t *testing.T) {
 	}
 	leaseOID := fixtureGit(t, dir, "rev-parse", lease.Ref())
 
+	// A non-positive --ttl means the sessionref default (3600s), applied before the write.
 	for _, tc := range []struct {
 		name, state, wantState string
-		ttl                    int64
+		ttl, wantTTL           int64
 	}{
-		{"running", "RUNNING", "RUNNING", 600},
-		{"stopped", "STOPPED", "STOPPED", 0},
-		{"blank-state", "  ", "RUNNING", 0},
-		{"trimmed-state", " PAUSED ", "PAUSED", 300},
-		{"legacy-negative-ttl", "RUNNING", "RUNNING", -1},
+		{"running", "RUNNING", "RUNNING", 600, 600},
+		{"stopped", "STOPPED", "STOPPED", 0, 3600},
+		{"blank-state", "  ", "RUNNING", 0, 3600},
+		{"trimmed-state", " PAUSED ", "PAUSED", 300, 300},
+		{"legacy-negative-ttl", "RUNNING", "RUNNING", -1, 3600},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			args := []string{"--dir", dir, "--session", "fixture", "--host", "fixture-host", "--state", tc.state, "--ttl", strconv.FormatInt(tc.ttl, 10)}
@@ -79,7 +80,7 @@ func TestSessionPublishLifecycle(t *testing.T) {
 			if err := json.Unmarshal(out.Bytes(), &got); err != nil {
 				t.Fatal(err)
 			}
-			if got.ID != "fixture" || got.Host != "fixture-host" || got.PCBState != tc.wantState || got.TTLSecs != tc.ttl || got.UpdatedAt < before || got.UpdatedAt > after {
+			if got.ID != "fixture" || got.Host != "fixture-host" || got.PCBState != tc.wantState || got.TTLSecs != tc.wantTTL || got.UpdatedAt < before || got.UpdatedAt > after {
 				t.Fatalf("descriptor: %+v", got)
 			}
 			saved, ok, err := store.GetSession(context.Background(), "fixture")
