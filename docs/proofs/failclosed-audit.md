@@ -189,6 +189,7 @@ reds, and a row naming no live reason reds.
 | FOREGROUND_SLEEP | warn | fail-open | hint returned, call proceeds |
 | INTERACTIVE_HANG | warn | fail-open | hint returned, call proceeds |
 | LIVE_MONITOR_OUTPUT_READ | record | fail-open | journalled, call proceeds silently |
+| MISSING_PROCESS_CAUSE | deny | fail-closed | `gh issue create` without a process cause is denied before the issue is filed |
 | OUT_OF_TREE_WRITE | record | fail-open | journalled, call proceeds silently |
 | SEARCH_HAZARD | warn | fail-open | hint returned, call proceeds |
 | UNDECLARED_LEAF | warn | fail-open | hint returned, call proceeds |
