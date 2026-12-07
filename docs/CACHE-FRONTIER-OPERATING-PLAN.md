@@ -1,5 +1,5 @@
 ---
-title: "Cache frontier operating plan - keep the SOTA reuse work on the product path"
+title: "Cache frontier operating plan - keep the multi-agent reuse work on the product path"
 description: "The operating spine for fak's caching value-add: multi-agent reuse, O(1) context and query, provider-cache preservation, addressable KV deletion, and dogfood/demo/evidence lanes that keep those wins from getting buried under operational work."
 ---
 

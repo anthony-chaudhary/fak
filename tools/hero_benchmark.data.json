@@ -169,6 +169,7 @@
       "fak_md": "19.0 min (fused arm)",
       "win": true,
       "commit": "2bbda6f",
+      "commit_unresolved": true,
       "artifact": "experiments/session/headline-qwen-50x5.json",
       "verify": {
         "field": "cells[0].net_value_add_vs_tuned",
@@ -186,6 +187,7 @@
       "fak_md": "86.7% (100% of own computed optimum)",
       "win": true,
       "commit": "92896a4",
+      "commit_unresolved": true,
       "artifact": "experiments/radixattention/radixbench-qwen2.5-1.5b-q8-agents-fresh-20260619.json",
       "verify": {
         "field": "workloads[0].cache_hit_rate",
@@ -203,6 +205,7 @@
       "fak_md": "6.95× (12.3 s with reuse; 93% of the 7.50× token ceiling)",
       "win": true,
       "commit": "92896a4",
+      "commit_unresolved": true,
       "artifact": "experiments/radixattention/radixbench-qwen2.5-1.5b-q8-agents-fresh-20260619.json",
       "verify": {
         "field": "workloads[0].live_prefill_speedup",
@@ -220,6 +223,7 @@
       "fak_md": "8.7 tok/s  (CPU only; device differs)",
       "win": false,
       "commit": "34c74f4",
+      "commit_unresolved": true,
       "artifact": "experiments/model-ladder/modelbench-qwen25-7b-q8.json",
       "field": ""
     },
@@ -246,7 +250,7 @@
       "fak_md": "240.4 tok/s (0.58× of llama.cpp CPU, prompt 256)",
       "win": false,
       "commit": "374776a",
-      "provenance_doc": "experiments/model-ladder/qwen25-1.5b-q8-cpu-parity-m3pro.json · fak/MODEL-LADDER-VS-SOTA-2026-06-21.md",
+      "provenance_doc": "experiments/model-ladder/qwen25-1.5b-q8-cpu-parity-m3pro.json · fak/MODEL-LADDER-VS-SOTA-2026-06-21.md (private companion, not published)",
       "field": ""
     }
   ],
@@ -294,9 +298,6 @@
     "# Prefix-cache reuse (RadixAttention hit rate + live speedup vs the 7.50× ceiling)",
     "go -C fak run ./cmd/radixbench -dir internal/model/.cache/qwen2.5-1.5b -quant",
     "",
-    "# Marginal value over an already-warm per-agent cache (B vs C)",
-    "go -C fak run ./cmd/sessionbench -turns 8,16 -agents 4 -prefix 512 -decode 24 -result 48",
-    "",
     "# The honest fence: single-stream fak vs llama.cpp on the same Q8 weights",
     "go -C fak run ./cmd/modelbench -hf <qwen2.5-7b-hf> -lean -decode-reps 6 -prefill-reps 3",
     "llama-bench -m <qwen2.5-7b-q8_0.gguf> -ngl 99 -t 6 -p 256 -n 64"
@@ -322,7 +323,7 @@
     {
       "text": "RADIXATTENTION-RESULTS.md",
       "href": "docs/benchmarks/RADIXATTENTION-RESULTS.md",
-      "note": "SGLang RadixAttention parity + hit-rate method."
+      "note": "SGLang RadixAttention hit-rate method (no parity claimed)."
     },
     {
       "text": "docs/explainers/sota-optimizations.md",

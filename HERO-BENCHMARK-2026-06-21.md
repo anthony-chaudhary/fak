@@ -146,12 +146,12 @@ The same way Opus 4.5's announcement showed GPQA and Humanity's Last Exam where 
 
 | Benchmark | `fak` | Commit | Artifact / doc |
 |---|---|---|---|
-| 50-turn × 5-agent fleet serving time  (front-page headline) | 19.0 min (fused arm) | `2bbda6f` | experiments/session/headline-qwen-50x5.json |
-| KV-cache hit rate  (FCFS → cache-aware) | 86.7% (100% of own computed optimum) | `92896a4` | experiments/radixattention/radixbench-qwen2.5-1.5b-q8-agents-fresh-20260619.json |
-| RadixAttention live prefill speedup  (Qwen2.5-1.5B) | 6.95× (12.3 s with reuse; 93% of the 7.50× token ceiling) | `92896a4` | experiments/radixattention/radixbench-qwen2.5-1.5b-q8-agents-fresh-20260619.json |
-| Single-stream decode  (Qwen2.5-7B Q8) | 8.7 tok/s  (CPU only; device differs) | `34c74f4` | experiments/model-ladder/modelbench-qwen25-7b-q8.json |
+| 50-turn × 5-agent fleet serving time  (front-page headline) | 19.0 min (fused arm) | `2bbda6f` (does not resolve in the checked clones) | experiments/session/headline-qwen-50x5.json |
+| KV-cache hit rate  (FCFS → cache-aware) | 86.7% (100% of own computed optimum) | `92896a4` (does not resolve in the checked clones) | experiments/radixattention/radixbench-qwen2.5-1.5b-q8-agents-fresh-20260619.json |
+| RadixAttention live prefill speedup  (Qwen2.5-1.5B) | 6.95× (12.3 s with reuse; 93% of the 7.50× token ceiling) | `92896a4` (does not resolve in the checked clones) | experiments/radixattention/radixbench-qwen2.5-1.5b-q8-agents-fresh-20260619.json |
+| Single-stream decode  (Qwen2.5-7B Q8) | 8.7 tok/s  (CPU only; device differs) | `34c74f4` (does not resolve in the checked clones) | experiments/model-ladder/modelbench-qwen25-7b-q8.json |
 | Qwen3.6-27B prefill (AMD Vulkan) | 14.9–31.3 tok/s (CPU only; 1.88–3.25× across lengths; arms differ) | `c98eddff` | experiments/qwen36/qwen36-perf-gate-amd-20260619.json · docs/benchmarks/QWEN36-AMD-VULKAN-RESULTS.md |
-| Single-stream prefill  (Qwen2.5-1.5B Q8_0, CPU, 12 threads) | 240.4 tok/s (0.58× of llama.cpp CPU, prompt 256) | `374776a` | experiments/model-ladder/qwen25-1.5b-q8-cpu-parity-m3pro.json · fak/MODEL-LADDER-VS-SOTA-2026-06-21.md |
+| Single-stream prefill  (Qwen2.5-1.5B Q8_0, CPU, 12 threads) | 240.4 tok/s (0.58× of llama.cpp CPU, prompt 256) | `374776a` | experiments/model-ladder/qwen25-1.5b-q8-cpu-parity-m3pro.json · fak/MODEL-LADDER-VS-SOTA-2026-06-21.md (private companion, not published) |
 
 ---
 
@@ -163,9 +163,6 @@ FAK_WORKERS=6 go -C fak run ./cmd/sessionbench -hf <qwen2.5-1.5b-hf> -prefix 204
 
 # Prefix-cache reuse (RadixAttention hit rate + live speedup vs the 7.50× ceiling)
 go -C fak run ./cmd/radixbench -dir internal/model/.cache/qwen2.5-1.5b -quant
-
-# Marginal value over an already-warm per-agent cache (B vs C)
-go -C fak run ./cmd/sessionbench -turns 8,16 -agents 4 -prefix 512 -decode 24 -result 48
 
 # The honest fence: single-stream fak vs llama.cpp on the same Q8 weights
 go -C fak run ./cmd/modelbench -hf <qwen2.5-7b-hf> -lean -decode-reps 6 -prefill-reps 3
@@ -179,5 +176,5 @@ llama-bench -m <qwen2.5-7b-q8_0.gguf> -ngl 99 -t 6 -p 256 -n 64
 - `WHY-REUSE-WINS-2026-06-21.md` (private companion — not published) — the **why** behind this hero: reuse is a *different class* of optimization (work-elimination, not work-acceleration) — exact, training-free, and composes on top of every per-token trick. Argues it and fences where it's overstated.
 - `MODEL-LADDER-VS-SOTA-2026-06-21.md` (private companion — not published) — the full two-regime ladder (single-stream **and** multi-agent value stack) this hero distills.
 - [`fak/BENCHMARK-AUTHORITY.md`](BENCHMARK-AUTHORITY.md) — single source of truth for every committed number.
-- [`RADIXATTENTION-RESULTS.md`](docs/benchmarks/RADIXATTENTION-RESULTS.md) — SGLang RadixAttention parity + hit-rate method.
+- [`RADIXATTENTION-RESULTS.md`](docs/benchmarks/RADIXATTENTION-RESULTS.md) — SGLang RadixAttention hit-rate method (no parity claimed).
 - [`docs/explainers/sota-optimizations.md`](docs/explainers/sota-optimizations.md) — the 10 tuned-SOTA optimizations `fak` sits on top of.

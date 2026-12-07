@@ -170,12 +170,13 @@ on SmolLM2-135M Q8_0 with the llama-cpp-python 0.3.30 CPU wheel on a 16-core Zen
 internally inconsistent and unresolved; this GPU doc is the orthogonal GPU axis. Corrected 2026-12-07:
 CPU only, not llama-server.)
 
-## 3b. The head-to-head fak CAN run today — SmolLM2-135M, GPU, same box
+## 3b. fak-CUDA on SmolLM2-135M, GPU, same box — prose only, no head-to-head witnessed
 
 The 7B is loader-gated, but fak **does** run SmolLM2-135M on the GPU today (the proven
-in-kernel checkpoint), so this is a real fak-vs-`llama.cpp` head-to-head on a model that
-fully fits the GPU — measured on the same RTX 4070 / WSL+CUDA, decode median over 128
-steps.
+in-kernel checkpoint). The rows below are prose-only: the fak decode figures are stated for the
+RTX 4070 / WSL+CUDA box (decode median over 128 steps, per the prose; no committed raw output), and no
+same-GPU `llama.cpp` run exists, so no fak-vs-`llama.cpp` head-to-head and no parity is claimed
+(corrected 2026-12-07: the earlier "real head-to-head" wording is withdrawn).
 
 | engine | precision | decode t/s | prefill t/s (P=64) |
 |---|---|---:|---:|
@@ -209,7 +210,7 @@ GEMVs, one device sync at the end):
 are prose estimates with no microbench output file, and whether op-per-call can reach llama.cpp on WSL is
 untested here. The fix collapsed the ~600 host CUDA calls/token toward one. (Cleaning the non-compute
 overhead — resident weight cache, pooled allocator + recycling, async copies, single stream
-— first took it 2.7 → 7.5 t/s and confirmed the residual *was* the launch count.)
+— first took it 2.7 → 7.5 t/s (prose only; no committed raw for either figure) and confirmed the residual *was* the launch count.)
 
 **Step 2 — the dead end.** Per-token `cudaStreamBeginCapture`/`Instantiate`/`Launch` did
 NOT help (7.0 t/s): re-**instantiating** a ~600-node graph every token costs ~what the 600

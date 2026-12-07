@@ -127,8 +127,7 @@ categories are complements: fak is designed to sit in front of a gateway or an i
 server, not to replace it. fak's own gaps are on the table — the KV evictor is a no-op on
 a proxy/subscription seat (note 3), and the novelty is assembly, not invention (a 29-claim
 prior-art audit scored 0/29 novel; see [`CLAIMS.md`](../../../CLAIMS.md)). Cache and
-performance figures live in the deeper docs and are witnessed numbers there (the tuned
-4,697 s vs 1,139 s on fak's own per-agent KV arm vs fused arm, not the naive multiple; corrected 2026-12-07); this page makes no new benchmark claim.
+performance figures live in the deeper docs. The one cited ratio is a fak-internal arm split on one Apple M3 Pro (Qwen2.5-1.5B Q8, T=50 agents=5 P=2048 D=32 R=64): per-agent-KV baseline 4,697 s vs fak-fused 1,139 s, both run live (experiments/session/headline-qwen-50x5.json); the naive arm (68,726 s) is computed, not run. The baseline is fak's own serial per-agent path, not llama.cpp, vLLM, or SGLang. (corrected 2026-12-07: the figure is one workload shape; a 2026-07-04 reduced-shape rerun on the same box (experiments/session/own-forward-fleet-mac-1.5b-5x50-20260704.json, 12 threads, dirty checkout) measured 920.7 s vs 865.4 s with decode flat at 795.2 s vs 799.8 s, so the headline's decode-dominated gap is not reproduced there); this page makes no new benchmark claim.
 
 ## Where the depth lives
 

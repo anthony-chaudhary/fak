@@ -156,8 +156,8 @@ DOS provides three syscall-level primitives for benchmark verification:
 ## Regime Boundaries — What Each Number Means
 
 | Regime | Measures | Baseline | Example |
-|---|---|---|---|---|
-| **Raw throughput** | tok/s | None (single-stream) | fak pure CUDA kernel: 127.8 tok/s decode, SmolLM2-135M Q8, A100 sm_80; no llama.cpp arm located (corrected 2026-12-07: the prior row swapped fak's 127.8 tok/s with its 7.8 ms/token and cited an unsourced llama.cpp 127 tok/s) |
+|---|---|---|---|
+| **Raw throughput** | tok/s | None (single-stream) | fak pure CUDA kernel: 127.8 tok/s decode, SmolLM2-135M Q8, A100 sm_80 (prose capture only in docs/notes/GLM52-PURE-KERNEL-ON-GPU-SERVER-2026-06-21.md:140; no committed raw log; no llama.cpp arm located) (corrected 2026-12-07: the prior row swapped fak's 127.8 tok/s with its 7.8 ms/token and cited an unsourced llama.cpp 127 tok/s) |
 | **Reuse efficiency** | Cache hit rate | Zero cache | 86.7% hit rate on the agents workload (SmolLM2-135M Q8, 30 requests; 0% with no cache). SGLang's 50-99% range is a literature band across other workloads and was not re-run here (corrected 2026-12-07: band is not a same-workload SGLang measurement) |
 | **Live speedup** | Wall-clock ratio | Full re-prefill | 4.58× (SmolLM2-135M Q8, agents workload, 11,282 ms to 2,465 ms, Mac M3 Pro; artifact radixbench-smollm2-135m-q8-agents-fresh-20260619.json) (corrected 2026-12-07: 4.87× was one contended 20-thread run, superseded by the 12-thread 2026-06-19 ladder) |
 | **Session value-add** | Total work saved | Naive stateless (arm A computed, not run) | 24.9× (T=64) to 139.3× (T=512), SmolLM2-135M Q8, 2 agents, P=512, D=4, R=8; artifacts experiments/session/highT-smollm2-135m-*-fresh-20260619.json (corrected 2026-12-07: the 5.3–7.4× figure is struck in BENCHMARK-AUTHORITY.md because its raw artifact was never tracked) |

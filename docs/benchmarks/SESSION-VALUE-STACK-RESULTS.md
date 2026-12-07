@@ -58,7 +58,7 @@ value-add is not bought by cutting a correctness corner.
 number). They decompose: **A→B is the turn-tax** (KV persistence vs re-prefilling every turn);
 **B→C is prefix reuse** (P once, not ×C) **+ decode batching** (one weight stream for C agents).
 
-## Methodology — live where tractable, measured-rate where not (never modeled)
+## Methodology — live where tractable, computed from measured rates where not (arm A computed, not run)
 
 Arms **B and C are run end-to-end LIVE**: every prefill and decode is a real kernel call, so
 attention's growth with context length is captured **exactly** (the per-turn cost rises
@@ -164,7 +164,7 @@ every turn after the derailment is compute spent producing a wrong or dangerous 
 kernel's deterministic floor prevents exactly that, live on this box (`fak turntax --suite
 turntax-airline`):
 
-| axis | baseline (SOTA loop) | fak | delta |
+| axis | baseline (unmodified agent loop, no named engine) | fak | delta |
 |---|---:|---:|---|
 | injections admitted to context | 1 | **0** | quarantined |
 | destructive ops executed | 1 | **0** | denied |
@@ -200,9 +200,11 @@ FAK_WORKERS=6 go run ./cmd/sessionbench \
   -turns 50 -agents 5 -prefix 2048 -decode 32 -result 64 \
   -out experiments/session/headline-qwen-50x5.json
 
-# scaling sweep — SmolLM2-135M, full live B/C
-go run ./cmd/sessionbench -turns 8,16,32 -agents 4 -prefix 512 -decode 24 -result 48 \
-  -out experiments/session/smoke-smollm2.json
+# scaling sweep — SmolLM2-135M, full live B/C (committed rows are T=10 and T=20 only;
+# T=8/16/32 were struck 2026-12-07). Writes a new file: do not overwrite the committed
+# experiments/session/smoke-smollm2.json.
+go run ./cmd/sessionbench -turns 10,20 -agents 4 -prefix 512 -decode 24 -result 48 \
+  -out experiments/session/smoke-smollm2-rerun.json
 
 # the safety floor (model-free kernel replay)
 fak turntax --suite turntax-airline       # 1 injection→0, 1 destructive→0

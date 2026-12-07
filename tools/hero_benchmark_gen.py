@@ -394,6 +394,9 @@ def render_doc(d: dict) -> str:
     for r in d["top10"]:
         src = r.get("artifact") or r.get("provenance_doc", "—")
         com = f'`{r["commit"]}`' if r.get("commit") else "—"
+        if r.get("commit") and r.get("commit_unresolved"):
+            # Shown next to the hash so an unresolved commit is never read as verified.
+            com += " (does not resolve in the checked clones)"
         tr_rows.append(f'| {r["benchmark"].strip()} | {r["fak_md"]} | {com} | {esc(src)} |')
     tr = "\n".join(tr_rows)
 

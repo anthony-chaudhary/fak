@@ -137,8 +137,7 @@ This is a complement page, not a takedown, so the gaps belong on it:
   Every primitive fak uses is established; the contribution is putting them in one in-process
   gate at the tool-call boundary. See [`CLAIMS.md`](../../../CLAIMS.md).
 
-Any performance figure lives in the deeper docs and is witnessed there (fak's own per-agent KV arm 4,697 s vs fused 1,139 s on one 50-turn × 5-agent session; corrected 2026-12-07:
-not the naive multiple); this page makes no new benchmark claim and no market-adoption
+Any performance figure lives in the deeper docs and is witnessed there: on one 50-turn × 5-agent session (Qwen2.5-1.5B Q8_0, P=2048, Apple M3 Pro), fak's fused kernel took 1,139 s against 4,697 s for fak's own per-agent-KV mode (both arms live, 4.1× less wall time in that single session). This compares fak with itself, not with a router. (corrected 2026-12-07: baseline is fak's own single-tenant mode, single-session scope, router axis not measured, host and commit absent from the raw JSON experiments/session/headline-qwen-50x5.json); this page makes no new benchmark claim and no market-adoption
 claim.
 
 ## Cross-references
