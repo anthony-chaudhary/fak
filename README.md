@@ -2,21 +2,38 @@
   <picture><source media="(prefers-color-scheme: dark)" srcset="visuals/brand/fak-logo.svg"><img src="visuals/brand/fak-logo-ink.svg" alt="fak logo" width="320"></picture>
 </p>
 
+
 # fak
 
-**A zero-Python Go+CUDA inference runtime and Live-Dev Engine Framework.**
+**Run an AI model on your own hardware, with no Python stack to install.**
 
-> **TL;DR:** Run local or single-node Go+CUDA inference (`fak up` / `fak serve`), give coding agents a parity-gated MCP live-dev loop (`fak engine dev`) with automatic rollback, and lock human-owned policy floors (`LockedFloors` and optional `fak guard`).
+> **TL;DR:** fak is a zero-Python Go+CUDA runtime for AI models on your own hardware. It adds a parity-gated live-dev loop for coding agents and locked policy floors.
 
-`fak` is a Live-Dev Inference Engine Framework.
+Before you download anything, check what fak would do on your machine. Then read where it loses, before you read where it wins.
 
-AI agents are the primary developers and operators. Human engineers set fail-closed policy floors and consume verified outcomes.
+```sh
+fak up --dry-run   # prints the plan: which model tier fits your memory, no weights downloaded
+fak up             # fetches that model, opens a local chat, and serves an API on 127.0.0.1:8080
+```
 
-## What you get
+New here? [Install fak for your platform](INSTALL.md#local-model-setup) first.
 
-- **Bundled Go+CUDA runtime (`fak up` / `fak serve`) `[HW-WITNESSED]`:** Fits `128K` context on a `16 GB` RTX 5080 with opt-in NVFP4 KV and `0 GiB` spill. It hits `59.28 tok/s` at `512K` FP8 decode and `944.53 tok/s` (`ctx=512`, `f16` KV, `C=16`) on RTX PRO 6000. It sustains `970–1,049` cluster `tok/s` across a 50-subagent A100 fanout (`91/91` ok). Single-stream short-context losses and pending multi-GPU TP/PP are published below.
-- **Agent-operable live-dev control plane (`fak engine dev` / `pkg/enginekit`) `[SW-VERIFIED]` + `[HW-WITNESSED]` single-op GPU swap:** Agents get a SHA-256 content-hashed watcher and a parity-gated hot reload. Regressions roll back automatically (`reload.applied` / `reload.rolled_back`). The surface also includes SSE diagnostics (`/v1/engine/events?stream=1`), a self-describing schema (`/v1/engine/schema`), and a 9-tool MCP surface (`/v1/engine/mcp`). On RTX 5080 (`fak@51d4c3b6c4`), a live in-process `argmax_f32` CUDA PTX hot-swap matched `64/64` greedy tokens. The swap ran with `63` launches, `0 GiB` weight re-upload, and `14/14` probes at `426.54 -> 429.41 tok/s`. A broken PTX edit `rolled_back` with a `64/64` post-rollback match. This is a single-op uncaptured decode swap; CUDA-Graph multi-op swaps remain separate scope.
-- **Human-owned policy floors (`LockedFloors` & optional `fak guard`) `[SHIPPED]`:** These are fail-closed security invariants. Examples are `quarantine`, `zero_egress`, `tenant_isolation`, and `signed_receipts`. Drift is rejected with HTTP `403` `policy_violation` or MCP `isError: true`. Clamped `ControlGuardrails` and pinned `engine.lock.json` contracts back the floors. An optional structural tool-call floor (`default_open` with opt-in `fail_closed`) adds `362 ns` on an M3 Pro allow path, with `0/38` local model-free AgentDojo ASR.
+## Where fak loses (read this first)
+
+These losses are published next to the wins:
+
+- Serving one request at a time (`C1_p512_d128`), the realugbun llama.cpp fork decodes faster after the first token (119.50 vs 115.16 tok/s).
+- On a 16 GB RTX 5080, f16 KV hits an HTTP 500 cache limit above 19,456 positions. Runs over 16K need fp8 KV, which fak auto-selects.
+- A 14-task 32K fp8 eval scored pass@1 = 4/14, and all 14 tasks hit the 30-minute cap.
+- Multi-GPU serving (tensor and pipeline parallel) is still pending.
+
+## What it does, in plain words
+
+- **Long context on one 16 GB GPU.** On a 16 GB RTX 5080, a 128K-token context stays fully on the card, with nothing spilled to system memory (opt-in NVFP4 KV cache).
+- **Parity-gated hot reload.** You or an agent can edit the engine while it runs. Edits that break output parity are rejected, and regressions roll back automatically. On an RTX 5080, a broken single-op CUDA kernel edit rolled back and output still matched 64 of 64 tokens. CUDA-Graph multi-op swaps are separate scope.
+- **Human-owned policy floors.** You pin floors such as zero network egress or tenant isolation. An attempt to weaken one fails closed with HTTP 403 `policy_violation`.
+
+Each feature bullet in the detail section carries an evidence tag, such as `[HW-WITNESSED]`, and the sections below link their receipts.
 
 ## Try fak
 
@@ -53,6 +70,14 @@ FAK_INKLING2_CTX=131072 FAK_INKLING2_KV=nvfp4 \
 ```
 
 Set `FAK_INKLING2_SERVE_BATCH=0` to disable concurrent prefill batching (Inkling-2 CUDA defaults to 25 ms batch gap / 75 ms batch wait; generic `cohortbatch` defaults to 4 ms / 25 ms). Reproduce the fixed 640-token benchmark context with [examples/inkling2-cuda-prefill.env.example](examples/inkling2-cuda-prefill.env.example).
+
+## What you get, in detail
+
+fak is a zero-Python Go+CUDA inference runtime and Live-Dev Inference Engine Framework. AI agents are the primary developers and operators. Human engineers set fail-closed policy floors and consume verified outcomes.
+
+- **Bundled Go+CUDA runtime (`fak up` / `fak serve`) `[HW-WITNESSED]`:** Fits `128K` context on a `16 GB` RTX 5080 with opt-in NVFP4 KV and `0 GiB` spill. It hits `59.28 tok/s` at `512K` FP8 decode and `944.53 tok/s` (`ctx=512`, `f16` KV, `C=16`) on RTX PRO 6000. It sustains `970–1,049` cluster `tok/s` across a 50-subagent A100 fanout (`91/91` ok). Single-stream short-context losses and pending multi-GPU TP/PP are published below.
+- **Agent-operable live-dev control plane (`fak engine dev` / `pkg/enginekit`) `[SW-VERIFIED]` + `[HW-WITNESSED]` single-op GPU swap:** Agents get a SHA-256 content-hashed watcher and a parity-gated hot reload. Regressions roll back automatically (`reload.applied` / `reload.rolled_back`). The surface also includes SSE diagnostics (`/v1/engine/events?stream=1`), a self-describing schema (`/v1/engine/schema`), and a 9-tool MCP surface (`/v1/engine/mcp`). On RTX 5080 (`fak@51d4c3b6c4`), a live in-process `argmax_f32` CUDA PTX hot-swap matched `64/64` greedy tokens. The swap ran with `63` launches, `0 GiB` weight re-upload, and `14/14` probes at `426.54 -> 429.41 tok/s`. A broken PTX edit `rolled_back` with a `64/64` post-rollback match. This is a single-op uncaptured decode swap; CUDA-Graph multi-op swaps remain separate scope.
+- **Human-owned policy floors (`LockedFloors` & optional `fak guard`) `[SHIPPED]`:** These are fail-closed security invariants. Examples are `quarantine`, `zero_egress`, `tenant_isolation`, and `signed_receipts`. Drift is rejected with HTTP `403` `policy_violation` or MCP `isError: true`. Clamped `ControlGuardrails` and pinned `engine.lock.json` contracts back the floors. An optional structural tool-call floor (`default_open` with opt-in `fail_closed`) adds `362 ns` on an M3 Pro allow path, with `0/38` local model-free AgentDojo ASR.
 
 ## Live-Dev Engine Framework (`fak engine dev`)
 
