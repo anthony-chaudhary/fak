@@ -135,10 +135,23 @@ func newInkling2BatchResident(m *Inkling2LoopModel, be compute.Backend) (*inklin
 // inkling2BatchChunkLadder returns the sequence of prefill chunk widths to try for a
 // cohort wanting want tokens, stepping down through powers of two under VRAM pressure
 // down to 128 tokens so multi-sequence high-context cohorts stay together instead of
-// splitting down to C=1.
+// splitting down to C=1. The shared planner also steps down to 64 for the Qwen serve
+// path; the cohort ladder keeps its 128 floor, so its budget checks and the split plan
+// size against the same smallest chunk. want itself is always kept.
 func inkling2BatchChunkLadder(want int) []int {
-	return PrefillChunkPlanner{BaseChunkTokens: inkling2PrefillChunkBase}.ChunkLadder(want)
+	ladder := PrefillChunkPlanner{BaseChunkTokens: inkling2PrefillChunkBase}.ChunkLadder(want)
+	floor := min(want, inkling2BatchChunkFloor)
+	out := ladder[:0]
+	for _, c := range ladder {
+		if c >= floor {
+			out = append(out, c)
+		}
+	}
+	return out
 }
+
+// inkling2BatchChunkFloor is the smallest prefill chunk a cohort steps down to.
+const inkling2BatchChunkFloor = 128
 
 // newInkling2BatchState allocates the arenas of a C-sequence, ctx-position batch on
 // the binding s and readies it for a cohort of that shape; begin re-readies it for
