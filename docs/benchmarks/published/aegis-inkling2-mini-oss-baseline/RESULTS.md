@@ -12,8 +12,7 @@ The serving unit `fak-llama-qwen27b.service` was already down when the window op
 DS4.1 lease had stopped it. It was restarted and confirmed healthy after the last window.
 Machine-readable: the raw receipts (`perf-receipt-v2.json`, `probes.jsonl`) are not shipped in this public copy (corrected 2026-12-07: the earlier relative links were dead; the statements below about them could not be checked here). Probe rows are keyed by window (`w-20261122a`…`h`); window logs, argv and
 server-log tails are in [`receipts/windows.txt`](receipts/windows.txt). The harness (`window.sh`, `tt.py`, chains)
-is [`receipts/harness.txt`](receipts/harness.txt); the local engine patches are in
-[`receipts/offload-wiring.patch`](receipts/offload-wiring.patch).
+is [`receipts/harness.txt`](receipts/harness.txt); the local engine patches are described in `receipts/offload-wiring.patch`, which is not shipped in this public copy (corrected 2026-12-07: the link was dead).
 
 Checkpoints are pinned by sha256, verified on the workstation and again on RTX 5080 host ([`receipts/sha256.txt`](receipts/sha256.txt); lease and serving-unit restore in [`receipts/lease.txt`](receipts/lease.txt); engine root-cause lines in [`receipts/engine-root-causes.txt`](receipts/engine-root-causes.txt)):
 Inkling-2-Mini@b85c3cfa `65e60f51…`, TML-d24-varloop-research@657b53ba `79e60b65…`, and Unsloth
@@ -22,7 +21,7 @@ UD-Q3_K_XL in its `Mainline_Support` layout `e2d03e8c…` (root layout `f72f396d
 ## Verdict
 
 On this 16 GB consumer Blackwell card, the fastest arm measured is **llama.cpp with a 3-bit GGUF
-held entirely on the GPU, at 80.37 tok/s decode**. Serving the HF NVFP4 checkpoint on this card was measured only with CPU expert offload; no all-GPU NVFP4 arm was run (corrected 2026-12-07: no raw for the earlier "needs" claim). Of the engines tried in the 2026-11-22 windows, only **vLLM with a local wiring patch** (about seven changed lines in the decoder layer constructor, `receipts/offload-wiring.patch`; corrected 2026-12-07: the earlier "one-line" wording is contradicted) decoded with CPU expert offload, at **14.1 tok/s**. SGLang reached decode only in a later window (2026-11-23), with a
+held entirely on the GPU, at 80.37 tok/s decode**. Serving the HF NVFP4 checkpoint on this card was measured only with CPU expert offload; no all-GPU NVFP4 arm was run (corrected 2026-12-07: no raw for the earlier "needs" claim). Of the engines tried in the 2026-11-22 windows, only **vLLM with a local wiring patch** (a local wiring patch; its size is not verifiable here because `receipts/offload-wiring.patch` is not shipped in this public copy; corrected 2026-12-07: the earlier "one-line" wording is contradicted and the "about seven changed lines" count is unbacked) decoded with CPU expert offload, at **14.1 tok/s**. SGLang reached decode only in a later window (2026-11-23), with a
 local OffloaderV2 patch. It ran at **3.57 tok/s** with a KV pool below 32k tokens
 ([SGLang V3 addendum](#addendum--sglang-v3-offload-decode-2026-11-23)).
 fak native refuses the family with a typed error (fak `d835bf8f35`). The native forward is ticket
@@ -51,7 +50,7 @@ accuracy. Q3_K_XL is not quality-equivalent to the native NVFP4/MXFP8 weights. T
 1. **vLLM and SGLang never wire CPU offload into the Inkling2 decoder** (source-read, not run unpatched
    here). Both build the decoder as a plain `nn.ModuleList` and never call
    `get_offloader().wrap_modules`, so `--cpu-offload-gb` cannot move Inkling2 layer weights. Every vLLM
-   and SGLang run in this receipt used the local wiring in `receipts/offload-wiring.patch`. For vLLM
+   and SGLang run in this receipt used the local wiring in `receipts/offload-wiring.patch` (not shipped in this public copy). For vLLM
    the working form is `--cpu-offload-params experts --offload-backend uva`.
 2. **SGLang did not reach decode in the 2026-11-22 windows.** (corrected 2026-12-07: the 2026-11-23 SGLang V3 addendum decoded at 3.57 tok/s.)
    (a) With the V1 wiring at `--mem-fraction-static 0.88`, prefill CUDA-graph capture OOMed in a
@@ -76,7 +75,7 @@ accuracy. Q3_K_XL is not quality-equivalent to the native NVFP4/MXFP8 weights. T
    Host-transfer boundedness is the likely cause but was not profiled.
 4. **Cost per layer visit is roughly constant, rising about 14% from 1 to 5 passes.** (corrected 2026-12-07: 1/(tok/s x visits) gives 14%, not 12%; the 5-pass run is at 16k context and in another window.) tok/s x visits is
    about 748 at 1 pass (24 visits), 678 at 3 (48) and 657 at 5 (72, at 16k context). Varloop at 1 pass
-   is 2.2x faster than at 3, so pass count is a direct speed dial. Its quality cost was not measured.
+   runs at about 31 tok/s against about 14 tok/s at 3 (derived from the tok/s x visits figures above, 748/24 and 678/48), so pass count is a direct speed dial. Its quality cost was not measured.
 5. **On this card, vLLM's KV admission is set mainly by batched-token sizing, not context.** At the same
    offload and `--max-num-seqs 1`, 8k with the default batch size needed 4.06 GiB of KV against
    3.69–3.89 GiB available (w-20261122c/d), while 32k with `--max-num-batched-tokens 1024` started and
@@ -149,7 +148,7 @@ Arm configurations:
 1. **vLLM offload prefill is flat at about 800 tok/s from 2k to 32k.** A full 1024-token step costs
    about 1.26 s whatever the context. That fits a fixed per-step cost of reading the UVA-resident experts,
    but it was not profiled. llama.cpp prefill falls from 1331 to 930 tok/s between 2k and 32k, while vLLM stays near 800 tok/s (table above). The two engines run different weights and placement, so no lead ratio is claimed (corrected 2026-12-07: the cross-engine lead ratios are removed).
-2. **vLLM steps of 512 and 768 tokens take 1.8–2.2x longer than a full 1024-token step**
+2. **vLLM steps of 512 and 768 tokens take 2.23 s and 2.81 s TTFT, against 1.26 s for a full 1024-token step** (corrected 2026-12-07: the 1.8–2.2x multiplier is replaced by the table values below)
    (steps of 256 tokens or fewer do not).
    Extra sizes measured in `w-20261122q`:
 
@@ -245,7 +244,7 @@ All CPU-expert arms run `--fit off -ngl 99 --no-op-offload --n-cpu-moe N` (see f
   has full KL **0.018**, **94.3%** top-1 agreement and **+0.9% PPL**.
 - **Against native NVFP4**, the bound is **0.0168** (about 0.022 full KL estimated), top-1 is
   **93.7%** and PPL is **+0.71%** (CI excludes zero).
-- In the same metric, Q3 sits about **2x as far from native as BF16 does**.
+- In the same metric, Q3's native bound is **0.0168**, against **0.0084** for BF16 (corrected 2026-12-07: the 2x multiplier is replaced by these two absolute bounds).
 - Q4_K_M with CPU experts is indistinguishable from Q8_0/BF16 against native (bound 0.0087 vs
   0.0088/0.0084).
 
