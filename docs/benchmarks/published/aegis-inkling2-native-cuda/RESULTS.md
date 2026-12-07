@@ -15,13 +15,13 @@ and confirmed `active` with `/health` ok.
 
 fak now runs Thinking Machines Inkling-2-Mini (`inkling2_loop`) natively, both as a host reference
 and fully resident on CUDA. Each path matched the llama.cpp `ad50351f5` CPU-oracle greedy output on 2 prompts × 32 tokens
-(64 of 64 tokens; summary in `perf-receipt-v2.json`, raw oracle outputs not in the tree). Longer-context
+(64 of 64 tokens; summary in `perf-receipt-v2.json`, which is not committed; raw oracle outputs not in the tree: no committed raw). Longer-context
 recall is not matched: passphrase-recall-1946 diverged at decode token 10 in the 2026-11-24 crossbox run
 (`aegis-inkling2-crossbox-hitl/RESULTS.md`). (corrected 2026-12-07: raw parity logs are absent, and the
 "token-identical" wording is qualified by the 1946-token result.)
 The first CUDA decode (fak `d09931ed93`, 127 decode steps after a capitals prompt, profiling off) measured
 **6.32 tok/s** on the RTX 5080 16 GB. llama.cpp `ad50351f5` llama-server (all on GPU, ctx 32768, n=3) measured
-**80.37 tok/s** on the same card and GGUF in a separate baseline window (`aegis-inkling2-mini-oss-baseline/RESULTS.md`).
+**80.37 tok/s** on the same card and GGUF in a separate baseline window (`aegis-inkling2-mini-oss-baseline/RESULTS.md`; no committed raw).
 The two use different harnesses, so no ratio is quoted. (corrected 2026-12-07: the earlier ratio is struck.)
 The gap is not yet attributed: the 6.32 tok/s run had profiling off, so per-GEMV launch, Read and sync cost is a
 hypothesis until a profile-ON run lands. (corrected 2026-12-07: no profile is in the receipt.)

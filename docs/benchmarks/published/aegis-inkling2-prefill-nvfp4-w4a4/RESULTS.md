@@ -25,8 +25,7 @@ server prompt milliseconds. Each arm has 12 timed samples in ABBA order.
 (corrected 2026-12-07: no in-repo raw backs the 3012.4 and 2144.6 HTTP rows. The matched-campaign receipt d6ee06fa lists the realugbun fork at 3092.2 tok/s by median prompt_ms, which is not reconciled with this table.)
 
 - fak with W4A4 prefill has an HTTP prompt rate of 5861.0 tok/s against 3012.4 tok/s for the
-  realugbun llama.cpp fork (same HTTP harness, 512-token prompts, concurrency 1; no committed raw). The same fork measured 5106.2 tok/s pp512 by llama-bench on this card on
-  2026-11-22, so this is not the fastest llama.cpp figure and no multiplier is claimed. The int8
+  realugbun llama.cpp fork (same HTTP harness, 512-token prompts, concurrency 1; no committed raw). The same fork measured 5106.2 tok/s pp512 by llama-bench on this card (dated 2026-11-22 in the source note; no committed raw), so this is not the fastest llama.cpp figure and no multiplier is claimed. The int8
   control in the same binary is 4585.8 tok/s. (corrected 2026-12-07: the earlier prefill ratio and the
   +27.8% figure have no in-repo raw for both arms; the ratio is withdrawn.)
 - The same pair in process (`TestInkling2CUDAPrefillBench`, pp512, 8 warm rows per arm):

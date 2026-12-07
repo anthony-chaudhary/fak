@@ -148,7 +148,7 @@ Arm configurations:
 1. **vLLM offload prefill is flat at about 800 tok/s from 2k to 32k.** A full 1024-token step costs
    about 1.26 s whatever the context. That fits a fixed per-step cost of reading the UVA-resident experts,
    but it was not profiled. llama.cpp prefill falls from 1331 to 930 tok/s between 2k and 32k, while vLLM stays near 800 tok/s (table above). The two engines run different weights and placement, so no lead ratio is claimed (corrected 2026-12-07: the cross-engine lead ratios are removed).
-2. **vLLM steps of 512 and 768 tokens take 2.23 s and 2.81 s TTFT, against 1.26 s for a full 1024-token step** (corrected 2026-12-07: the 1.8–2.2x multiplier is replaced by the table values below)
+2. **vLLM steps of 512 and 768 tokens take 2.23 s and 2.81 s TTFT, against 1.26 s for a full 1024-token step** (corrected 2026-12-07: the ratio is replaced by the table values below)
    (steps of 256 tokens or fewer do not).
    Extra sizes measured in `w-20261122q`:
 
@@ -161,7 +161,7 @@ Arm configurations:
    | 1024 | 1.26 | 816 |
    | 1536 | 3.51 | 438 |
 
-   A 512-token prompt takes 1.8x longer than a 1024-token one, and 1536 = 1024 + 512 costs
+   A 512-token prompt takes 2.23 s against 1.26 s for a 1024-token one (table values; no committed raw), and 1536 = 1024 + 512 costs
    1.26 + 2.25 s. The proposed cause is **source-read only**: the sm_120 MoE path
    (`trtllm_bmm.py`, `moe_sm120.py` tile selection) appears to pick a 64-token tile with 32-row blocks
    for 257–1023-token steps, which reads each expert's weights twice; at 1024 it picks a 128/128 tile
@@ -244,7 +244,7 @@ All CPU-expert arms run `--fit off -ngl 99 --no-op-offload --n-cpu-moe N` (see f
   has full KL **0.018**, **94.3%** top-1 agreement and **+0.9% PPL**.
 - **Against native NVFP4**, the bound is **0.0168** (about 0.022 full KL estimated), top-1 is
   **93.7%** and PPL is **+0.71%** (CI excludes zero).
-- In the same metric, Q3's native bound is **0.0168**, against **0.0084** for BF16 (corrected 2026-12-07: the 2x multiplier is replaced by these two absolute bounds).
+- In the same metric, Q3's native bound is **0.0168**, against **0.0084** for BF16 (corrected 2026-12-07: the earlier ratio is replaced by these two absolute bounds).
 - Q4_K_M with CPU experts is indistinguishable from Q8_0/BF16 against native (bound 0.0087 vs
   0.0088/0.0084).
 
