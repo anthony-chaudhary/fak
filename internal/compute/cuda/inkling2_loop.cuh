@@ -1666,9 +1666,7 @@ extern "C" int fcuda_ink2_zero(void *p, size_t bytes) {
 }
 
 extern "C" int fcuda_ink2_rms_rows(const float *x, const float *w, float *y, int rows, int n, float eps) {
-  if (w && fcuda_hotreload_try_rmsnorm(x, w, y, rows, n, eps)) {
-    return ink2_last_error();
-  }
+  if (w && fcuda_hotreload_try_rmsnorm(x, w, y, rows, n, eps)) return ink2_last_error();
   FCUDA_TS("k_ink2_rms_rows", rows, k_ink2_rms_rows<<<rows, 1024, 0, g_stream>>>(x, w, y, n, eps));
   return ink2_last_error();
 }
@@ -1739,8 +1737,9 @@ extern "C" int fcuda_ink2_mix(const float *const *states, int ns, const float *q
   if (rc != 0 || !norms) return rc;
   for (int q = 0; q < nq; ++q) {
     float *row = out + (size_t)q * n;
-    if (norms[q] && fcuda_hotreload_try_rmsnorm(row, norms[q], row, 1, n, eps)) continue;
-    FCUDA_TS("k_ink2_rms_rows", 1, k_ink2_rms_rows<<<1, 1024, 0, g_stream>>>(row, norms[q], row, n, eps));
+    if (!norms[q] || !fcuda_hotreload_try_rmsnorm(row, norms[q], row, 1, n, eps)) {
+      FCUDA_TS("k_ink2_rms_rows", 1, k_ink2_rms_rows<<<1, 1024, 0, g_stream>>>(row, norms[q], row, n, eps));
+    }
   }
   return ink2_last_error();
 }
@@ -2271,7 +2270,6 @@ extern "C" int fcuda_ink2_add(const float *a, const float *b, float *out, int n)
 
 // outIdx[0] receives the index; outIdx[2..3] (8-byte aligned) hold the reduction key.
 extern "C" int fcuda_ink2_softcap_argmax(float *logits, int n, float cap, int *outIdx) {
-  if (cap == 0.0f && fcuda_hotreload_try_argmax(logits, n, outIdx)) return ink2_last_error();
   unsigned long long *key = (unsigned long long *)(outIdx + 2);
   cudaError_t e = cudaSuccess;
   FCUDA_TS("fill", dim3(0, 0), e = cudaMemsetAsync(key, 0, sizeof(*key), g_stream));
@@ -2307,8 +2305,7 @@ extern "C" int fcuda_ink2_expert_gemv_ptrs(int fmt, const uint8_t *W, const uint
   case INK2_NVFP4:
     if (!scales || (in & 15) != 0) return (int)cudaErrorInvalidValue;
     if (ink2_expert_nvfp4_v2(W, scales, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
-    if (!(rows % 128 == 0 && in % 128 == 0 && ink2p_nvfp4_is_slab(W)) &&
-        fcuda_hotreload_try_routed_expert_gemv(W, scales, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
+    if (fcuda_hotreload_try_routed_expert_gemv(W, scales, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) break;
     {
       const dim3 nvgrid((rows + 31) / 32, k);
       FCUDA_TS("k_ink2_expert_nvfp4", nvgrid, k_ink2_expert_nvfp4<<<nvgrid, 256, in * sizeof(float), g_stream>>>(
@@ -2396,7 +2393,6 @@ extern "C" int fcuda_ink2_stream_sync(void) {
 // Capture-once per-token graph for the resident forward. Begin opens a capture on
 // g_stream; End instantiates and keeps the exec; Launch replays it and fences.
 static cudaGraphExec_t g_ink2_exec = nullptr;
-static uint64_t g_ink2_exec_gen = 0;
 
 extern "C" int fcuda_ink2_graph_begin(void) {
   if (g_capture_open) return (int)cudaErrorInvalidValue;
@@ -2416,7 +2412,6 @@ extern "C" int fcuda_ink2_graph_end(void) {
   if (g_ink2_exec) {
     cudaGraphExecDestroy(g_ink2_exec);
     g_ink2_exec = nullptr;
-    g_ink2_exec_gen = 0;
   }
   const int pe = ink2_pdl_rewrite(graph);
   if (pe != (int)cudaSuccess) {
@@ -2425,14 +2420,11 @@ extern "C" int fcuda_ink2_graph_end(void) {
   }
   const cudaError_t ie = cudaGraphInstantiate(&g_ink2_exec, graph, 0);
   cudaGraphDestroy(graph);
-  if (ie == cudaSuccess) {
-    g_ink2_exec_gen = fcuda_hotreload_graph_generation();
-  }
   return (int)ie;
 }
 
 extern "C" int fcuda_ink2_graph_launch(void) {
-  if (!g_ink2_exec || g_ink2_exec_gen != fcuda_hotreload_graph_generation()) return (int)cudaErrorInvalidValue;
+  if (!g_ink2_exec) return (int)cudaErrorInvalidValue;
   return (int)cudaGraphLaunch(g_ink2_exec, g_stream);
 }
 
@@ -2440,7 +2432,6 @@ extern "C" int fcuda_ink2_graph_launch(void) {
 // its draft graph and a verify and a commit graph per chunk width here.
 #define INK2_GRAPH_SLOTS 64
 static cudaGraphExec_t g_ink2_slot_exec[INK2_GRAPH_SLOTS] = {};
-static uint64_t g_ink2_slot_exec_gen[INK2_GRAPH_SLOTS] = {};
 
 extern "C" int fcuda_ink2_graph_end_slot(int slot) {
   if (slot < 1 || slot >= INK2_GRAPH_SLOTS) return (int)cudaErrorInvalidValue;
@@ -2454,7 +2445,6 @@ extern "C" int fcuda_ink2_graph_end_slot(int slot) {
   if (g_ink2_slot_exec[slot]) {
     cudaGraphExecDestroy(g_ink2_slot_exec[slot]);
     g_ink2_slot_exec[slot] = nullptr;
-    g_ink2_slot_exec_gen[slot] = 0;
   }
   const int pe = ink2_pdl_rewrite(graph);
   if (pe != (int)cudaSuccess) {
@@ -2463,17 +2453,11 @@ extern "C" int fcuda_ink2_graph_end_slot(int slot) {
   }
   const cudaError_t ie = cudaGraphInstantiate(&g_ink2_slot_exec[slot], graph, 0);
   cudaGraphDestroy(graph);
-  if (ie == cudaSuccess) {
-    g_ink2_slot_exec_gen[slot] = fcuda_hotreload_graph_generation();
-  }
   return (int)ie;
 }
 
 extern "C" int fcuda_ink2_graph_launch_slot(int slot) {
-  if (slot < 1 || slot >= INK2_GRAPH_SLOTS || !g_ink2_slot_exec[slot] ||
-      g_ink2_slot_exec_gen[slot] != fcuda_hotreload_graph_generation()) {
-    return (int)cudaErrorInvalidValue;
-  }
+  if (slot < 1 || slot >= INK2_GRAPH_SLOTS || !g_ink2_slot_exec[slot]) return (int)cudaErrorInvalidValue;
   return (int)cudaGraphLaunch(g_ink2_slot_exec[slot], g_stream);
 }
 
@@ -2482,12 +2466,15 @@ extern "C" void fcuda_ink2_graph_reset(void) {
     cudaGraphExecDestroy(g_ink2_exec);
     g_ink2_exec = nullptr;
   }
-  g_ink2_exec_gen = 0;
   for (int i = 1; i < INK2_GRAPH_SLOTS; ++i) {
     if (g_ink2_slot_exec[i]) {
       cudaGraphExecDestroy(g_ink2_slot_exec[i]);
       g_ink2_slot_exec[i] = nullptr;
     }
-    g_ink2_slot_exec_gen[i] = 0;
   }
 }
+
+struct fcuda_ink2_graph_reset_reg {
+  fcuda_ink2_graph_reset_reg() { fcuda_hr_register_graph_reset(fcuda_ink2_graph_reset); }
+};
+static fcuda_ink2_graph_reset_reg g_ink2_graph_reset_reg;

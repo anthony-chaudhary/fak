@@ -92,8 +92,8 @@ func TestHotpathCheckPassAndJSON(t *testing.T) {
 	if !rep.Passed || len(rep.Violations) != 0 {
 		t.Fatalf("expected passed report, got %+v", rep)
 	}
-	if len(rep.Checks) != 4 {
-		t.Fatalf("expected 4 checks, got %d", len(rep.Checks))
+	if len(rep.Checks) != 5 {
+		t.Fatalf("expected 5 checks, got %d", len(rep.Checks))
 	}
 }
 
@@ -222,4 +222,66 @@ func dispatchPLE() int {
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d (stderr=%s)", code, errBuf.String())
 	}
+}
+
+func TestHotpathCheckGraphGenerationGuard(t *testing.T) {
+	t.Run("violation when GraphLaunch lacks tracker", func(t *testing.T) {
+		root := t.TempDir()
+		writeHotpathFixture(t, root, validHotreloadCUH, validCudaGo, validPLEGo)
+		loopPath := filepath.Join(root, "internal", "ggufload", "loop.go")
+		if err := os.MkdirAll(filepath.Dir(loopPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		body := `package ggufload
+
+func step(dev interface{ Ink2GraphLaunch() error }) error {
+	return dev.Ink2GraphLaunch()
+}
+`
+		if err := os.WriteFile(loopPath, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errBuf bytes.Buffer
+		code := runHotpathCheck(&out, &errBuf, []string{"--root", root})
+		if code != 1 {
+			t.Fatalf("expected exit 1, got %d (stdout=%s stderr=%s)", code, out.String(), errBuf.String())
+		}
+		if !strings.Contains(errBuf.String(), ruleCUDAHRGraphGenerationGuard) {
+			t.Fatalf("expected %s in stderr %q", ruleCUDAHRGraphGenerationGuard, errBuf.String())
+		}
+	})
+
+	t.Run("pass when GraphGenerationTracker is wired", func(t *testing.T) {
+		root := t.TempDir()
+		writeHotpathFixture(t, root, validHotreloadCUH, validCudaGo, validPLEGo)
+		loopDir := filepath.Join(root, "internal", "ggufload")
+		if err := os.MkdirAll(loopDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		fwd := `package ggufload
+
+func step(dev interface{ Ink2GraphLaunch() error }) error {
+	return dev.Ink2GraphLaunch()
+}
+`
+		res := `package ggufload
+
+type resident struct {
+	tracker GraphGenerationTracker
+}
+`
+		if err := os.WriteFile(filepath.Join(loopDir, "forward.go"), []byte(fwd), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(loopDir, "resident.go"), []byte(res), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		var out, errBuf bytes.Buffer
+		code := runHotpathCheck(&out, &errBuf, []string{"--root", root})
+		if code != 0 {
+			t.Fatalf("expected exit 0, got %d (stderr=%s)", code, errBuf.String())
+		}
+	})
 }

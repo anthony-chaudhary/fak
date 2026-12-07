@@ -21,6 +21,7 @@ const (
 	ruleCUDAHRNoStderrInCapture    = "CUDA_HR_NO_STDERR_IN_CAPTURE"
 	ruleCUDAHRGraphResetAfterLoad  = "CUDA_HR_GRAPH_RESET_AFTER_LOAD"
 	ruleCUDAHRGoActiveMaskGate     = "CUDA_HR_GO_ACTIVE_MASK_GATE"
+	ruleCUDAHRGraphGenerationGuard = "CUDA_HR_GRAPH_GENERATION_GUARD"
 	ruleHotPathContractTestsFailed = "HOTPATH_CONTRACT_TESTS_FAILED"
 )
 
@@ -109,6 +110,7 @@ func runStaticHotpathChecks(root string) hotpathCheckReport {
 			ruleCUDAHRNoStderrInCapture,
 			ruleCUDAHRGraphResetAfterLoad,
 			ruleCUDAHRGoActiveMaskGate,
+			ruleCUDAHRGraphGenerationGuard,
 		},
 	}
 
@@ -140,6 +142,13 @@ func runStaticHotpathChecks(root string) hotpathCheckReport {
 
 	computeDir := filepath.Join(root, "internal", "compute")
 	rep.Violations = append(rep.Violations, checkGoHotreloadTryGates(root, computeDir)...)
+
+	for _, relDir := range []string{
+		filepath.Join("internal", "compute"),
+		filepath.Join("internal", "ggufload"),
+	} {
+		rep.Violations = append(rep.Violations, checkGraphGenerationGuard(root, relDir)...)
+	}
 
 	if len(rep.Violations) > 0 {
 		rep.Passed = false
@@ -466,6 +475,99 @@ func exprContainsCall(expr ast.Expr, fnName string) bool {
 		return true
 	})
 	return found
+}
+
+func checkGraphGenerationGuard(root, relDir string) []hotpathViolation {
+	absDir := filepath.Join(root, relDir)
+	entries, err := os.ReadDir(absDir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return []hotpathViolation{{
+			Rule:   ruleCUDAHRGraphGenerationGuard,
+			File:   filepath.ToSlash(relDir),
+			Line:   1,
+			Detail: fmt.Sprintf("read %s: %v", filepath.ToSlash(relDir), err),
+		}}
+	}
+
+	type launchSite struct {
+		file string
+		line int
+		name string
+	}
+	var sites []launchSite
+	hasGenRef := false
+
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.HasSuffix(name, ".go") || strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		absPath := filepath.Join(absDir, name)
+		relPath := filepath.ToSlash(filepath.Join(relDir, name))
+		src, err := os.ReadFile(absPath)
+		if err != nil {
+			continue
+		}
+		hasCallText := bytes.Contains(src, []byte("GraphLaunch")) || bytes.Contains(src, []byte("fcuda_ink2_graph_launch"))
+		hasRefText := bytes.Contains(src, []byte("CUDAHotReloadGraphGeneration")) || bytes.Contains(src, []byte("GraphGenerationTracker"))
+		if !hasCallText && !hasRefText {
+			continue
+		}
+		fset := token.NewFileSet()
+		file, err := parser.ParseFile(fset, relPath, src, 0)
+		if err != nil {
+			return []hotpathViolation{{
+				Rule:   ruleCUDAHRGraphGenerationGuard,
+				File:   relPath,
+				Line:   1,
+				Detail: fmt.Sprintf("parse %s: %v", relPath, err),
+			}}
+		}
+		ast.Inspect(file, func(n ast.Node) bool {
+			switch node := n.(type) {
+			case *ast.Ident:
+				if node.Name == "CUDAHotReloadGraphGeneration" || node.Name == "GraphGenerationTracker" {
+					hasGenRef = true
+				}
+			case *ast.CallExpr:
+				var callName string
+				switch fun := node.Fun.(type) {
+				case *ast.SelectorExpr:
+					callName = fun.Sel.Name
+				case *ast.Ident:
+					callName = fun.Name
+				}
+				if strings.Contains(callName, "GraphLaunch") || callName == "fcuda_ink2_graph_launch" {
+					sites = append(sites, launchSite{
+						file: relPath,
+						line: fset.Position(node.Pos()).Line,
+						name: callName,
+					})
+				}
+			}
+			return true
+		})
+	}
+
+	if len(sites) == 0 || hasGenRef {
+		return nil
+	}
+	var violations []hotpathViolation
+	for _, s := range sites {
+		violations = append(violations, hotpathViolation{
+			Rule:   ruleCUDAHRGraphGenerationGuard,
+			File:   s.file,
+			Line:   s.line,
+			Detail: fmt.Sprintf("%s() called in %s without CUDAHotReloadGraphGeneration or GraphGenerationTracker in package", s.name, filepath.ToSlash(relDir)),
+		})
+	}
+	return violations
 }
 
 func runHotpathContractTests(root string) error {

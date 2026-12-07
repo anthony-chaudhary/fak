@@ -73,16 +73,18 @@ type CUDAHotReloadBatchReceipt struct {
 }
 
 type CUDAHotReloadSlotStatus struct {
-	Op                    string  `json:"op"`
-	Active                bool    `json:"active"`
-	Symbol                string  `json:"symbol,omitempty"`
-	Generation            int     `json:"generation"`
-	ActiveGraphGeneration uint64  `json:"active_graph_generation"`
-	ArtifactDigest        string  `json:"artifact_digest,omitempty"`
-	BlockDim              int     `json:"block_dim,omitempty"`
-	NVRTCCompileMs        float64 `json:"nvrtc_compile_ms"`
-	Launches              uint64  `json:"launches"`
-	LiveDecodeLaunches    uint64  `json:"live_decode_launches"`
+	Op                    string   `json:"op"`
+	Active                bool     `json:"active"`
+	Symbol                string   `json:"symbol,omitempty"`
+	Generation            int      `json:"generation"`
+	ActiveGraphGeneration uint64   `json:"active_graph_generation"`
+	ArtifactDigest        string   `json:"artifact_digest,omitempty"`
+	BlockDim              int      `json:"block_dim,omitempty"`
+	NVRTCCompileMs        float64  `json:"nvrtc_compile_ms"`
+	Launches              uint64   `json:"launches"`
+	LiveDecodeLaunches    uint64   `json:"live_decode_launches"`
+	ModelFamilies         []string `json:"model_families,omitempty"`
+	WitnessScope          string   `json:"witness_scope,omitempty"`
 }
 
 const (

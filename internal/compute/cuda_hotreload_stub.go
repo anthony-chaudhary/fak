@@ -34,11 +34,16 @@ func RollbackCUDAKernel(_ context.Context, op string, _ int) (CUDAHotReloadRecei
 
 func CUDAHotReloadStatus() (bool, []CUDAHotReloadSlotStatus) {
 	slots := make([]CUDAHotReloadSlotStatus, 0, len(cudaHROpNames))
-	for _, name := range cudaHROpNames {
-		slots = append(slots, CUDAHotReloadSlotStatus{
+	for idx, name := range cudaHROpNames {
+		st := CUDAHotReloadSlotStatus{
 			Op:     name,
 			Symbol: "builtin",
-		})
+		}
+		if spec, ok := hotReloadSlotSpec(idx); ok {
+			st.ModelFamilies = spec.ModelFamilies
+			st.WitnessScope = spec.WitnessScope
+		}
+		slots = append(slots, st)
 	}
 	return false, slots
 }

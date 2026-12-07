@@ -692,7 +692,7 @@ func TestCUDAHotReloadGraphGenerationContract(t *testing.T) {
 		t.Fatal("cuda/graph_capture_once.cuh missing hotreload_generation field")
 	}
 	for _, fn := range []string{"fak_graph_once_begin", "fak_graph_once_end", "fak_graph_once_replay", "fak_graph_once_copy_input"} {
-		body := cudaFunctionBody(t, graphOnceText, fn)
+		body := hrCUDAFunctionBody(t, graphOnceText, fn)
 		if !strings.Contains(body, "fcuda_hotreload_graph_generation()") {
 			t.Fatalf("%s missing fcuda_hotreload_graph_generation() check", fn)
 		}
@@ -704,11 +704,37 @@ func TestCUDAHotReloadGraphGenerationContract(t *testing.T) {
 	}
 	gdnText := string(gdnSrc)
 	for _, fn := range []string{"graph_gdn_manifest_check", "fak_graph_once_gdn_record"} {
-		body := cudaFunctionBody(t, gdnText, fn)
+		body := hrCUDAFunctionBody(t, gdnText, fn)
 		if !strings.Contains(body, "fcuda_hotreload_graph_generation()") {
 			t.Fatalf("%s missing fcuda_hotreload_graph_generation() check", fn)
 		}
 	}
+}
+
+func hrCUDAFunctionBody(t *testing.T, src, fn string) string {
+	t.Helper()
+	start := strings.Index(src, fn+"(")
+	if start < 0 {
+		t.Fatalf("function %s not found", fn)
+	}
+	open := strings.Index(src[start:], "{")
+	if open < 0 {
+		t.Fatalf("function %s has no body", fn)
+	}
+	depth := 0
+	for i := start + open; i < len(src); i++ {
+		switch src[i] {
+		case '{':
+			depth++
+		case '}':
+			depth--
+			if depth == 0 {
+				return src[start+open : i+1]
+			}
+		}
+	}
+	t.Fatalf("function %s body is unbalanced", fn)
+	return ""
 }
 
 func TestCUDAHotReloadSlotStatusTelemetry(t *testing.T) {
@@ -1018,4 +1044,85 @@ func TestCUDAHotReloadSlotActiveMaskConcurrent(t *testing.T) {
 		}(slot)
 	}
 	wg.Wait()
+}
+
+func TestHotReloadGeneralizationMatrix(t *testing.T) {
+	familyFiles := map[string][]string{
+		"dense": {
+			filepath.Join("cuda", "transformer_ops.cuh"),
+			filepath.Join("cuda", "quant_matmul.cuh"),
+			filepath.Join("cuda", "q4k_mmvq.cuh"),
+			filepath.Join("cuda", "attention.cuh"),
+			filepath.Join("cuda", "spec_graph.cuh"),
+		},
+		"qwen": {
+			filepath.Join("cuda", "transformer_ops.cuh"),
+			filepath.Join("cuda", "quant_matmul.cuh"),
+			filepath.Join("cuda", "q4k_mmvq.cuh"),
+			filepath.Join("cuda", "attention.cuh"),
+			filepath.Join("cuda", "spec_graph.cuh"),
+		},
+		"llama": {
+			filepath.Join("cuda", "transformer_ops.cuh"),
+			filepath.Join("cuda", "quant_matmul.cuh"),
+			filepath.Join("cuda", "q4k_mmvq.cuh"),
+			filepath.Join("cuda", "attention.cuh"),
+			filepath.Join("cuda", "spec_graph.cuh"),
+		},
+		"qwen35": {
+			filepath.Join("cuda", "qwen35_residual_norm.cuh"),
+			filepath.Join("cuda", "qwen35_gdn.cuh"),
+			filepath.Join("cuda", "gdn_decode_vllm.cuh"),
+			filepath.Join("cuda", "qwen35_qknorm_rope_cache_vllm.cuh"),
+		},
+		"inkling2": {
+			filepath.Join("cuda", "inkling2_loop.cuh"),
+			filepath.Join("cuda", "inkling2_expert_gemv.cuh"),
+		},
+		"qwen4exp": {
+			"cuda_qwen4exp_ple_hash_cuda.go",
+		},
+	}
+
+	fileContents := make(map[string]string)
+	for _, files := range familyFiles {
+		for _, f := range files {
+			if _, ok := fileContents[f]; ok {
+				continue
+			}
+			b, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatalf("read %s: %v", f, err)
+			}
+			fileContents[f] = string(b)
+		}
+	}
+
+	catalog := HotReloadSlotCatalog()
+	if len(catalog) != cudaHRSlotCount {
+		t.Fatalf("HotReloadSlotCatalog() len=%d, want %d", len(catalog), cudaHRSlotCount)
+	}
+
+	for _, spec := range catalog {
+		if len(spec.ModelFamilies) == 0 {
+			t.Fatalf("slot %q (%d) has empty ModelFamilies", spec.Op, spec.SlotID)
+		}
+		needle := "fcuda_hotreload_try_" + spec.Op + "("
+		for _, family := range spec.ModelFamilies {
+			files, ok := familyFiles[family]
+			if !ok {
+				t.Fatalf("slot %q references unmapped model family %q", spec.Op, family)
+			}
+			found := false
+			for _, f := range files {
+				if strings.Contains(fileContents[f], needle) {
+					found = true
+					break
+				}
+			}
+			if !found {
+				t.Fatalf("(%s, %s) missing %s in %v", spec.Op, family, needle, files)
+			}
+		}
+	}
 }

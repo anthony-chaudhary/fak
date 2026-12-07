@@ -627,7 +627,7 @@ func CUDAHotReloadStatus() (bool, []CUDAHotReloadSlotStatus) {
 				}
 			}
 		}
-		out = append(out, CUDAHotReloadSlotStatus{
+		st := CUDAHotReloadSlotStatus{
 			Op:                    name,
 			Active:                C.fcuda_hotreload_active(C.int(idx)) != 0,
 			Symbol:                symbol,
@@ -638,7 +638,12 @@ func CUDAHotReloadStatus() (bool, []CUDAHotReloadSlotStatus) {
 			NVRTCCompileMs:        curr.nvrtcCompileMs,
 			Launches:              launches,
 			LiveDecodeLaunches:    launches,
-		})
+		}
+		if spec, ok := hotReloadSlotSpec(idx); ok {
+			st.ModelFamilies = spec.ModelFamilies
+			st.WitnessScope = spec.WitnessScope
+		}
+		out = append(out, st)
 	}
 	return avail, out
 }

@@ -36,7 +36,7 @@ func (r *cudaKernelComponentReloader) Status() ComponentReloadStatus {
 	avail, slots := compute.CUDAHotReloadStatus()
 	parts := make([]string, 0, len(slots))
 	for _, s := range slots {
-		parts = append(parts, fmt.Sprintf("%s:gen=%d,active=%t,launches=%d,active_graph_generation=%d,nvrtc_compile_ms=%.3f,live_decode_launches=%d", s.Op, s.Generation, s.Active, s.Launches, s.ActiveGraphGeneration, s.NVRTCCompileMs, s.LiveDecodeLaunches))
+		parts = append(parts, fmt.Sprintf("%s:gen=%d,active=%t,launches=%d,active_graph_generation=%d,nvrtc_compile_ms=%.3f,live_decode_launches=%d,witness_scope=%s,model_families=%s", s.Op, s.Generation, s.Active, s.Launches, s.ActiveGraphGeneration, s.NVRTCCompileMs, s.LiveDecodeLaunches, s.WitnessScope, strings.Join(s.ModelFamilies, "|")))
 	}
 
 	r.mu.Lock()

@@ -779,7 +779,7 @@ static cudaGraphExec_t g_exec = nullptr;
 
 extern "C" void fcuda_graph_reset(void) {
   if (g_exec) { cudaGraphExecDestroy(g_exec); g_exec = nullptr; }
-  fcuda_ink2_graph_reset();
+  fcuda_hr_run_graph_resets();
 }
 
 // fcuda_graph_abort ends an open capture and throws the captured graph away WITHOUT launching

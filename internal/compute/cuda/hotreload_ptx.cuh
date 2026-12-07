@@ -9,6 +9,27 @@
 #include <string.h>
 #include <vector>
 
+#define FCUDA_HR_MAX_RESET_HOOKS 16
+typedef void (*fcuda_hr_reset_hook_t)(void);
+static fcuda_hr_reset_hook_t g_hr_reset_hooks[FCUDA_HR_MAX_RESET_HOOKS] = {};
+static int g_hr_reset_hook_count = 0;
+
+static inline int fcuda_hr_register_graph_reset(fcuda_hr_reset_hook_t fn) {
+  if (!fn) return -1;
+  for (int i = 0; i < g_hr_reset_hook_count; i++) {
+    if (g_hr_reset_hooks[i] == fn) return 0;
+  }
+  if (g_hr_reset_hook_count >= FCUDA_HR_MAX_RESET_HOOKS) return -1;
+  g_hr_reset_hooks[g_hr_reset_hook_count++] = fn;
+  return 0;
+}
+
+static inline void fcuda_hr_run_graph_resets(void) {
+  for (int i = 0; i < g_hr_reset_hook_count; i++) {
+    if (g_hr_reset_hooks[i]) g_hr_reset_hooks[i]();
+  }
+}
+
 #ifdef __linux__
 #include <dlfcn.h>
 

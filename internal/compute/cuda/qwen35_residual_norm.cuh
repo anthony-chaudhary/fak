@@ -80,7 +80,17 @@ extern "C" int fak_qwen35_residual_norm_f32(
   // F32 value with the original local sum/tree, then rereads X for normalized Y.
   // Its per-thread indices are disjoint, so this intentional in-place residual
   // does not race; the reduction barrier separates the two passes.
-  fcuda_rmsnorm_fused_residual_add_f32(X, Delta, W, X, Y, rows, n, eps);
+  if (__builtin_expect((fcuda_hotreload_active_mask() & ((1u << FCUDA_HR_ADD) | (1u << FCUDA_HR_RMSNORM))) != 0, 0)) {
+    const int total = rows * n;
+    if (!fcuda_hotreload_try_add(X, Delta, total)) {
+      fcuda_add_f32(X, Delta, total);
+    }
+    if (!fcuda_hotreload_try_rmsnorm(X, W, Y, rows, n, eps)) {
+      fcuda_rmsnorm_f32(X, W, Y, rows, n, eps);
+    }
+  } else {
+    fcuda_rmsnorm_fused_residual_add_f32(X, Delta, W, X, Y, rows, n, eps);
+  }
   e = cudaGetLastError();
   if (e != cudaSuccess) return 91000 + (int)e;
   ++g_qwen35_residual_norm_launches; // Enqueue only; sequence fence completes it.
