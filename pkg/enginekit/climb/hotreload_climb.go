@@ -44,6 +44,8 @@ type HotReloadClimbConfig struct {
 	PriorScorer            PriorScorer           `json:"-"`
 	StaticGate             StaticGate            `json:"-"`
 	WinnerPairSink         WinnerPairSink        `json:"-"`
+	ContextSpec            *ContextSpec          `json:"context_spec,omitempty"`
+	AllowPreflightOverride bool                  `json:"allow_preflight_override,omitempty"`
 }
 
 type HotReloadRungResult struct {
@@ -74,6 +76,7 @@ type HotReloadClimbReport struct {
 	EvalWallMs          float64               `json:"eval_wall_ms"`
 	CandidatesPerSec    float64               `json:"candidates_per_sec"`
 	UsefulProgressRate  float64               `json:"useful_progress_rate"`
+	Preflight           *PreflightReport      `json:"preflight,omitempty"`
 	Rungs               []HotReloadRungResult `json:"rungs"`
 }
 
@@ -87,6 +90,22 @@ func RunHotReloadClimb(ctx context.Context, r *enginekit.Runner, cfg HotReloadCl
 
 	totalStart := time.Now()
 	inv := r.Components()
+
+	var contextSpec ContextSpec
+	if cfg.ContextSpec != nil {
+		contextSpec = *cfg.ContextSpec
+	} else {
+		contextSpec = inferContextSpecFromHotReload(r, cfg)
+	}
+	preflight := EvaluateContext(contextSpec)
+	if preflight.Verdict != VerdictProceed && !cfg.AllowPreflightOverride {
+		return HotReloadClimbReport{
+			Schema:    HotReloadClimbSchema,
+			EngineID:  inv.EngineID,
+			Preflight: &preflight,
+		}, fmt.Errorf("climb: context preflight %s: %s", preflight.Verdict, preflight.Summary)
+	}
+
 	baselineGen := inv.Generation
 	baselineTauMs := 0.0
 
@@ -115,6 +134,7 @@ func RunHotReloadClimb(ctx context.Context, r *enginekit.Runner, cfg HotReloadCl
 		BaselineTauMs:      baselineTauMs,
 		BestTauMs:          baselineTauMs,
 		OverallSpeedupX:    1.0,
+		Preflight:          &preflight,
 		Rungs:              make([]HotReloadRungResult, 0, len(cfg.Candidates)),
 	}
 

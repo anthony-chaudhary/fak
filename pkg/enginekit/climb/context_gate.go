@@ -2,7 +2,10 @@ package climb
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/enginekit"
 )
 
 type PatternID string
@@ -295,11 +298,17 @@ func EvaluateContext(spec ContextSpec) PreflightReport {
 		checked[i] = info.ID
 	}
 
+	targetQuant := normalizeQuant(spec.TargetQuant)
 	bestQuant := normalizeQuant(spec.BestKnownQuant)
 	if bestQuant == "" {
 		bestQuant = BestQuantFor(spec.Hardware, spec.BatchRegime, spec.SupportedQuants)
 	}
-	targetQuant := normalizeQuant(spec.TargetQuant)
+	if bestQuant == "" && targetQuant != "" && len(spec.SupportedQuants) == 0 {
+		prefs := quantPreferenceList(spec.Hardware, spec.BatchRegime)
+		if len(prefs) > 0 && (normalizeHardware(spec.Hardware) != "unknown" || quantRank(spec.Hardware, spec.BatchRegime, targetQuant) > 0) {
+			bestQuant = prefs[0]
+		}
+	}
 
 	var findings []PatternFinding
 
@@ -455,4 +464,113 @@ func EvaluateContext(spec ContextSpec) PreflightReport {
 		CheckedPatterns: checked,
 		Findings:        findings,
 	}
+}
+
+func setHardwareIfBetter(dst *string, val string) {
+	val = strings.TrimSpace(val)
+	if val == "" {
+		return
+	}
+	if *dst == "" || (normalizeHardware(*dst) == "unknown" && normalizeHardware(val) != "unknown") {
+		*dst = val
+	}
+}
+
+func applyContextConfig(spec *ContextSpec, cfg map[string]string) {
+	if len(cfg) == 0 {
+		return
+	}
+	get := func(keys ...string) string {
+		for _, k := range keys {
+			if v := strings.TrimSpace(cfg[k]); v != "" {
+				return v
+			}
+		}
+		return ""
+	}
+	setHardwareIfBetter(&spec.Hardware, get("hw", "hardware", "arch"))
+	if spec.ModelArch == "" {
+		spec.ModelArch = get("model_arch")
+	}
+	if spec.TargetQuant == "" {
+		spec.TargetQuant = get("quant", "target_quant")
+	}
+	if spec.BestKnownQuant == "" {
+		spec.BestKnownQuant = get("best_quant", "best_known_quant")
+	}
+	if len(spec.SupportedQuants) == 0 {
+		if raw := get("supported_quants"); raw != "" {
+			for _, part := range strings.Split(raw, ",") {
+				if p := strings.TrimSpace(part); p != "" {
+					spec.SupportedQuants = append(spec.SupportedQuants, p)
+				}
+			}
+		}
+	}
+	if spec.BatchRegime == "" {
+		spec.BatchRegime = get("batch_regime")
+	}
+	if spec.Phase == "" {
+		spec.Phase = get("phase")
+	}
+	if spec.Lever == "" {
+		spec.Lever = get("lever")
+	}
+	if raw := get("pct_of_floor"); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > spec.PctOfFloor {
+			spec.PctOfFloor = v
+		}
+	}
+	if raw := get("token_floor_ratio"); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 && (spec.TokenFloorRatio == 0 || v < spec.TokenFloorRatio) {
+			spec.TokenFloorRatio = v
+		}
+	}
+	if raw := get("share_pct", "amdahl_share_pct"); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 && (spec.AmdahlSharePct == 0 || v < spec.AmdahlSharePct) {
+			spec.AmdahlSharePct = v
+		}
+	}
+	if raw := get("min_share_pct"); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 && spec.MinSharePct == 0 {
+			spec.MinSharePct = v
+		}
+	}
+	if spec.DemandSource == "" {
+		spec.DemandSource = get("demand_source")
+	}
+	if spec.Exception == "" {
+		spec.Exception = get("exception", "context_exception")
+	}
+}
+
+func inferContextSpecFromRungs(rungs []Rung) ContextSpec {
+	var spec ContextSpec
+	for _, rung := range rungs {
+		setHardwareIfBetter(&spec.Hardware, rung.Arch)
+		applyContextConfig(&spec, rung.Config)
+	}
+	return spec
+}
+
+func inferContextSpecFromHotReload(r *enginekit.Runner, cfg HotReloadClimbConfig) ContextSpec {
+	spec := ContextSpec{
+		HotReloadAvailable: true,
+		UsingHotReload:     true,
+	}
+	if r != nil {
+		engSpec := r.Engine().Spec()
+		setHardwareIfBetter(&spec.Hardware, engSpec.Hardware.Device)
+		if spec.ModelArch == "" {
+			spec.ModelArch = strings.TrimSpace(engSpec.Model.Family)
+		}
+		if spec.TargetQuant == "" {
+			spec.TargetQuant = strings.TrimSpace(engSpec.Model.Quantization)
+		}
+	}
+	for _, cand := range cfg.Candidates {
+		setHardwareIfBetter(&spec.Hardware, cand.Arch)
+		applyContextConfig(&spec, cand.Config)
+	}
+	return spec
 }

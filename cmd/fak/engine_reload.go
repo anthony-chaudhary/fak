@@ -582,6 +582,18 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 	sassStaticGate := fs.Bool("sass-static-gate", false, "reject candidates failing static SASS audit before execution")
 	sassArch := fs.String("sass-arch", sassclimb.DefaultArch, "target SM architecture for SASS priors and static gate")
 	sassWinnerOut := fs.String("sass-winner-out", "", "append winning fak.sass-climb-pairs/1 JSONL records to this path")
+	contextSpecPath := fs.String("context-spec", "", "path to JSON ContextSpec for preflight gating")
+	hwFlag := fs.String("hw", "", "target hardware for context preflight")
+	quantFlag := fs.String("quant", "", "target quantization format for context preflight")
+	bestQuantFlag := fs.String("best-quant", "", "best known supported quantization format for context preflight")
+	batchRegimeFlag := fs.String("batch-regime", "", "batch regime (single|small|serving) for context preflight")
+	phaseFlag := fs.String("phase", "", "execution phase (prefill|decode) for context preflight")
+	leverFlag := fs.String("lever", "", "optimization lever for context preflight")
+	pctOfFloorFlag := fs.Float64("pct-of-floor", 0, "current percentage of physical floor for context preflight")
+	tokenFloorRatioFlag := fs.Float64("token-floor-ratio", 0, "current latency ratio to token floor for context preflight")
+	sharePctFlag := fs.Float64("share-pct", 0, "Amdahl end-to-end latency share percentage for context preflight")
+	contextExceptionFlag := fs.String("context-exception", "", "explicit exception for context preflight")
+	allowPreflightOverride := fs.Bool("allow-preflight-override", false, "proceed despite context preflight JUMP/BLOCK verdict")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(argv); err != nil {
 		return 2
@@ -640,6 +652,71 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 		return 2
 	}
 
+	var contextSpec climb.ContextSpec
+	if specPath := strings.TrimSpace(*contextSpecPath); specPath != "" {
+		rawSpec, readErr := os.ReadFile(specPath)
+		if readErr != nil {
+			fmt.Fprintf(stderr, "fak engine climb: read --context-spec %s: %v\n", specPath, readErr)
+			return 2
+		}
+		if unmarshalErr := json.Unmarshal(rawSpec, &contextSpec); unmarshalErr != nil {
+			fmt.Fprintf(stderr, "fak engine climb: parse --context-spec %s: %v\n", specPath, unmarshalErr)
+			return 2
+		}
+		if !contextSpec.HotReloadAvailable && !contextSpec.UsingHotReload {
+			contextSpec.HotReloadAvailable = true
+			contextSpec.UsingHotReload = true
+		}
+	} else {
+		contextSpec.HotReloadAvailable = true
+		contextSpec.UsingHotReload = true
+	}
+	if v := strings.TrimSpace(*hwFlag); v != "" {
+		contextSpec.Hardware = v
+	} else if strings.TrimSpace(contextSpec.Hardware) == "" && targetArch != "" {
+		contextSpec.Hardware = targetArch
+	}
+	if v := strings.TrimSpace(*quantFlag); v != "" {
+		contextSpec.TargetQuant = v
+	}
+	if v := strings.TrimSpace(*bestQuantFlag); v != "" {
+		contextSpec.BestKnownQuant = v
+	}
+	if v := strings.TrimSpace(*batchRegimeFlag); v != "" {
+		contextSpec.BatchRegime = v
+	}
+	if v := strings.TrimSpace(*phaseFlag); v != "" {
+		contextSpec.Phase = v
+	}
+	if v := strings.TrimSpace(*leverFlag); v != "" {
+		contextSpec.Lever = v
+	}
+	if *pctOfFloorFlag > 0 {
+		contextSpec.PctOfFloor = *pctOfFloorFlag
+	}
+	if *tokenFloorRatioFlag > 0 {
+		contextSpec.TokenFloorRatio = *tokenFloorRatioFlag
+	}
+	if *sharePctFlag > 0 {
+		contextSpec.AmdahlSharePct = *sharePctFlag
+	}
+	if v := strings.TrimSpace(*contextExceptionFlag); v != "" {
+		contextSpec.Exception = v
+	}
+
+	preflight := climb.EvaluateContext(contextSpec)
+	if preflight.Verdict != climb.VerdictProceed && !*allowPreflightOverride {
+		blockedReport := climb.HotReloadClimbReport{
+			Schema:    climb.HotReloadClimbSchema,
+			Preflight: &preflight,
+		}
+		if *asJSON {
+			_ = writeJSONLine(stdout, stderr, blockedReport)
+		}
+		fmt.Fprintf(stderr, "fak engine climb: context preflight %s: %s\n", preflight.Verdict, preflight.Summary)
+		return 1
+	}
+
 	var (
 		priorScorer climb.PriorScorer
 		staticGate  climb.StaticGate
@@ -690,21 +767,26 @@ func runEngineClimb(stdout, stderr io.Writer, argv []string) int {
 		r.RegisterLoader(enginekit.EnginePlane(*plane), enginekit.NewSourceKernelReloader(enginekit.SourceKernelOptions{}))
 
 		report, err = climb.RunHotReloadClimb(context.Background(), r, climb.HotReloadClimbConfig{
-			ComponentID:        *component,
-			Plane:              enginekit.EnginePlane(*plane),
-			BaselineSourcePath: strings.TrimSpace(*baseline),
-			Candidates:         candidates,
-			Tournament:         *tournament,
-			MaxConcurrency:     *concurrency,
-			ContinueOnError:    *continueOnErr,
-			PriorScorer:        priorScorer,
-			StaticGate:         staticGate,
-			WinnerPairSink:     winnerSink,
+			ComponentID:            *component,
+			Plane:                  enginekit.EnginePlane(*plane),
+			BaselineSourcePath:     strings.TrimSpace(*baseline),
+			Candidates:             candidates,
+			Tournament:             *tournament,
+			MaxConcurrency:         *concurrency,
+			ContinueOnError:        *continueOnErr,
+			PriorScorer:            priorScorer,
+			StaticGate:             staticGate,
+			WinnerPairSink:         winnerSink,
+			ContextSpec:            &contextSpec,
+			AllowPreflightOverride: *allowPreflightOverride,
 		})
 	}
 	if err != nil {
 		fmt.Fprintf(stderr, "fak engine climb: %v\n", err)
 		return 1
+	}
+	if report.Preflight == nil {
+		report.Preflight = &preflight
 	}
 
 	if *promoteOut != "" && report.BestGeneration > report.BaselineGeneration {

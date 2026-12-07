@@ -425,3 +425,154 @@ func TestRunnerRunContextPreflight(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerRunInferredContextPreflight(t *testing.T) {
+	t.Run("dominated quant blocked when ContextSpec is nil", func(t *testing.T) {
+		called := false
+		runner := NewRunner(Config{})
+		receipt, err := runner.Run(context.Background(), func(context.Context) (Measurement, error) {
+			called = true
+			return Measurement{Value: 100, EvalSnapshot: enginekit.EvalSnapshot{GreedyParity: 1.0}}, nil
+		}, []Rung{
+			{
+				ID:   "q8-rung",
+				Arch: "sm_120",
+				Config: map[string]string{
+					"quant": "Q8_0",
+				},
+				Measure: func(context.Context) (Measurement, error) {
+					return Measurement{Value: 110}, nil
+				},
+			},
+		})
+		if err == nil || (!strings.Contains(err.Error(), "context preflight BLOCK") && !strings.Contains(err.Error(), "context preflight JUMP")) {
+			t.Fatalf("expected preflight BLOCK/JUMP error, got %v", err)
+		}
+		if called {
+			t.Fatalf("measureBaseline should not have been called on dominated quant")
+		}
+		if receipt.Preflight == nil || receipt.Preflight.Verdict == VerdictProceed {
+			t.Fatalf("expected non-PROCEED preflight, got %+v", receipt.Preflight)
+		}
+		if _, ok := hasFinding(*receipt.Preflight, P01_DOMINATED_QUANT_CLIMB); !ok {
+			t.Fatalf("expected P01 finding, got %+v", receipt.Preflight.Findings)
+		}
+	})
+
+	t.Run("saturated roof pct_of_floor blocked when ContextSpec is nil", func(t *testing.T) {
+		called := false
+		runner := NewRunner(Config{})
+		receipt, err := runner.Run(context.Background(), func(context.Context) (Measurement, error) {
+			called = true
+			return Measurement{Value: 100}, nil
+		}, []Rung{
+			{
+				ID: "roof-rung",
+				Config: map[string]string{
+					"pct_of_floor": "85",
+				},
+				Measure: func(context.Context) (Measurement, error) {
+					return Measurement{Value: 105}, nil
+				},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "context preflight BLOCK") {
+			t.Fatalf("expected preflight BLOCK error, got %v", err)
+		}
+		if called {
+			t.Fatalf("measureBaseline should not have been called on saturated roof")
+		}
+		if receipt.Preflight == nil || receipt.Preflight.Verdict != VerdictBlock {
+			t.Fatalf("expected BLOCK preflight, got %+v", receipt.Preflight)
+		}
+		if _, ok := hasFinding(*receipt.Preflight, P04_ROOF_SATURATED_MICRO_CLIMB); !ok {
+			t.Fatalf("expected P04 finding, got %+v", receipt.Preflight.Findings)
+		}
+	})
+
+	t.Run("saturated roof token_floor_ratio blocked when ContextSpec is nil", func(t *testing.T) {
+		called := false
+		runner := NewRunner(Config{})
+		receipt, err := runner.Run(context.Background(), func(context.Context) (Measurement, error) {
+			called = true
+			return Measurement{Value: 100}, nil
+		}, []Rung{
+			{
+				ID: "ratio-rung",
+				Config: map[string]string{
+					"token_floor_ratio": "1.20",
+				},
+				Measure: func(context.Context) (Measurement, error) {
+					return Measurement{Value: 105}, nil
+				},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "context preflight BLOCK") {
+			t.Fatalf("expected preflight BLOCK error, got %v", err)
+		}
+		if called {
+			t.Fatalf("measureBaseline should not have been called on saturated token_floor_ratio")
+		}
+		if receipt.Preflight == nil || receipt.Preflight.Verdict != VerdictBlock {
+			t.Fatalf("expected BLOCK preflight, got %+v", receipt.Preflight)
+		}
+	})
+
+	t.Run("valid exception in rung config allows proceeding", func(t *testing.T) {
+		called := false
+		runner := NewRunner(Config{})
+		receipt, err := runner.Run(context.Background(), func(context.Context) (Measurement, error) {
+			called = true
+			return Measurement{Value: 100, EvalSnapshot: enginekit.EvalSnapshot{GreedyParity: 1.0}}, nil
+		}, []Rung{
+			{
+				ID:   "q8-excused",
+				Arch: "sm_120",
+				Config: map[string]string{
+					"quant":     "Q8_0",
+					"exception": "parity_reference",
+				},
+				Measure: func(context.Context) (Measurement, error) {
+					return Measurement{Value: 110, EvalSnapshot: enginekit.EvalSnapshot{GreedyParity: 1.0}}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !called {
+			t.Fatalf("expected measureBaseline to be called")
+		}
+		if receipt.Preflight == nil || receipt.Preflight.Verdict != VerdictProceed {
+			t.Fatalf("expected PROCEED preflight, got %+v", receipt.Preflight)
+		}
+	})
+
+	t.Run("AllowPreflightOverride allows saturated roof and records preflight", func(t *testing.T) {
+		called := false
+		runner := NewRunner(Config{AllowPreflightOverride: true})
+		receipt, err := runner.Run(context.Background(), func(context.Context) (Measurement, error) {
+			called = true
+			return Measurement{Value: 100, EvalSnapshot: enginekit.EvalSnapshot{GreedyParity: 1.0}}, nil
+		}, []Rung{
+			{
+				ID: "roof-override",
+				Config: map[string]string{
+					"pct_of_floor": "90",
+				},
+				Measure: func(context.Context) (Measurement, error) {
+					return Measurement{Value: 110, EvalSnapshot: enginekit.EvalSnapshot{GreedyParity: 1.0}}, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("unexpected error: %v", err)
+		}
+		if !called {
+			t.Fatalf("expected measureBaseline to be called with override")
+		}
+		if receipt.Preflight == nil || receipt.Preflight.Verdict != VerdictBlock {
+			t.Fatalf("expected recorded BLOCK preflight, got %+v", receipt.Preflight)
+		}
+	})
+}

@@ -722,3 +722,151 @@ func TestEngineClimbCLISassPriorsStaticGateAndWinnerOut(t *testing.T) {
 		t.Fatalf("unexpected winner ClimbPairRecord: %+v", pair)
 	}
 }
+
+func TestEngineClimbCLIContextPreflight(t *testing.T) {
+	srcDir := t.TempDir()
+	basePath := writeCLIKernelSource(t, srcDir, "base.go", "ok:", 10.0)
+	fastPath := writeCLIKernelSource(t, srcDir, "fast.go", "ok:", 4.0)
+
+	t.Run("dominated quant Q8_0 on sm_120 blocked before remote call", func(t *testing.T) {
+		remoteHits := 0
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			remoteHits++
+			http.Error(w, "should not be reached", http.StatusInternalServerError)
+		}))
+		defer srv.Close()
+
+		var out, errOut bytes.Buffer
+		code := runEngineCommand(&out, &errOut, []string{
+			"climb",
+			"--url", srv.URL,
+			"--baseline", basePath,
+			"--candidates", fastPath,
+			"--quant", "Q8_0",
+			"--json",
+		})
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for dominated quant, stdout=%s stderr=%s", out.String(), errOut.String())
+		}
+		if remoteHits != 0 {
+			t.Fatalf("expected 0 remote HTTP hits when preflight blocks, got %d", remoteHits)
+		}
+		var report climb.HotReloadClimbReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatalf("decode blocked report: %v raw=%s", err, out.String())
+		}
+		if report.Preflight == nil || report.Preflight.Verdict == climb.VerdictProceed {
+			t.Fatalf("expected non-PROCEED preflight, got %+v", report.Preflight)
+		}
+		if !strings.Contains(errOut.String(), "P01_DOMINATED_QUANT_CLIMB") {
+			t.Fatalf("expected P01_DOMINATED_QUANT_CLIMB in stderr, got %s", errOut.String())
+		}
+	})
+
+	t.Run("saturated roof pct-of-floor and token-floor-ratio blocked by default", func(t *testing.T) {
+		for _, flagArgs := range [][]string{
+			{"--pct-of-floor", "85"},
+			{"--token-floor-ratio", "1.20"},
+		} {
+			var out, errOut bytes.Buffer
+			args := append([]string{"climb", "--candidates", fastPath, "--json"}, flagArgs...)
+			code := runEngineCommand(&out, &errOut, args)
+			if code == 0 {
+				t.Fatalf("expected non-zero exit code for %v, stdout=%s", flagArgs, out.String())
+			}
+			var report climb.HotReloadClimbReport
+			if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+				t.Fatalf("decode blocked report for %v: %v", flagArgs, err)
+			}
+			if report.Preflight == nil || report.Preflight.Verdict != climb.VerdictBlock {
+				t.Fatalf("expected BLOCK preflight for %v, got %+v", flagArgs, report.Preflight)
+			}
+			if !strings.Contains(errOut.String(), "P04_ROOF_SATURATED_MICRO_CLIMB") {
+				t.Fatalf("expected P04 in stderr for %v, got %s", flagArgs, errOut.String())
+			}
+		}
+	})
+
+	t.Run("valid context-exception proceeds and records preflight", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		code := runEngineCommand(&out, &errOut, []string{
+			"climb",
+			"--baseline", basePath,
+			"--candidates", fastPath,
+			"--hw", "sm_120",
+			"--quant", "Q8_0",
+			"--context-exception", "parity_reference",
+			"--json",
+		})
+		if code != 0 {
+			t.Fatalf("climb with exception code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
+		}
+		var report climb.HotReloadClimbReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatalf("decode report: %v", err)
+		}
+		if report.Preflight == nil || report.Preflight.Verdict != climb.VerdictProceed {
+			t.Fatalf("expected PROCEED preflight, got %+v", report.Preflight)
+		}
+		if report.KeptRungs != 1 {
+			t.Fatalf("KeptRungs = %d, want 1", report.KeptRungs)
+		}
+	})
+
+	t.Run("allow-preflight-override proceeds and records BLOCK preflight", func(t *testing.T) {
+		var out, errOut bytes.Buffer
+		code := runEngineCommand(&out, &errOut, []string{
+			"climb",
+			"--baseline", basePath,
+			"--candidates", fastPath,
+			"--pct-of-floor", "90",
+			"--allow-preflight-override",
+			"--json",
+		})
+		if code != 0 {
+			t.Fatalf("climb with override code=%d stdout=%s stderr=%s", code, out.String(), errOut.String())
+		}
+		var report climb.HotReloadClimbReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatalf("decode report: %v", err)
+		}
+		if report.Preflight == nil || report.Preflight.Verdict != climb.VerdictBlock {
+			t.Fatalf("expected recorded BLOCK preflight, got %+v", report.Preflight)
+		}
+		if report.KeptRungs != 1 {
+			t.Fatalf("KeptRungs = %d, want 1", report.KeptRungs)
+		}
+	})
+
+	t.Run("context-spec json file enforces preflight", func(t *testing.T) {
+		specPath := filepath.Join(srcDir, "context_spec.json")
+		rawSpec, err := json.Marshal(climb.ContextSpec{
+			Hardware:    "sm_120",
+			TargetQuant: "Q8_0",
+			PctOfFloor:  86,
+		})
+		if err != nil {
+			t.Fatalf("marshal spec: %v", err)
+		}
+		if err := os.WriteFile(specPath, rawSpec, 0o644); err != nil {
+			t.Fatalf("write spec: %v", err)
+		}
+		var out, errOut bytes.Buffer
+		code := runEngineCommand(&out, &errOut, []string{
+			"climb",
+			"--candidates", fastPath,
+			"--context-spec", specPath,
+			"--json",
+		})
+		if code == 0 {
+			t.Fatalf("expected non-zero exit code for blocked context-spec file")
+		}
+		var report climb.HotReloadClimbReport
+		if err := json.Unmarshal(out.Bytes(), &report); err != nil {
+			t.Fatalf("decode report: %v", err)
+		}
+		if report.Preflight == nil || report.Preflight.Verdict != climb.VerdictBlock {
+			t.Fatalf("expected BLOCK preflight from context-spec file, got %+v", report.Preflight)
+		}
+	})
+}

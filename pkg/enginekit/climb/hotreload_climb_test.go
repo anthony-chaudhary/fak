@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -380,4 +381,137 @@ func TestRunHotReloadClimbTournamentParallelMaxConcurrency(t *testing.T) {
 	if report.KeptRungs != 1 || report.RolledBackRungs != 1 || report.BestTauMs != 2.0 {
 		t.Fatalf("unexpected parallel tournament report: %+v", report)
 	}
+}
+
+func TestRunHotReloadClimbDefaultContextPreflight(t *testing.T) {
+	t.Run("dominated quant blocked when ContextSpec is nil", func(t *testing.T) {
+		runner := newClimbTestRunner(t)
+		startGen := runner.Generation()
+		report, err := RunHotReloadClimb(context.Background(), runner, HotReloadClimbConfig{
+			ComponentID:        "inkling-decode",
+			Plane:              enginekit.PlaneDecoding,
+			BaselineSourcePath: "nonexistent-baseline.go",
+			Candidates: []HotReloadCandidate{
+				{
+					Name:       "q8-cand",
+					SourcePath: "nonexistent-cand.go",
+					Arch:       "sm_120",
+					Config:     map[string]string{"quant": "Q8_0"},
+				},
+			},
+		})
+		if err == nil || (!strings.Contains(err.Error(), "context preflight BLOCK") && !strings.Contains(err.Error(), "context preflight JUMP")) {
+			t.Fatalf("expected preflight BLOCK/JUMP error, got %v", err)
+		}
+		if runner.Generation() != startGen {
+			t.Fatalf("runner generation changed from %d to %d despite preflight block", startGen, runner.Generation())
+		}
+		if report.Preflight == nil || report.Preflight.Verdict == VerdictProceed {
+			t.Fatalf("expected non-PROCEED preflight, got %+v", report.Preflight)
+		}
+		if _, ok := hasFinding(*report.Preflight, P01_DOMINATED_QUANT_CLIMB); !ok {
+			t.Fatalf("expected P01 finding, got %+v", report.Preflight.Findings)
+		}
+	})
+
+	t.Run("saturated roof blocked when ContextSpec is nil", func(t *testing.T) {
+		runner := newClimbTestRunner(t)
+		report, err := RunHotReloadClimb(context.Background(), runner, HotReloadClimbConfig{
+			ComponentID: "inkling-decode",
+			Plane:       enginekit.PlaneDecoding,
+			Candidates: []HotReloadCandidate{
+				{
+					Name:       "roof-cand",
+					SourcePath: "nonexistent.go",
+					Config:     map[string]string{"pct_of_floor": "84"},
+				},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "context preflight BLOCK") {
+			t.Fatalf("expected preflight BLOCK error, got %v", err)
+		}
+		if report.Preflight == nil || report.Preflight.Verdict != VerdictBlock {
+			t.Fatalf("expected BLOCK preflight, got %+v", report.Preflight)
+		}
+		if _, ok := hasFinding(*report.Preflight, P04_ROOF_SATURATED_MICRO_CLIMB); !ok {
+			t.Fatalf("expected P04 finding, got %+v", report.Preflight.Findings)
+		}
+
+		reportRatio, err := RunHotReloadClimb(context.Background(), runner, HotReloadClimbConfig{
+			ComponentID: "inkling-decode",
+			Plane:       enginekit.PlaneDecoding,
+			Candidates: []HotReloadCandidate{
+				{
+					Name:       "ratio-cand",
+					SourcePath: "nonexistent.go",
+					Config:     map[string]string{"token_floor_ratio": "1.22"},
+				},
+			},
+		})
+		if err == nil || !strings.Contains(err.Error(), "context preflight BLOCK") {
+			t.Fatalf("expected preflight BLOCK error for token_floor_ratio, got %v", err)
+		}
+		if reportRatio.Preflight == nil || reportRatio.Preflight.Verdict != VerdictBlock {
+			t.Fatalf("expected BLOCK preflight for token_floor_ratio, got %+v", reportRatio.Preflight)
+		}
+	})
+
+	t.Run("valid exception and AllowPreflightOverride proceed and record preflight", func(t *testing.T) {
+		srcDir := t.TempDir()
+		basePath := writeInklingKernelSource(t, srcDir, "base.go", "inkling:", 10.0)
+		fastPath := writeInklingKernelSource(t, srcDir, "fast.go", "inkling:", 4.0)
+
+		runner := newClimbTestRunner(t)
+		reportExc, err := RunHotReloadClimb(context.Background(), runner, HotReloadClimbConfig{
+			ComponentID:        "inkling-decode",
+			Plane:              enginekit.PlaneDecoding,
+			BaselineSourcePath: basePath,
+			ProbePrompts:       []string{"probe-alpha"},
+			Candidates: []HotReloadCandidate{
+				{
+					Name:       "q8-excused",
+					SourcePath: fastPath,
+					Arch:       "sm_120",
+					Config: map[string]string{
+						"quant":     "Q8_0",
+						"exception": "parity_reference",
+					},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("RunHotReloadClimb with exception: %v", err)
+		}
+		if reportExc.Preflight == nil || reportExc.Preflight.Verdict != VerdictProceed {
+			t.Fatalf("expected PROCEED preflight, got %+v", reportExc.Preflight)
+		}
+		if reportExc.KeptRungs != 1 {
+			t.Fatalf("KeptRungs = %d, want 1", reportExc.KeptRungs)
+		}
+
+		runner2 := newClimbTestRunner(t)
+		reportOverride, err := RunHotReloadClimb(context.Background(), runner2, HotReloadClimbConfig{
+			ComponentID:            "inkling-decode",
+			Plane:                  enginekit.PlaneDecoding,
+			BaselineSourcePath:     basePath,
+			ProbePrompts:           []string{"probe-alpha"},
+			AllowPreflightOverride: true,
+			Candidates: []HotReloadCandidate{
+				{
+					Name:       "roof-override",
+					SourcePath: fastPath,
+					Config:     map[string]string{"pct_of_floor": "88"},
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("RunHotReloadClimb with override: %v", err)
+		}
+		if reportOverride.Preflight == nil || reportOverride.Preflight.Verdict != VerdictBlock {
+			t.Fatalf("expected recorded BLOCK preflight, got %+v", reportOverride.Preflight)
+		}
+		if reportOverride.KeptRungs != 1 {
+			t.Fatalf("KeptRungs = %d, want 1", reportOverride.KeptRungs)
+		}
+	})
 }

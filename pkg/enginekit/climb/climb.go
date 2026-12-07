@@ -114,16 +114,19 @@ func (r *Runner) Run(ctx context.Context, measureBaseline func(context.Context) 
 		return ClimbReceipt{}, errors.New("climb: measureBaseline function is nil")
 	}
 
-	var preflight *PreflightReport
+	var spec ContextSpec
 	if r.cfg.ContextSpec != nil {
-		report := EvaluateContext(*r.cfg.ContextSpec)
-		preflight = &report
-		if report.Verdict != VerdictProceed && !r.cfg.AllowPreflightOverride {
-			return ClimbReceipt{
-				Objective: r.cfg.Objective,
-				Preflight: preflight,
-			}, fmt.Errorf("climb: context preflight %s: %s", report.Verdict, report.Summary)
-		}
+		spec = *r.cfg.ContextSpec
+	} else {
+		spec = inferContextSpecFromRungs(rungs)
+	}
+	report := EvaluateContext(spec)
+	preflight := &report
+	if report.Verdict != VerdictProceed && !r.cfg.AllowPreflightOverride {
+		return ClimbReceipt{
+			Objective: r.cfg.Objective,
+			Preflight: preflight,
+		}, fmt.Errorf("climb: context preflight %s: %s", report.Verdict, report.Summary)
 	}
 
 	baseline, err := r.sample(ctx, measureBaseline)
