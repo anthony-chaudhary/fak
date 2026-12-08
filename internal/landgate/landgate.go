@@ -242,3 +242,33 @@ func ReaderPackages(dir string, paths []string) ([]string, error) {
 	sort.Strings(pkgs)
 	return pkgs, nil
 }
+
+// TouchedPackages returns the "./dir" list of every package the candidate
+// touches: each directory holding a changed Go file (test or not) at HEAD. It
+// replaces the whole-module `go build ./...` on the land path, which measured
+// 4m28s on a warm lane; the full build stays in ci-fast. Empty means no Go
+// package changed, so no compile is needed.
+func TouchedPackages(dir string) ([]string, error) {
+	d, err := hooks.ReadRangeDiff(dir, "HEAD^", "HEAD")
+	if err != nil {
+		return nil, err
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, p := range d.StagedPaths {
+		p = filepath.ToSlash(p)
+		if !strings.HasSuffix(p, ".go") {
+			continue
+		}
+		pkg := "./" + path.Dir(p)
+		if path.Dir(p) == "." {
+			pkg = "./"
+		}
+		if !seen[pkg] {
+			seen[pkg] = true
+			out = append(out, pkg)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
