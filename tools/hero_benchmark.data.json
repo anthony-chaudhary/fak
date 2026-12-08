@@ -26,7 +26,7 @@
     "secondary": {
       "value": "78 min",
       "baseline": "fak's own warm per-agent KV arm (not a SOTA run)",
-      "note": "19.0 vs 78.3 min — fak's own kernel, not a SOTA run (corrected 2026-12-07)."
+      "note": "19.0 vs 78.3 min — fak's own kernel (corrected 2026-12-07)."
     },
     "cards": [
       {

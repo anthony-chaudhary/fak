@@ -96,7 +96,7 @@ re-prefill cost is grounded, not extrapolated from a single rate.
 
 ## Results — the committed SmolLM2-135M sweep (full live B/C, P=512, D=24, R=48; T=10 and T=20 only)
 
-In the committed smoke artifact the net value-add rises with session length (corrected 2026-12-07:
+In the committed smoke artifact the net value-add is higher at T=20 than at T=10. These are the only two committed points, so this is not a general trend with session length (corrected 2026-12-07:
 the earlier 'grows exactly as the O(T²) re-prefill predicts' table had T=8/16/32 rows with no
 committed artifact, and those rows are struck):
 

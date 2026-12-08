@@ -174,7 +174,7 @@ they measure different baselines. (corrected 2026-12-07: 4.87× superseded by th
 **What this means:**
 - Deterministic metrics (token counts, cache hit rates, cell counts) are **hardware-independent** — they reproduce exactly on any machine because they count discrete events.
 - Live wall-clock ratios are **single-box** — they are authoritative *as within-run ratios* because the baseline and optimized arms run back-to-back on the same box under the same conditions.
-- Within-run ratios may vary across hardware: 4.58× on Mac M3 Pro (committed 2026-06-19 ladder, 12 threads) versus a Windows x86_64 run on the same 135M agents workload (32 threads) with no committed raw JSON, so no x86 timing or ratio is cited (corrected 2026-12-07: the 4.87× Mac point was a superseded contended run; the earlier x86 timings and ratio are unbacked until their raw JSON is committed). The model-size live trend (4.58× to 5.40× to 6.20× to 6.95×, SmolLM2-135M to Qwen2.5-1.5B, one box) approaches the 7.50× deterministic token ceiling; a cross-hardware trend is not measured.
+- Within-run ratios may vary across hardware: 4.58× on the single box that produced the committed 2026-06-19 ladder (12 threads) versus a Windows x86_64 run on the same 135M agents workload with no committed raw JSON, so no x86 timing or ratio is cited (corrected 2026-12-07: the 4.87× single-box point was a superseded contended run; the earlier x86 timings and ratio are unbacked until their raw JSON is committed). The model-size live trend (4.58× to 5.40× to 6.20× to 6.95×, SmolLM2-135M to Qwen2.5-1.5B, one box) approaches the 7.50× deterministic token ceiling; a cross-hardware trend is not measured.
 
 **Governance rule:** When citing wall-clock ratios, always specify whether they are:
 1. **Within-run** (same box, same run — authoritative for the trend)
@@ -254,8 +254,8 @@ industry scorecard is the *referee*.
 ### What Happened
 
 1. **Run:** `go run ./cmd/radixbench ...` → `radixbench-smollm2-135m-q8.json`
-2. **Commit:** `a200c3d` with JSON + doc changes (corrected 2026-12-07: a200c3d does not resolve in the fak clone; commit unverified)
-3. **Audit:** `dos_commit_audit a200c3d` → OK (diff-witnessed) (corrected 2026-12-07: audit result not re-verified; commit hash unresolved)
+2. **Commit:** ~~`a200c3d`~~ with JSON + doc changes (struck 2026-12-07: the hash does not resolve in the fak clone; commit unverified)
+3. **Audit:** ~~`dos_commit_audit a200c3d` → OK (diff-witnessed)~~ (struck 2026-12-07: unbacked; the commit hash is unresolved and the audit result was not re-verified)
 4. **Document:** Updated BENCHMARK-AUTHORITY.md with a 4.87× entry (corrected 2026-12-07: 4.87× was one contended 20-thread run; the headline is the 4.58× ladder value, with 4.87× kept as superseded provenance)
 5. **Cross-ref:** Added links from RADIXATTENTION-RESULTS.md
 6. **Ship:** Pushed to `origin/master`
@@ -263,15 +263,18 @@ industry scorecard is the *referee*.
 ### Traceability Chain
 
 ```
-Claim: 4.87× live speedup on SmolLM2-135M Q8 (superseded; headline is 4.58×, corrected 2026-12-07)
+Claim: 4.58× live speedup on SmolLM2-135M Q8, agents workload (headline; corrected 2026-12-07; the 4.87× contended run is superseded)
   │
-  ├─ Commit: a200c3d (does not resolve in the clone as of 2026-12-07)
-  │   └─ dos_commit_audit result not re-verified
+  ├─ Commit: ~~a200c3d~~ (struck: does not resolve in the clone as of 2026-12-07)
+  │   └─ dos_commit_audit result not re-verified (struck)
   │
-  ├─ Artifact: fak/experiments/radixattention/radixbench-smollm2-135m-q8.json
-  │   ├─ live_baseline_ms: 240,994
-  │   ├─ live_radix_ms: 49,452
-  │   └─ live_prefill_speedup: 4.87 (superseded contended run; headline 4.58× is the 2026-06-19 ladder)
+  ├─ Artifact: fak/experiments/radixattention/radixbench-smollm2-135m-q8-agents-fresh-20260619.json
+  │   ├─ live_baseline_ms: 11,282
+  │   ├─ live_radix_ms: 2,465
+  │   └─ live_prefill_speedup: 4.576 (headline, rounds to 4.58×)
+  │
+  ├─ Superseded provenance: fak/experiments/radixattention/radixbench-smollm2-135m-q8.json
+  │   └─ live_prefill_speedup: 4.87 (one contended 20-thread run; not the headline)
   │
   ├─ Authority: fak/BENCHMARK-AUTHORITY.md
   │   └─ Entry in Quick Reference table

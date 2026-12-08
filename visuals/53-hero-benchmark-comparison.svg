@@ -50,7 +50,7 @@
     <line x1="100" y1="430" x2="474" y2="430" stroke="#cfe3d6" stroke-width="2"/>
     <text x="100" y="476" class="heroDelta">19.0 vs 78.3 min</text>
     <text x="100" y="510" class="heroCtx">vs 78 min · fak's own warm per-agent KV arm</text>
-    <text x="100" y="540" class="small">not a SOTA run · fak's own kernel, not a SOTA run (corrected 2026-12-07).</text>
+    <text x="100" y="540" class="small">not a SOTA run · fak's own kernel (corrected 2026-12-07).</text>
   </g>
 
   <g>
