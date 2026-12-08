@@ -112,6 +112,7 @@ func isExactGLM5NextConfig(raw []byte) bool {
 	return isFP8 || isBF16
 }
 
+// fak:generalization-debt architecture_intrinsic rationale="GLM-5.3-Flash 45-layer 3:1 KDA linear-attention and deepseek_sparse_attention layer cadence"
 func glm5NextCadence(layerTypes []string, kda, full []int) bool {
 	if len(layerTypes) != 45 || len(kda) != 34 || len(full) != 11 {
 		return false

@@ -11,6 +11,7 @@ import (
 	"sort"
 )
 
+// fak:generalization-debt architecture_intrinsic rationale="Qwen3.8-Flash-Next (Qwen4Exp) 3:1 Gated-DeltaNet and sparse-attention 512-expert MoE scalar parity oracle"
 const (
 	Engine                  = "fak-native/qwen4exp"
 	HiddenSize              = 4

@@ -147,6 +147,7 @@ var qwen4ExpRequiredTensors = map[string][]int{
 	"mtp.pre_fc_norm_hidden.weight":                                         {10240},
 }
 
+// fak:generalization-debt architecture_intrinsic rationale="Qwen3.8-Flash-Next (Qwen4Exp) 48-layer 3:1 GDN/QSA, 512-expert MoE, and hybrid MTP tensor inventory"
 func ValidateQwen4ExpTensorInventory(cfg Qwen4ExpFlashNextConfig, inventory Qwen4ExpTensorInventory) error {
 	if err := cfg.Validate(); err != nil {
 		return err

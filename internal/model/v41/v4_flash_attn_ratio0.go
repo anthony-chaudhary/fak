@@ -34,6 +34,7 @@ import (
 //
 // so the sink can suppress attention but never contributes a value vector.
 
+// fak:generalization-debt architecture_intrinsic rationale="DeepSeek-V4-Flash ratio-0 128-token window-only low-rank attention geometry"
 var (
 	// ErrV4FlashRatio0Geometry reports a DeepSeek-V4-Flash config whose
 	// dimensions cannot describe the published ratio-0 attention: a non-positive

@@ -294,6 +294,7 @@ func (s *Session) StepGreedyWithV41EngramLookAhead(ctx context.Context, id int) 
 	return s.stepWithV41EngramLookAhead(ctx, id, true)
 }
 
+// fak:generalization-debt architecture_intrinsic rationale="DeepSeek-V4.1 Engram n-gram row-source lookahead decode step"
 func (s *Session) stepWithV41EngramLookAhead(ctx context.Context, id int, greedy bool) (int, []float32) {
 	if s == nil || s.M == nil || !s.M.Cfg.IsDeepSeekV41() || ctx == nil {
 		panic(v41EngramLookAheadErr(-1, "requires a V4.1 session and context"))

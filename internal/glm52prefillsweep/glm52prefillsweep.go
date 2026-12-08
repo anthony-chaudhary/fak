@@ -918,6 +918,7 @@ func parentDir(path string) string {
 	return path[:i]
 }
 
+// fak:generalization-debt architecture_intrinsic rationale="GLM-5.2 full-MLA vs sm_90 DSA sparse-attention prefill TTFT sweep driver"
 func Run(stdout, stderr io.Writer, argv []string) int {
 	fs := flag.NewFlagSet("glm52-prefill-sweep", flag.ContinueOnError)
 	fs.SetOutput(stderr)
