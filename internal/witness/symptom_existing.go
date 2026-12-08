@@ -166,8 +166,14 @@ func (r *Resolver) resolveSymptomExisting(ctx context.Context, ref, nameOnly str
 	if !ok {
 		return abi.WitnessAbstain, "land base commit not found"
 	}
+	// The candidate is built on the CURRENT trunk tip, which may have advanced past the
+	// pinned base while the worker was in flight. The red-then-green proof runs at that
+	// parent, so a parent descending from the base is sound; only a parent off the
+	// base's line is a real mismatch.
 	if parent != base {
-		return abi.WitnessRefuted, "existing test witness: candidate parent is not the land base (multi-commit candidate)"
+		if _, code, err := git(ctx, r.dir, "merge-base", "--is-ancestor", base, parent); err != nil || code != 0 {
+			return abi.WitnessRefuted, "existing test witness: candidate parent is not the land base or a descendant of it"
+		}
 	}
 	for _, pkg := range r.symptomExistingPkgs {
 		dir := strings.TrimPrefix(pkg, "./")
@@ -193,8 +199,11 @@ func (r *Resolver) resolveSymptomExisting(ctx context.Context, ref, nameOnly str
 	tags := mergeTags(nil, r.symptomTags)
 
 	expected := make(map[string][]string, len(r.symptomExistingPkgs))
+	// One selector set serves every package. A package a selector does not name is
+	// skipped, not refused; the proof is that each selector names a test somewhere.
+	selectorSeen := make([]bool, len(r.symptomTests))
 	for _, pkg := range r.symptomExistingPkgs {
-		res := runSelectedGoTests(ctx, exec, commitDir, []string{pkg}, tags, r.symptomTests)
+		res := runSelectedGoTestsScoped(ctx, exec, commitDir, []string{pkg}, tags, r.symptomTests, true)
 		switch {
 		case res.timedOut:
 			return abi.WitnessAbstain, "existing test witness: candidate selected symptom test timed out"
@@ -206,7 +215,7 @@ func (r *Resolver) resolveSymptomExisting(ctx context.Context, ref, nameOnly str
 			r.symptomExcerpt = symptomFailureExcerpt(res.output)
 			return abi.WitnessRefuted, "existing test witness: candidate selected symptom test did not build"
 		case !res.matched:
-			return abi.WitnessRefuted, "existing test witness: candidate symptom selector matched no executed test"
+			continue
 		case !res.passed:
 			r.symptomExcerpt = symptomFailureExcerpt(res.output)
 			return abi.WitnessRefuted, "existing test witness: candidate selected symptom test failed"
@@ -220,12 +229,26 @@ func (r *Resolver) resolveSymptomExisting(ctx context.Context, ref, nameOnly str
 				return abi.WitnessRefuted, "existing test witness: candidate selected symptom test failed: " + name + " has no pass event"
 			}
 		}
+		for i, seen := range res.seenSel {
+			selectorSeen[i] = selectorSeen[i] || seen
+		}
 		expected[pkg] = order
+	}
+	if len(expected) == 0 {
+		return abi.WitnessRefuted, "existing test witness: candidate symptom selector matched no executed test"
+	}
+	for _, seen := range selectorSeen {
+		if !seen {
+			return abi.WitnessRefuted, "existing test witness: candidate symptom selector matched no executed test"
+		}
 	}
 
 	for _, pkg := range r.symptomExistingPkgs {
 		names := expected[pkg]
-		res := runSelectedGoTests(ctx, exec, parentDir, []string{pkg}, tags, r.symptomTests)
+		if len(names) == 0 {
+			continue
+		}
+		res := runSelectedGoTestsScoped(ctx, exec, parentDir, []string{pkg}, tags, r.symptomTests, true)
 		switch {
 		case res.timedOut:
 			return abi.WitnessAbstain, "existing test witness: parent selected symptom test timed out"
@@ -294,6 +317,9 @@ func (r *Resolver) resolveSymptomExisting(ctx context.Context, ref, nameOnly str
 	var confirmed []string
 	for _, pkg := range r.symptomExistingPkgs {
 		names := expected[pkg]
+		if len(names) == 0 {
+			continue
+		}
 		res := runSelectedGoTests(ctx, exec, commitDir, []string{pkg}, tags, exactTestSelectors(names))
 		switch {
 		case res.timedOut:

@@ -107,6 +107,8 @@ type existOpts struct {
 	contents          map[string]string
 	treeDirs          []string
 	mandatory         bool
+	baseAncestor      bool
+	exec              CommandRunner
 	base              string
 	ctx               context.Context
 	gitFail           bool
@@ -166,6 +168,11 @@ func existResolve(t *testing.T, rig *existRig, o existOpts) (*Resolver, abi.Witn
 			return "cand\n", 0, nil
 		case len(args) == 3 && args[0] == "rev-parse" && args[2] == "cand^":
 			return "par\n", 0, nil
+		case len(args) == 4 && args[0] == "merge-base" && args[1] == "--is-ancestor":
+			if o.baseAncestor {
+				return "", 0, nil
+			}
+			return "", 1, nil
 		case len(args) == 3 && args[0] == "rev-parse" && args[2] == o.base+"^{commit}":
 			return o.base + "\n", 0, nil
 		}
@@ -183,7 +190,11 @@ func existResolve(t *testing.T, rig *existRig, o existOpts) (*Resolver, abi.Witn
 	if o.ctx != nil {
 		ctx = o.ctx
 	}
-	r := NewWithRunners(git, rig.exec, t.TempDir()).WithSymptomTests(o.selectors).WithSymptomExistingPackages(o.pkgs).WithSymptomExistingBase(o.base)
+	exec := rig.exec
+	if o.exec != nil {
+		exec = o.exec
+	}
+	r := NewWithRunners(git, exec, t.TempDir()).WithSymptomTests(o.selectors).WithSymptomExistingPackages(o.pkgs).WithSymptomExistingBase(o.base)
 	outcome, detail := r.ResolveSymptomWithDetail(ctx, "HEAD", o.mandatory)
 	return r, outcome, detail
 }

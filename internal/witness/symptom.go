@@ -814,6 +814,8 @@ const (
 )
 
 type selectedGoTestResult struct {
+	// seenSel[i] reports whether selector i started a test in this run's packages.
+	seenSel                         []bool
 	passed, matched, selectedFailed bool
 	buildFailure, timedOut          bool
 	workspaceBroken                 bool
@@ -855,6 +857,15 @@ func namesByState(names []string, res selectedGoTestResult, want ...symptomTestS
 // matched a test that actually started. `go test -run` exits zero for zero matches,
 // so the JSON run-event check is part of the fail-closed witness contract.
 func runSelectedGoTests(ctx context.Context, run CommandRunner, dir string, pkgs, tags, selectors []string) selectedGoTestResult {
+	return runSelectedGoTestsScoped(ctx, run, dir, pkgs, tags, selectors, false)
+}
+
+// runSelectedGoTestsScoped is runSelectedGoTests for a multi-package selection. When
+// scoped is true a package is matched if ANY selector starts a test in it: one
+// selector set is given once for the whole land, so a selector naming a test in a
+// sibling package is not a refusal here. The caller must prove each selector matched
+// somewhere via seenSel. When scoped is false every selector must match this run.
+func runSelectedGoTestsScoped(ctx context.Context, run CommandRunner, dir string, pkgs, tags, selectors []string, scoped bool) selectedGoTestResult {
 	if run == nil {
 		run = commandRunner
 	}
@@ -931,10 +942,28 @@ func runSelectedGoTests(ctx context.Context, run CommandRunner, dir string, pkgs
 			}
 		}
 	}
-	for _, matched := range seen {
-		if !matched {
+	unmatched := false
+	if scoped {
+		unmatched = true
+		for _, matched := range seen {
+			if matched {
+				unmatched = false
+				break
+			}
+		}
+	} else {
+		for _, matched := range seen {
+			if !matched {
+				unmatched = true
+				break
+			}
+		}
+	}
+	{
+		if unmatched {
 			result := selectedGoTestResult{
-				passed: code == 0, buildFailure: code != 0 && isGoBuildFailure(out),
+				seenSel: seen,
+				passed:  code == 0, buildFailure: code != 0 && isGoBuildFailure(out),
 				workspaceBroken: code != 0 && isGoWorkspaceLoadFailure(out),
 				timedOut:        strings.Contains(out, "panic: test timed out"),
 				states:          states,
@@ -958,7 +987,8 @@ func runSelectedGoTests(ctx context.Context, run CommandRunner, dir string, pkgs
 		}
 	}
 	result := selectedGoTestResult{
-		passed: code == 0, matched: true, selectedFailed: selectedFailed,
+		seenSel: seen,
+		passed:  code == 0, matched: true, selectedFailed: selectedFailed,
 		workspaceBroken: code != 0 && isGoWorkspaceLoadFailure(out),
 		timedOut:        strings.Contains(out, "panic: test timed out"),
 		states:          states,
