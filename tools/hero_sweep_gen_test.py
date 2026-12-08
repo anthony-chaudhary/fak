@@ -47,10 +47,10 @@ def test_every_panel_and_headline_figure_renders():
         assert p["name"] in svg
         for b in p["bars"]:
             assert b["label"] in svg, f"missing bar label {b['label']!r}"
-    for fig in ["1,190 tok/s", "283", "no committed raw", "5,861 tok/s", "3,012", "2,145",
+    for fig in ["withdrawn · no committed raw", "5,861 tok/s", "3,012", "2,145",
                 "2.02 s", "3.72 s", "4.68 s", "2,017.61 vs 3,718.34 ms",
-                "6,038 tok/s", "3,337", "944.5*", "555.1*", "545.1*",
-                "136.4 tok/s", "116.2", "116.1",
+                "944.5*", "555.1*", "545.1*",
+                "136.4 tok/s", "116.2", "116.1", "no committed raw",
                 "59.3 tok/s", "48.3", "34.4", "FP8 KV, no ratio",
                 "4.61 tok/s", "30.0 tok/s"]:
         assert fig in svg, f"missing headline figure {fig!r}"
@@ -59,7 +59,7 @@ def test_every_panel_and_headline_figure_renders():
 def test_desc_names_the_figures_shown():
     svg = _svg()
     assert DATA["desc"].split(".")[0] in svg
-    for fig in ["1,190", "283", "5,861", "3,012", "2.02 s", "3.72 s", "6,038", "3,337", "944.5", "555.1", "136.4", "116.2", "59.3", "48.3", "4.61", "30.0"]:
+    for fig in ["withdrawn", "5,861", "3,012", "2.02 s", "3.72 s", "944.5", "555.1", "136.4", "116.2", "59.3", "48.3", "4.61", "30.0"]:
         assert fig in DATA["desc"]
 
 
@@ -67,11 +67,12 @@ def test_inference_panels_compare_against_another_engine():
     for p in DATA["panels"]:
         if p["pillar"] != "INFERENCE":
             continue
+        if p.get("withdrawn"):
+            # struck claim (no committed raw): the panel carries no bars and says so
+            assert p["bars"] == [] and "withdrawn" in p["callout"], p["name"]
+            continue
         refs = [b for b in p["bars"] if not b.get("subject")]
         assert refs, p["name"]
-        if p["name"] == "128k all-resident prefill":
-            assert all(b["who"].startswith("fak") for b in p["bars"])  # opt-in vs default
-            continue
         assert all(not b["who"].startswith("fak") for b in refs), p["name"]
         subj = [b for b in p["bars"] if b.get("subject")][0]
         assert subj["who"] == "fak"

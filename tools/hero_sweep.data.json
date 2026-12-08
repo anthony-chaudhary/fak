@@ -24,25 +24,12 @@
     {
       "name": "128k all-resident prefill",
       "pillar": "INFERENCE",
-      "foot": "16 GB desktop GPU · 0 spill · opt-in NVFP4 KV",
-      "commit": "eb68a8cf8a",
-      "callout": "no committed raw",
+      "withdrawn": true,
+      "foot": "16 GB desktop GPU · NVFP4 vs FP16 KV · no ratio",
+      "commit": "withdrawn 2026-12-07 (was eb68a8cf8a)",
+      "callout": "withdrawn · no committed raw",
       "y_max": 1360,
-      "bars": [
-        {
-          "who": "fak NVFP4 KV",
-          "badge": "f",
-          "v": 1190,
-          "label": "1,190 tok/s",
-          "subject": true
-        },
-        {
-          "who": "fak FP16 KV",
-          "badge": "·",
-          "v": 283,
-          "label": "283"
-        }
-      ]
+      "bars": []
     },
     {
       "name": "NVFP4 W4A4 prefill",
@@ -106,25 +93,12 @@
     {
       "name": "Concurrent HTTP prefill",
       "pillar": "SERVING",
-      "callout": "no committed raw",
-      "foot": "16 GB desktop GPU · C=2 matched ABBA · no committed raw",
-      "commit": "e7ad0c8dee5",
+      "withdrawn": true,
+      "callout": "withdrawn · no committed raw",
+      "foot": "16 GB desktop GPU · chart removed 2026-12-07",
+      "commit": "withdrawn 2026-12-07 (was e7ad0c8dee5)",
       "y_max": 6900,
-      "bars": [
-        {
-          "who": "fak",
-          "badge": "f",
-          "v": 6038,
-          "label": "6,038 tok/s",
-          "subject": true
-        },
-        {
-          "who": "llama.cpp fork",
-          "badge": "F",
-          "v": 3337,
-          "label": "3,337"
-        }
-      ]
+      "bars": []
     },
     {
       "name": "C=16 batch decode",
@@ -159,7 +133,7 @@
       "name": "Greedy spec decode (C1)",
       "headline_id": "spec.d4.coding_http.tok_s",
       "pillar": "SERVING",
-      "foot": "16 GB desktop GPU · temp=0 · 3-prompt coding · no committed raw",
+      "foot": "16 GB desktop GPU · temp=0 · 3-prompt · no committed raw",
       "commit": "ad7083736feb",
       "y_max": 160,
       "bars": [
@@ -187,7 +161,7 @@
     {
       "name": "512k deep-KV decode",
       "pillar": "INFERENCE",
-      "foot": "96 GB card · FP8 KV · fork and stock are f16, no ratio · no committed raw",
+      "foot": "96 GB · FP8 KV vs f16 forks · no committed raw",
       "commit": "e9389a4684",
       "callout": "FP8 KV, no ratio",
       "y_max": 68,
@@ -238,5 +212,5 @@
     }
   ],
   "footer": "Same GGUF per comparison (Blackwell RTX 5080 sm_120f \u0026 RTX PRO 6000 sm_120; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). AMD Vulkan Strix Halo last measured Oct 2026. Kernel: BENCHMARK-AUTHORITY.md.",
-  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on 16 GB and 96 GB sm_120 GPUs: opt-in 128k all-resident prefill 1,190 vs 283 tok/s (NVFP4 KV vs FP16 KV, no committed raw, not like-for-like); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (no committed raw artifact, so unverified); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill 6,038 vs 3,337 tok/s fork (no committed raw artifact); C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork (no committed raw artifact); greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram (no committed raw); 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (unverified: KV dtype mismatch, no committed raw); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
+  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on 16 GB and 96 GB sm_120 GPUs: 128k all-resident prefill withdrawn (no committed raw; NVFP4 KV vs FP16 KV was confounded); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (no committed raw artifact, so unverified); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill withdrawn (no committed raw); C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork (no committed raw artifact); greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram (no committed raw artifact); 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (unverified: KV dtype mismatch, no committed raw); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
 }

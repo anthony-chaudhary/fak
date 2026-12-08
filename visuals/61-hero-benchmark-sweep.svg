@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1320" height="860" viewBox="0 0 1320 860" role="img" aria-labelledby="sw-title sw-desc">
   <title id="sw-title">fak benchmark sweep</title>
-  <desc id="sw-desc">An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on 16 GB and 96 GB sm_120 GPUs: opt-in 128k all-resident prefill 1,190 vs 283 tok/s (NVFP4 KV vs FP16 KV, no committed raw, not like-for-like); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (no committed raw artifact, so unverified); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill 6,038 vs 3,337 tok/s fork (no committed raw artifact); C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork (no committed raw artifact); greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram (no committed raw); 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (unverified: KV dtype mismatch, no committed raw); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized).</desc>
+  <desc id="sw-desc">An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on 16 GB and 96 GB sm_120 GPUs: 128k all-resident prefill withdrawn (no committed raw; NVFP4 KV vs FP16 KV was confounded); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (no committed raw artifact, so unverified); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill withdrawn (no committed raw); C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork (no committed raw artifact); greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram (no committed raw artifact); 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (unverified: KV dtype mismatch, no committed raw); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized).</desc>
   <defs>
     <linearGradient id="sw-bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#fbfcfd"/>
@@ -29,21 +29,11 @@
   <text x="56" y="124" class="sub">Inkling-2-Mini UD-Q3_K_XL on NVIDIA Blackwell (RTX 5080 sm_120f &amp; RTX PRO 6000 sm_120) plus kernel checks, sorted from largest leads to</text>
   <text x="56" y="146" class="sub">single-stream decode where fak trails.</text>
   <line x1="68" y1="356" x2="328" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
-  <rect x="125" y="224.8" width="58" height="131.2" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
-  <text x="154" y="214.8" class="val" text-anchor="middle">1,190 tok/s</text>
-  <rect x="145" y="228.8" width="18" height="18" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1.1"/>
-  <text x="154" y="241.8" class="bdg" text-anchor="middle" style="fill:#ffffff;">f</text>
-  <text x="154" y="371" class="who" text-anchor="middle">fak NVFP4 KV</text>
-  <rect x="213" y="324.8" width="58" height="31.2" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
-  <text x="242" y="314.8" class="valm" text-anchor="middle">283</text>
-  <rect x="233" y="328.8" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
-  <text x="242" y="341.8" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">·</text>
-  <text x="242" y="371" class="who" text-anchor="middle">fak FP16 KV</text>
-  <text x="324" y="226" class="lmul" text-anchor="end">no committed raw</text>
+  <text x="324" y="226" class="lmul" text-anchor="end">withdrawn · no committed raw</text>
   <rect x="92" y="386" width="213" height="26" rx="13" fill="#ffffff" stroke="#2e6fb0" stroke-width="1.5"/>
   <text x="198" y="404" class="pill" text-anchor="middle">128k all-resident prefill</text>
-  <text x="198" y="430" class="foot" text-anchor="middle">16 GB desktop GPU · 0 spill · opt-in NVFP4 KV</text>
-  <text x="198" y="446" class="cm" text-anchor="middle">eb68a8cf8a</text>
+  <text x="198" y="430" class="foot" text-anchor="middle">16 GB desktop GPU · NVFP4 vs FP16 KV · no ratio</text>
+  <text x="198" y="446" class="cm" text-anchor="middle">withdrawn 2026-12-07 (was eb68a8cf8a)</text>
   <line x1="376" y1="356" x2="636" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="413" y="224.8" width="50" height="131.2" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
   <text x="438" y="214.8" class="val" text-anchor="middle">5,861 tok/s</text>
@@ -87,21 +77,11 @@
   <text x="814" y="430" class="foot" text-anchor="middle">16 GB card · lower is better · median TTFT, absolute ms</text>
   <text x="814" y="446" class="cm" text-anchor="middle">7ba76a1caf</text>
   <line x1="992" y1="356" x2="1252" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
-  <rect x="1049" y="224.7" width="58" height="131.3" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
-  <text x="1078" y="214.7" class="val" text-anchor="middle">6,038 tok/s</text>
-  <rect x="1069" y="228.7" width="18" height="18" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1.1"/>
-  <text x="1078" y="241.7" class="bdg" text-anchor="middle" style="fill:#ffffff;">f</text>
-  <text x="1078" y="371" class="who" text-anchor="middle">fak</text>
-  <rect x="1137" y="283.5" width="58" height="72.5" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
-  <text x="1166" y="273.5" class="valm" text-anchor="middle">3,337</text>
-  <rect x="1157" y="287.5" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
-  <text x="1166" y="300.5" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">F</text>
-  <text x="1166" y="371" class="who" text-anchor="middle">llama.cpp fork</text>
-  <text x="1248" y="226" class="lmul" text-anchor="end">no committed raw</text>
+  <text x="1248" y="226" class="lmul" text-anchor="end">withdrawn · no committed raw</text>
   <rect x="1024" y="386" width="197" height="26" rx="13" fill="#ffffff" stroke="#3a7d9c" stroke-width="1.5"/>
   <text x="1122" y="404" class="pill" text-anchor="middle">Concurrent HTTP prefill</text>
-  <text x="1122" y="430" class="foot" text-anchor="middle">16 GB desktop GPU · C=2 matched ABBA · no committed raw</text>
-  <text x="1122" y="446" class="cm" text-anchor="middle">e7ad0c8dee5</text>
+  <text x="1122" y="430" class="foot" text-anchor="middle">16 GB desktop GPU · chart removed 2026-12-07</text>
+  <text x="1122" y="446" class="cm" text-anchor="middle">withdrawn 2026-12-07 (was e7ad0c8dee5)</text>
   <line x1="68" y1="650" x2="328" y2="650" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="105" y="518.8" width="50" height="131.2" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
   <text x="130" y="508.8" class="val" text-anchor="middle">944.5*</text>
@@ -141,7 +121,7 @@
   <text x="574" y="665" class="who" text-anchor="middle">fork ngram</text>
   <rect x="408" y="680" width="197" height="26" rx="13" fill="#ffffff" stroke="#3a7d9c" stroke-width="1.5"/>
   <text x="506" y="698" class="pill" text-anchor="middle">Greedy spec decode (C1)</text>
-  <text x="506" y="724" class="foot" text-anchor="middle">16 GB desktop GPU · temp=0 · 3-prompt coding · no committed raw</text>
+  <text x="506" y="724" class="foot" text-anchor="middle">16 GB desktop GPU · temp=0 · 3-prompt · no committed raw</text>
   <text x="506" y="740" class="cm" text-anchor="middle">ad7083736feb</text>
   <line x1="684" y1="650" x2="944" y2="650" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="721" y="519.2" width="50" height="130.8" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
@@ -162,7 +142,7 @@
   <text x="940" y="520" class="lmul" text-anchor="end">FP8 KV, no ratio</text>
   <rect x="732" y="680" width="165" height="26" rx="13" fill="#ffffff" stroke="#2e6fb0" stroke-width="1.5"/>
   <text x="814" y="698" class="pill" text-anchor="middle">512k deep-KV decode</text>
-  <text x="814" y="724" class="foot" text-anchor="middle">96 GB card · FP8 KV · fork and stock are f16, no ratio · no committed raw</text>
+  <text x="814" y="724" class="foot" text-anchor="middle">96 GB · FP8 KV vs f16 forks · no committed raw</text>
   <text x="814" y="740" class="cm" text-anchor="middle">e9389a4684</text>
   <line x1="992" y1="650" x2="1252" y2="650" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="1049" y="630.2" width="58" height="19.8" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
