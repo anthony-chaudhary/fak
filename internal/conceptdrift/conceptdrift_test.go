@@ -92,7 +92,7 @@ func repoRootOfTest(t *testing.T) string {
 	}
 	for {
 		if fi, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil && fi.Mode().IsRegular() {
-			if _, err := os.Stat(filepath.Join(dir, "tools", ScorecardName)); err == nil {
+			if _, err := os.Stat(filepath.Join(dir, filepath.FromSlash(DefaultDataDirRel))); err == nil {
 				return dir
 			}
 		}
