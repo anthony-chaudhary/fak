@@ -8,8 +8,8 @@ description: "Adds an arm64 NEON Q8 kernel, runs Qwen2.5-1.5B, and measures fak'
 > **Honest verdict up front.** Before this work fak had **no SIMD Q8 kernel on arm64** — the
 > int8 dot was amd64-only (AVX2/AVX-512), so on Apple Silicon it fell back to scalar Go. This
 > session added the missing NEON lane (SDOT decode kernel + NEON prefill GEMM) and the pure-Go
-> HuggingFace loaders, and let fak run a real model — **Qwen2.5-1.5B-Instruct**, about 1.54B
-> params against 134.5M for the old SmolLM2-135M — on this box.
+> HuggingFace loaders, and let fak run a real model — **Qwen2.5-1.5B-Instruct**, a 1.5B-class
+> model (no committed parameter-count raw) in place of the old SmolLM2-135M — on this box.
 > The canonical same-box run (equal 12-thread budget, `experiments/model-ladder/qwen25-1.5b-q8-cpu-parity-m3pro.json`)
 > puts fak decode at **38.1 tok/s** against llama.cpp CPU at **52.4 tok/s**, and fak prefill@256 at
 > **240.4 tok/s** against **412.5 tok/s**. It is **not at parity**: llama.cpp's hand-tuned ggml

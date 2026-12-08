@@ -16,7 +16,7 @@ description: "The first end-to-end run of fak's own CUDA engine on a live GCP H1
 > from the unarchived 2026-06-28 run and paired fak f32 with llama Q8_0.)
 > That gap is the **known device-GEMM / no-CUDA-graph tuning gap**, not an
 > architecture ceiling: the [LLAMACPP-HEADTOHEAD](LLAMACPP-HEADTOHEAD-RESULTS.md)
-> note reports ~120 tok/s decode for fak with a reusable CUDA graph on an RTX 4070, but
+> note reports a decode figure for a reusable CUDA graph on a different GPU, but
 > that is SmolLM2-135M on a different box with no committed raw (corrected 2026-12-07: no
 > H100 parity claim stands). The `modelbench`
 > path measured here does not yet use that graph, and it runs f32 weights by the bench's
@@ -49,7 +49,7 @@ Reading it honestly:
 
 - **fak-cuda-q8 achieves 111.9 tok/s decode on Hopper.** Moving to resident Q8_0
   device GEMV yields a **+17.4% decode speedup** over the f32 baseline (111.9 vs 95.4
-  tok/s) on the same silicon, validating Lever 1 of the H100 roadmap on real hardware.
+  tok/s) on the same silicon: a measured step toward Lever 1 of the kernel roadmap; the roadmap's projected gain is not reproduced.
 - **fak-cuda is real on Hopper.** Its decode (95.4–111.9 tok/s) ran on the device path (`-require-non-reference`), not a CPU fallback.
   The pure-Go CPU figure of 15.7 tok/s is from the separate 2026-06-28 run, so no same-run
   ratio is stated (corrected 2026-12-07: cross-session baseline; the earlier multiplier
@@ -58,8 +58,8 @@ Reading it honestly:
   prefill gap is larger, consistent with the un-amortized launch overhead defect). The
   residual decode gap has not been profiled (corrected 2026-12-07: no profile or kernel-launch
   count is in the raw artifacts). Launch overhead (an unmeasured estimate of roughly 500–700 launches per
-  token) is the leading hypothesis, and the roadmap attributes the decode gap mainly to memory
-  bandwidth. Reusable CUDA graph capture is Lever 2.
+  token) is the leading hypothesis, and the Q8 step (+17.4%) did not close it; no run here isolates memory bandwidth as the
+  cause. Reusable CUDA graph capture is Lever 2.
 - **Precision is disclosed, not hidden:** fak-cuda runs f32 and fak-cuda-q8 runs Q8_0
   matched weights. Q8_0 raised decode 17.4% (95.4 to 111.9 tok/s) on the same run, far below
   the weight-byte reduction (about 4 bytes per weight in f32 vs about 1 in Q8_0), so decode is
@@ -72,8 +72,7 @@ The prior reachable-GPU run was a GCP **L4** (`gcp-g2-l4`), where **fak-cuda
 failed**: the CUDA backend built cleanly (nvcc sm_89 + `go build -tags cuda` OK)
 but `modelbench-cuda` was **SIGKILLed** — consistent with an OOM on the L4 box's **32 GB host
 RAM** (fak-cuda materializes f32 weights, ~12 GB, plus load-time spikes). The
-`a3-highgpu-1g` H100 shape carries **234 GB host RAM** (~7x), which clears the OOM
-and is exactly why fak-cuda completes here. This is now encoded in the tier's
+`a3-highgpu-1g` H100 shape carries **234 GB host RAM** (vs 32 GB on the L4 box), which is the likely reason fak-cuda completes here (the OOM cause is not separately verified; corrected 2026-12-07: "exactly why" removed). This is now encoded in the tier's
 registry note (`tools/gcp_accel.py`).
 
 ## Reproduce
@@ -113,3 +112,8 @@ DELETE TTL, so a dead launcher cannot leak the GPU.
 - **Bigger silicon:** B200/GB200 are quota=0 in this project today (probe verdict
   `NO_QUOTA`); H200 was `NOT_OFFERED` in the probed zone. H100 is the
   best-provisionable current tier here.
+
+## Audit correction (2026-12-07)
+
+- The committed paired report (`*paired_report.json`) under `docs/_witnesses/issue-10944-*/` marks its `fak-cuda` (f32) arm `apples_to_apples: true`. That label is wrong: the f32 arm is compared against llama.cpp Q8_0, so precision is not matched. The raw file is left unedited; read the `fak-cuda-q8` arm as the matched pair.
+- The CPU row (15.7 tok/s) and the 96.3 vs 361.6 headline pair come from the 2026-06-28 run, not the 2026-09-05 run; they are cross-session figures and are not used for any same-run ratio.

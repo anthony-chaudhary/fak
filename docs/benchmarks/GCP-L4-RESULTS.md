@@ -1,6 +1,6 @@
 ---
 title: "fak-cuda on a real GCP L4, measured"
-description: "The completed GCP L4 head-to-head for Qwen2.5-3B Q8_0: llama.cpp CUDA, fak-cpu, and fak-cuda on one NVIDIA L4 with enough host RAM for fak-cuda's f32 path."
+description: "The completed GCP head-to-head for Qwen2.5-3B Q8_0: llama.cpp CUDA, fak-cpu, and fak-cuda on one GPU with the 128 GB host-memory shape used for the completed run."
 ---
 
 # GCP-L4-RESULTS - fak-cuda on one real GCP L4
@@ -9,7 +9,7 @@ Issue #18 asked for the missing fak-cuda device number from the GCP L4
 head-to-head. The earlier cheap L4 shape (`g2-standard-8`, 32 GB RAM) had already
 proved the build bug was fixed, but `modelbench-cuda` was SIGKILLed while loading
 the f32 device path. The successful rerun uses the same single NVIDIA L4 GPU class
-on `g2-standard-32` (32 vCPU, 128 GB RAM), so the host-memory gate is removed
+on `g2-standard-32` (32 vCPU, 128 GB RAM), so the earlier host-memory limit is avoided (the OOM cause is not separately verified; corrected 2026-12-07),
 without switching to Hopper.
 
 Closure gate for #18: the raw artifact below (a private gitignored run dir, not in the tree)
@@ -46,6 +46,6 @@ ordering is witnessed here.
 
 The failed `gcp-g2-l4/20260624T142454Z-gcp` rerun reached CUDA build success on
 sm_89, then the VM killed `modelbench-cuda`. This rerun keeps one L4 but uses the
-128 GB host-memory shape. That is why fak-cuda can load and complete; the original
+128 GB host-memory shape. That is the likely reason fak-cuda can load and complete (not separately verified; corrected 2026-12-07); the original
 32 GB proof tier remains useful for cheap plumbing checks, not for this f32
 Qwen2.5-3B fak-cuda row.

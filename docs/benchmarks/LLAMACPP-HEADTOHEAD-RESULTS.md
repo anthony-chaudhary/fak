@@ -11,9 +11,9 @@ description: "Measures fak against llama.cpp on CPU across single-stream decode,
 > can match a hand-tuned engine (corrected 2026-12-07: the earlier "decode parity on the RTX
 > 4070, the idea is simply false" wording had no committed raw for either side).
 >
-> - With a reusable CUDA graph, fak reports **~120 tok/s decode (f32) on the RTX 4070**
->   against llama.cpp Q8_0 at **~120 tok/s** (SmolLM2-135M, WSL+CUDA; precision differs; no
->   raw artifact committed; see `GPU.md` §3b).
+> - With a reusable CUDA graph, fak reports a decode figure (f32, SmolLM2-135M, WSL+CUDA) on a consumer GPU
+>   with no llama.cpp comparison figure: the earlier matched pair is struck (corrected 2026-12-07;
+>   no committed raw on either side; see `GPU.md` §3b).
 > - This document measures the **CPU** axis on a no-GPU box. Single-stream decode is 1.12×
 >   behind, prefill at P=256 with one thread is 12.5× behind (both from committed
 >   `comparison.json`). **Batched throughput is not ratio-supported** (no matched batch size,
@@ -106,8 +106,7 @@ With `kv_unified=true` (**off by default** — the default partitions `n_ctx` pe
 needs C separate prefix prefills) + `llama_memory_seq_cp` (which **asserts `is_full`** on a
 partial buffer in this build), one probe reported llama.cpp prefilling the shared prefix once
 and sharing it into all C sequences before batched decode (`bench_llamacpp_shared_prefix.py`).
-That probe has no committed raw. Its per-C agents/s table (llama.cpp 8.1 / 12.3 / 17.2 / 11.9
-against fak 2.7 / 3.3 / 5.2 / 6.0 at C=8/16/32/64) is **withdrawn** for lack of a committed raw
+That probe has no committed raw. Its per-C agents/s table is **withdrawn** and not reproduced here, for lack of a committed raw
 file on either side (corrected 2026-12-07).
 
 **If** this holds up under the verification above, llama.cpp would get cross-agent prefix
@@ -205,21 +204,21 @@ numbers are the author's measurements; neither arm has a committed raw file in t
 
 | measurement | before (allocating) | after (buffer reuse) | delta |
 |---|---:|---:|---:|
-| `BenchmarkStepBatchQ` alloc, B=32 | 33.9 MB/step | **0.94 MB/step** | **36× less** |
-| `BenchmarkStepBatchQ` alloc, B=128 | 132.9 MB/step | **0.97 MB/step** | **137× less** |
-| `BenchmarkStepBatchQ` time, B=128 | 234.7 ms | 208.2 ms | 1.13× |
-| `batchbench` Q8 aggregate peak (B=512) | 1132 tok/s | **1247 tok/s** | **1.10×** |
+| `BenchmarkStepBatchQ` alloc, B=32 | 33.9 MB/step | **0.94 MB/step** | **−32.9 MB/step** |
+| `BenchmarkStepBatchQ` alloc, B=128 | 132.9 MB/step | **0.97 MB/step** | **−131.9 MB/step** |
+| `BenchmarkStepBatchQ` time, B=128 | 234.7 ms | 208.2 ms | −26.5 ms |
+| `batchbench` Q8 aggregate peak (B=512) | 1132 tok/s | **1247 tok/s** | **+115 tok/s** |
 
 It is **bit-identical** (a found-and-fixed bug en route: `attnDecodeBatch` accumulated into
 `attnOut` via `saxpy` without zeroing — correct with a fresh buffer, wrong with a reused one;
 now zeroed before accumulation, which is bit-identical to the old fresh-make behaviour). The
 full `internal/model` suite passes uncached, including the Q8 gate
 (`TestBatchedDecodeQMatchesF32`) and every f32 bit-identity rung. The throughput gain is modest
-(**~1.10**, author's measurement) because decode is hypothesised to be **memory-bandwidth-bound**
-(streaming Q8 weights) — GC was only part of the gap; the *allocation* reduction itself (36–137×)
+(**+115 tok/s**, author's measurement) because decode is hypothesised to be **memory-bandwidth-bound**
+(streaming Q8 weights) — GC was only part of the gap; the *allocation* reduction itself (33.9 to 0.94 and 132.9 to 0.97 MB/step)
 is the larger structural win (GC-pause tail latency, memory footprint, sustained throughput under
 pressure). The prior `MODEL-BATCHING-RESULTS.md` peak of 862 tok/s was measured under heavier
-fleet load, so the honest attribution of this change is the same-box 1132→1247 (1.10×), not
+fleet load, so the honest attribution of this change is the same-box 1132→1247 tok/s, not
 862→1247. The committed `batch-decode-q8.json` shows 862.2 tok/s at B=512 on that prior run.
 
 Follow-on decode work then moved the batched Q8 peak from 1247 tok/s to **2916 tok/s** (no
@@ -264,8 +263,8 @@ SwiGLU, and a Q8-only fast SwiGLU path that still clears `TestBatchedDecodeQMatc
   is claimed. The only committed turn-agent probe (T=10, A=8) shows fak at 1.613× llama.cpp
   (inputs not committed). No speed win or loss is established on this axis (corrected 2026-12-07).
 - **Shipped:** `NewBatchFromPrefix` (bit-identical cross-agent prefix-clone) + per-step
-  allocation elimination in the Q8 batched decode (34–133 MB/step → <1 MB = 36–137× less,
-  1.10× faster batched throughput by the author's measurement, every rung still green).
+  allocation elimination in the Q8 batched decode (34–133 MB/step → <1 MB per step (33.9 and 132.9 MB/step before at B=32 and B=128),
+  +115 tok/s batched throughput by the author's measurement, every rung still green).
 - **Corrected:** the prior-doc implication that *batching* is a fak performance win over
   llama.cpp is not supported by committed raw; the batched comparison at matched batch size is
   unverified. The parallel *cross-agent KV reuse* question is left OPEN (preliminary probe,
