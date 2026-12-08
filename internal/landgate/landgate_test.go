@@ -1,0 +1,200 @@
+package landgate
+
+import (
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// fixture is a throwaway git repo with a base commit (HEAD^) and a candidate
+// commit (HEAD). It models the prospective commit a public worker land verifies.
+type fixture struct {
+	t   *testing.T
+	dir string
+}
+
+func newFixture(t *testing.T, base map[string]string) *fixture {
+	t.Helper()
+	dir := t.TempDir()
+	f := &fixture{t: t, dir: dir}
+	f.git("init", "-q")
+	f.git("config", "user.email", "landgate@test.invalid")
+	f.git("config", "user.name", "landgate-test")
+	f.git("config", "core.autocrlf", "false")
+	f.write(base)
+	f.git("add", "-A")
+	f.git("commit", "-q", "-m", "base")
+	return f
+}
+
+// candidate applies the changes (nil value = delete) and commits them as HEAD.
+func (f *fixture) candidate(changes map[string]*string) {
+	f.t.Helper()
+	for p, body := range changes {
+		full := filepath.Join(f.dir, filepath.FromSlash(p))
+		if body == nil {
+			f.git("rm", "-q", "--", p)
+			continue
+		}
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(*body), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+		f.git("add", "--", p)
+	}
+	f.git("commit", "-q", "-m", "candidate")
+}
+
+func (f *fixture) write(files map[string]string) {
+	f.t.Helper()
+	for p, body := range files {
+		full := filepath.Join(f.dir, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			f.t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+}
+
+func (f *fixture) git(args ...string) {
+	f.t.Helper()
+	cmd := exec.Command("git", args...)
+	cmd.Dir = f.dir
+	if out, err := cmd.CombinedOutput(); err != nil {
+		f.t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+// realGoTest is the production-equivalent reader test runner: it runs the real
+// go test over the reader packages inside the candidate tree.
+func realGoTest(dir string, pkgs []string) (bool, string) {
+	args := append([]string{"test", "-count=1"}, pkgs...)
+	cmd := exec.Command("go", args...)
+	cmd.Dir = dir
+	out, err := cmd.CombinedOutput()
+	if err == nil {
+		return true, ""
+	}
+	return false, strings.TrimSpace(string(out))
+}
+
+func gates(rs []Refusal) map[string]bool {
+	m := map[string]bool{}
+	for _, r := range rs {
+		m[r.Gate] = true
+	}
+	return m
+}
+
+func ptr(s string) *string { return &s }
+
+// Shape A (f146b57347): a deleted tools/*.py that a Go test still reads.
+// Red: refused by DELETED_PATH_REF and by the reader test. Green: the commit
+// removes the surviving reference, so nothing is refused.
+func TestBreakerA_DeletedToolReadByTestRefusedAtLand(t *testing.T) {
+	base := map[string]string{
+		"tools/score.py":            "print('x')\n",
+		"pkg/reader/reader.go":      "package reader\n\nfunc Name() string { return \"reader\" }\n",
+		"pkg/reader/reader_test.go": "package reader\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestToolPresent(t *testing.T) {\n\tif _, err := os.Stat(\"../../tools/score.py\"); err != nil {\n\t\tt.Fatal(err)\n\t}\n}\n",
+		"go.mod":                    "module example.com/fx\n\ngo 1.22\n",
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"tools/score.py": nil})
+	rs := Check(f.dir, realGoTest)
+	got := gates(rs)
+	if !got[GateDeletedPath] || !got[GateReaderTests] {
+		t.Fatalf("red: want DELETED_PATH_REF and LAND_READER_TESTS refusals, got %s", Format(rs))
+	}
+
+	g := newFixture(t, base)
+	g.candidate(map[string]*string{
+		"tools/score.py":            nil,
+		"pkg/reader/reader_test.go": ptr("package reader\n\nimport \"testing\"\n\nfunc TestNoTool(t *testing.T) {}\n"),
+	})
+	if rs := Check(g.dir, realGoTest); len(rs) != 0 {
+		t.Fatalf("green: want no refusal, got %s", Format(rs))
+	}
+}
+
+// Shape B (c379d53c28): unformatted Go landed. Red: LAND_GOFMT. Green: formatted.
+func TestBreakerB_UnformattedGoRefusedAtLand(t *testing.T) {
+	base := map[string]string{"pkg/a/a.go": "package a\n\nfunc A() int { return 1 }\n"}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"pkg/a/b.go": ptr("package a\n\nfunc B()  int {return 2}\n")})
+	if rs := Check(f.dir, nil); !gates(rs)[GateGofmt] {
+		t.Fatalf("red: want LAND_GOFMT, got %s", Format(rs))
+	}
+
+	g := newFixture(t, base)
+	g.candidate(map[string]*string{"pkg/a/b.go": ptr("package a\n\nfunc B() int { return 2 }\n")})
+	if rs := Check(g.dir, nil); len(rs) != 0 {
+		t.Fatalf("green: want no refusal, got %s", Format(rs))
+	}
+}
+
+// Shape C (c68e4e5ee2): a bare exec.Command("go", ...) run without the windowgate
+// config. Red: LAND_WINDOW_EXEC. Green: the command is configured.
+func TestBreakerC_BareExecWithoutWindowgateRefusedAtLand(t *testing.T) {
+	base := map[string]string{"cmd/x/main.go": "package main\n\nfunc main() {}\n"}
+	bare := "package main\n\nimport \"os/exec\"\n\nfunc run() error {\n\tbuild := exec.Command(\"go\", \"build\", \"./...\")\n\treturn build.Run()\n}\n"
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"examples/local-router/main.go": ptr(bare)})
+	if rs := Check(f.dir, nil); !gates(rs)[GateWindowExec] {
+		t.Fatalf("red: want LAND_WINDOW_EXEC, got %s", Format(rs))
+	}
+
+	configured := "package main\n\nimport (\n\t\"os/exec\"\n\n\t\"github.com/anthony-chaudhary/fak/internal/windowgate\"\n)\n\nfunc run() error {\n\tbuild := exec.Command(\"go\", \"build\", \"./...\")\n\twindowgate.ConfigureBackgroundCommand(build)\n\treturn build.Run()\n}\n"
+	g := newFixture(t, base)
+	g.candidate(map[string]*string{"examples/local-router/main.go": ptr(configured)})
+	if rs := Check(g.dir, nil); len(rs) != 0 {
+		t.Fatalf("green: want no refusal, got %s", Format(rs))
+	}
+}
+
+// Shape D (638e6c4f4a / a55965a2fc / 86f9197755): a doc or data fixture changed
+// while a Go test pins its value. No Go package changed, so a changed-package-only
+// selection ran nothing. Red: the reader test fails and refuses. Green: the pin
+// moves with the data in the same commit.
+func TestBreakerD_DataChangePinnedByReaderTestRefusedAtLand(t *testing.T) {
+	base := map[string]string{
+		"docs/pinned.json":    "{\"score\": 42}\n",
+		"pkg/pin/pin.go":      "package pin\n",
+		"pkg/pin/pin_test.go": "package pin\n\nimport (\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestPinned(t *testing.T) {\n\tb, _ := os.ReadFile(\"../../docs/pinned.json\")\n\tif !strings.Contains(string(b), \"42\") {\n\t\tt.Fatal(\"pin moved\")\n\t}\n}\n",
+		"go.mod":              "module example.com/fx\n\ngo 1.22\n",
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"docs/pinned.json": ptr("{\"score\": 43}\n")})
+	if rs := Check(f.dir, realGoTest); !gates(rs)[GateReaderTests] {
+		t.Fatalf("red: want LAND_READER_TESTS, got %s", Format(rs))
+	}
+
+	g := newFixture(t, base)
+	g.candidate(map[string]*string{
+		"docs/pinned.json":    ptr("{\"score\": 43}\n"),
+		"pkg/pin/pin_test.go": ptr("package pin\n\nimport (\n\t\"os\"\n\t\"strings\"\n\t\"testing\"\n)\n\nfunc TestPinned(t *testing.T) {\n\tb, _ := os.ReadFile(\"../../docs/pinned.json\")\n\tif !strings.Contains(string(b), \"43\") {\n\t\tt.Fatal(\"pin moved\")\n\t}\n}\n"),
+	})
+	if rs := Check(g.dir, realGoTest); len(rs) != 0 {
+		t.Fatalf("green: want no refusal, got %s", Format(rs))
+	}
+}
+
+func TestFormatSourceNormalizesCRLF(t *testing.T) {
+	clean, err := FormatSource([]byte("package a\r\n\r\nfunc A() int { return 1 }\r\n"))
+	if err != nil || !clean {
+		t.Fatalf("CRLF formatted source: clean=%v err=%v", clean, err)
+	}
+}
+
+func TestReaderPackagesNoMatchIsNotAFailure(t *testing.T) {
+	f := newFixture(t, map[string]string{"a/a.go": "package a\n"})
+	pkgs, err := ReaderPackages(f.dir, []string{"docs/never-named.md"})
+	if err != nil || len(pkgs) != 0 {
+		t.Fatalf("want no readers, got %v err=%v", pkgs, err)
+	}
+}

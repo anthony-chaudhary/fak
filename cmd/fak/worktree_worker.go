@@ -601,8 +601,8 @@ func worktreeCommitSubject(wtPath, baseSHA, msgFile string) string {
 }
 
 var (
-	worktreeWorkerLandGoBuildVerify     = worktreeWorkerGoBuildVerify
-	worktreeWorkerPreparedGoBuildVerify = worktreeWorkerGoBuildVerify
+	worktreeWorkerLandGoBuildVerify     = worktreeWorkerLandVerify
+	worktreeWorkerPreparedGoBuildVerify = worktreeWorkerLandVerify
 	worktreeWorkerPreparedSymptomVerify = verifyWorkerLandSymptom
 )
 
