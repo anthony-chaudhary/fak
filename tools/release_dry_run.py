@@ -12,6 +12,7 @@ tag. This script never pushes, tags, or edits the main worktree.
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
 import json
 import os
 import shutil
@@ -131,7 +132,7 @@ def run_release_tests_at_ref(root: Path, ref: str, *, keep_worktree: bool = Fals
         sha = sha.strip()
         # A loaded host can need far longer than the defaults to copy and materialize the tree.
         git_timeout = int(os.environ.get("FAK_RELEASE_DRYRUN_GIT_TIMEOUT") or 0)
-        code, out = run(["git", "clone", "--quiet", "--no-hardlinks", "--no-checkout", str(root), str(wt)],
+        code, out = run(["git", "clone", "--quiet", "--shared", "--no-checkout", str(root), str(wt)],
                         cwd=root, timeout=git_timeout or 300)
         if code != 0:
             suite["error"] = "isolated clone failed: " + out.strip()[-300:]
@@ -147,12 +148,11 @@ def run_release_tests_at_ref(root: Path, ref: str, *, keep_worktree: bool = Fals
             suite["error"] = f"no {suite['mode']} release-substrate tests exist at ref"
             return suite
         suite["ran"] = True
-        ok = True
-        rows: list[dict] = []
-        for test in present:
+
+        def _run_one(test: str) -> dict:
             command = [sys.executable, test]
             code, out = run(command, cwd=wt, timeout=300)
-            row = {
+            return {
                 "test": test,
                 "command": command,
                 "exit_code": code,
@@ -161,13 +161,15 @@ def run_release_tests_at_ref(root: Path, ref: str, *, keep_worktree: bool = Fals
                 ),
                 "tail": "\n".join(out.splitlines()[-8:]),
             }
-            rows.append(row)
-            if code != 0:
-                ok = False
-                suite["failures"].append(row)
-                break
+
+        # FAK_RELEASE_DRYRUN_WORKERS=1 runs serially, to bisect a flaky parallel run.
+        workers = int(os.environ.get("FAK_RELEASE_DRYRUN_WORKERS") or 8)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=max(1, min(workers, len(present)))) as executor:
+            rows = list(executor.map(_run_one, present))
+        failures = [row for row in rows if row["exit_code"] != 0]
+        suite["failures"].extend(failures)
         suite["tests"] = rows
-        suite["ok"] = ok
+        suite["ok"] = not failures
         return suite
     finally:
         if not keep_worktree:

@@ -1,5 +1,7 @@
 package opttarget
 
+import "github.com/anthony-chaudhary/fak/internal/rsiloop"
+
 // CacheSizeTarget is the rsiloop DefaultCacheSize demo (worktree.go's hand-wired
 // harness) re-expressed as a DECLARATION — the Phase 0 proof that an existing
 // hand-coded harness becomes data. `values` is the int sweep to try; everything
@@ -15,14 +17,18 @@ package opttarget
 // identical live loop; compiled with the same in-process measurement the hand-
 // wired harness uses, it produces a byte-identical journal (the golden test).
 func CacheSizeTarget(values []int) OptTarget {
+	if len(values) == 0 {
+		b := rsiloop.DefaultCacheSize
+		values = []int{b, b + 2, b + 4}
+	}
 	return OptTarget{
 		Name:        "lru-cache-size",
 		Metric:      "lru_hit_rate",
 		Direction:   HigherBetter,
 		BaselineRef: "main",
-		Site:        Site{Path: "internal/rsiloop/tunable.go", Const: "DefaultCacheSize"},
+		Site:        Site{Path: rsiloop.TunableRelPath, Const: rsiloop.TunableConstName},
 		Grammar:     Grammar{Kind: GrammarIntSweep, Ints: values},
 		Measurer:    "worktree-int",
-		Guards:      Guards{ChangedPaths: []string{"internal/rsiloop/tunable.go"}},
+		Guards:      Guards{ChangedPaths: []string{rsiloop.TunableRelPath}},
 	}
 }

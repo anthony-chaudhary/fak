@@ -131,6 +131,8 @@ func TestChatHeadlessUnauthorizedHelper(t *testing.T) {
 		"--provider", "openai", "--model", "test-model",
 		"--api-key-env", "FAK_TEST_NO_ROUTER_KEY",
 	})
+	_, _ = io.WriteString(os.Stderr, "cmdChat returned unexpectedly; expected non-zero exit on 401\n")
+	os.Exit(3)
 }
 
 func TestSpoofedHealthCannotReleaseImplicitRouterCredential(t *testing.T) {

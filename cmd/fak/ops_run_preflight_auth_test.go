@@ -71,7 +71,7 @@ func TestOpsRunPreflightAuthChild(t *testing.T) {
 		return
 	}
 	if err := opsRunAuthRecordChild(); err != nil {
-		os.Exit(92)
+		t.Fatalf("opsRunAuthRecordChild: %v", err)
 	}
 	fmt.Println(`{"type":"assistant","message":"fixture completed"}`)
 	os.Exit(0)

@@ -666,7 +666,7 @@ func TestModelCanaryBoundedChild(t *testing.T) {
 	case "candidate":
 		listener, err := net.Listen("tcp", "127.0.0.1:"+os.Getenv("FAK_CANARY_TEST_PORT"))
 		if err != nil {
-			os.Exit(2)
+			t.Fatalf("listen candidate: %v", err)
 		}
 		server := &http.Server{ReadHeaderTimeout: time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { fmt.Fprint(w, "bounded-child") })}
 		go server.Serve(listener)
@@ -678,7 +678,7 @@ func TestModelCanaryBoundedChild(t *testing.T) {
 		client := &http.Client{Timeout: time.Second}
 		response, err := client.Get("http://127.0.0.1:" + os.Getenv("FAK_CANARY_TEST_PORT") + "/health")
 		if err != nil {
-			os.Exit(3)
+			t.Fatalf("health request: %v", err)
 		}
 		response.Body.Close()
 		fmt.Println("bounded-request-complete")

@@ -316,7 +316,7 @@ func TestOpencodeLiveGuardChildHelper(t *testing.T) {
 			os.Exit(0)
 		}
 	}
-	os.Exit(3)
+	t.Fatalf("release file %q not created within 2m", release)
 }
 
 // restoreProcessEnvOnCleanup snapshots the whole process environment and puts it back at

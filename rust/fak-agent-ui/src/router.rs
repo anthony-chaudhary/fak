@@ -18,6 +18,12 @@ pub struct RouterConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChatMessage {
+    pub role: String,
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ChatResult {
     pub content: String,
     pub model: String,
@@ -211,6 +217,24 @@ pub fn chat_completion(
     user_prompt: &str,
     max_tokens: u64,
 ) -> Result<ChatResult, String> {
+    let messages = vec![
+        ChatMessage {
+            role: "system".to_string(),
+            content: system_prompt.to_string(),
+        },
+        ChatMessage {
+            role: "user".to_string(),
+            content: user_prompt.to_string(),
+        },
+    ];
+    chat_completion_messages(cfg, &messages, max_tokens)
+}
+
+pub fn chat_completion_messages(
+    cfg: &RouterConfig,
+    messages: &[ChatMessage],
+    max_tokens: u64,
+) -> Result<ChatResult, String> {
     let parsed = parse_http_url(&cfg.base_url)?;
     let endpoint_path = if parsed.base_path.is_empty() {
         "/v1/chat/completions".to_string()
@@ -220,23 +244,21 @@ pub fn chat_completion(
         format!("{}/v1/chat/completions", parsed.base_path)
     };
 
+    let msg_json: Vec<JsonValue> = messages
+        .iter()
+        .map(|m| {
+            JsonValue::obj(vec![
+                ("role", JsonValue::Str(m.role.clone())),
+                ("content", JsonValue::Str(m.content.clone())),
+            ])
+        })
+        .collect();
+
     let payload = JsonValue::obj(vec![
         ("model", JsonValue::Str(cfg.model.clone())),
         ("stream", JsonValue::Bool(false)),
         ("max_tokens", JsonValue::UInt(max_tokens)),
-        (
-            "messages",
-            JsonValue::Array(vec![
-                JsonValue::obj(vec![
-                    ("role", JsonValue::Str("system".into())),
-                    ("content", JsonValue::Str(system_prompt.into())),
-                ]),
-                JsonValue::obj(vec![
-                    ("role", JsonValue::Str("user".into())),
-                    ("content", JsonValue::Str(user_prompt.into())),
-                ]),
-            ]),
-        ),
+        ("messages", JsonValue::Array(msg_json)),
     ])
     .to_compact_string();
 
