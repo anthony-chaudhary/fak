@@ -119,6 +119,10 @@ func classifyReaderRed(dir string, pkgs []string, candOutput string, goTest GoTe
 	}
 	defer os.RemoveAll(base)
 	baseOK, baseOutput := goTest(base, pkgs)
+	if !baseOK && TimedOut(baseOutput) {
+		// A budget kill on base says nothing about the candidate: never call it new red.
+		return []Refusal{timeoutRefusal(pkgs, "base")}
+	}
 	baseTests := map[string]map[string]bool{}
 	if !baseOK {
 		baseFailed := parseFailures(baseOutput)
@@ -178,4 +182,25 @@ func describeFailures(fs []pkgFailure) string {
 		parts = append(parts, f.Pkg+" ("+strings.Join(f.Tests, ", ")+")")
 	}
 	return strings.Join(parts, "; ")
+}
+
+// timeoutMarkers are the go test transcript signatures of a reader run killed by
+// its budget (-timeout panic, or the runner's kill) rather than a test verdict.
+var timeoutMarkers = []string{"panic: test timed out", "signal: killed", "[killed]"}
+
+// TimedOut reports whether a go test transcript is a budget kill. A kill prints no
+// "--- FAIL" line for the tests in flight, so it must never be attributed as a red.
+func TimedOut(output string) bool {
+	for _, m := range timeoutMarkers {
+		if strings.Contains(output, m) {
+			return true
+		}
+	}
+	return false
+}
+
+// timeoutRefusal is the retryable infra verdict for a killed reader run. It blocks
+// the land (fail closed) but is not a regression, so it never names a red test.
+func timeoutRefusal(pkgs []string, side string) Refusal {
+	return Refusal{Gate: GateReaderTimeout, Detail: "reader tests were killed by their budget on " + side + " (" + strings.Join(pkgs, " ") + "); retryable infra verdict, not a regression"}
 }

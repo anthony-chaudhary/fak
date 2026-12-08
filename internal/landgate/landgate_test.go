@@ -287,3 +287,52 @@ func TestBaseExportMatchesCandidateLineEndings(t *testing.T) {
 		t.Fatalf("base export has LF line endings %q; a converting checkout materializes CRLF, so a CRLF-dependent base red would look new", got)
 	}
 }
+
+// A reader run killed by its budget prints no "--- FAIL" line for the tests in
+// flight. Red: the old classifier read the candidate kill plus a green base as
+// LAND_READER_TESTS "newly red". Green: the kill is the retryable
+// LAND_READER_TESTS_TIMEOUT, with no new-red refusal, on either side.
+func TestReaderTimeoutIsRetryableNotNewRed(t *testing.T) {
+	base := map[string]string{
+		"docs/notes.md":           "# notes\n",
+		"pkg/notes/notes.go":      "package notes\n",
+		"pkg/notes/notes_test.go": "package notes\n\nimport \"testing\"\n\nconst notesDoc = \"../../docs/notes.md\"\n\nfunc TestNotesDoc(t *testing.T) {}\n",
+		"go.mod":                  "module example.com/fx\n\ngo 1.22\n",
+	}
+	killed := "panic: test timed out after 4m0s\nrunning tests:\n\tTestSlow (3m59s)\nFAIL\texample.com/fx/pkg/notes\t240.012s\nFAIL\n"
+	realRed := "--- FAIL: TestNotesDoc (0.00s)\nFAIL\texample.com/fx/pkg/notes\t0.1s\nFAIL\n"
+	cases := []struct {
+		name      string
+		candidate string
+		base      string
+		baseOK    bool
+	}{
+		{name: "candidate killed, base green", candidate: killed, baseOK: true, base: "ok\texample.com/fx/pkg/notes\n"},
+		{name: "candidate red, base killed", candidate: realRed, base: killed},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t, base)
+			f.candidate(map[string]*string{"docs/notes.md": ptr("# notes\n\nmore prose\n")})
+			calls := 0
+			fake := func(dir string, pkgs []string) (bool, string) {
+				calls++
+				if calls == 1 {
+					return false, tc.candidate
+				}
+				if tc.baseOK {
+					return true, tc.base
+				}
+				return false, tc.base
+			}
+			rs := Check(f.dir, fake)
+			got := gates(Blocking(rs))
+			if got[GateReaderTests] {
+				t.Fatalf("a killed reader run must not be a new red: %s", Format(rs))
+			}
+			if !got[GateReaderTimeout] {
+				t.Fatalf("want %s for a killed reader run, got %s", GateReaderTimeout, Format(rs))
+			}
+		})
+	}
+}

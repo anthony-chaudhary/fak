@@ -36,6 +36,7 @@ const (
 	GateDeletedPath       = "DELETED_PATH_REF"
 	GateReaderTests       = "LAND_READER_TESTS"
 	GateReaderPreexisting = "LAND_READER_PREEXISTING"
+	GateReaderTimeout     = "LAND_READER_TESTS_TIMEOUT"
 	GateDiffUnread        = "LAND_DIFF_UNREADABLE"
 	MaxReaderPackages     = 80
 	minBasenameNeedle     = 8
@@ -175,6 +176,9 @@ func readerTestRefusals(dir string, d *hooks.StagedDiff, goTest GoTestFunc) []Re
 	ok, output := goTest(dir, pkgs)
 	if ok {
 		return nil
+	}
+	if TimedOut(output) {
+		return []Refusal{timeoutRefusal(pkgs, "candidate")}
 	}
 	return classifyReaderRed(dir, pkgs, output, goTest)
 }
