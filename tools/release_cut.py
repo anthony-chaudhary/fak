@@ -247,9 +247,23 @@ def render_notes_legacy(version: str, *, date: str, level: str, themes: list[str
 
 
 
+def strip_provenance_trailers(text: str) -> str:
+    """Drop private provenance trailers and bare internal ticket ids from public text.
+
+    Commit subjects carry trailers like `(fak-private cifast-C13)` or `(cifast C1)`
+    that name private lanes. They never belong in public release notes.
+    """
+    text = PROVENANCE_TRAILER_RE.sub("", text)
+    return INTERNAL_TICKET_RE.sub("", text)
+
+
+PROVENANCE_TRAILER_RE = re.compile(r"\s*\((?:fak-private|fak) [^)]*\)")
+INTERNAL_TICKET_RE = re.compile(r"\s*\(cifast[- ]C\d+\)", re.IGNORECASE)
+
+
 def _clean_public_subject(subject: str) -> str:
     text = re.sub(r"^@\s+", "", subject.strip())
-    text = re.sub(r"\s*\(fak [^)]+\)", "", text)
+    text = strip_provenance_trailers(text)
     text = re.sub(r"\s+#[0-9]+(?=\s*$)", "", text)
     text = re.sub(r"^[a-z]+(?:\([^)]+\))?!?: *", "", text)
     c_term = "".join(["c", "a", "m", "a"])
@@ -479,10 +493,14 @@ def extract_upgrade_notes(text: str) -> list[str]:
 
 
 def render_notes(version: str, *, date: str, level: str, themes: list[str],
-                 headline: str | None, commits: list[dict], next_content: str | None = None) -> str:
+                 headline: str | None, commits: list[dict], next_content: str | None = None,
+                 commit_count: int | None = None) -> str:
     from release_next import RELEASE_HIGHLIGHTS, parse_existing_draft
 
     del date, level, themes
+    # The true number of commits in the release range. `commits` is only the bounded
+    # sample the context fetched (--limit-commits), so it must not be reported as the count.
+    total_commits = commit_count if commit_count is not None else len(commits)
     feat_commits = [c for c in commits if _public_kind(str(c.get("subject", ""))) == "feat"]
     fix_commits = [c for c in commits if _public_kind(str(c.get("subject", ""))) == "fix"]
     other_commits = [c for c in commits if _public_kind(str(c.get("subject", ""))) not in {"feat", "fix"}]
@@ -493,6 +511,7 @@ def render_notes(version: str, *, date: str, level: str, themes: list[str],
         ("Engineering quality and evidence", "maintenance updates", _process_section_commits(other_commits)),
     ]
     sections = [section for section in sections if section[2]]
+    curated_count = sum(1 for _, _, items in sections for it in items if it.startswith("- "))
     title = f"# fak v{version}"
     if headline:
         title += f": {ascii_clean(headline).strip()}"
@@ -519,14 +538,15 @@ def render_notes(version: str, *, date: str, level: str, themes: list[str],
     lines.extend([
         "Run this command to install or update Fak.", "",
         "```bash", "go install github.com/anthony-chaudhary/fak/cmd/fak@latest", "```", "",
-        "## Release facts", "", f"- Version: `{version}`", f"- Commit count: {len(commits)}", "",
+        "## Release facts", "", f"- Version: `{version}`",
+        f"- Commit count: {total_commits} ({curated_count} curated entries in the change list)", "",
     ])
     if sections:
         lines.extend(["<details>", "<summary>Full change list</summary>", ""])
         for heading, _, items in sections:
             lines.extend([f"## {heading}", "", *items, ""])
         lines.extend(["</details>", ""])
-    return "\n".join(lines)
+    return "\n".join(strip_provenance_trailers(line) for line in lines)
 
 
 def notes_quality_errors(text: str, version: str) -> list[str]:
@@ -541,7 +561,7 @@ def notes_quality_errors(text: str, version: str) -> list[str]:
             errors.append(f"missing required public-notes element: {token}")
     if "Automatic " in text and "commit(s)" in text:
         errors.append("automatic commit-count boilerplate is not a meaningful summary")
-    if re.search(r"\(fak [^)]+\)", text):
+    if re.search(r"\((?:fak-private|fak) [^)]+\)", text) or INTERNAL_TICKET_RE.search(text):
         errors.append("internal commit trailers leaked into public notes")
     return errors
 
@@ -794,6 +814,7 @@ def build_plan(root: Path, *, version: str | None, level: str | None,
         headline=headline,
         commits=context.get("commits_since_tag") or [],
         next_content=next_content,
+        commit_count=context.get("commits_since_tag_count"),
     )
     if manifest_envelope:
         notes_preview = append_manifest_notes(notes_preview, manifest_envelope)

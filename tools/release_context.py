@@ -193,6 +193,13 @@ def unreachable_newer_tags(reachable_tag: str | None) -> list[str]:
     return out
 
 
+def commits_count_since(tag: str | None) -> int | None:
+    """Exact number of commits in the release range, independent of any --limit-commits sample."""
+    rng = [f"{tag}..HEAD"] if tag else ["HEAD"]
+    raw = run(["git", "rev-list", "--count", *rng]).strip()
+    return int(raw) if raw.isdigit() else None
+
+
 def commits_since(tag: str | None, limit: int) -> list[dict]:
     fmt = "COMMIT\x1f%h\x1f%s"
     rng = [f"{tag}..HEAD"] if tag else []
@@ -700,6 +707,7 @@ def main() -> int:
         "latest_any_tag": any_tag,
         "unreachable_newer_tags": unreachable_newer_tags(tag),
         "commits_since_tag": commits,
+        "commits_since_tag_count": commits_count_since(tag),
         "files_touched_since_tag": [] if args.no_diff_stat else files_touched(tag),
         "clean_tree": len(status) == 0,
         "modified": modified,

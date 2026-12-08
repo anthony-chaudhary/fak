@@ -154,6 +154,46 @@ class ReleaseCutTest(unittest.TestCase):
         self.assertTrue(any("boilerplate" in error for error in errors))
         self.assertTrue(any("trailers" in error for error in errors))
 
+    def test_render_notes_strips_private_provenance_trailers(self) -> None:
+        rc = load()
+        text = rc.render_notes(
+            "0.64.0", date="2026-12-08", level="minor", themes=[],
+            headline="Release", commits=[
+                {"subject": "fix(audit): reap TTL-less leases (fak-private cifast-C13)"},
+                {"subject": "chore(gates): retire python gates (cifast C1)"},
+                {"subject": "feat(tools): add release preview (fak tools)"},
+            ])
+        self.assertNotIn("fak-private", text)
+        self.assertNotIn("cifast", text.lower())
+        self.assertNotIn("(fak tools)", text)
+        self.assertIn("Reap TTL-less leases.", text)
+        self.assertIn("Retire python gates.", text)
+        self.assertEqual(rc.notes_quality_errors(text, "0.64.0"), [])
+
+    def test_render_notes_reports_true_commit_count_not_sample_size(self) -> None:
+        rc = load()
+        sample = [{"subject": f"feat(pkg{i}): add item {i}"} for i in range(3)]
+        text = rc.render_notes(
+            "0.64.0", date="2026-12-08", level="minor", themes=[],
+            headline=None, commits=sample, commit_count=416)
+        self.assertIn("- Commit count: 416 (3 curated entries in the change list)", text)
+        self.assertNotIn("- Commit count: 3\n", text)
+
+    def test_render_notes_commit_count_defaults_to_sample_length(self) -> None:
+        rc = load()
+        sample = [{"subject": "feat(tools): add one"}, {"subject": "fix(tools): fix two"}]
+        text = rc.render_notes(
+            "0.64.0", date="2026-12-08", level="minor", themes=[],
+            headline=None, commits=sample)
+        self.assertIn("- Commit count: 2 (2 curated entries in the change list)", text)
+
+    def test_notes_quality_gate_rejects_fak_private_and_cifast_trailers(self) -> None:
+        rc = load()
+        base = "# fak v0.64.0\n\n## Upgrade\n\n`0.64.0`\n"
+        for leak in ("- Done thing (fak-private cifast-C13).", "- Done thing (cifast C1)."):
+            errors = rc.notes_quality_errors(base + leak + "\n", "0.64.0")
+            self.assertTrue(any("trailers" in error for error in errors), leak)
+
     def test_append_promotion_notes_records_source_range(self) -> None:
         rc = load()
         witness = rc.promotion_witness_from_env({
