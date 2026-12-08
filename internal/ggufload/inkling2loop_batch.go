@@ -68,6 +68,13 @@ type inkling2Batch struct {
 	// store is the cohorts' cross-request prefix store, nil when it is off
 	store *inkling2PrefixStore
 
+	cascade   compute.Inkling2CascadeDevice
+	cascadeOn bool
+	prefLen   int
+	sufCap    int
+	prefKC    []ink2Ref
+	prefVC    []ink2Ref
+
 	// capC and capCtx are the shape the arenas were sized for; owned are the arenas
 	owned        []compute.Tensor
 	capC, capCtx int
@@ -96,14 +103,50 @@ func inkling2BatchSeqOps(be any, lookup func(string) (string, bool)) compute.Ink
 	return d
 }
 
+func inkling2SwarmCascade(lookup func(string) (string, bool)) bool {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	v, ok := lookup("FAK_INKLING2_SWARM_CASCADE")
+	return ok && strings.TrimSpace(v) == "1"
+}
+
+func inkling2MaxBatch(lookup func(string) (string, bool)) int {
+	if lookup == nil {
+		lookup = os.LookupEnv
+	}
+	maxCap := Inkling2LoopMaxBatch
+	if inkling2SwarmCascade(lookup) {
+		maxCap = 512
+	}
+	v, ok := lookup("FAK_INKLING2_MAX_BATCH")
+	if !ok {
+		return Inkling2LoopMaxBatch
+	}
+	n, err := strconv.Atoi(strings.TrimSpace(v))
+	if err != nil || n < 1 {
+		return Inkling2LoopMaxBatch
+	}
+	return min(n, maxCap)
+}
+
 // newInkling2Batch binds the weights and builds the state of one C x ctx cohort whose
 // longest prompt is longest tokens.
 func newInkling2Batch(m *Inkling2LoopModel, be compute.Backend, C, ctx, longest int) (*inkling2Batch, error) {
+	return newInkling2BatchWithPrefix(m, be, C, ctx, longest, 0)
+}
+
+func newInkling2BatchWithPrefix(m *Inkling2LoopModel, be compute.Backend, C, ctx, longest, prefLen int) (*inkling2Batch, error) {
 	s, err := newInkling2BatchResident(m, be)
 	if err != nil {
 		return nil, err
 	}
-	b, err := newInkling2BatchState(s, C, ctx, inkling2CohortChunk(s.chunkWanted, longest))
+	s.cascadePrefLen = prefLen
+	limit := 0
+	if _, ok := be.(compute.Inkling2CascadeDevice); ok && inkling2SwarmCascade(s.batchLookup) && prefLen > 0 {
+		limit = ctx
+	}
+	b, err := newInkling2BatchStateLimit(s, C, ctx, inkling2CohortChunk(s.chunkWanted, longest), limit)
 	if err != nil {
 		s.close()
 		inkling2TrimIdle(be)
@@ -232,8 +275,24 @@ func newInkling2BatchChunkLimit(s *inkling2Resident, C, ctx, chunk, limit int) (
 		b.ks, b.vs = make([]ink2Ref, slots), make([]ink2Ref, slots)
 		b.kvOverflow = b.alloc(1)
 	}
+	if cd, ok := be.(compute.Inkling2CascadeDevice); ok && inkling2SwarmCascade(lookup) && s.cascadePrefLen > 0 && kvMode == Inkling2KVF16 && b.prefillT > 0 {
+		b.cascade = cd
+		b.cascadeOn = true
+		b.prefLen = s.cascadePrefLen
+		b.sufCap = max(1, ctx-b.prefLen)
+		b.prefKC, b.prefVC = make([]ink2Ref, slots), make([]ink2Ref, slots)
+	}
 	maxCap := 0
 	for slot, cap := range caps {
+		if b.cascadeOn {
+			prefCap := b.prefCapFor(slot, cap)
+			pkv := inkling2BatchKVFloats(prefCap*kvDim, kvHalf)
+			b.prefKC[slot], b.prefVC[slot] = b.alloc(pkv), b.alloc(pkv)
+			skv := inkling2BatchKVFloats(C*b.sufCap*kvDim, kvHalf)
+			b.kc[slot], b.vc[slot] = b.alloc(skv), b.alloc(skv)
+			b.hist[slot] = b.alloc(C * b.histStride)
+			continue
+		}
 		maxCap = max(maxCap, cap)
 		switch {
 		case b.kvNVFP4Slot(slot):
@@ -252,8 +311,9 @@ func newInkling2BatchChunkLimit(s *inkling2Resident, C, ctx, chunk, limit int) (
 		}
 		b.hist[slot] = b.alloc(C * b.histStride)
 	}
-	// float64 scores rows per head per sequence, so sequences never serialize on them
-	b.scores = b.alloc(C * 2 * hp.Heads * maxCap)
+	if maxCap > 0 {
+		b.scores = b.alloc(C * 2 * hp.Heads * maxCap)
+	}
 	if b.err != nil {
 		err := b.err
 		b.release()
@@ -439,7 +499,12 @@ func (s *inkling2Resident) batchShapeChunkLimit(C, ctx, chunk, limit int) (inkli
 		sh.scr += 6*64*(q8Cols/4+q8Cols/16) + 6*64
 	}
 	sh.caps = inkling2BatchCaps(hp, s.baseCaps, ctx, sh.prefillT)
-	sh.decodeNeed = inkling2BatchBytesMode(hp, sh.caps, C, sh.keep, sh.scr, kvMode)
+	if _, ok := be.(compute.Inkling2CascadeDevice); ok && inkling2SwarmCascade(lookup) && s.cascadePrefLen > 0 && sh.kvMode == Inkling2KVF16 && sh.prefillT > 0 {
+		sufCap := max(1, ctx-s.cascadePrefLen)
+		sh.decodeNeed = inkling2BatchBytesCascade(hp, sh.caps, C, sh.keep, sh.scr, sh.kvHalf, s.cascadePrefLen, sufCap)
+	} else {
+		sh.decodeNeed = inkling2BatchBytesMode(hp, sh.caps, C, sh.keep, sh.scr, sh.kvMode)
+	}
 	sh.need = sh.decodeNeed
 	if sh.prefillT > C {
 		sh.prefillKeep, sh.prefillScr = s.prefillArenas(sh.prefillT)
@@ -489,7 +554,11 @@ func (b *inkling2Batch) begin(C, ctx int) error {
 	}
 	b.caps = inkling2BatchCaps(hp, s.baseCaps, ctx, b.prefillT)
 	maxCap := 0
-	for _, c := range b.caps {
+	for slot, c := range b.caps {
+		if b.cascadeOn {
+			b.caps[slot] = b.sufCap
+			continue
+		}
 		maxCap = max(maxCap, c)
 	}
 	b.scoreStride = 2 * hp.Heads * maxCap
@@ -810,6 +879,34 @@ func inkling2BatchBytes(hp model.Inkling2LoopHParams, caps []int, C, keep, scr i
 	return inkling2BatchBytesMode(hp, caps, C, keep, scr, mode)
 }
 
+func inkling2PrefCapFor(hp model.Inkling2LoopHParams, slot, localCap, prefLen int) int {
+	if inkling2LocalRing(hp, slot) && localCap > 0 && localCap < prefLen {
+		return localCap
+	}
+	return prefLen
+}
+
+func (b *inkling2Batch) prefCapFor(slot, localCap int) int {
+	return inkling2PrefCapFor(b.s.hp, slot, localCap, b.prefLen)
+}
+
+func inkling2BatchStateBytesCascade(hp model.Inkling2LoopHParams, caps []int, C int, half bool, prefLen, sufCap int) int64 {
+	kvDim := hp.KVHeads * hp.HeadDim
+	hist := int64(inkling2BatchHistStride(hp))
+	var n int64
+	for slot, c := range caps {
+		prefCap := inkling2PrefCapFor(hp, slot, c, prefLen)
+		n += 2*int64(inkling2BatchKVFloats(prefCap*kvDim, half)) +
+			2*int64(inkling2BatchKVFloats(C*sufCap*kvDim, half)) + hist*int64(C)
+	}
+	return 4 * n
+}
+
+func inkling2BatchBytesCascade(hp model.Inkling2LoopHParams, caps []int, C, keep, scr int, half bool, prefLen, sufCap int) int64 {
+	floats := int64(keep) + int64(scr) + int64(C)*int64(hp.Hidden+1+4)
+	return inkling2BatchStateBytesCascade(hp, caps, C, half, prefLen, sufCap) + 4*floats
+}
+
 func inkling2BatchHistStride(hp model.Inkling2LoopHParams) int {
 	return (2*hp.KVHeads*hp.HeadDim + 2*hp.Hidden) * (hp.ConvKernel - 1)
 }
@@ -867,6 +964,9 @@ func inkling2BatchCaps(hp model.Inkling2LoopHParams, local []int, ctx, chunk int
 }
 
 func (b *inkling2Batch) StateBytes() int64 {
+	if b.cascadeOn && b.prefLen > 0 {
+		return inkling2BatchStateBytesCascade(b.s.hp, b.caps, b.C, b.kvHalf, b.prefLen, b.sufCap)
+	}
 	return inkling2BatchStateBytesMode(b.s.hp, b.caps, b.C, b.kvMode)
 }
 

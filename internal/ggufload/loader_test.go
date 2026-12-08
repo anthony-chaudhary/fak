@@ -50,6 +50,7 @@ func TestGGUFLoadMemoryLimitPreserved(t *testing.T) {
 	})
 
 	t.Run("unset limit applies default fraction of host capacity", func(t *testing.T) {
+		t.Setenv("GOMEMLIMIT", "")
 		debug.SetMemoryLimit(math.MaxInt64)
 		defer debug.SetMemoryLimit(origLimit)
 

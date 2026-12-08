@@ -2,6 +2,7 @@ package ggufload
 
 import (
 	"fmt"
+	"math"
 	"strconv"
 	"strings"
 	"sync"
@@ -150,6 +151,38 @@ func (r *ink2PrefillRows) attend(p *ink2Prefill, slot int, l *ink2Layer, q, rel,
 			return
 		}
 		qs, rs := at(q, sg.off*l.wq.rows), at(rel, sg.off*l.rel.rows)
+		if b.cascadeOn && b.prefLen > 0 {
+			prefCap := b.prefCapFor(slot, inkling2BatchCaps(hp, b.s.baseCaps, b.ctx, b.prefillT)[slot])
+			if sg.pos0 < b.prefLen {
+				post, attend := p.pd.Ink2PQKVPost, p.pd.Ink2PAttend
+				if b.half != nil {
+					post, attend = b.half.Ink2PQKVPostHalf, b.half.Ink2PAttendHalf
+				}
+				pkc, pvc := b.prefKC[slot], b.prefVC[slot]
+				p.fail(post(qs, rs, at(k, sg.off*kvDim), at(v, sg.off*kvDim), l.qclip, l.relClip, pkc, pvc, ap, prefCap, sg.pos0, sg.n))
+				if p.s.err == nil {
+					p.fail(attend(qs, rs, at(sinks, sg.off*l.sink.rows), l.relBias, pkc, pvc, at(attn, sg.off*qd), ap, extent, window,
+						prefCap, sg.pos0, sg.n))
+				}
+				continue
+			}
+			row := inkling2CohortKVRow(sg.row, b.sufCap, kvDim, b.kvHalf)
+			skc, svc := at(b.kc[slot], row), at(b.vc[slot], row)
+			metaRef := p.tmp(sg.n)
+			metaVals := make([]float32, sg.n)
+			for t := 0; t < sg.n; t++ {
+				metaVals[t] = math.Float32frombits(uint32(int32(sg.pos0 + t)))
+			}
+			p.fail(p.s.dev.Ink2Write(metaRef, metaVals))
+			st := compute.Ink2SeqStrides{Q: l.wq.rows, R: l.rel.rows, K: kvDim, V: kvDim, Sinks: l.sink.rows, Out: qd, Meta: 1}
+			if p.s.err == nil {
+				p.fail(b.cascade.Ink2BQKVPostSuffix(qs, rs, at(k, sg.off*kvDim), at(v, sg.off*kvDim), l.qclip, l.relClip, skc, svc, metaRef, ap, b.prefLen, b.sufCap, nil, st, b.kvHalf, sg.n))
+			}
+			if p.s.err == nil {
+				p.fail(b.cascade.Ink2BCascadeAttend(qs, rs, at(sinks, sg.off*l.sink.rows), l.relBias, b.prefKC[slot], b.prefVC[slot], skc, svc, at(attn, sg.off*qd), metaRef, ap, extent, window, b.prefLen, prefCap, b.sufCap, st, b.kvHalf, sg.n))
+			}
+			continue
+		}
 		ksIn, vsIn := at(k, sg.off*kvDim), at(v, sg.off*kvDim)
 		sinkIn, attnOut := at(sinks, sg.off*l.sink.rows), at(attn, sg.off*qd)
 		switch {

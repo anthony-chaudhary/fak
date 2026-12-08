@@ -145,6 +145,10 @@ var inkling2FlagRegistry = map[string]inkling2FlagEntry{
 		status:    inkling2FlagAutoDefault,
 		rationale: "Sets host-mapped pinned expert memory budget; auto-probed from available host memory when unset.",
 	},
+	"FAK_INKLING2_MAX_BATCH": {
+		status:    inkling2FlagAutoDefault,
+		rationale: "Caps batch cohort width C; unset or invalid falls back to Inkling2LoopMaxBatch.",
+	},
 	"FAK_INKLING2_MTP_DIR": {
 		status:    inkling2FlagOptInGated,
 		rationale: "Specifies HF snapshot directory holding mtp.safetensors required by DSpark speculative drafting.",
@@ -208,6 +212,10 @@ var inkling2FlagRegistry = map[string]inkling2FlagEntry{
 	"FAK_INKLING2_SPEC_DRAFT": {
 		status:    inkling2FlagAutoDefault,
 		rationale: "Selects speculative draft source (lookup/dspark/dflash2/auto); unset uses model default or auto.",
+	},
+	"FAK_INKLING2_SWARM_CASCADE": {
+		status:    inkling2FlagOptInGated,
+		rationale: "=1 enables zero-copy shared-prefix cascade attention for F16 KV cohort prefill; not bit-identical to baseline (N=104 parity 82-98% rows).",
 	},
 	"FAK_INKLING2_UPLOAD_READAHEAD_MB": {
 		status:    inkling2FlagAutoDefault,

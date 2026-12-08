@@ -535,7 +535,8 @@ func (bt *Inkling2LoopCohorts) Split(positions []int) ([][]int, error) {
 	for _, n := range positions {
 		longest = max(longest, n)
 	}
-	if len(positions) <= Inkling2LoopMaxBatch && fits(len(positions), longest) {
+	maxBatch := inkling2MaxBatch(bt.env())
+	if len(positions) <= maxBatch && fits(len(positions), longest) {
 		return [][]int{all}, nil
 	}
 	order := append([]int(nil), all...)
@@ -543,7 +544,7 @@ func (bt *Inkling2LoopCohorts) Split(positions []int) ([][]int, error) {
 	var groups [][]int
 	group := []int{order[0]}
 	for _, i := range order[1:] {
-		if len(group) < Inkling2LoopMaxBatch && fits(len(group)+1, positions[i]) {
+		if len(group) < maxBatch && fits(len(group)+1, positions[i]) {
 			group = append(group, i)
 			continue
 		}
@@ -653,8 +654,9 @@ func (bt *Inkling2LoopCohorts) GenerateAdmitting(reqs []Inkling2LoopBatchRequest
 	if bt.store != nil {
 		least = 1
 	}
-	if len(reqs) < least || len(reqs) > Inkling2LoopMaxBatch {
-		return nil, fmt.Errorf("inkling2 batch stream: cohort size %d outside %d..%d", len(reqs), least, Inkling2LoopMaxBatch)
+	maxBatch := inkling2MaxBatch(bt.env())
+	if len(reqs) < least || len(reqs) > maxBatch {
+		return nil, fmt.Errorf("inkling2 batch stream: cohort size %d outside %d..%d", len(reqs), least, maxBatch)
 	}
 	for i, req := range reqs {
 		if len(req.Prompt) == 0 || req.MaxTokens <= 0 || req.Emit == nil {

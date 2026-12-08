@@ -1285,6 +1285,7 @@ __global__ void __launch_bounds__(INK2_ATT_THREADS) k_ink2_attend(const float *q
 }
 
 #include "inkling2_attend_split.cuh"
+#include "inkling2_attend_cascade.cuh"
 
 __global__ void k_ink2_sigmoid_mul(float *x, const float *gate, int n) {
   ink2_pdl_enter();
@@ -2172,6 +2173,88 @@ extern "C" int fcuda_ink2_attend_fp8_seq(const float *q, const float *r, const f
                                          vscale);
 }
 
+extern "C" int fcuda_ink2_qkv_post_suffix_seq(float *q, float *r, const float *k, const float *v, const float *qclip,
+                                              const float *rclip, float *sufKC, float *sufVC, const float *meta,
+                                              int heads, int kvHeads, int headDim, int relLen, float qkClip,
+                                              float relClip, float eps, int global, float alpha, float floorTok,
+                                              int prefLen, int sufCap, const float *const *conv, float kNorm,
+                                              float vNorm, int kn, int kvHalf, const long long *st, int C) {
+  if (headDim < 1 || headDim > 32 * INK2_KV_REGS || kvHeads < 1 || heads < 1 || sufCap < 1 || C < 1 || C > 65535)
+    return (int)cudaErrorInvalidValue;
+  Ink2KVConv cv = {};
+  if (conv) {
+    cv.w[0] = conv[0];
+    cv.w[1] = conv[1];
+    cv.dyn[0] = conv[2];
+    cv.dyn[1] = conv[3];
+    cv.hist[0] = (float *)conv[4];
+    cv.hist[1] = (float *)conv[5];
+    cv.norm[0] = kNorm;
+    cv.norm[1] = vNorm;
+    cv.kn = kn;
+    cv.on = 1;
+  }
+  const Ink2Seq sq = ink2_seq_strides(st);
+  const dim3 blocks(heads + 2 * kvHeads, C);
+  if (kvHalf) {
+    FCUDA_TS("k_ink2_qkv_post_suffix", blocks, k_ink2_qkv_post_suffix<__half><<<blocks, 32, 0, g_stream>>>(
+        q, r, k, v, qclip, rclip, (__half *)sufKC, (__half *)sufVC, meta, heads, kvHeads, headDim, relLen, qkClip,
+        relClip, eps, global, alpha, floorTok, prefLen, sufCap, cv, sq));
+    return ink2_last_error();
+  }
+  FCUDA_TS("k_ink2_qkv_post_suffix", blocks, k_ink2_qkv_post_suffix<float><<<blocks, 32, 0, g_stream>>>(
+      q, r, k, v, qclip, rclip, sufKC, sufVC, meta, heads, kvHeads, headDim, relLen, qkClip, relClip, eps, global,
+      alpha, floorTok, prefLen, sufCap, cv, sq));
+  return ink2_last_error();
+}
+
+static float *g_cascade_part_out = nullptr;
+static float *g_cascade_part_ml = nullptr;
+static size_t g_cascade_part_cap = 0;
+
+extern "C" int fcuda_ink2_attend_cascade_seq(const float *q, const float *r, const float *sinks, const float *relBias,
+                                             const float *prefKC, const float *prefVC, const float *sufKC,
+                                             const float *sufVC, float *out, const float *meta, int heads, int kvHeads,
+                                             int headDim, int relLen, int extent, int window, int prefLen,
+                                             int prefCap, int sufCap, float scale, int kvHalf, const long long *st,
+                                             int C) {
+  if (headDim < 1 || headDim > 256 || relLen > 64 || kvHeads < 1 || heads < 1 || prefCap < 1 || sufCap < 1 ||
+      C < 1 || C > 65535)
+    return (int)cudaErrorInvalidValue;
+  const int nSplits = (prefLen >= 512) ? INK2_CASCADE_SPLITS : 1;
+  const size_t needElems = (size_t)C * heads * nSplits;
+  if (needElems > g_cascade_part_cap) {
+    if (g_cascade_part_out) cudaFree(g_cascade_part_out);
+    if (g_cascade_part_ml) cudaFree(g_cascade_part_ml);
+    g_cascade_part_out = nullptr;
+    g_cascade_part_ml = nullptr;
+    g_cascade_part_cap = 0;
+    cudaError_t e = fcuda_alloc_status(cudaMalloc(&g_cascade_part_out, needElems * 256 * sizeof(float)));
+    if (e != cudaSuccess) return (int)e;
+    e = fcuda_alloc_status(cudaMalloc(&g_cascade_part_ml, needElems * 2 * sizeof(float)));
+    if (e != cudaSuccess) return (int)e;
+    g_cascade_part_cap = needElems;
+  }
+  const Ink2Seq sq = ink2_seq_strides(st);
+  const dim3 blocks(heads, (C + INK2_CASCADE_BQ - 1) / INK2_CASCADE_BQ, nSplits);
+  if (kvHalf) {
+    FCUDA_TS("k_ink2_attend_cascade_split", blocks, k_ink2_attend_cascade_split<__half><<<blocks, INK2_CASCADE_WARPS * 32, 0, g_stream>>>(
+        q, r, sinks, relBias, (const __half *)prefKC, (const __half *)prefVC, (const __half *)sufKC,
+        (const __half *)sufVC, g_cascade_part_out, g_cascade_part_ml, meta, heads, kvHeads, headDim, relLen, extent,
+        window, prefLen, prefCap, sufCap, scale, sq, C, nSplits));
+  } else {
+    FCUDA_TS("k_ink2_attend_cascade_split", blocks, k_ink2_attend_cascade_split<float><<<blocks, INK2_CASCADE_WARPS * 32, 0, g_stream>>>(
+        q, r, sinks, relBias, prefKC, prefVC, sufKC, sufVC, g_cascade_part_out, g_cascade_part_ml, meta, heads,
+        kvHeads, headDim, relLen, extent, window, prefLen, prefCap, sufCap, scale, sq, C, nSplits));
+  }
+  if (cudaGetLastError() != cudaSuccess) return ink2_last_error();
+  const dim3 rblocks(heads, C);
+  FCUDA_TS("k_ink2_attend_cascade_reduce", rblocks, k_ink2_attend_cascade_reduce<<<rblocks, headDim, 0, g_stream>>>(
+      g_cascade_part_out, g_cascade_part_ml, out, heads, headDim, nSplits, sq.out, C));
+  return ink2_last_error();
+}
+
+// fcuda_ink2_attend_fp8 attends over OCP E4M3FN kcache/vcache with per-(token, kvHead) F32 scales.
 extern "C" int fcuda_ink2_attend_fp8(const float *q, const float *r, const float *sinks, const float *relBias,
                                      const uint8_t *kcache, const uint8_t *vcache, const float *kscale,
                                      const float *vscale, double *scores, float *out, const float *meta, int heads,

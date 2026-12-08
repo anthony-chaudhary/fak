@@ -114,3 +114,44 @@ func TestInkling2ExpertLRUBatchTwoStreamPrefetchPlanner(t *testing.T) {
 		t.Fatalf("expected (nil, nil) after final layer, got (%+v, %v)", lastPlan, err)
 	}
 }
+
+// fak-test:runtime fast est=2ms
+func TestInkling2ExpertLRUWavesHighC(t *testing.T) {
+	const (
+		numExperts = 384
+		slots      = 73
+		swarmC     = 128
+		topK       = 8
+	)
+	lru := newInk2ExpertLRU(numExperts, slots)
+	ids := make([]int32, 0, swarmC*topK)
+	for c := 0; c < swarmC; c++ {
+		for k := 0; k < topK; k++ {
+			ids = append(ids, int32((c*3+k*17)%numExperts))
+		}
+	}
+	waves, refills, err := lru.accessBatchWaves(ids)
+	if err != nil {
+		t.Fatalf("accessBatchWaves failed: %v", err)
+	}
+	if len(waves) < 2 {
+		t.Fatalf("expected multiple waves for >%d unique experts, got %d", slots, len(waves))
+	}
+	if len(refills[0]) != 0 {
+		t.Fatalf("expected 0 refills in Wave 0 (all 73 initial slots resident), got %d", len(refills[0]))
+	}
+	seen := make(map[int32]bool)
+	for wi, w := range waves {
+		if len(w) > slots {
+			t.Fatalf("wave %d len=%d > slots=%d", wi, len(w), slots)
+		}
+		for _, id := range w {
+			seen[id] = true
+		}
+	}
+	for _, id := range dedupRoutedExpertIDs(ids) {
+		if !seen[id] {
+			t.Fatalf("expert %d missing from waves", id)
+		}
+	}
+}

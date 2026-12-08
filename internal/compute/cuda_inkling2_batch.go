@@ -106,3 +106,38 @@ func (c *cudaBackend) Ink2PMatMulRows(w Tensor, x, y Ink2Ref, T int) error {
 	return ink2Status("rows matmul q8_0", C.fcuda_q8_matmul_rows_f32((*C.int8_t)(wb.ptr), (*C.float)(wb.scales), c.ink2F(x), c.ink2F(y),
 		C.int(w.Shape[0]), C.int(w.Shape[1]), C.int(T), C.int(w.Quant.Block)))
 }
+
+var _ Inkling2CascadeDevice = (*cudaBackend)(nil)
+
+func (c *cudaBackend) Ink2BQKVPostSuffix(q, r, k, v, qclip, rclip, sufKC, sufVC, meta Ink2Ref, p Ink2AttnParams, prefLen, sufCap int, cv *Ink2KVConv, st Ink2SeqStrides, kvHalf bool, n int) error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	var conv **C.float
+	var kNorm, vNorm C.float
+	var kn C.int
+	if cv != nil {
+		ptrs := (*[6]*C.float)(C.malloc(C.size_t(6 * unsafe.Sizeof(uintptr(0)))))
+		defer C.free(unsafe.Pointer(ptrs))
+		ptrs[0], ptrs[1], ptrs[2] = c.ink2F(cv.KW), c.ink2F(cv.VW), c.ink2F(cv.KDyn)
+		ptrs[3], ptrs[4], ptrs[5] = c.ink2F(cv.VDyn), c.ink2F(cv.KHist), c.ink2F(cv.VHist)
+		conv = (**C.float)(unsafe.Pointer(ptrs))
+		kNorm, vNorm, kn = C.float(cv.KNorm), C.float(cv.VNorm), C.int(cv.Kn)
+	}
+	sp := ink2Strides(st)
+	defer C.free(unsafe.Pointer(sp))
+	return ink2Status("qkv post suffix seq", C.fcuda_ink2_qkv_post_suffix_seq(c.ink2F(q), c.ink2F(r), c.ink2F(k), c.ink2F(v), c.ink2F(qclip), c.ink2F(rclip),
+		c.ink2F(sufKC), c.ink2F(sufVC), c.ink2F(meta), C.int(p.Heads), C.int(p.KVHeads), C.int(p.HeadDim), C.int(p.RelLen),
+		C.float(p.QKClip), C.float(p.RelClip), C.float(p.Eps), ink2Bool(p.Global), C.float(p.Alpha), C.float(p.Floor),
+		C.int(prefLen), C.int(sufCap), conv, kNorm, vNorm, kn, ink2Bool(kvHalf), sp, C.int(n)))
+}
+
+func (c *cudaBackend) Ink2BCascadeAttend(q, r, sinks, relBias, prefKC, prefVC, sufKC, sufVC, out, meta Ink2Ref, p Ink2AttnParams, extent, window, prefLen, prefCap, sufCap int, st Ink2SeqStrides, kvHalf bool, n int) error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	sp := ink2Strides(st)
+	defer C.free(unsafe.Pointer(sp))
+	return ink2Status("attend cascade seq", C.fcuda_ink2_attend_cascade_seq(c.ink2F(q), c.ink2F(r), c.ink2F(sinks), c.ink2F(relBias),
+		c.ink2F(prefKC), c.ink2F(prefVC), c.ink2F(sufKC), c.ink2F(sufVC), c.ink2F(out), c.ink2F(meta),
+		C.int(p.Heads), C.int(p.KVHeads), C.int(p.HeadDim), C.int(p.RelLen), C.int(extent), C.int(window),
+		C.int(prefLen), C.int(prefCap), C.int(sufCap), C.float(p.Scale), ink2Bool(kvHalf), sp, C.int(n)))
+}

@@ -3,6 +3,7 @@ package ggufload
 import (
 	"fmt"
 	"math"
+	"os"
 	"runtime"
 	"slices"
 	"time"
@@ -165,6 +166,16 @@ func (b *inkling2Batch) layerAttention(slot int, l *ink2Layer, local bool, in [3
 
 func (b *inkling2Batch) dispatchBatchAttention(slot int, l *ink2Layer, q, r, k, v, sinks, attn ink2Ref, ap compute.Ink2AttnParams, extent, window, cap int, cv compute.Ink2KVConv, st compute.Ink2SeqStrides) {
 	s := b.s
+	if b.cascadeOn && b.prefLen > 0 {
+		prefCap := b.prefCapFor(slot, inkling2BatchCaps(s.hp, s.baseCaps, b.capCtx, b.prefillT)[slot])
+		if s.err == nil {
+			s.fail(b.cascade.Ink2BQKVPostSuffix(q, r, k, v, l.qclip, l.relClip, b.kc[slot], b.vc[slot], b.meta, ap, b.prefLen, b.sufCap, &cv, st, b.kvHalf, b.C))
+		}
+		if s.err == nil {
+			s.fail(b.cascade.Ink2BCascadeAttend(q, r, sinks, l.relBias, b.prefKC[slot], b.prefVC[slot], b.kc[slot], b.vc[slot], attn, b.meta, ap, extent, window, b.prefLen, prefCap, b.sufCap, st, b.kvHalf, b.C))
+		}
+		return
+	}
 	if b.seq != nil {
 		if s.err == nil {
 			switch {
@@ -597,7 +608,15 @@ func inkling2BatchGreedy(m *Inkling2LoopModel, be compute.Backend, prompts [][]i
 		longest = max(longest, len(pr))
 	}
 	st.DeviceTotal, st.FreeBefore, _ = inkling2DeviceFree(be)
-	b, err := newInkling2Batch(m, be, len(prompts), ctx, longest)
+	prefLen := 0
+	if inkling2SwarmCascade(os.LookupEnv) && len(prompts) >= 2 {
+		rows := make([]int, len(prompts))
+		for i := range rows {
+			rows[i] = i
+		}
+		prefLen = SharedPrefixLen(prompts, rows)
+	}
+	b, err := newInkling2BatchWithPrefix(m, be, len(prompts), ctx, longest, prefLen)
 	if err != nil {
 		return nil, st, err
 	}

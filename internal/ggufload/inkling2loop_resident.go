@@ -132,7 +132,8 @@ type inkling2Resident struct {
 	layers []ink2Layer
 	ctrls  []ink2Ctrl
 
-	batchLookup func(string) (string, bool)
+	batchLookup    func(string) (string, bool)
+	cascadePrefLen int
 
 	tokNorm, outNorm, outResQ ink2Ref
 	output                    ink2Mat

@@ -38,7 +38,10 @@ func (b *inkling2Batch) prefillShared(prompts [][]int, end, cursor []int, keep f
 		}
 	}
 	P := SharedPrefixLen(prompts, rows)
-	if P < b.sharedMin {
+	if b.cascadeOn && b.prefLen > 0 {
+		P = min(P, b.prefLen)
+	}
+	if P < b.sharedMin && !(b.cascadeOn && b.prefLen > 0 && P > 0) {
 		return nil
 	}
 	lead := rows[0]
@@ -85,10 +88,12 @@ func (b *inkling2Batch) copyRowState(src, dst int) error {
 	hp := b.s.hp
 	kvDim := hp.KVHeads * hp.HeadDim
 	for slot, cap := range b.caps {
-		n := inkling2CohortKVRow(1, cap, kvDim, b.kvHalf)
-		for _, arena := range []ink2Ref{b.kc[slot], b.vc[slot]} {
-			if err := b.copyFloats(at(arena, src*n), at(arena, dst*n), n); err != nil {
-				return err
+		if !b.cascadeOn {
+			n := inkling2CohortKVRow(1, cap, kvDim, b.kvHalf)
+			for _, arena := range []ink2Ref{b.kc[slot], b.vc[slot]} {
+				if err := b.copyFloats(at(arena, src*n), at(arena, dst*n), n); err != nil {
+					return err
+				}
 			}
 		}
 		if err := b.copyFloats(at(b.hist[slot], src*b.histStride), at(b.hist[slot], dst*b.histStride), b.histStride); err != nil {

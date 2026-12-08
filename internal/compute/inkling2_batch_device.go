@@ -61,3 +61,8 @@ type Inkling2BatchMemory interface {
 	// Ink2PMatMul.
 	Ink2PMatMulRows(w Tensor, x, y Ink2Ref, T int) error
 }
+
+type Inkling2CascadeDevice interface {
+	Ink2BQKVPostSuffix(q, r, k, v, qclip, rclip, sufKC, sufVC, meta Ink2Ref, p Ink2AttnParams, prefLen, sufCap int, cv *Ink2KVConv, st Ink2SeqStrides, kvHalf bool, C int) error
+	Ink2BCascadeAttend(q, r, sinks, relBias, prefKC, prefVC, sufKC, sufVC, out, meta Ink2Ref, p Ink2AttnParams, extent, window, prefLen, prefCap, sufCap int, st Ink2SeqStrides, kvHalf bool, C int) error
+}

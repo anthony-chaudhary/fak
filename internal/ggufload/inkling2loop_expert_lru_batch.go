@@ -229,6 +229,52 @@ func newInk2TwoStreamPlanner(lrus []*ink2ExpertLRU) *ink2TwoStreamPlanner {
 	return &ink2TwoStreamPlanner{lrus: lrus}
 }
 
+func planExpertWaves(l *ink2ExpertLRU, ids []int32) ([][]int32, error) {
+	if l == nil || l.expertLimit <= 0 {
+		return nil, fmt.Errorf("inkling2: LRU pool is uninitialized or has 0 slots")
+	}
+	valid := filterValidUniqueExpertIDs(ids, l.numExperts)
+	if len(valid) == 0 {
+		return nil, nil
+	}
+	if len(valid) <= l.expertLimit {
+		return [][]int32{valid}, nil
+	}
+	var resident, missing []int32
+	for _, eid := range valid {
+		if l.expertIdx[int(eid)] >= 0 {
+			resident = append(resident, eid)
+		} else {
+			missing = append(missing, eid)
+		}
+	}
+	ordered := make([]int32, 0, len(valid))
+	ordered = append(ordered, resident...)
+	ordered = append(ordered, missing...)
+	var waves [][]int32
+	for i := 0; i < len(ordered); i += l.expertLimit {
+		end := min(i+l.expertLimit, len(ordered))
+		waves = append(waves, ordered[i:end])
+	}
+	return waves, nil
+}
+
+func (l *ink2ExpertLRU) accessBatchWaves(ids []int32) ([][]int32, [][]ink2SlotRefill, error) {
+	waves, err := planExpertWaves(l, ids)
+	if err != nil || len(waves) == 0 {
+		return waves, nil, err
+	}
+	out := make([][]ink2SlotRefill, len(waves))
+	for i, w := range waves {
+		refills, err := l.accessBatch(w)
+		if err != nil {
+			return nil, nil, err
+		}
+		out[i] = refills
+	}
+	return waves, out, nil
+}
+
 // planNext returns the L+1 prefetch delta for currentLayer+1, or (nil, nil)
 // when currentLayer is the final layer.
 func (p *ink2TwoStreamPlanner) planNext(currentLayer int, nextIDs []int32) (*ink2PrefetchPlan, error) {
