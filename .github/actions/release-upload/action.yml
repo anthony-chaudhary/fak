@@ -38,11 +38,33 @@ runs:
         WAIT_SECONDS: ${{ inputs.wait-seconds }}
       run: |
         set -euo pipefail
+        # gh cannot infer the repository when the job has no git checkout in cwd
+        # (release-cuda publish job: only dist/ and the tooling sparse checkout), so
+        # pin it to the workflow repository for every gh call below.
+        export GH_REPO="${GH_REPO:-${GITHUB_REPOSITORY:-}}"
+        [ -n "$GH_REPO" ] || unset GH_REPO
+        # probe_release: 0 = visible, 1 = genuinely not found (404), 2 = any other gh
+        # error (repo inference, auth, network); the latter fails fast with gh's stderr.
+        probe_release() {
+          local out
+          if out="$(gh release view "$TAG" 2>&1 >/dev/null)"; then
+            return 0
+          fi
+          if grep -qiE 'release not found|HTTP 404' <<<"$out"; then
+            return 1
+          fi
+          echo "::error::release-upload: gh release view $TAG failed with a non-not-found error (repo=${GH_REPO:-<inferred>}): $out"
+          return 2
+        }
         # The tag push also fires the workflow that creates the release PAGE; wait
         # for it rather than 404ing on "release not found" (issue #369).
         deadline=$(( $(date +%s) + WAIT_SECONDS ))
         polls=0
-        until gh release view "$TAG" >/dev/null 2>&1; do
+        while :; do
+          rc=0
+          probe_release || rc=$?
+          if [ "$rc" -eq 0 ]; then break; fi
+          if [ "$rc" -eq 2 ]; then exit 1; fi
           now="$(date +%s)"
           if [ "$now" -ge "$deadline" ]; then
             echo "::error::release-upload: release page $TAG not visible after ${WAIT_SECONDS}s. Recovery: run 'python tools/release_publish.py --version ${TAG#v} --execute' (tag must be on origin), then re-run this failed job."
