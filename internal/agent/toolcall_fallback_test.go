@@ -4,12 +4,195 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"reflect"
 )
+
+// fak-test:runtime fast est=2ms
+func TestTruncatedToolCallFeedbackWording(t *testing.T) {
+	t.Run("payload_bytes_recorded_before_fragment_cap", func(t *testing.T) {
+		payload := `{"name":"write_file","args":{"content":"` + strings.Repeat("x", 5000)
+		comp := &Completion{
+			FinishReason: "length",
+			Message:      Message{Role: RoleAssistant, Content: "<tool_call>" + payload},
+			Usage:        Usage{CompletionTokens: 8192},
+		}
+		sig, err := TruncatedToolCall(comp)
+		if !errors.Is(err, ErrTruncatedToolCall) {
+			t.Fatalf("err = %v, want ErrTruncatedToolCall", err)
+		}
+		if sig.PayloadBytes != len(payload) {
+			t.Fatalf("PayloadBytes = %d, want full payload %d", sig.PayloadBytes, len(payload))
+		}
+		if len(sig.Fragment) != fragmentCap {
+			t.Fatalf("Fragment = %d bytes, want capped at %d", len(sig.Fragment), fragmentCap)
+		}
+	})
+
+	t.Run("args_heavy_length_splits_and_says_not_repairable", func(t *testing.T) {
+		sig := TruncatedToolCallSignal{ToolName: "write_file", FinishReason: "length", OutputTokens: 8192, PayloadBytes: 20000}
+		fb := sig.Feedback().Content
+		for _, want := range []string{
+			"cut off at the output limit (finish_reason=length) after 8192 tokens",
+			`the "write_file" arguments could not be completed`,
+			"cannot be repaired",
+			"will not be raised",
+			"Split the call into smaller calls",
+		} {
+			if !strings.Contains(fb, want) {
+				t.Fatalf("args-heavy feedback %q lacks %q", fb, want)
+			}
+		}
+	})
+
+	t.Run("args_heavy_when_token_count_unknown", func(t *testing.T) {
+		sig := TruncatedToolCallSignal{FinishReason: "length", PayloadBytes: 40}
+		if fb := sig.Feedback().Content; !strings.Contains(fb, "Split the call into smaller calls") {
+			t.Fatalf("zero-token length feedback %q, want the args-heavy split wording", fb)
+		}
+	})
+
+	t.Run("preamble_heavy_length_sends_call_first", func(t *testing.T) {
+		sig := TruncatedToolCallSignal{ToolName: "Bash", FinishReason: "length", OutputTokens: 256, PayloadBytes: 52}
+		fb := sig.Feedback().Content
+		for _, want := range []string{
+			"cut off at the output limit (finish_reason=length) after 256 tokens",
+			"Much of that budget went to text or reasoning before the call",
+			"Send the tool call first with no preamble",
+		} {
+			if !strings.Contains(fb, want) {
+				t.Fatalf("preamble-heavy feedback %q lacks %q", fb, want)
+			}
+		}
+		if strings.Contains(fb, "Split the call into smaller calls") {
+			t.Fatalf("preamble-heavy feedback %q must not push a split unconditionally", fb)
+		}
+	})
+
+	t.Run("content_filter_is_not_a_size_problem", func(t *testing.T) {
+		// Large output budget and payload: size is irrelevant to a content-filter stop.
+		sig := TruncatedToolCallSignal{ToolName: "write_file", FinishReason: "content_filter", OutputTokens: 256, PayloadBytes: 20000}
+		fb := sig.Feedback().Content
+		for _, want := range []string{
+			"stopped by the provider's content filter (finish_reason=content_filter)",
+			"cannot be repaired",
+			"not an output-size problem",
+			"Do not resend the same content",
+		} {
+			if !strings.Contains(fb, want) {
+				t.Fatalf("content-filter feedback %q lacks %q", fb, want)
+			}
+		}
+		for _, banned := range []string{"Split", "split", "output limit"} {
+			if strings.Contains(fb, banned) {
+				t.Fatalf("content-filter feedback %q must not contain %q", fb, banned)
+			}
+		}
+	})
+}
+
+func TestElideTruncatedToolCall(t *testing.T) {
+	const opener = `<tool_call>{"name": "write_file", "arguments": {"content": "`
+
+	t.Run("long_payload_cut_to_fragment_cap_with_marker", func(t *testing.T) {
+		// The payload starts after the "<tool_call>" opener and includes the JSON prefix.
+		payload := opener[len("<tool_call>"):] + strings.Repeat("a", 5000)
+		head := "Writing the file now.\n<tool_call>"
+		content := head + payload
+		got := elideTruncatedToolCall(content)
+		if !strings.HasPrefix(got, head) {
+			t.Fatalf("preamble and opener not preserved byte-for-byte: %.120q", got)
+		}
+		want := head + payload[:fragmentCap] + "\n[tool call cut off: " + strconv.Itoa(len(payload)-fragmentCap) + " more bytes omitted]"
+		if got != want {
+			t.Fatalf("elided = %d bytes, want %d", len(got), len(want))
+		}
+	})
+
+	t.Run("short_payload_unchanged", func(t *testing.T) {
+		content := opener + strings.Repeat("a", 100)
+		if got := elideTruncatedToolCall(content); got != content {
+			t.Fatalf("short payload changed: %q", got)
+		}
+	})
+
+	t.Run("no_truncated_block_unchanged", func(t *testing.T) {
+		content := "Here is a plain answer with no tool call at all. " + strings.Repeat("z", 3000)
+		if got := elideTruncatedToolCall(content); got != content {
+			t.Fatalf("content without a truncated block changed")
+		}
+	})
+
+	t.Run("multibyte_rune_at_cut_stays_valid_utf8", func(t *testing.T) {
+		// Place a 3-byte rune so the fragmentCap boundary falls inside it.
+		pad := strings.Repeat("a", fragmentCap-1)
+		payload := pad + strings.Repeat("中", 400)
+		content := opener + payload
+		got := elideTruncatedToolCall(content)
+		if !utf8.ValidString(got) {
+			t.Fatalf("elided content is not valid UTF-8")
+		}
+		if !strings.HasSuffix(got, "bytes omitted]") {
+			t.Fatalf("missing omitted-bytes marker: %.80q", got[len(got)-60:])
+		}
+	})
+
+	t.Run("closed_block_then_trailing_prose_unchanged", func(t *testing.T) {
+		// A closed block followed by trailing text is not truncation: the payload closes,
+		// so no block is found and the content is returned unchanged.
+		content := `<tool_call>{"name": "x", "arguments": {"c": "` + strings.Repeat("b", 3000) + `"}}</tool_call>trailing prose`
+		if got := elideTruncatedToolCall(content); got != content {
+			t.Fatalf("closed-then-trailing content changed")
+		}
+	})
+
+	t.Run("bare_json_trailing_newline_elided", func(t *testing.T) {
+		// The bare-JSON payload is trimmed for checks; elision must still cover the whole tail.
+		payload := `{"name": "write_file", "args": {"c": "` + strings.Repeat("a", 3000)
+		content := payload + "\n"
+		got := elideTruncatedToolCall(content)
+		want := payload[:fragmentCap] + "\n[tool call cut off: " + strconv.Itoa(len(payload)-fragmentCap+1) + " more bytes omitted]"
+		if got != want {
+			t.Fatalf("bare JSON with trailing newline not elided: got %d bytes, want %d", len(got), len(want))
+		}
+	})
+
+	t.Run("fence_trailing_newline_elided", func(t *testing.T) {
+		head := "Writing now.\n```json\n"
+		body := `{"name": "write_file", "args": {"c": "` + strings.Repeat("a", 3000)
+		content := head + body + "\n"
+		got := elideTruncatedToolCall(content)
+		if !strings.HasPrefix(got, head) {
+			t.Fatalf("fence preamble not preserved: %.80q", got)
+		}
+		if !strings.HasSuffix(got, "bytes omitted]") || len(got) > len(head)+fragmentCap+80 {
+			t.Fatalf("unclosed fence with trailing newline not elided: %d bytes", len(got))
+		}
+	})
+
+	t.Run("closer_literal_inside_payload_elided", func(t *testing.T) {
+		// A closer-like literal inside the payload must not end the elided span early.
+		head := "<tool_call>"
+		payload := `{"name": "write_file", "args": {"c": "see </tool_call here ` + strings.Repeat("a", 3000)
+		content := head + payload
+		got := elideTruncatedToolCall(content)
+		if !strings.HasPrefix(got, head) {
+			t.Fatalf("opener not preserved: %.80q", got)
+		}
+		if !strings.HasSuffix(got, "bytes omitted]") || len(got) > len(head)+fragmentCap+80 {
+			t.Fatalf("payload with closer literal not elided: %d bytes", len(got))
+		}
+		sig, err := TruncatedToolCall(&Completion{FinishReason: "length", Message: Message{Role: RoleAssistant, Content: content}, Usage: Usage{CompletionTokens: 8192}})
+		if !errors.Is(err, ErrTruncatedToolCall) || sig.PayloadBytes != len(payload) {
+			t.Fatalf("PayloadBytes = %d (err %v), want full payload %d", sig.PayloadBytes, err, len(payload))
+		}
+	})
+}
 
 // fak-test:runtime fast est=2ms
 func TestLiftTextToolCallsObserver(t *testing.T) {
@@ -1053,9 +1236,11 @@ func TestAgentTruncatedToolCallSignal(t *testing.T) {
 		if !strings.Contains(sig.Fragment, `"command"`) {
 			t.Fatalf("fragment %q lost the partial arguments", sig.Fragment)
 		}
+		// Fixture: 256 tokens against a ~50-byte call, so the budget went to preamble
+		// and reasoning rather than the call itself: the preamble-heavy wording.
 		fb := sig.Feedback()
-		if fb.Role != RoleUser || !strings.Contains(fb.Content, "Split the call") {
-			t.Fatalf("feedback = %+v, want user-role split-the-call instruction", fb)
+		if fb.Role != RoleUser || !strings.Contains(fb.Content, "Send the tool call first with no preamble") {
+			t.Fatalf("feedback = %+v, want user-role preamble-heavy instruction", fb)
 		}
 		// Not a final answer: the lift path fabricates no call from the husk.
 		lifted := LiftTextToolCalls(comp.Message, offered)

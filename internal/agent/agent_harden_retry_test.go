@@ -335,7 +335,7 @@ func TestAgentHardenTruncatedToolCallLoop(t *testing.T) {
 	if !strings.Contains(last.Content, "cut off at the output limit") {
 		t.Fatalf("turn 2 lacks truncation feedback: %+v", last)
 	}
-	if reqs[0].MaxTokens != 64 || reqs[1].MaxTokens != 128 {
-		t.Fatalf("max_tokens = %d then %d, want 64 then 128", reqs[0].MaxTokens, reqs[1].MaxTokens)
+	if reqs[0].MaxTokens != 64 || reqs[1].MaxTokens != 64 {
+		t.Fatalf("max_tokens = %d then %d, want 64 then 64 (retry keeps the cut-off turn's cap)", reqs[0].MaxTokens, reqs[1].MaxTokens)
 	}
 }

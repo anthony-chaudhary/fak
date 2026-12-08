@@ -121,9 +121,8 @@ type armRunner struct {
 	// hard-stop path.
 	lastInfraWrapped error
 	// truncationRetries counts corrective turns spent on the current run of cut-off tool
-	// calls (reset by a parsed one); truncatedCapBoost is the output cap for the next turn.
+	// calls (reset by a parsed one). A retry runs under the same output cap as the cut-off turn.
 	truncationRetries int
-	truncatedCapBoost int
 	// reasoningOnlyStreak counts consecutive reasoning-only turns (empty content, no tool
 	// calls, non-empty reasoning). Up to maxReasoningOnlyRetries of them are nudged back
 	// into the loop; the next one is terminal (ErrNoFinalAnswer). Reset by any other turn.
@@ -443,10 +442,6 @@ func (r *armRunner) beginTurn(ctx context.Context, turn int) (int, bool, error) 
 // response. It returns a closed action so runTurn preserves the original continue,
 // final-answer, and tool-dispatch ordering.
 func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Message, armTurnAction, error) {
-	if r.truncatedCapBoost > 0 && perTurnCap <= 0 {
-		perTurnCap = r.truncatedCapBoost
-	}
-	r.truncatedCapBoost = 0
 	// Boundary directives are spliced in the established steer/redirect/constraint order.
 	beforeDirectives := len(r.messages)
 	r.messages = spliceTurnDirectives(*r.cfg, r.messages)
@@ -541,7 +536,7 @@ func (r *armRunner) requestModel(ctx context.Context, turn, perTurnCap int) (Mes
 		return Message{}, action, herr
 	}
 	if sig, terr := TruncatedToolCall(comp); terr != nil {
-		return r.truncatedToolCall(turn, perTurnCap, asst, sig, terr)
+		return r.truncatedToolCall(turn, asst, sig, terr)
 	}
 	r.messages = append(r.messages, asst)
 	if !isReasoningOnlyTurn(asst) {
@@ -780,10 +775,12 @@ func (r *armRunner) hasTool(name string) bool {
 	return false
 }
 
-// truncatedToolCall handles a turn whose tool call ran out of output budget. The first
-// time it feeds the cut-off back with a larger output cap, which changes the request;
-// a second cut-off stops the arm rather than accepting the fragment as a final answer.
-func (r *armRunner) truncatedToolCall(turn, perTurnCap int, asst Message, sig TruncatedToolCallSignal, cause error) (Message, armTurnAction, error) {
+// truncatedToolCall handles a turn whose tool call ran out of output budget or was stopped
+// by the content filter. The first time it keeps the assistant turn in history with the
+// unrepaired payload elided, then feeds back corrective guidance; the retry runs under the
+// same output cap as the cut-off turn. A second cut-off stops the arm rather than accepting
+// the fragment as a final answer.
+func (r *armRunner) truncatedToolCall(turn int, asst Message, sig TruncatedToolCallSignal, cause error) (Message, armTurnAction, error) {
 	r.metrics.ToolCallTruncations++
 	if r.truncationRetries >= 1 {
 		r.metrics.EndedBy = EndedByToolCallTruncated
@@ -793,33 +790,10 @@ func (r *armRunner) truncatedToolCall(turn, perTurnCap int, asst Message, sig Tr
 		return Message{}, armTurnStop, fmt.Errorf("%s arm turn %d: %w", r.metrics.Arm, turn+1, cause)
 	}
 	r.truncationRetries++
-	// A positive perTurnCap is the budget gate's grant, which must not be exceeded; only a
-	// turn that ran under the provider's own default cap gets a larger one.
-	if perTurnCap <= 0 && sig.OutputTokens > 0 {
-		r.truncatedCapBoost = truncationRetryCapBoost(sig.OutputTokens)
-	}
+	asst.Content = elideTruncatedToolCall(asst.Content)
 	r.messages = append(r.messages, asst, sig.Feedback())
 	r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Tool: sig.ToolName, Reason: "TOOL_CALL_TRUNCATED"})
 	return Message{}, armTurnContinue, nil
-}
-
-// truncationRetryBoostCeiling bounds the output cap a cut-off tool call is retried under.
-// The provider default is 8192; doubling past it (16384) let a raw tool-call retry stall for
-// over 230s on Inkling-2-Mini, so growth stops at the ceiling and split calls carry the retry.
-const truncationRetryBoostCeiling = 8192
-
-// truncationRetryCapBoost returns the output cap for retrying a cut-off tool call: twice the
-// cut-off size, clamped to truncationRetryBoostCeiling. It returns 0 (no boost) when the clamp
-// leaves no growth, so the retry keeps the provider default cap.
-func truncationRetryCapBoost(outputTokens int) int {
-	boost := outputTokens * 2
-	if boost > truncationRetryBoostCeiling {
-		boost = truncationRetryBoostCeiling
-	}
-	if boost <= outputTokens {
-		return 0
-	}
-	return boost
 }
 
 // isReasoningOnlyTurn reports a turn that produced reasoning but no content and no tool

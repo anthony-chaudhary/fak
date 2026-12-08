@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/strictjson"
@@ -855,12 +856,14 @@ const fragmentCap = 1024
 // on a completion that ended in an output-limit finish. ToolName is best
 // effort ("" when the partial payload names no tool), FinishReason is
 // normalized to "length" or "content_filter", Fragment is the raw partial
-// payload capped at fragmentCap bytes, and OutputTokens is the provider-reported
+// payload capped at fragmentCap bytes, PayloadBytes is the length of the full
+// unclosed payload before that cap, and OutputTokens is the provider-reported
 // completion token count when available (0 otherwise).
 type TruncatedToolCallSignal struct {
 	ToolName     string
 	FinishReason string
 	Fragment     string
+	PayloadBytes int
 	OutputTokens int
 }
 
@@ -903,28 +906,94 @@ func TruncatedToolCall(comp *Completion) (TruncatedToolCallSignal, error) {
 		ToolName:     block.name,
 		FinishReason: finish,
 		Fragment:     capFragment(block.payload),
+		PayloadBytes: len(content) - block.start,
 		OutputTokens: comp.Usage.CompletionTokens,
 	}, ErrTruncatedToolCall
 }
 
+// truncationCause is the closed classification that selects the corrective
+// wording for an unrepaired truncated call.
+type truncationCause int
+
+const (
+	// truncationPreambleHeavy: an output-limit cut where the call itself is a
+	// small part of the budget, so the tokens went to text or reasoning first.
+	truncationPreambleHeavy truncationCause = iota
+	// truncationArgsHeavy: an output-limit cut where the call is roughly half or
+	// more of the budget (about 4 bytes per token), so it must be split.
+	truncationArgsHeavy
+	// truncationContentFilter: the provider stopped the call for content, not size.
+	truncationContentFilter
+)
+
+// classifyTruncation picks the feedback class for a signal. A content-filter stop
+// is never a size problem. For a length stop, the call is args-heavy when it has no
+// token count or its payload is at least twice the token budget in bytes.
+func classifyTruncation(s TruncatedToolCallSignal) truncationCause {
+	if s.FinishReason == "content_filter" {
+		return truncationContentFilter
+	}
+	if s.OutputTokens == 0 || s.PayloadBytes >= 2*s.OutputTokens {
+		return truncationArgsHeavy
+	}
+	return truncationPreambleHeavy
+}
+
 // Feedback renders the synthetic input fed back to the model instead of
-// treating the truncated turn as a final answer: the call was cut off at the
-// output limit, its arguments cannot be completed, and the work must be split
-// into smaller calls. The wording is fixed (closed contract); only the
-// recovered tool name and token count vary.
+// treating the truncated turn as a final answer. The wording is closed: one of
+// three fixed texts is chosen by classifyTruncation, and only the recovered tool
+// name and token count vary.
 func (s TruncatedToolCallSignal) Feedback() Message {
+	cause := classifyTruncation(s)
 	var b strings.Builder
-	b.WriteString("Your tool call was cut off at the output limit (finish_reason=")
-	b.WriteString(s.FinishReason)
-	b.WriteString(")")
-	if s.OutputTokens > 0 {
-		fmt.Fprintf(&b, " after %d tokens", s.OutputTokens)
+	if cause == truncationContentFilter {
+		b.WriteString("Your tool call was stopped by the provider's content filter (finish_reason=content_filter)")
+	} else {
+		b.WriteString("Your tool call was cut off at the output limit (finish_reason=")
+		b.WriteString(s.FinishReason)
+		b.WriteString(")")
+		if s.OutputTokens > 0 {
+			fmt.Fprintf(&b, " after %d tokens", s.OutputTokens)
+		}
 	}
 	if s.ToolName != "" {
 		fmt.Fprintf(&b, "; the %q arguments could not be completed", s.ToolName)
 	}
-	b.WriteString(". They cannot be repaired. Split the call into smaller calls and retry.")
+	switch cause {
+	case truncationContentFilter:
+		b.WriteString(". They cannot be repaired. This is not an output-size problem. Do not resend the same content: change it or take a different step.")
+	case truncationArgsHeavy:
+		b.WriteString(". They cannot be repaired, and the output limit will not be raised, so resending the same call will be cut off again. Split the call into smaller calls: send the first part of a large file or edit now and the rest in follow-up calls, each well under the limit.")
+	default:
+		b.WriteString(". They cannot be repaired. Much of that budget went to text or reasoning before the call. Send the tool call first with no preamble, and split it only if it is still too large.")
+	}
 	return Message{Role: RoleUser, Content: b.String()}
+}
+
+// truncationMarkerFmt states how many payload bytes elideTruncatedToolCall dropped.
+const truncationMarkerFmt = "\n[tool call cut off: %d more bytes omitted]"
+
+// elideTruncatedToolCall shortens the unrepaired tail of content so the retry does
+// not replay a dead cut-off call in full. The tail runs from the payload start to
+// end of content, including any trailing whitespace and any closer-like literal
+// inside the payload. It is cut to at most fragmentCap bytes (backed off to a UTF-8
+// rune boundary) and followed by a marker stating the omitted byte count.
+// Everything before the payload is kept byte-for-byte. Content with no truncated
+// block, or a tail no longer than fragmentCap, is returned unchanged.
+func elideTruncatedToolCall(content string) string {
+	block, ok := findTruncatedToolCallBlock(content)
+	if !ok {
+		return content
+	}
+	tail := content[block.start:]
+	if len(tail) <= fragmentCap {
+		return content
+	}
+	keep := fragmentCap
+	for keep > 0 && !utf8.RuneStart(tail[keep]) {
+		keep--
+	}
+	return content[:block.start] + tail[:keep] + fmt.Sprintf(truncationMarkerFmt, len(tail)-keep)
 }
 
 // truncatedBlock is one tool-call span in content that opened but did not
@@ -933,6 +1002,10 @@ func (s TruncatedToolCallSignal) Feedback() Message {
 type truncatedBlock struct {
 	name    string
 	payload string
+	// start is the byte offset in content where the unclosed payload begins; content[start:]
+	// is the full dead tail, which may be longer than payload (a closer-like literal cuts
+	// payload short, and trailing whitespace is trimmed from it).
+	start int
 }
 
 // truncationDialect names one text tool-call dialect's opening marker and the
@@ -986,7 +1059,7 @@ func findTruncatedToolCallBlock(content string) (truncatedBlock, bool) {
 			if name == "" && d.open == inkling2InvokeToolJSON {
 				_, name = inkling2CallHeader(content[:idx])
 			}
-			return truncatedBlock{name: name, payload: payload}, true
+			return truncatedBlock{name: name, payload: payload, start: idx + len(d.open)}, true
 		}
 	}
 	// Qwen antl-style: <function=NAME> opens without a JSON body; a truncated
@@ -1000,22 +1073,22 @@ func findTruncatedToolCallBlock(content string) (truncatedBlock, bool) {
 			if m := qwenFuncOpenNameRe.FindStringSubmatch(payload); m != nil {
 				name = m[1]
 			}
-			return truncatedBlock{name: name, payload: payload}, true
+			return truncatedBlock{name: name, payload: payload, start: idx}, true
 		}
 	}
 	// Unclosed fence: an opening ``` (json/tool_call/bare tag) whose body runs
 	// to end-of-content with no closing fence. fencedJSONRe requires the close,
 	// so the lift path never sees these.
-	if open, body := lastUnclosedFence(content); open >= 0 {
+	if start, body := lastUnclosedFence(content); start >= 0 {
 		if looksLikeToolCallStart(body) && !payloadCloses(body) {
-			return truncatedBlock{name: nameFromPayload(body), payload: body}, true
+			return truncatedBlock{name: nameFromPayload(body), payload: body, start: start}, true
 		}
 	}
 	// Bare JSON: the entire trimmed content is one unterminated object/array.
 	trimmed := strings.TrimSpace(content)
 	if (strings.HasPrefix(trimmed, "{") || strings.HasPrefix(trimmed, "[")) &&
 		looksLikeToolCallStart(trimmed) && !payloadCloses(trimmed) {
-		return truncatedBlock{name: nameFromPayload(trimmed), payload: trimmed}, true
+		return truncatedBlock{name: nameFromPayload(trimmed), payload: trimmed, start: strings.Index(content, trimmed)}, true
 	}
 	return truncatedBlock{}, false
 }
@@ -1081,11 +1154,11 @@ func nameFromPayload(payload string) string {
 	return ""
 }
 
-// lastUnclosedFence returns the index of the last opening ``` fence whose body
-// runs to end-of-content without a closing fence, plus the trimmed body, or
-// (-1, "") when every fence is closed. Fences pair in order, so an odd count
-// means the last one is an opener; only the empty/json/tool_call tags mirror
-// fencedJSONRe.
+// lastUnclosedFence returns the byte offset in content where the body of the last
+// opening ``` fence starts (the body runs to end-of-content without a closing
+// fence), plus the trimmed body, or (-1, "") when every fence is closed. Fences
+// pair in order, so an odd count means the last one is an opener; only the
+// empty/json/tool_call tags mirror fencedJSONRe.
 func lastUnclosedFence(content string) (int, string) {
 	var idxs []int
 	start := 0
@@ -1102,17 +1175,21 @@ func lastUnclosedFence(content string) (int, string) {
 	}
 	open := idxs[len(idxs)-1]
 	rest := content[open+3:]
-	body := rest
+	bodyStart := open + 3
+	raw := rest
 	if nl := strings.IndexByte(rest, '\n'); nl >= 0 {
 		tag := strings.TrimSpace(rest[:nl])
 		if tag != "" && tag != "json" && tag != "tool_call" {
 			return -1, ""
 		}
-		body = rest[nl+1:]
+		raw = rest[nl+1:]
+		bodyStart += nl + 1
 	}
-	body = strings.TrimSpace(body)
+	body := strings.TrimSpace(raw)
 	if !strings.HasPrefix(body, "{") && !strings.HasPrefix(body, "[") {
 		return -1, ""
 	}
-	return open, body
+	// body is a substring of raw that starts at its first non-space byte, so the
+	// first match is that offset.
+	return bodyStart + strings.Index(raw, body), body
 }
