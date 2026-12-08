@@ -136,6 +136,9 @@ func runHookMode(stdin io.Reader, stdout, stderr io.Writer, flagMode string, sle
 		LeafDeclarations: leafDeclarationsForWrite(payload, workspaceRoot),
 		SleepThresholdS:  sleepThresholdS,
 		IssueBodyFiles:   issueBodyFilesForCommand(payload, cwd),
+		Cwd:              cwd,
+		RootTreeAllowed:  rootTreeAllowedFromEnv(),
+		RootTreeIgnored:  gitIgnoredPath,
 	}
 	violations := repoguard.EvaluateWithHints(payload.ToolName, payload.ToolInput, workspaceRoot, safeRoots, hints)
 	if len(violations) == 0 {
@@ -340,6 +343,11 @@ func runCheck(command, workspace string, asJSON bool, stdout io.Writer, sleepThr
 	violations = append(violations, repoguard.ClassifyForegroundPowerShellInventory(command)...)
 	violations = append(violations, repoguard.ClassifyGhIssueCreate(command, issueBodyFilesForRawCommand(command, orCwd(workspace)))...)
 	violations = append(violations, repoguard.ClassifySearchHazard(command, ws)...)
+	violations = append(violations, repoguard.ClassifyRootTreeCommand(command, repoguard.Hints{
+		Cwd:             orCwd(workspace),
+		RootTreeAllowed: rootTreeAllowedFromEnv(),
+		RootTreeIgnored: gitIgnoredPath,
+	})...)
 	if violations == nil {
 		violations = []repoguard.Violation{} // marshal as [] (matches the Python --json shape), never null
 	}

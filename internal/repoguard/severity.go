@@ -87,6 +87,7 @@ var defaultSeverity = map[string]Severity{
 	ReasonSearchHazard:                  SeverityWarn,   // a root-level recursive grep is rare and catastrophic (orphaned .worktrees crawl); the Grep-tool hint genuinely helps
 	ReasonUndeclaredLeaf:                SeverityWarn,   // #2082: the declare-it-now hint at edit time beats a refused commit many turns later
 	ReasonMissingProcessCause:           SeverityDeny,
+	ReasonRootTreeWrite:                 SeverityDeny,   // a write into a fleet repo's shared root strands peers' WIP; the lane remedy is the fix, so deny by default (warn mode caps it to advisory)
 }
 
 // DefaultSeverity returns the default severity for a reason. An UNKNOWN reason

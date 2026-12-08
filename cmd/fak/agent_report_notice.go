@@ -3,17 +3,61 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 )
 
+const agentReportFileName = "agent-report.json"
+
+var agentReportStateDir = filepath.Join(".fak", "agent")
+
+func defaultAgentReportPath() string {
+	cwd, err := os.Getwd()
+	if err != nil {
+		return agentReportFileName
+	}
+	if top, ok := gitCheckoutTop(cwd); ok {
+		return filepath.Join(top, agentReportStateDir, agentReportFileName)
+	}
+	return agentReportFileName
+}
+
+func gitCheckoutTop(dir string) (string, bool) {
+	ceilings := gitCeilingDirs()
+	cur := filepath.Clean(dir)
+	for {
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return cur, true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur || ceilings[parent] {
+			return "", false
+		}
+		cur = parent
+	}
+}
+
+func gitCeilingDirs() map[string]bool {
+	set := map[string]bool{}
+	for _, d := range filepath.SplitList(os.Getenv("GIT_CEILING_DIRECTORIES")) {
+		if d != "" {
+			set[filepath.Clean(d)] = true
+		}
+	}
+	return set
+}
+
+func writeAgentReport(path string, data []byte, perm os.FileMode) error {
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return err
+		}
+	}
+	return os.WriteFile(path, data, perm)
+}
+
 // announceAgentReport tells the caller, in plain words, that `fak agent` just
 // left a file behind and exactly where it landed (#5473).
-//
-// The --out default is the bare name "agent-report.json" — a cwd-relative path —
-// so a run drops a file into whatever directory the user's shell happened to be
-// in. The run summary already ends with "report written: <the --out value>", but
-// a bare filename does not say WHICH directory, which is the part a caller needs
-// in order to read the evidence or delete it again.
 //
 // The notice resolves the path to an absolute one and names the flag that
 // redirects it. It goes to stderr on purpose: the report on stdout is a

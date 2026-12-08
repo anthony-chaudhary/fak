@@ -726,7 +726,10 @@ type Hints struct {
 	// (FAK_SLEEP_THRESHOLD_S); 0 means DefaultForegroundSleepThresholdS.
 	SleepThresholdS float64
 	// IssueBodyFiles maps --body-file paths from `gh issue create` to file contents.
-	IssueBodyFiles map[string]string
+	IssueBodyFiles  map[string]string
+	Cwd             string
+	RootTreeAllowed bool
+	RootTreeIgnored func(absPath string) bool
 }
 
 func evaluate(toolName string, toolInput map[string]any, workspaceRoot string, safeRoots []string) []Violation {
@@ -747,6 +750,7 @@ func evaluateWithHints(toolName string, toolInput map[string]any, workspaceRoot 
 		violations = append(violations, classifyInteractive(command)...)
 		violations = append(violations, ClassifyDestructiveGit(command)...)
 		violations = append(violations, classifyWorkspaceCd(command, workspaceRoot)...)
+		violations = append(violations, ClassifyRootTreeCommand(command, hints)...)
 		violations = append(violations, foregroundSleeps(command, toolInput, hints)...)
 		violations = append(violations, classifyForegroundNetworkLoop(command)...)
 		violations = append(violations, ClassifyGhIssueCreate(command, hints.IssueBodyFiles)...)
@@ -770,6 +774,7 @@ func evaluateWithHints(toolName string, toolInput map[string]any, workspaceRoot 
 			fp = stringField(toolInput, "notebook_path")
 		}
 		violations := classifyWritePath(fp, workspaceRoot, safeRoots)
+		violations = append(violations, classifyRootTreeWrite(fp, hints)...)
 		return append(violations, classifyUndeclaredLeaf(fp, workspaceRoot, hints.LeafDeclarations)...)
 	}
 	return nil
@@ -822,11 +827,13 @@ func readPath(m map[string]any) string {
 }
 
 func renderReason(violations []Violation) string {
-	var outOfTree, buildCacheCleans, interactive, sleeps, liveMonitorReads, workspaceCd, networkLoops, undeclaredLeaves, searchHazards, missingProcessCauses []Violation
+	var outOfTree, buildCacheCleans, interactive, sleeps, liveMonitorReads, workspaceCd, networkLoops, undeclaredLeaves, searchHazards, missingProcessCauses, rootTree []Violation
 	for _, v := range violations {
 		switch v.Reason {
 		case ReasonBuildCacheCleanRace:
 			buildCacheCleans = append(buildCacheCleans, v)
+		case ReasonRootTreeWrite:
+			rootTree = append(rootTree, v)
 		case ReasonUndeclaredLeaf:
 			undeclaredLeaves = append(undeclaredLeaves, v)
 		case ReasonInteractiveHang:
@@ -877,6 +884,9 @@ func renderReason(violations []Violation) string {
 	}
 	if len(missingProcessCauses) > 0 {
 		blocks = append(blocks, renderMissingProcessCauseReason(missingProcessCauses))
+	}
+	if len(rootTree) > 0 {
+		blocks = append(blocks, renderRootTreeReason(rootTree))
 	}
 	return strings.Join(blocks, " | ")
 }

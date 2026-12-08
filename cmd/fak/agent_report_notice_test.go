@@ -10,25 +10,15 @@ import (
 
 // TestAgentOneShotAnnouncesReportPath is the #5473 witness.
 //
-// A one-shot agent report belongs wherever the caller's shell happens to be.
-// Its --out default is the bare name "agent-report.json", so the run drops a
-// file into that directory. The run summary said only
-// "report written: agent-report.json" — a filename with no directory in it —
-// which is not enough to find or delete the file afterwards.
-//
 // This test pins the stderr notice that names the absolute path actually
 // written plus the flag that redirects it. It FAILS before the fix, where
 // nothing at all reached stderr on the one-shot path.
 func TestAgentOneShotAnnouncesReportPath(t *testing.T) {
 	t.Chdir(t.TempDir())
-	cwd, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
+	want := defaultAgentReportPath()
 
 	stdout, stderr := captureAgentStdio(t, func() { cmdAgentWithMock(nil) })
 
-	want := filepath.Join(cwd, "agent-report.json")
 	if _, err := os.Stat(want); err != nil {
 		t.Fatalf("one-shot agent must write %s: %v", want, err)
 	}
@@ -44,7 +34,7 @@ func TestAgentOneShotAnnouncesReportPath(t *testing.T) {
 	// docs/fak/tutorial.md, examples/agent-ab/EXAMPLE-OUTPUT.md) and is what any
 	// script parses, so the notice has to be additive rather than a rewrite of
 	// the existing line.
-	if !strings.Contains(stdout, "report written: agent-report.json") {
+	if !strings.Contains(stdout, "report written: "+want) {
 		t.Errorf("the stdout run summary must stay byte-identical; got stdout:\n%s", stdout)
 	}
 }

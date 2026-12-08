@@ -103,7 +103,7 @@ func newAgentFlagSet() (*flag.FlagSet, *agentFlags) {
 	af.stream = fs.String("stream", "auto", "(--native) transport for the arm: auto streams when the planner supports it (self-healing a stream-only upstream), on forces the streaming arm, off forces the buffered arm (byte-identical to pre-stream behavior)")
 	af.maxTurns = fs.Int("max-turns", 10, "max model turns per arm")
 	af.gracefulDrain = fs.Bool("graceful-drain", true, "(--native) when the turn cap is reached without a final answer, run one no-tools synthesis turn; with --code-tools the finish protocol also guarantees a non-empty final answer")
-	af.out = fs.String("out", "agent-report.json", "report output path")
+	af.out = fs.String("out", defaultAgentReportPath(), "report output path (default: .fak/agent/agent-report.json under the git checkout, else ./agent-report.json)")
 	af.logOut = fs.String("log", "", "optional path to write the per-call trace log")
 	af.policyPath = fs.String("policy", "", "load the capability floor from a manifest (default: the built-in floor plus bounded repository code tools when enabled; see `fak policy --dump`)")
 	fs.Var(&af.ctxTargets, "ctx-target", "pre-populate Turn-1 context: path[:symbol] (repeatable or comma-separated) injects a bounded symbol slice plus fv1 version into the task")
@@ -823,7 +823,7 @@ func executeAgentMode(af *agentFlags, planner agent.Planner, isRaw, isNative, in
 		if *af.out == "" || *af.out == "-" || *af.out == "stdout" {
 			fmt.Fprintln(os.Stdout, string(data))
 		} else {
-			must(os.WriteFile(*af.out, data, 0o644))
+			must(writeAgentReport(*af.out, data, 0o644))
 			fmt.Fprintln(os.Stdout, metrics.FinalAnswer)
 			announceAgentReport(os.Stderr, *af.out)
 		}
@@ -845,7 +845,7 @@ func executeAgentMode(af *agentFlags, planner agent.Planner, isRaw, isNative, in
 	if auditJournal != nil {
 		_ = auditJournal.Flush()
 	}
-	must(os.WriteFile(*af.out, jsonIndent(res), 0o644))
+	must(writeAgentReport(*af.out, jsonIndent(res), 0o644))
 	agent.PrintReport(os.Stdout, res, trace, *af.out)
 	announceAgentReport(os.Stderr, *af.out)
 }
@@ -884,10 +884,10 @@ func executeNativeAgentMode(af *agentFlags, planner agent.Planner, runOpts []age
 	metrics.FailoverExhausted = agent.PlannerFailoverExhausted(planner)
 	receipt := newNativeAgentReceiptWithError(*af.task, planner.Model(), metrics, err)
 	if err != nil {
-		_ = os.WriteFile(*af.out, jsonIndent(receipt), 0o644)
+		_ = writeAgentReport(*af.out, jsonIndent(receipt), 0o644)
 		mustAgentRun(err)
 	}
-	must(os.WriteFile(*af.out, jsonIndent(receipt), 0o644))
+	must(writeAgentReport(*af.out, jsonIndent(receipt), 0o644))
 	fmt.Fprintln(os.Stdout, metrics.FinalAnswer)
 	announceAgentReport(os.Stderr, *af.out)
 }
