@@ -2,11 +2,32 @@ package modelengine
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net"
+	"strings"
+	"syscall"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
+
+// pdWirePeerClosed reports whether err means the peer closed or reset the
+// socket. Windows reports resets as WSAECONNRESET / "forcibly closed" rather
+// than the POSIX errno, so the message is matched as well.
+func pdWirePeerClosed(err error) bool {
+	if errors.Is(err, io.EOF) || errors.Is(err, syscall.EPIPE) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.ECONNABORTED) {
+		return true
+	}
+	msg := strings.ToLower(err.Error())
+	for _, s := range []string{"broken pipe", "connection reset", "forcibly closed", "connection was aborted", "unexpected eof"} {
+		if strings.Contains(msg, s) {
+			return true
+		}
+	}
+	return false
+}
 
 func TestPDWireRejectsPayloadLengthMismatch(t *testing.T) {
 	m := model.NewSynthetic(SyntheticConfig())
@@ -61,14 +82,25 @@ func TestPDWireRejectsPayloadLengthMismatch(t *testing.T) {
 			if err := json.Unmarshal(ackRaw, &ack); err != nil || !ack.OK {
 				t.Fatalf("unexpected ack: %+v err=%v", ack, err)
 			}
+			// The server rejects a mismatched frame as soon as it reads the
+			// length prefix and closes the socket, so the rest of this
+			// client's payload may hit a peer-closed socket. That close is
+			// the rejection itself; the assertions below still require a
+			// protocol refusal whenever the reply frame reaches us.
 			if err := pdWireWriteFrame(conn, tc.kv, pdWireMaxKVFrameBytes); err != nil {
-				t.Fatalf("write kv: %v", err)
-			}
-			if err := pdWireWriteFrame(conn, tc.logits, pdWireMaxLogitsBytes); err != nil {
-				t.Fatalf("write logits: %v", err)
+				if !pdWirePeerClosed(err) {
+					t.Fatalf("write kv: %v", err)
+				}
+			} else if err := pdWireWriteFrame(conn, tc.logits, pdWireMaxLogitsBytes); err != nil {
+				if !pdWirePeerClosed(err) {
+					t.Fatalf("write logits: %v", err)
+				}
 			}
 			replyRaw, err := pdWireReadFrame(conn, pdWireMaxReplyBytes)
 			if err != nil {
+				if pdWirePeerClosed(err) {
+					return // server refused and closed without a readable reply
+				}
 				t.Fatalf("read reply: %v", err)
 			}
 			var reply pdWireReply
