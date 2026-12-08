@@ -7,7 +7,7 @@ keywords:
   - Guardrails AI comparison
   - NeMo Guardrails comparison
   - Llama Guard comparison
-  - default-deny capability gate
+  - capability gate on the tool-call path
   - fail-open vs fail-closed
   - prompt injection quarantine
   - tool-call boundary
@@ -91,7 +91,7 @@ a result detector that classifies tool output, which sounds like a guardrails va
 the surfaces touch at two points: action-constraint and content-classification. The
 difference is which side owns the guarantee. NeMo's action constraint is expressed in a
 model-mediated flow, so it holds to the extent the flow logic and the LLM behave; fak's is a
-default-deny check in the call path that holds regardless of what the model decides. And
+structural-deny and danger-rule check in the call path that holds regardless of what the model decides (default-deny only under the opt-in fail_closed posture). And
 fak's content classifier is the deliberately non-load-bearing bonus, whereas a guardrails
 library's classifier is its primary, and much more developed, product.
 
@@ -118,7 +118,7 @@ benchmark claim about any competitor.
 The useful architecture is not fak *or* a guardrails library. It is both, in series. You run
 a guardrails library for what it is good at (validate and shape the *content* the model
 produces or consumes) and put `fak serve` on the tool-call path for what it is good at
-(default-deny the *actions*, quarantine poisoned results, verify a claimed "done" from git
+(gate the *actions* with the capability check, default-deny under the opt-in fail_closed posture; quarantine poisoned results, verify a claimed "done" from git
 evidence). fak can sit in front of a model endpoint by pointing clients at fak's base URL (the verified client list is in `docs/integrations/compatibility-matrix.md`; corrected 2026-12-07: the README documents `--base-url` in the reverse direction, and the client-side drop-in was not re-verified in this audit), so
 a guardrails validator on your response objects and fak on your tool boundary do not compete
 for the same seat. A prompt-injection attack that slips past the content classifier still
@@ -137,13 +137,13 @@ floor.
   is the more relevant layer.
 - The novelty here is assembly, not invention. A 29-claim prior-art audit scored 0/29 novel;
   every primitive is established (see [`CLAIMS.md`](../../../CLAIMS.md)). The contribution is
-  putting the default-deny gate at the tool-call checkpoint, not a new algorithm.
+  putting the capability gate at the tool-call checkpoint, not a new algorithm.
 
 ## Honest scope
 
 No market-adoption claim is made here, and no benchmark number is attached to any competitor.
 Each guardrails tool's strength is stated from its own primary docs, and fak's fail-closed
-claim traces to the capability floor in [`CLAIMS.md`](../../../CLAIMS.md) and
+claim (opt-in fail_closed posture) traces to the capability floor in [`CLAIMS.md`](../../../CLAIMS.md) and
 [`SECURITY.md`](../../../SECURITY.md). This is dimension **D — Positioning & comparison** of
 the [concept-popularization epic](../../notes/CONCEPT-POPULARIZATION-EPIC-2026-07-02.md).
 
