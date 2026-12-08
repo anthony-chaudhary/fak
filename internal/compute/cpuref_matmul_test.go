@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"math"
 	"math/rand"
+	"runtime"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/computetrace"
@@ -119,6 +120,52 @@ func TestCPURefMatMulKQuantReadsWeightInPlace(t *testing.T) {
 			t.Errorf("%s BatchedMatMul allocs/op = %v, want <= 3 (output panel + tensor only)", dt, allocs)
 		}
 	}
+}
+
+func cpuRefCallBytes(windows, perWindow int, fn func()) float64 {
+	fn()
+	best := math.Inf(1)
+	for w := 0; w < windows; w++ {
+		var before, after runtime.MemStats
+		runtime.ReadMemStats(&before)
+		for i := 0; i < perWindow; i++ {
+			fn()
+		}
+		runtime.ReadMemStats(&after)
+		if b := float64(after.TotalAlloc-before.TotalAlloc) / float64(perWindow); b < best {
+			best = b
+		}
+	}
+	return best
+}
+
+// fak-test:runtime fast est=1s
+func TestCPURefMatMulByteContract(t *testing.T) {
+	const out, in, p = 64, 512, 2
+	const headerSlack = 256.0
+	be := &cpuBackend{}
+	x := cpuRefBenchX(in)
+	xb := cpuRefBenchX(p * in)
+	matmulCeil := float64((out+q4kSuper)*4) + headerSlack
+	batchedCeil := float64((p*out+q4kSuper)*4) + headerSlack
+	for dt, w := range cpuRefPackedWeights(out, in) {
+		if got := cpuRefCallBytes(4, 3, func() { be.MatMul(w, x) }); got > matmulCeil {
+			t.Errorf("%s MatMul bytes/op = %.0f, want <= %.0f (output row + dequant panel)", dt, got, matmulCeil)
+		}
+		if got := cpuRefCallBytes(4, 3, func() { be.BatchedMatMul(w, xb, p) }); got > batchedCeil {
+			t.Errorf("%s BatchedMatMul bytes/op = %.0f, want <= %.0f (P output rows + dequant panel)", dt, got, batchedCeil)
+		}
+	}
+	raw := make([]byte, out*(in/q4kSuper)*q4kSuperBlock)
+	var sink []byte
+	control := cpuRefCallBytes(4, 3, func() {
+		sink = make([]byte, len(raw))
+		copy(sink, raw)
+	})
+	if control <= matmulCeil {
+		t.Fatalf("negative control weight-copy bytes/op = %.0f does not exceed MatMul ceiling %.0f; the byte contract cannot catch a weight copy", control, matmulCeil)
+	}
+	_ = sink
 }
 
 // fak-test:runtime fast est=1s

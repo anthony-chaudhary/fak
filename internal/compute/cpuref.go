@@ -183,10 +183,6 @@ func (c *cpuBackend) q4kRows(w Tensor, in int) (raw []byte, rowBytes int) {
 	return i8View(c.i8(w)), (in / q4kSuper) * q4kSuperBlock
 }
 
-// cpuRefScratchPool holds the one-super-block (256-weight) dequant panel the k-quant and IQ
-// row dots share, so a MatMul does not allocate it per call.
-var cpuRefScratchPool = sync.Pool{New: func() any { return new([q4kSuper]float32) }}
-
 func (c *cpuBackend) traceMatMul(w, x Tensor, started time.Time) {
 	computetrace.Record(computetrace.Event{Operation: "matmul", Phase: "kernel", Backend: c.Name(), Device: "host", Kernel: w.Dtype.String() + "_matmul", StartedAt: started.UTC(), DurationNS: time.Since(started).Nanoseconds(), TimerDomain: "host_monotonic", Bytes: int64((w.Numel() + x.Numel()) * w.Dtype.Bytes()), Shapes: [][]int{w.Shape, x.Shape}, ProvenanceDigest: computetrace.Digest(c.Name(), w.Dtype.String(), "matmul")})
 }
@@ -239,10 +235,9 @@ func (c *cpuBackend) MatMul(w, x Tensor) Tensor {
 	}
 	out, in := w.Shape[0], w.Shape[1]
 	xf := c.f32(x)
-	y := make([]float32, out)
-	scratch := cpuRefScratchPool.Get().(*[q4kSuper]float32)
-	defer cpuRefScratchPool.Put(scratch)
-	buf := scratch[:]
+	// Output row and dequant panel share one alloc; no pool (race builds drop Puts).
+	slab := make([]float32, out+q4kSuper)
+	y, buf := slab[:out:out], slab[out:]
 	switch w.Dtype {
 	case F32:
 		wf := c.f32(w)
@@ -337,10 +332,8 @@ func (c *cpuBackend) BatchedMatMul(w, X Tensor, P int) Tensor {
 	requireRowMajor("cpu-ref BatchedMatMul", w, X)
 	out, in := w.Shape[0], w.Shape[1]
 	Xf := c.f32(X)
-	Y := make([]float32, P*out)
-	scratch := cpuRefScratchPool.Get().(*[q4kSuper]float32)
-	defer cpuRefScratchPool.Put(scratch)
-	buf := scratch[:]
+	slab := make([]float32, P*out+q4kSuper)
+	Y, buf := slab[:P*out:P*out], slab[P*out:]
 	switch w.Dtype {
 	case F32:
 		wf := c.f32(w)
