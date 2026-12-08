@@ -8,7 +8,7 @@ description: "Latest witnessed hardware benchmarks for fak, highlighting recent 
 fak Benchmarks is the front door for witnessed hardware runs and platform records.
 
 > **TL;DR:**
-> - Active (2026-11-26): RTX 5080 16 GB native CUDA on Inkling-2-Mini hits 122.34 tok/s in-process plain decode (not compared to the fork's HTTP figure), 5,861 tok/s W4A4 prefill, and C4 TTFT of 2,017.61 ms against 3,718.34 ms for `realugbun/llama.cpp` (corrected 2026-12-07: bare multiplier removed).
+> - Active (2026-11-26): 16 GB sm_120 card native CUDA on Inkling-2-Mini hits 122.34 tok/s in-process plain decode (not compared to the fork's HTTP figure), W4A4 prefill of 5,861 tok/s (no committed raw), and C4 TTFT of 2,017.61 ms against 3,718.34 ms for `realugbun/llama.cpp` (corrected 2026-12-07: bare multiplier removed).
 > - Prior-only / historical: Mac M3 Pro (2026-11-24 retired Splash port; pure `internal/metalgemm` pending) and AMD Strix Halo (2026-10-22).
 > - Authority: [BENCHMARK-AUTHORITY.md](../../BENCHMARK-AUTHORITY.md) · Charts: [BENCHMARK-GALLERY.md](../../BENCHMARK-GALLERY.md).
 
@@ -34,7 +34,7 @@ One row per hardware family: the newest committed performance receipt and its cl
 | --- | --- | --- | --- |
 | 2026-11-28 | 96 GB sm_120 & 16 GB sm_120f — Inkling-2-Mini 512K & Batch (`OPT3D`, `C1–C64`) | 59.28 tok/s 512K decode with fp8 KV vs 48.26 tok/s realugbun f16 KV (corrected 2026-12-07: KV dtype mismatch; matched f16 KV fak is 45.12 tok/s; no raw artifact is committed for 59.28, 45.12 or 48.26, so these are unverified); 944.53 tok/s C=16 (superseded; corrected 2026-12-07); 4/4 greedy oracle | [Receipt](published/rtx6000-inkling2-512k-20261128/RESULTS.md) |
 | 2026-11-26 | RTX 5080 16 GB — Inkling-2-Mini v0.60.0 (`C1–C4 <= 16K`, `32K fp8`) | 122.34 tok/s decode; C4 TTFT 2,017.61 ms (vs 3,718.34 ms realugbun); 32K `fp8` KL 0.004225 | [Receipt](published/rtx5080-inkling2-v060/RESULTS.md) |
-| 2026-11-25 | RTX 5080 16 GB — NVFP4 W4A4 CUDA prefill | 5,861.0 tok/s pp512 HTTP vs 3,012.4 realugbun (ratio withdrawn 2026-12-07: "fastest llama.cpp" not established, since the same fork measured 5,106.2 tok/s by llama-bench on 2026-11-22); default on `sm_120f`; KL 0.003728 | [Receipt](published/aegis-inkling2-prefill-nvfp4-w4a4/RESULTS.md) |
+| 2026-11-25 | 16 GB sm_120 card — NVFP4 W4A4 CUDA prefill | 5,861.0 tok/s pp512 HTTP (no committed raw) vs 3,012.4 realugbun (no committed raw; ratio withdrawn 2026-12-07: "fastest llama.cpp" not established, since the same fork measured 5,106.2 tok/s by llama-bench on 2026-11-22); default on `sm_120f`; KL 0.003728 | [Receipt](published/aegis-inkling2-prefill-nvfp4-w4a4/RESULTS.md) |
 | 2026-11-24 | M3 Pro 36 GB — Inkling-2-Mini (historical) | Retired vendored Splash port (40.3 tok/s); pure `internal/metalgemm` receipts pending | [Record](published/m3pro-inkling2-mini-metal/RESULTS.md) |
 
 ## Archive & governance

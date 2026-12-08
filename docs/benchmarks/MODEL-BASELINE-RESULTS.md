@@ -29,7 +29,7 @@ description: "Measures the in-kernel forward pass against HF and llama.cpp on CP
 > *quantized* llama.cpp — the real CPU SOTA. Act 3 closes most of that on llama.cpp's own terms: a
 > Q8_0 lane (the identical quantization llama.cpp's GGUF uses) with a hand-written SIMD
 > int8 kernel. **Decode: fak Q8_0 at 7.7 ms/tok (1 thread) against llama.cpp Q8_0 at 6.9 ms/tok (1 thread, same
-> precision; llama.cpp side from a prior session), and llama.cpp f16 at 10.5 ms/tok (different precision)**
+> precision; llama.cpp side committed in `comparison.json`), and llama.cpp f16 at 10.5 ms/tok (different precision)**
 > (corrected 2026-12-07: the earlier "near-parity", "faster than f16" and "over f32" framing is
 > reduced to these absolute figures). The f32 lane re-measured to 17.6 ms on an idle box. Act 4 then
 > moved the Q8 *prefill* to 146 ms native all-core (the as-found figure is not restated: no committed raw) against llama.cpp Q8_0 at 74.7 ms (1 thread) and 82.9 ms (32 threads)
@@ -263,15 +263,15 @@ its 1-thread number).
 
 | engine | precision | decode ms/tok | prefill-256 ms |
 |---|---|---:|---:|
-| **fak Q8_0 (pure-Go AVX-512/AVX2 int8 SIMD)** | Q8_0 | **7.7** (1t) / 7.8 (all-core; no committed raw) | 932 (1t) / **146** (all-core, idle; `comparison.json`) |
+| **fak Q8_0 (pure-Go AVX-512/AVX2 int8 SIMD)** | Q8_0 | **7.7** (1t) / 7.8 (all-core; `comparison.json`) | 932 (1t) / **146** (all-core, idle; `comparison.json`) |
 | fak f32 (Act-2 optimized) | f32 | 17.6 (all-core, idle; `comparison.json`) | 683 (all-core, idle; `comparison.json`) |
 | llama.cpp | Q8_0 | 6.9 (1t) / 6.0 (32t) | 75 / 83 |
 | llama.cpp | f16 | 10.5 (1t) / 9.2 (32t) | 90 / 89 |
 | llama.cpp | Q4_K_M | 7.1 (1t) / 4.3 (32t) | 92 / 95 |
 
-(corrected 2026-12-07: the Act-3 table is superseded by the idle re-measure in `comparison.json`; llama.cpp f16 and Q4_K_M rows, and fak all-core decode 7.8, have no committed raw; the 9.8 ms, 1699 ms and 267 ms figures came from a contended run and have no committed raw.)
+(corrected 2026-12-07: the Act-3 table is superseded by the idle re-measure in `comparison.json`; the llama.cpp f16 and Q4_K_M decode rows and the fak all-core decode 7.8 are committed in `comparison.json` (`rows`, `q8_parity.fak_q8_decode_allcore_ms`); the llama.cpp prefill rows are committed there too; the 9.8 ms, 1699 ms and 267 ms figures came from a contended run and have no committed raw.)
 
-- **Decode: fak 7.7 vs llama.cpp 6.9 ms/tok at 1 thread, both Q8_0** (same box; no committed run JSON for either side). Least-contended 1-thread sampling reached 7.4–7.7 ms (no committed raw). llama.cpp f16 (10.5 ms/tok) and Q4_K_M (7.1 ms/tok) are different precisions, so they are not a like-for-like comparison. (corrected 2026-12-07: the earlier 3.7 figure over fak's own f32 used the contended 28.6 ms f32 run and is struck; the idle f32 decode is 17.6 ms.) fak's
+- **Decode: fak 7.7 vs llama.cpp 6.9 ms/tok at 1 thread, both Q8_0** (same box; both committed in `experiments/model-baseline/comparison.json` as `q8_parity.fak_q8_decode_1t_ms` 7.750 and `q8_parity.llamacpp_q8_1t_decode_ms` 6.914). Least-contended 1-thread sampling reached 7.4–7.7 ms (no committed raw). llama.cpp f16 (10.5 ms/tok) and Q4_K_M (7.1 ms/tok) are different precisions, so they are not a like-for-like comparison. (corrected 2026-12-07: the earlier 3.7 figure over fak's own f32 used the contended 28.6 ms f32 run and is struck; the idle f32 decode is 17.6 ms.) fak's
   all-core decode (9.8 ms this run) does *not* beat its 1-thread — decode is bandwidth-
   bound, so more cores don't help (and add noise under load); llama.cpp shows the same
   plateau (6.9→6.0 from 1→32t). Honest residual: llama.cpp's *multi-thread* Q8 (6.0) and
@@ -303,7 +303,7 @@ its 1-thread number).
    assembly — it ships in the **same static binary**, no cgo, no FFI, no external process,
    so the in-kernel thesis holds; it is "pure Go" in the sense that matters (one binary,
    the kernel owns the math), just not pure scalar. **Result: single-thread decode
-   88 → 7.2 ms (loaded-box Act-3 run).** (corrected 2026-12-07: superseded; the idle re-measure records 7.75 ms at 1 thread in `comparison.json`. Parity with llama.cpp is not restated here, because it rested on the unbacked 6.9 ms figure.)
+   88 → 7.2 ms (loaded-box Act-3 run).** (corrected 2026-12-07: superseded; the idle re-measure records 7.75 ms at 1 thread in `comparison.json`, against llama.cpp Q8_0 at 6.91 ms at 1 thread (`q8_parity.llamacpp_q8_1t_decode_ms`); the earlier parity claim is not restated.)
 4. **AVX-512 ≈ AVX2 (a profiling finding, not a let-down).** The 512-bit kernel halves the
    MAC instruction count but is only ~3% faster (decode 8.2→7.9 ms and prefill 271→265 ms, no committed raw). Proof
    the kernel is **not** MAC-throughput-bound: decode is bandwidth-bound, prefill is bound
@@ -443,7 +443,7 @@ Prefill is where an optimized engine *should* win big, and does. With all three 
 computing the LM head **only on the last position** (the fair comparison — see
 Verification §2), fak prefill was 10975 ms against HF f32 at 485 ms and llama.cpp at 75 ms (corrected 2026-12-07: the multipliers are removed; see Act 2 and Act 4) at
 P=256. The cause is structural and the profiler names it: fak runs prefill as
-**GEMV-per-token** — it re-streams all 537 MB of weights once *per prompt token*.
+**GEMV-per-token** — it re-streams all 537 MB of weights once *per prompt token* (the 537 MB size has no committed artifact).
 HF/llama.cpp run it as **batched GEMM** — load each weight once, reuse it across all P
 tokens (arithmetic intensity rises with P, the op becomes compute-bound, and the
 optimized kernel's FLOPs win). This is the honest ceiling of the "reference, not serving
@@ -571,7 +571,7 @@ the oracle verifies.
 
 - **SOTA decode: Q8_0 lane (Act 3).** With the Q8_0 SIMD lane — the *same*
   quantization llama.cpp's GGUF uses — fak decodes at **7.7 ms/tok (1-thread) vs llama.cpp
-  Q8_0's 6.9 ms** (same precision, same box; least-contended sampling 7.4–7.7) and
+  Q8_0's 6.9 ms** (same precision, same box; committed as `q8_parity.llamacpp_q8_1t_decode_ms` 6.914 in `comparison.json`; least-contended sampling 7.4–7.7, no committed raw) and
   10.5 ms/tok for llama.cpp f16 (different precision). This is the real CPU SOTA peer, not just the f32 reference.
   fak Q8_0 decode is 7.75 ms/tok at 1 thread, against fak's own f32 at 17.6 ms/tok on all cores
   (`comparison.json`; the two configs use different thread counts, so this is not a same-thread ratio;
