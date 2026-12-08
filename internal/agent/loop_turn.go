@@ -796,11 +796,30 @@ func (r *armRunner) truncatedToolCall(turn, perTurnCap int, asst Message, sig Tr
 	// A positive perTurnCap is the budget gate's grant, which must not be exceeded; only a
 	// turn that ran under the provider's own default cap gets a larger one.
 	if perTurnCap <= 0 && sig.OutputTokens > 0 {
-		r.truncatedCapBoost = sig.OutputTokens * 2
+		r.truncatedCapBoost = truncationRetryCapBoost(sig.OutputTokens)
 	}
 	r.messages = append(r.messages, asst, sig.Feedback())
 	r.cfg.emitProgress(ProgressEvent{Kind: ProgressTurnDone, Turn: turn + 1, Tool: sig.ToolName, Reason: "TOOL_CALL_TRUNCATED"})
 	return Message{}, armTurnContinue, nil
+}
+
+// truncationRetryBoostCeiling bounds the output cap a cut-off tool call is retried under.
+// The provider default is 8192; doubling past it (16384) let a raw tool-call retry stall for
+// over 230s on Inkling-2-Mini, so growth stops at the ceiling and split calls carry the retry.
+const truncationRetryBoostCeiling = 8192
+
+// truncationRetryCapBoost returns the output cap for retrying a cut-off tool call: twice the
+// cut-off size, clamped to truncationRetryBoostCeiling. It returns 0 (no boost) when the clamp
+// leaves no growth, so the retry keeps the provider default cap.
+func truncationRetryCapBoost(outputTokens int) int {
+	boost := outputTokens * 2
+	if boost > truncationRetryBoostCeiling {
+		boost = truncationRetryBoostCeiling
+	}
+	if boost <= outputTokens {
+		return 0
+	}
+	return boost
 }
 
 // isReasoningOnlyTurn reports a turn that produced reasoning but no content and no tool
