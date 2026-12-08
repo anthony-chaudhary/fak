@@ -4,7 +4,7 @@
 > (`IN-KERNEL-MODEL-DESIGN.md`) was waiting for. GPU was **SIMULATED / forbidden to
 > claim**. It now isn't: a modular CUDA backend behind the frozen `compute.Backend` seam
 > runs a real Llama decode forward pass on this box's RTX 4070, **witnessed against the CPU
-> reference**, and — with a reusable CUDA graph — **decodes SmolLM2-135M at 119–120 tok/s (f32)
+> reference**, and — with a reusable CUDA graph — **decodes SmolLM2-135M at 119–120 tok/s (f32, no committed raw)
 > on a model that fits the GPU** (§3b). No same-GPU `llama.cpp` run is committed, so no parity
 > claim is made (corrected 2026-12-07). The numbers in §3b and the `llama.cpp` rows are prose-only
 > with no committed captured output (corrected 2026-12-07). The one honest caveat (the graph path is
@@ -181,8 +181,8 @@ same-GPU `llama.cpp` run exists, so no fak-vs-`llama.cpp` head-to-head and no pa
 | engine | precision | decode t/s | prefill t/s (P=64) |
 |---|---|---:|---:|
 | fak-CUDA, op-per-call (lean path) | f32 | 7.5 | 24 |
-| **fak-CUDA, reusable CUDA graph** (`FAK_CUDA_GRAPH=1`) | f32 | **119–120** | **~125** |
-| `llama.cpp` | Q8_0 | 120 ± 15 | — |
+| **fak-CUDA, reusable CUDA graph** (`FAK_CUDA_GRAPH=1`) | f32 | **119–120** (no committed raw) | **~125** (no committed raw) |
+| `llama.cpp` | Q8_0 | 120 ± 15 (no committed raw) | — |
 | `llama.cpp` | F16 | 261 ± 10 | — |
 
 **Decode throughput: 119–120 tok/s, no witnessed llama.cpp comparison (parity struck, corrected 2026-12-07).**

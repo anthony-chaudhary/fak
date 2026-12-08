@@ -1,17 +1,17 @@
 ---
-title: "fak GPU Qwen results: f16 within run-to-run variance, Q8 reaching 3B"
-description: "fak-CUDA f16 decode within run-to-run variance of llama.cpp f16 on Qwen2.5-1.5B (no ranking claimed), and a Q8_0 path reaching Qwen2.5-3B on an 8 GB laptop GPU, argmax-exact."
+title: "fak GPU Qwen results: f16 decode, Q8 reaching 3B"
+description: "fak-CUDA f16 decode on Qwen2.5-1.5B (no parity or ranking claim; no committed llama.cpp raw for the f16 side) and a Q8_0 path reaching Qwen2.5-3B on an 8 GB laptop GPU, argmax-exact."
 ---
 
-# GPU-QWEN-RESULTS — real agentic models on the laptop GPU: f16 within run-to-run variance (1.5B) + reaching 2.5–3B (Q8)
+# GPU-QWEN-RESULTS — real agentic models on the laptop GPU: f16 decode (1.5B) + reaching 2.5–3B (Q8)
 
 > **Two results, one box (RTX 4070 Laptop, Ada sm_89, 8188 MiB / ~6.2–7.4 GiB free, CUDA
 > 12.6, WSL2; `llama.cpp` built with CUDA in the same env):**
 >
-> 1. **Equal-precision decode within run-to-run variance, Qwen2.5-1.5B-Instruct.** With an **f16 weight path**,
+> 1. **Equal-precision f16 decode, Qwen2.5-1.5B-Instruct (no parity or ranking claim).** With an **f16 weight path**,
 >    fak-CUDA decodes at **~36.6 tok/s (34.9–37.8)** and `llama.cpp` F16 at **34.3 tok/s**;
->    neither side has a committed raw artifact, so no ranking is witnessed (corrected 2026-12-07:
->    the 36.6 vs 34.3 tok/s difference is inside the stated ±10–15% variance, so "win at the same precision" and the
+>    neither side has a committed raw artifact, so no parity or ranking is witnessed (corrected 2026-12-07:
+>    the 36.6 vs 34.3 tok/s gap is inside the stated ±10–15% variance, so "win at the same precision" and the
 >    "first head-to-head" priority claim are removed). Correctness is witnessed greedy
 >    argmax-exact vs the f32 reference on the real model.
 > 2. **Reaching the 2.5–3B class, Qwen2.5-3B-Instruct.** f16 (2 bytes/param) tops out at
@@ -73,13 +73,13 @@ peer sessions), so ranges are given where seen.
 | engine | precision | bytes/param | decode tok/s | vs fak f16 |
 |---|---|---:|---:|---:|
 | **fak-CUDA** | **f16** | 2 | **~36.6** (34.9–37.8; no committed raw, corrected 2026-12-07; "peak 53" removed) | — |
-| `llama.cpp` | F16 | 2 | 34.3 (no committed raw) | within run-to-run variance; no ratio stated |
+| `llama.cpp` | F16 | 2 | 34.3 (no committed raw) | no parity or ranking claim; no ratio stated |
 | fak-CUDA | Q8_0 | 1.125 | struck (no committed CUDA raw; corrected 2026-12-07) | (launch-bound, §4) |
 | `llama.cpp` | Q8_0 | 1 | struck (no raw) | |
 | `llama.cpp` | Q4_K_M | 0.5 | struck (no raw) | |
 
-**At equal precision (f16), fak decode is within run-to-run variance of `llama.cpp`** (36.6 vs
-34.3 tok/s, neither side with a committed raw; no ahead or behind claim, corrected 2026-12-07).
+**At equal precision (f16), no parity or ranking claim stands** (36.6 vs 34.3 tok/s, neither side
+with a committed raw; no ahead, behind, or parity claim, corrected 2026-12-07).
 fak's f16 path uses cuBLAS GEMM; whether that explains the 1.5B result is not measured here. Decode stays flat as context grows: at **768 tokens** fak f16 still decodes 36.5 tok/s (no committed raw; corrected 2026-12-07).
 
 ### Qwen2.5-3B-Instruct (the 2.5–3B target)
@@ -118,7 +118,7 @@ transient so capture never allocates), not a faster kernel. Native Linux (no per
 starts from a far lower floor. This mirrors the CPU axis (`LLAMACPP-HEADTOHEAD-RESULTS.md`):
 fak's gap to `llama.cpp` is hypothesised to be a tuning/runtime boundary rather than an
 architecture ceiling (not established here; corrected 2026-12-07). The f16 result is within
-run-to-run variance, not a win.
+run-to-run variance; no parity or ranking claim is made.
 
 ## 5. "How much it can grow" — agentic-context headroom
 
@@ -165,7 +165,7 @@ follow-up (same as §6's prefill). Two levers shrink the per-token KV further: f
 bash internal/compute/setup_cuda_wsl.sh        # one-time CUDA toolchain (GPU.md §1)
 bash internal/compute/build_cuda.sh test       # all five permutations green
 
-# f16 parity, Qwen2.5-1.5B (single-file safetensors):
+# f16 decode, Qwen2.5-1.5B (single-file safetensors; no parity claim):
 FAK_CUDA_F16=1 go run -tags cuda ./cmd/modelbench -hf <qwen2.5-1.5b-dir> -backend cuda -decode-steps 128 -decode-reps 5
 FAK_CUDA_F16=1 go run -tags cuda ./cmd/gpucheck   -hf <qwen2.5-1.5b-dir> -backend cuda -n 12
 

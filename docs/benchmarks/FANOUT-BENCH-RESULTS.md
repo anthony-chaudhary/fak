@@ -283,9 +283,7 @@ The longer-prefix pscale artifacts keep the fan-out topology fixed (`N=256`,
 This isolates the model-side question: as the stable prompt grows from smoke-size to
 near/full long-context, how much more of the naive N× prefix tax can reuse remove?
 
-_(pscale rows re-run with 8 trials + fixed seed 1592652270; the +247 here is within
-±3 calls of the §1 headline's +251 for the same N=256/P=2048 shape — trial-count
-variance, not a different result.)_
+_(pscale rows: the +247 values below are struck (no raw artifact); see the note under the table.)_
 
 | shared prefix P | cross_uplift p50 | prefix_tokens_saved | tax_clawed_back | net modeled value/run |
 |---:|---:|---:|---:|---:|
@@ -299,10 +297,9 @@ The impact is clean:
 2. **The prefix lever scales almost linearly in dollars and prefill work avoided.**
    `prefix_tokens_saved = (N−1)·P`, so doubling P doubles the avoided redundant prefix
    materialization.
-3. **The tax-clawed-back curve approaches the provider-cache ceiling.** At 1M tokens the
-   modeled curve is 89.8%, close to the 90% cached-read discount assumed by the default
-   Anthropic-style price model; the remaining gap is cache-write overhead plus suffix,
-   decode, and fold tokens.
+3. **The tax-clawed-back curve at large prefixes is not reported.** The 1M-token value
+   (previously 89.8%) came only from the struck pscale rows, so it is removed. The only modeled
+   figure here is the 61.7% in section B, at the documented cache multiples.
 4. **This is a strategy result, not a real 1M-token wall-clock result.** The pscale row
    prices a byte-identical shared prefix under a transparent cache model; it does not yet
    prove that a selected model/backend can actually hold and prefill a 1M-token context
@@ -398,7 +395,7 @@ blended into one number. Reference cell `N=256`:
 |---|---|---|---|
 | **A — fak-vs-fak reuse geometry** (MEASURED) | the SHARED−ISOLATED path-swap + exact prefill-tokens the kernel never redoes | `cross_uplift = +251` calls; `(N−1)·P = 522,240` prefix tokens saved (P=2048) | **No** — fak's fan-out vs the same sub-agents run apart |
 | **B — provider prompt-cache pricing** (MODELED) | the naive-N× tax clawed back at documented cache multiples | `tax_clawed_back = 61.7%` at Anthropic read 0.1× / write 1.25× | **No** — vs a stateless consumer that re-sends the prefix per sub-agent |
-| **C — tuned engine wall-clock** (MEASURED, peer artifact) | what an engine that already shares the byte-identical prefix does in wall-clock | llama.cpp `kv_unified`+`seq_cp`: **17.2 vs fak 5.2 agents/s** @ C=32, P=1024, D=32 — *single unrepeated probe, non-default settings, raw output not checked in; preliminary (corrected 2026-12-07)*; SGLang RadixAttention: **not run on this host**; fak's own radix reuse reaches an 86.7% agents hit-rate, inside SGLang's published 50–99% band (cited, not measured), with 4.87× (SmolLM2-135M, contended) and 5.84× (Qwen2.5-1.5B, M3 Pro, uncontended) live prefill speedup against fak's own no-cache baseline (corrected 2026-12-07); SGLang published up to 6.4× throughput / 3.7× latency (GPU regime); vLLM APC: *not run on this host (SERVER_UNAVAILABLE)* | **Yes** — and it does **not** favour fanbench |
+| **C — tuned engine wall-clock** (PRELIMINARY: single unrepeated probe; raw output not checked in) | what an engine that already shares the byte-identical prefix does in wall-clock | llama.cpp `kv_unified`+`seq_cp`: **17.2 vs fak 5.2 agents/s** @ C=32, P=1024, D=32 — *single unrepeated probe, non-default settings, raw output not checked in; preliminary (corrected 2026-12-07)*; SGLang RadixAttention: **not run on this host**; fak's own radix reuse reaches an 86.7% agents hit-rate, inside SGLang's published 50–99% band (cited, not measured), with 4.87× (SmolLM2-135M, contended) and 5.84× (Qwen2.5-1.5B, M3 Pro, uncontended) live prefill speedup against fak's own no-cache baseline (corrected 2026-12-07); SGLang published up to 6.4× throughput / 3.7× latency (GPU regime); vLLM APC: *not run on this host (SERVER_UNAVAILABLE)* | **Yes** — and it does **not** favour fanbench |
 
 The honest reading of column C: the tuned engines occupy the **same** prefix-reuse lever.
 On the one CPU shared-prefix point, a single preliminary llama.cpp probe (raw output not checked in) reads **llama.cpp ahead of fak**

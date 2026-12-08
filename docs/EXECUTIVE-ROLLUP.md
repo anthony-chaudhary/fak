@@ -48,7 +48,7 @@ with until it is. The live strategic goal (GLM-5.2 in fak's own kernel) is on-tr
   one you harden for a fleet.
 - **Bit-exact mid-run KV eviction.** fak can cut a poisoned tool result out of the *middle* of
   a live KV cache and the model behaves as if it never saw it (`max|delta| = 0.000`, with a
-  non-vacuity control). No shipped serving engine does mid-run eviction (a fak-authored survey in `docs/adoption/compare/matrix.md`, not a raw-verified check of every engine; corrected 2026-12-07). _Honest fence: the
+  non-vacuity control). In the fak-authored survey in `docs/adoption/compare/matrix.md` (not a raw-verified check of every engine), no compared engine has addressable, bit-exact mid-run KV eviction of a specific span; the matrix's footnote 12 notes that vLLM and SGLang evict prefix blocks under memory pressure, which it does not count as that capability (corrected 2026-12-07). _Honest fence: the
   v1 deletion certificate is self-attesting (integrity, not third-party independence)._
 - **Mature, honestly-mapped product surface.** 11 durable laptop-runnable products, 13 more
   usable, 21 witnessed subsystems with no direct command yet; 100% concept coverage,

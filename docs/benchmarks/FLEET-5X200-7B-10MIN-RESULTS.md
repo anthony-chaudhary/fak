@@ -1,15 +1,13 @@
 ---
 title: "Verify it yourself: 5 agents × 200 turns of 7B work in under 10 minutes on a MacBook"
-description: "A standalone, reproducible page. Measured on an Apple M3 Pro with Qwen2.5-7B Q8 (llama.cpp Metal): the 5-agent × 200-turn fleet projects to ~8.2 min (arithmetic over measured llama.cpp Metal rates, not a completed run; corrected 2026-12-07) — under 10 — when you batch the agents' decode and reuse the shared prefix. Run the two commands below and check the numbers."
+description: "A standalone, reproducible page. Measured on a laptop ARM SoC (M3 Pro class) with Qwen2.5-7B Q8 (llama.cpp Metal): the 5-agent × 200-turn fleet projects to ~8.2 min (arithmetic over measured llama.cpp Metal rates, not a completed run; corrected 2026-12-07) — under 10 — when you batch the agents' decode and reuse the shared prefix. Run the commands below to check the measured rates; the minute projection is arithmetic (corrected 2026-12-07)."
 ---
 
 # Five agents, two hundred turns each, one 7B — under ten minutes (verify it yourself)
 
-> **This page is standalone and falsifiable.** Every number below comes from two commands you can
-> run on any Apple-Silicon Mac with a 7B GGUF (see **Verify it yourself**). Nothing here is a
-> private harness or a number you have to take on faith. Measured **2026-06-22** on an Apple **M3
+> **This page is standalone and falsifiable.** The measured rates below come from the raw logs named here, and the minutes are arithmetic over them. The projection script named in **Verify it yourself** is not committed, so the minutes cannot be reproduced from this tree (corrected 2026-12-07). The commands under **Verify it yourself** reproduce the rates on any laptop ARM machine with a 7B GGUF. Measured **2026-06-22** on a laptop ARM SoC (**M3
 > Pro** (the `node-macos-a` bench host), **Qwen2.5-7B-Instruct Q8_0**, llama.cpp Metal (`-ngl 99`),
-> flash-attention on. Raw logs: `experiments/session/macbook-m3pro-7b-batched-{bench,ctx}.log`.
+> flash-attention on. Raw log: `experiments/session/macbook-m3pro-7b-batched-ctx.log` (B=5 rows, lines 171-173). The B=1 log (`macbook-m3pro-7b-batched-bench.log`) is not committed, so the 17.41 t/s rate has no committed raw (corrected 2026-12-07).
 
 ## The claim
 
@@ -22,28 +20,25 @@ the naive way and the same workload is **hours**.
 | how you run 5×200 turns of 7B | wall-clock (M3 Pro, measured throughput) | under 10 min? |
 |---|---:|:---:|
 | **batched + shared prefix** (the fak-fused / continuous-batching pattern, projected from llama.cpp Metal rates) | **~8.2 min (projected, not run end-to-end)** | ✅ |
-| 5 independent single-stream sessions (warm KV, **no** cross-agent batching) | ~20.1 min | ✗ |
+| 5 independent single-stream sessions (warm KV, **no** cross-agent batching) | ~20.1 min (rests on the 17.41 t/s rate, no committed raw) | ✗ |
 | naive stateless — re-prefill the whole context every turn | **≥ 4.0 hours** | ✗ |
 
 The gap between row 1 and row 2 is **decode batching** (8.2 vs 20.1 min by arithmetic; corrected
 2026-12-07: the 17.41 t/s single-stream denominator has no committed log, so the 2.5 factor and the
-2.71 aggregate speedup rest on a missing file). The gap to row 3 is **not re-prefilling** (arm A over
-arm C is 14,492 s / 490 s = 29.6 on the same rate card, a lower-bound projection; corrected 2026-12-07). Both are what the fak kernel does; the absolute minutes are what an M3 Pro's
+2.71 aggregate speedup rest on a missing file). The gap to row 3 is **not re-prefilling** (arm A is 14,492 s against arm C's 490 s on the same rate card, a lower-bound projection; corrected 2026-12-07). Both are what the fak kernel does; the absolute minutes are what an M3 Pro's
 Metal 7B forward actually delivers.
 
 > ⚠️ **Which forward — read this before reading "under 10 minutes" as a fak claim.** The 8.2 min
 > above is the **host's Metal forward** (llama.cpp `-ngl 99`) running fak's *batched-and-shared
 > pattern*. It is **not** the *pure* fak kernel doing the matmuls. fak's **own** forward on a Mac is
 > pure-Go **CPU** (8.7 t/s decode / 16 t/s prefill on this M3 Pro — its Metal *decode* lane is still
-> open, `internal/metalgemm`), so the identical 5×200 fleet **on fak's own forward is ~22 min (arm C, assuming ideal 5-way
-> batching: 1,328.6 s) to ~61 min (arm B, single-stream: 3,676.5 s), or about 29 min at the measured
-> 2.71 llama batching, well over the bar**. Corrected 2026-12-07: the 51-min upper bound has no artifact,
+> open, `internal/metalgemm`), so the identical 5×200 fleet **on fak's own forward is not shown to fit the bar**: arm B (single-stream, ~61 min, 3,676.5 s) rests on the uncommitted 17.41 t/s rate, and arm C (ideal 5-way batching, ~22 min, 1,328.6 s) has no batched run behind it. The earlier 29-min figure, which used the unbacked 2.71 ratio, is struck. Corrected 2026-12-07: the 51-min upper bound has no artifact,
 > and a measured reduced 5×20 run on fak's own CPU forward found no decode-batching gain (689 s vs 695 s,
 > `experiments/session/own-forward-fleet-mac-7b-5x20-20260704.json`), so the batched projection is not
 > supported for fak's forward. The pure fak kernel reaches sub-10-min only where its forward is GPU-class —
 > its **CUDA** path (datacenter GPU `sm_80`, not measured here; the RTX-4070 clause is removed because no fak 7B GPU fleet run exists) — **not** on a
 > CPU-only Mac. So: *the fleet fits in 10 min on a MacBook's Metal forward with fak's reuse pattern;
-> the **pure-fak-kernel-on-a-Mac** version does not, until the Metal decode lane lands.* fak's
+> the **pure-fak-kernel-on-a-Mac** version is not shown to fit until the Metal decode lane lands.* fak's
 > contribution is the reuse + batching + per-agent KV ownership + safety floor — not the raw t/s.
 
 ## What we measured (the raw M3 Pro 7B numbers)
@@ -52,12 +47,12 @@ Metal 7B forward actually delivers.
 
 | parallel agents (B) | prefill t/s | decode t/s (aggregate) | decode per agent |
 |---:|---:|---:|---:|
-| 1 | 391.9 | 17.41 | 17.41 |
+| 1 | 391.9 | 17.41 (no committed raw) | 17.41 (no committed raw) |
 | 2 | 392.1 | 33.92 | 16.96 |
 | **5** | 392.1 | **47.2** | 9.4 |
 
 Decode batching is real but **sub-linear**: 5 agents share one weight-read per step, so aggregate
-throughput rises 17.4 → 47.2 t/s (**2.71×**, not the ideal 5×; the 17.4 denominator has no committed log, so only the 47.24 t/s side is backed by `experiments/session/macbook-m3pro-7b-batched-ctx.log:171`) — the weights are re-read once for
+throughput rises 17.4 → 47.2 t/s (not the ideal 5×; the 17.4 denominator has no committed log, so the ratio is not stated and only the 47.24 t/s side is backed by `experiments/session/macbook-m3pro-7b-batched-ctx.log:171`) — the weights are re-read once for
 five tokens until attention/compute catch up. Across the fleet's growing context the 5-way rate
 eases from **47.2 t/s @ 2k → 44.4 @ 5k → 41.9 @ 8k** (context sweep, same harness), so we use the
 context-averaged **~44 t/s** for the fleet decode floor below. (Measuring beat guessing here: a
@@ -65,14 +60,13 @@ naive "batch = 5×" assumption would have under-counted the fleet by about 46% (
 
 ## The fleet wall-clock (arithmetic over the measured rates)
 
-A 5-agent × 200-turn session has exactly (pure arithmetic — `tools/fleet_10min_projection.py
---selftest`):
+A 5-agent × 200-turn session has exactly (pure arithmetic; its selftest script `tools/fleet_10min_projection.py` is not committed):
 
 - **decode:** 5 × 200 × 20 = **20,000** token-decodes.
 - **prefill, batched + shared (arm C):** prefix once + incremental results = `P + C·(T−1)·R` =
   2,048 + 5·199·12 = **13,988** tokens.
 - **prefill, naive (arm A):** re-prefill the whole context every turn = `C·Σₜ(P+t·(D+R))` =
-  **5,232,000** tokens (374 times arm C's 13,988 exactly, and 236 times arm B's 22,180; corrected
+  **5,232,000** tokens (5,232,000 tokens, against 13,988 for arm C and 22,180 for arm B; corrected
   2026-12-07: the earlier 191× figure is the R=40 selftest regime in `tools/fleet_10min_projection.py:106`,
   not this R=12 workload).
 
@@ -81,7 +75,7 @@ Apply the measured M3 Pro rates:
 | arm | prefill | decode | **total** | verdict |
 |---|---:|---:|---:|---|
 | **C — batched + shared prefix** | 13,988 / 392 = 36 s | 20,000 / 44 = **7.6 min** | **8.2 min** | ✅ under 10 |
-| B — 5 single-stream sessions | 22,180 / 392 = 57 s | 20,000 / 17.41 = 19.1 min | 20.1 min | ✗ |
+| B — 5 single-stream sessions | 22,180 / 392 = 57 s | 20,000 / 17.41 (no committed raw) = 19.1 min | 20.1 min | ✗ |
 | A — naive re-prefill | ≥ 5,232,000 / 392 = 3.7 h | 19.1 min | ≥ 4.0 h | ✗ |
 
 (arm A prefill is a **lower bound** — flat t/s ignores the O(L²) growth of prefill self-attention,
@@ -98,7 +92,7 @@ llama-batched-bench -m qwen2.5-7b-instruct-q8_0.gguf -ngl 99 -npp 2048 -ntg 512 
 #    -> read the S_TG (t/s) column for B=5 ; that is your fleet decode rate
 
 # 2) turn the measured rates into the fleet wall-clock (exact token arithmetic + your rate card)
-python3 tools/fleet_10min_projection.py --prefix 2048 --turns 200 --agents 5 --decode 20 --result 12
+# not runnable: tools/fleet_10min_projection.py is not committed; apply the 'The fleet wall-clock' arithmetic by hand
 #    -> arm C (batched+shared) total ; compare to the 10-min bar
 ```
 
@@ -117,13 +111,13 @@ harness `internal/model/bench_llamacpp_turn_agents.py --gguf <7b> --prefix 2048 
   span, (per-agent KV ownership is a fak design property; the comparison with shared-slot engines is uncited and is struck, corrected 2026-12-07) — under a **default-deny
   safety floor** the model can't talk past. The speed is the host's forward; the *correctness +
   ownership + safety* of running five agents over one weight stream is the kernel.
-- **Baseline-scoped multiples.** "29.6 vs naive" (arm A 14,492 s over arm C 490 s; corrected 2026-12-07 from ≥30×) is vs
+- **Baseline-scoped comparisons.** Arm A against arm C (14,492 s vs 490 s; the earlier multiplier claim is struck; corrected 2026-12-07) is vs
   re-prefilling every turn: a flat-rate lower-bound projection. No hand-rolled `llama-cli -p <full prompt>`
   loop was executed (corrected 2026-12-07). "8.2 vs 20.1 min" is vs running 5 independent sessions
   with no cross-agent batching. No fak batched decode or batched-server run exists on this box, so parity
-  is unshown (fak CPU decode 8.68 tok/s single-stream vs llama.cpp B=5 aggregate 47.13 tok/s); the win
+  is unshown (fak CPU decode 8.68 tok/s single-stream vs llama.cpp B=5 aggregate 47.24 tok/s); the win
   claimed is ownership + safety + integration.
-- **Measured vs arithmetic.** The throughputs (392 / 17.41 / 44 t/s) are **measured**. The fleet
+- **Measured vs arithmetic.** The throughputs (392 / 44 t/s) are **measured**; 17.41 has no committed raw. The fleet
   minutes are those rates × the **exact** token counts. Reproduce both with the commands above.
 
 ## The kernel really schedules the fleet (supporting, weightless, runs anywhere)
@@ -150,8 +144,8 @@ the *measured* curve over the exact per-turn contexts instead.
 
 | claim | witness | rules out |
 |---|---|---|
-| batched 7B decode = 44–47 t/s; single = 17.4 t/s | `experiments/session/macbook-m3pro-7b-batched-{bench,ctx}.log` (llama-batched-bench, M3 Pro) | "the throughput is modeled" |
-| the fleet token counts are exact (374× / 1.59×) | arithmetic from `experiments/session/fleet-5x200-7b-projection-20260622.json` `prefill_tokens` (corrected 2026-12-07: `tools/fleet_10min_projection.py` is not committed, so `--selftest` cannot run; `headline-qwen-50x5.json` is a 1.5B T=50 cell with b_over_c 1.46, not a cross-check of this figure) | "the counts are fitted" |
+| batched 7B decode = 44–47 t/s; single = 17.4 t/s | `experiments/session/macbook-m3pro-7b-batched-ctx.log` (llama-batched-bench, M3 Pro; the single-stream bench log is not committed) | "the throughput is modeled" |
+| the fleet token counts are exact (5,232,000 / 13,988 / 22,180 prefill tokens) | arithmetic from `experiments/session/fleet-5x200-7b-projection-20260622.json` `prefill_tokens` (corrected 2026-12-07: `tools/fleet_10min_projection.py` is not committed, so `--selftest` cannot run; `headline-qwen-50x5.json` is a 1.5B T=50 cell with b_over_c 1.46, not a cross-check of this figure) | "the counts are fitted" |
 | the kernel schedules 5×200 live with KV growth | run `go run ./cmd/sessionbench -synthetic smollm2-135m -turns 200 -agents 5 -prefix 2048 -decode 20 -result 12` (weightless, any box) | "the fleet shape was modeled, not run" |
 | the prefill quadratic is measured (the curve above) | `experiments/session/fleet-5x200-run.log` (sessionbench -synthetic, this box) | "the naive arm's cost is extrapolated from one rate" |
 | batched ≡ serial decode bit-for-bit (the win is reuse, not a numerics shortcut) | `go test ./internal/model -run 'TestBatchedDecodeMatchesSerial\|TestBatchFromPrefixMatchesIndependentPrefill'` | "fak computes something cheaper/wrong" |
@@ -165,9 +159,9 @@ a follow-up once the datacenter GPU 7B batched-bench completes.)
 
 ## Bottom line
 
-**Measured on an M3 Pro:** the per-token rates (392 prefill, 17.4 single decode, 44–47 batched decode t/s) are measured; five agents × two hundred turns each on a 7B are **projected** to finish in **~8.2 minutes** (corrected 2026-12-07: wall-clock is arithmetic over measured rates; the live fleet log is truncated) —
+**Measured on an M3 Pro:** the per-token rates (392 prefill, 44–47 batched decode t/s) are measured, and the 17.4 single-stream rate has no committed raw; five agents × two hundred turns each on a 7B are **projected** to finish in **~8.2 minutes** (corrected 2026-12-07: wall-clock is arithmetic over measured rates; the live fleet log is truncated) —
 under the ten-minute bar — *because* the five agents' decode is batched into one weight stream
-(measured 44 t/s vs 17.4 single) and the 2,048-token preamble is prefilled once instead of 374× over.
+(measured 44 t/s vs 17.4 single) and the 2,048-token preamble is prefilled once instead of 5,232,000 prefill tokens.
 Run it the naive way and it is **≥ 4 hours**. The fak kernel is what delivers that batched-and-shared
 pattern in one binary with per-agent KV ownership and a default-deny safety floor — verify every
 number with the two commands above.

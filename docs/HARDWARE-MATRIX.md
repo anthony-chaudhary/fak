@@ -34,7 +34,7 @@ see the [first-class multi-platform doctrine](multi-platform-doctrine.md).
 |---|---|---|---|---|---|
 | **Apple M3 Pro** *(primary bench node)* | Apple M3 Pro 6P+6E, arm64 | 18-core **Metal** + **NEON** Q8 | macOS | f32 · Q8_0 · Q4_K · Q2_K | Full model ladder, the agent-fleet value stack, the pure-kernel latency stack, Qwen3.6-27B end-to-end in fak's own engine |
 | **AMD Ryzen 9 9950X + Radeon RX 7600** | AMD Zen 5, 16C/32T, x86_64, AVX-512 | **Vulkan** Q8 (RX 7600) + CPU Q8 | Windows | f32 · Q8_0 · Q4_K | Q8-on-GPU throughput, the GPU/CPU crossover, 3/3 live agent surfaces on Qwen3.6-27B |
-| **Intel x86_64 + NVIDIA RTX 4070** | Intel, x86_64, AVX2/AVX-512 | **CUDA** (Ada, sm_89): f32 · F16 · Q8 · graph | Windows + WSL2 Linux | f32 · F16 · Q8_0 | In-kernel CUDA decode reported at llama.cpp parity on SmolLM2-135M and Qwen2.5-1.5B f16 (as reported, no committed llama.cpp raw; corrected 2026-12-07: not Qwen-class Q8_0), batched decode curve, cross-platform bit-exact determinism vs the Mac |
+| **x86_64 + 8 GB laptop GPU** | x86_64, AVX2/AVX-512 | **CUDA** (Ada, sm_89): f32 · F16 · Q8 · graph | Windows + WSL2 Linux | f32 · F16 · Q8_0 | In-kernel CUDA decode: no llama.cpp parity claim stands on SmolLM2-135M or Qwen2.5-1.5B f16 (corrected 2026-12-07: no committed raw on either side; not Qwen-class Q8_0), batched decode curve, cross-platform bit-exact determinism vs the Mac |
 | **NVIDIA RTX 5090 Laptop** *(owned-rtx5090-raider · dev)* | x86_64 mobile (Intel) | **CUDA** (Blackwell, **sm_120**), 24 GB GDDR7 | Linux (bring-up in progress) | f32 · Q8_0 (target) | **Dev lane, nothing measured yet** — the consumer-sm_120 rung; onboards via `fak bench local onboard`; HW witness pending a live node |
 | **NVIDIA RTX 5090 desktop** *(owned-rtx5090-g916 · pending reenroll)* | x86_64 | **CUDA** (Blackwell, **sm_120**), 32 GB GDDR7 | unprobed since registry removal | f32 · Q8_0 (target) | **Pending reenroll, nothing measured yet** — the 32 GB GDDR7 rung; onboards via `fak bench local onboard`; HW witness pending a live node |
 | **an 8-GPU datacenter server** *(serving lane)* | x86_64 host | **CUDA** (Ampere, sm_80), multi-GPU | Linux | Q4_K · (FP8/BF16 target) | The multi-GPU serving + GLM-5.2 readiness lane — big-iron, where single-box ceilings stop binding |
@@ -124,8 +124,8 @@ The box almost every published `fak` number is measured on.
 - **RadixAttention ladder** — live speedup **4.58× → 6.95×** (135M → 1.5B), **86.7%** hit
   rate (100% of optimal), climbing to the deterministic 7.50× token ceiling
   (hardware-independent token-count upper bound).
-- **The pure-kernel latency stack** — canonical Decide **362 ns**, full Admit gate
-  3.3–15.8 µs, in-process vs spawned-hook boundary tax **~2,849×**.
+- **The pure-kernel latency stack** — canonical Decide **362 ns** (p50 361.9 ns, 8 trials; `experiments/mac-m3pro-kernel-20260620/kernel-latency-mac-m3pro-20260620.json`), full Admit gate
+  3.3–15.8 µs, and the in-process vs spawned-hook boundary-tax ratio is struck (no committed raw; corrected 2026-12-07).
 - **Qwen3.6-27B in fak's *own* in-kernel engine** — the 753-tensor `qwen35`
   Gated-DeltaNet path loads and generates end-to-end (GGUF→Q8, ~25.8 GB RSS), first two
   greedy tokens matching the llama.cpp oracle.
@@ -183,8 +183,8 @@ determinism check that proves the deterministic metrics are not arm64-specific.
 
 **What's been profiled here:**
 
-- **CUDA decode parity on SmolLM2-135M only** — fak f32 decodes at **119–120 tok/s** against llama.cpp Q8_0 at **120 ± 15 tok/s** (parity wording, mixed precision; corrected 2026-12-07: the earlier "~120 tok/s on Qwen-class Q8_0" claim contradicted the committed Qwen results). Qwen-class Q8_0 decode is **not** claimed at parity: the committed `GPU-QWEN-RESULTS.md` section 3 has fak-CUDA Qwen2.5-1.5B Q8_0 at **15.8 tok/s** with no committed CUDA raw and no committed llama.cpp CUDA Q8_0 figure, so no gap is stated (corrected 2026-12-07). Opt-in CUDA graph. → README "How far do you want to take it?"
-- **F16 parity** — Qwen2.5-1.5B-Instruct f16 **~36.6 tok/s** (fak-CUDA) vs llama.cpp F16 **34.3 tok/s**, within the stated ±10–15% run-to-run variance, so parity rather than a win (corrected 2026-12-07: the raw comparison.json is not committed to the public tree, and the two sides used different harnesses); SmolLM2-135M CUDA Graph decode: the earlier **~100–120 tok/s** figure has no committed raw, so none is claimed (corrected 2026-12-07).
+- **SmolLM2-135M f32 decode: no parity claim** — the committed f32 raw (`experiments/gpu/q8gpu-smollm2-135m-gpu-f32-20260619.json`) measures **16.5 tok/s** decode on a discrete desktop GPU through the Vulkan backend, not CUDA. The earlier **119–120 tok/s** fak-CUDA figure against llama.cpp Q8_0 at **120 ± 15 tok/s** has no committed raw on either side (corrected 2026-12-07). Qwen-class Q8_0 decode is **not** claimed at parity: the committed `GPU-QWEN-RESULTS.md` section 3 has fak-CUDA Qwen2.5-1.5B Q8_0 at **15.8 tok/s** with no committed CUDA raw and no committed llama.cpp CUDA Q8_0 figure, so no gap is stated (corrected 2026-12-07). Opt-in CUDA graph. → README "How far do you want to take it?"
+- **F16 decode, no parity or ranking claim** — Qwen2.5-1.5B-Instruct f16 **~36.6 tok/s** (fak-CUDA) vs llama.cpp F16 **34.3 tok/s**, neither side with a committed raw, and the two sides used different harnesses, so no parity or ranking claim stands (corrected 2026-12-07: the raw comparison.json is not committed to the public tree, and the two sides used different harnesses); SmolLM2-135M CUDA Graph decode: the earlier **~100–120 tok/s** figure has no committed raw, so none is claimed (corrected 2026-12-07).
 - **Batched multi-user decode curve** — SmolLM2-135M Q8 peaks at **862 agg tok/s** at
   batch 512, **44.92×** over the unbatched f32-serial baseline.
   → [`docs/benchmarks/CROSS-MACHINE-INFRASTRUCTURE.md`](https://github.com/anthony-chaudhary/fak/blob/main/docs/benchmarks/CROSS-MACHINE-INFRASTRUCTURE.md)
