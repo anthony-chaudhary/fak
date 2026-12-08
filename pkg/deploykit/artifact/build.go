@@ -50,6 +50,24 @@ func (BuildPinned) Kind() string { return KindBuild }
 
 var goVersionPattern = regexp.MustCompile(`^[0-9]+\.[0-9]+(\.[0-9]+)?((rc|beta)[0-9]+)?$`)
 
+// goVersionOutputPattern matches the first line of `go env GOVERSION`: "go" and a release, then an
+// optional GOEXPERIMENT marker a toolchain built with experiments appends ("go1.27.4-X:nodwarf5",
+// "go1.23.0 X:nodwarf5"). The marker is not part of the release and is dropped.
+var goVersionOutputPattern = regexp.MustCompile(`^go([0-9]+\.[0-9]+(?:\.[0-9]+)?(?:(?:rc|beta)[0-9]+)?)(?:[- ]X:\S+)?$`)
+
+// parseLocalGoVersion returns the go directive version named by `go env GOVERSION` output.
+func parseLocalGoVersion(out string) (string, bool) {
+	line := strings.TrimSpace(out)
+	if i := strings.IndexAny(line, "\r\n"); i >= 0 {
+		line = strings.TrimSpace(line[:i])
+	}
+	m := goVersionOutputPattern.FindStringSubmatch(line)
+	if m == nil {
+		return "", false
+	}
+	return m[1], true
+}
+
 func (b BuildPinned) preflight(x deploykit.Executor) error {
 	if _, err := b.modules(); err != nil {
 		return err
@@ -190,11 +208,11 @@ func (b BuildPinned) pinnedEnv(ctx context.Context, ex EnvExecutor, mods []strin
 	version := b.GoWorkPin
 	if version == "" {
 		out, ok := ex.RunEnv(ctx, mods[0], append(append([]string{}, base...), "GOWORK=off"), "go", "env", "GOVERSION")
-		fields := strings.Fields(out)
-		if !ok || len(fields) == 0 || !goVersionPattern.MatchString(strings.TrimPrefix(fields[0], "go")) {
+		v, good := parseLocalGoVersion(out)
+		if !ok || !good {
 			return nil, nil, fmt.Errorf("%w: read the local Go toolchain version: %s", ErrBuildFailed, clip(out))
 		}
-		version = strings.TrimPrefix(fields[0], "go")
+		version = v
 	}
 	wdir, err := os.MkdirTemp("", "fak-deploykit-gowork-*")
 	if err != nil {

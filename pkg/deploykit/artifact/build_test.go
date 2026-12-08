@@ -477,3 +477,27 @@ func TestSourceKinds(t *testing.T) {
 		t.Fatal("source kinds drifted from the deploykit.Source.Kind tags")
 	}
 }
+
+// TestParseLocalGoVersionAcceptsExperimentSuffix pins the go directive derived from
+// `go env GOVERSION`: a toolchain built with GOEXPERIMENT (for example X:nodwarf5) appends a
+// marker that is not part of the release and must not fail the build.
+func TestParseLocalGoVersionAcceptsExperimentSuffix(t *testing.T) {
+	for _, c := range []struct {
+		out, want string
+		ok        bool
+	}{
+		{"go1.26.7\n", "1.26.7", true},
+		{"go1.27.4-X:nodwarf5\n", "1.27.4", true},
+		{"go1.23.0 X:nodwarf5\n", "1.23.0", true},
+		{"go1.22rc1\n", "1.22rc1", true},
+		{"go1.27.4-X:nodwarf5\r\n", "1.27.4", true},
+		{"", "", false},
+		{"devel go1.28-abc Tue Dec 1\n", "", false},
+		{"go1.27.4-bogus\n", "", false},
+	} {
+		got, ok := parseLocalGoVersion(c.out)
+		if ok != c.ok || got != c.want {
+			t.Fatalf("parseLocalGoVersion(%q) = (%q, %v), want (%q, %v)", c.out, got, ok, c.want, c.ok)
+		}
+	}
+}
