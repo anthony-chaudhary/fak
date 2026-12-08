@@ -61,9 +61,10 @@ func Blocking(rs []Refusal) []Refusal {
 	return out
 }
 
-// GoTestFunc runs `go test` over pkgs (import-relative, "./dir") inside dir and
-// returns pass/fail with the raw transcript. Injected so tests need no toolchain.
-type GoTestFunc func(dir string, pkgs []string) (ok bool, output string)
+// GoTestFunc runs `go test` over pkgs (import-relative, "./dir") inside dir with
+// the -run selector run ("" runs every test) and returns pass/fail with the raw
+// transcript. Injected so tests need no toolchain.
+type GoTestFunc func(dir string, pkgs []string, run string) (ok bool, output string)
 
 // Check runs every land gate over dir's HEAD^..HEAD. It returns all refusals;
 // an empty slice means the candidate may proceed to the go build.
@@ -173,14 +174,18 @@ func readerTestRefusals(dir string, d *hooks.StagedDiff, goTest GoTestFunc) []Re
 	if goTest == nil {
 		return []Refusal{{Gate: GateReaderTests, Detail: "no test runner configured; refusing (fail closed)"}}
 	}
-	ok, output := goTest(dir, pkgs)
+	plan, err := ReaderRuns(dir, nonGo, pkgs)
+	if err != nil {
+		return []Refusal{{Gate: GateReaderTests, Detail: "cannot select reader tests: " + err.Error()}}
+	}
+	ok, output := runReaders(goTest, dir, plan)
 	if ok {
 		return nil
 	}
 	if TimedOut(output) {
 		return []Refusal{timeoutRefusal(pkgs, "candidate")}
 	}
-	return classifyReaderRed(dir, pkgs, output, goTest)
+	return classifyReaderRed(dir, plan, output, goTest)
 }
 
 // nonGoPaths is the changed or deleted or renamed-from set that is not Go source:

@@ -33,10 +33,15 @@ func worktreeWorkerLandVerify(wtPath string) (bool, string) {
 	return false, worktreeWorkerBuildFailureDetail([]byte(out))
 }
 
-// worktreeWorkerReaderGoTest runs go test over the reader packages and returns the
-// raw transcript, so landgate can name failing packages and classify them against base.
-func worktreeWorkerReaderGoTest(dir string, pkgs []string) (bool, string) {
-	return worktreeWorkerGoRun(dir, []string{"test", "-count=1", "-trimpath", "-buildvcs=false", "-timeout", "4m"}, pkgs)
+// worktreeWorkerReaderGoTest runs go test over the reader packages, narrowed to the
+// -run selector landgate computed (empty runs every test), and returns the raw
+// transcript so landgate can name failing packages and classify them against base.
+func worktreeWorkerReaderGoTest(dir string, pkgs []string, run string) (bool, string) {
+	args := []string{"test", "-count=1", "-trimpath", "-buildvcs=false", "-timeout", "4m"}
+	if run != "" {
+		args = append(args, "-run", run)
+	}
+	return worktreeWorkerGoRun(dir, args, pkgs)
 }
 
 // worktreeWorkerGoRun runs go with goArgs over pkgs in the same isolated build

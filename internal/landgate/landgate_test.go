@@ -73,8 +73,12 @@ func (f *fixture) git(args ...string) {
 
 // realGoTest is the production-equivalent reader test runner: it runs the real
 // go test over the reader packages inside the candidate tree.
-func realGoTest(dir string, pkgs []string) (bool, string) {
-	args := append([]string{"test", "-count=1"}, pkgs...)
+func realGoTest(dir string, pkgs []string, run string) (bool, string) {
+	args := []string{"test", "-count=1"}
+	if run != "" {
+		args = append(args, "-run", run)
+	}
+	args = append(args, pkgs...)
 	cmd := exec.Command("go", args...)
 	cmd.Dir = dir
 	out, err := cmd.CombinedOutput()
@@ -315,7 +319,7 @@ func TestReaderTimeoutIsRetryableNotNewRed(t *testing.T) {
 			f := newFixture(t, base)
 			f.candidate(map[string]*string{"docs/notes.md": ptr("# notes\n\nmore prose\n")})
 			calls := 0
-			fake := func(dir string, pkgs []string) (bool, string) {
+			fake := func(dir string, pkgs []string, run string) (bool, string) {
 				calls++
 				if calls == 1 {
 					return false, tc.candidate
@@ -334,5 +338,54 @@ func TestReaderTimeoutIsRetryableNotNewRed(t *testing.T) {
 				t.Fatalf("want %s for a killed reader run, got %s", GateReaderTimeout, Format(rs))
 			}
 		})
+	}
+}
+
+// A reader package whose only path hit sits inside one Test function runs under a
+// -run selector naming that test, so a large package stays inside the land unit.
+// A package whose hit sits at package level (a const every test shares) still runs
+// whole. Red: without selection every reader package runs with an empty -run.
+func TestReaderRunsNarrowToTheTestThatNamesThePath(t *testing.T) {
+	base := map[string]string{
+		"docs/narrow.md":  "# narrow\n",
+		"docs/m.md":       "# m\n",
+		"pkg/n/n.go":      "package n\n",
+		"pkg/n/n_test.go": "package n\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestReadsDoc(t *testing.T) {\n\t_, _ = os.ReadFile(\"../../docs/narrow.md\")\n}\n\nfunc TestUnrelated(t *testing.T) {}\n",
+		"pkg/m/m.go":      "package m\n",
+		"pkg/m/m_test.go": "package m\n\nimport \"testing\"\n\nconst doc = \"../../docs/m.md\"\n\nfunc TestM(t *testing.T) {}\n",
+		"go.mod":          "module example.com/fx\n\ngo 1.22\n",
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{
+		"docs/narrow.md": ptr("# narrow\n\nmore\n"),
+		"docs/m.md":      ptr("# m\n\nmore\n"),
+	})
+	type call struct {
+		pkgs []string
+		run  string
+	}
+	var calls []call
+	record := func(dir string, pkgs []string, run string) (bool, string) {
+		calls = append(calls, call{append([]string(nil), pkgs...), run})
+		return true, "ok\n"
+	}
+	if rs := Check(f.dir, record); len(Blocking(rs)) != 0 {
+		t.Fatalf("green runs must not refuse: %s", Format(rs))
+	}
+	wantNarrow := "^(?:TestReadsDoc)$"
+	var sawNarrow, sawWhole bool
+	for _, c := range calls {
+		if len(c.pkgs) == 1 && c.pkgs[0] == "./pkg/n" && c.run == wantNarrow {
+			sawNarrow = true
+		}
+		if len(c.pkgs) == 1 && c.pkgs[0] == "./pkg/m" && c.run == "" {
+			sawWhole = true
+		}
+	}
+	if !sawNarrow {
+		t.Fatalf("want ./pkg/n under -run %q, got calls %+v", wantNarrow, calls)
+	}
+	if !sawWhole {
+		t.Fatalf("want ./pkg/m whole (package-level hit), got calls %+v", calls)
 	}
 }

@@ -108,7 +108,8 @@ func uniqueStrings(in []string) []string {
 // relative to base (blocking) and reds already failing on base (advisory). Each
 // finding names its package and tests. Anything that cannot be classified fails
 // closed: it blocks.
-func classifyReaderRed(dir string, pkgs []string, candOutput string, goTest GoTestFunc) []Refusal {
+func classifyReaderRed(dir string, plan []ReaderRun, candOutput string, goTest GoTestFunc) []Refusal {
+	pkgs := planPkgs(plan)
 	candFailed := parseFailures(candOutput)
 	if len(candFailed) == 0 {
 		return []Refusal{{Gate: GateReaderTests, Detail: "go test failed for reader packages " + strings.Join(pkgs, " ") + " with no attributable FAIL line (fail closed): " + Bounded(candOutput)}}
@@ -118,7 +119,7 @@ func classifyReaderRed(dir string, pkgs []string, candOutput string, goTest GoTe
 		return []Refusal{{Gate: GateReaderTests, Detail: "cannot export base to classify reader reds (fail closed): " + err.Error() + "; red: " + describeFailures(candFailed)}}
 	}
 	defer os.RemoveAll(base)
-	baseOK, baseOutput := goTest(base, pkgs)
+	baseOK, baseOutput := runReaders(goTest, base, plan)
 	if !baseOK && TimedOut(baseOutput) {
 		// A budget kill on base says nothing about the candidate: never call it new red.
 		return []Refusal{timeoutRefusal(pkgs, "base")}
