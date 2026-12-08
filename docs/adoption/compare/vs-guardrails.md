@@ -88,9 +88,11 @@ not replace it.
 There is one honest overlap. NeMo Guardrails has tool rails that check the tool calls a model
 emits and the tool results returned to it (NeMo Guardrails README, "What You Can Build"; docs
 page "Tool Calling", `docs/configure-rails/guardrail-catalog/tool-calling.mdx`; corrected
-2026-12-07). Neither source says the rails constrain which actions a flow may invoke, so reading
-them as an action constraint is an inference from "check", and it sounds like fak's capability
-gate. And fak ships
+2026-12-07). The tool-calling page says each call must name a declared tool and its arguments
+must validate against that tool's JSON Schema, so the rails do constrain which tools a single
+call may use. The page says nothing about gating which actions a whole flow may invoke, so
+reading "check" as a flow-level capability gate is an inference, and it sounds like fak's
+capability gate. And fak ships
 a result detector that classifies tool output, which sounds like a guardrails validator. So
 the surfaces touch at two points: action-constraint and content-classification. The
 difference is which side owns the guarantee. NeMo's tool rails inspect the traffic the model
