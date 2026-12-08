@@ -262,3 +262,28 @@ func TestNotesUnchanged(t *testing.T) {
 		}
 	}
 }
+
+// The base export must materialize line endings the way the candidate checkout
+// does. A converting core.autocrlf checkout gives CRLF; git archive gave LF, so a
+// base red that depends on CRLF looked new and refused the land. Red with the
+// archive export, green with the checkout-index export.
+func TestBaseExportMatchesCandidateLineEndings(t *testing.T) {
+	f := newFixture(t, map[string]string{
+		"pkg/x.txt": "alpha\nbeta\n",
+		"go.mod":    "module example.com/fx\n\ngo 1.22\n",
+	})
+	f.git("config", "core.autocrlf", "true")
+	f.candidate(map[string]*string{"pkg/y.txt": ptr("gamma\n")})
+	base, err := exportBase(f.dir)
+	if err != nil {
+		t.Fatalf("exportBase: %v", err)
+	}
+	defer os.RemoveAll(base)
+	got, err := os.ReadFile(filepath.Join(base, "pkg", "x.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "\r\n") {
+		t.Fatalf("base export has LF line endings %q; a converting checkout materializes CRLF, so a CRLF-dependent base red would look new", got)
+	}
+}

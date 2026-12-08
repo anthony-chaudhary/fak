@@ -1,9 +1,7 @@
 package landgate
 
 import (
-	"archive/tar"
 	"fmt"
-	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -22,75 +20,43 @@ func Bounded(output string) string {
 	return s[:maxOutputDetail/2] + " ... [elided] ... " + s[len(s)-maxOutputDetail/2:]
 }
 
-// exportBase materializes the first parent of HEAD (the base the candidate
-// lands on) into a fresh temp directory with git archive. It is read-only
-// with respect to the candidate and the shared root; the caller removes it.
+// exportBase materializes the first parent of HEAD (the base the candidate lands
+// on) into a fresh temp directory. It uses read-tree plus checkout-index, not
+// git archive: checkout-index applies the same line-ending and attribute filters
+// as the candidate's checkout, so a base red that depends on CRLF materialization
+// reproduces on base instead of looking new. The temp index is private and the
+// shared root is never touched. The caller removes the returned directory.
 func exportBase(dir string) (string, error) {
 	out, err := os.MkdirTemp("", "landgate-base-")
 	if err != nil {
 		return "", err
 	}
-	cmd := exec.Command("git", "archive", "--format=tar", "HEAD^")
-	cmd.Dir = dir
-	stdout, err := cmd.StdoutPipe()
+	idxDir, err := os.MkdirTemp("", "landgate-idx-")
 	if err != nil {
 		os.RemoveAll(out)
 		return "", err
 	}
-	if err := cmd.Start(); err != nil {
+	defer os.RemoveAll(idxDir)
+	env := append(os.Environ(), "GIT_INDEX_FILE="+filepath.Join(idxDir, "index"))
+	run := func(args ...string) error {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		cmd.Env = env
+		if msg, err := cmd.CombinedOutput(); err != nil {
+			return fmt.Errorf("git %s: %v: %s", args[0], err, strings.TrimSpace(string(msg)))
+		}
+		return nil
+	}
+	if err := run("read-tree", "HEAD^"); err != nil {
 		os.RemoveAll(out)
 		return "", err
 	}
-	extractErr := extractTar(stdout, out)
-	waitErr := cmd.Wait()
-	if extractErr != nil || waitErr != nil {
+	prefix := filepath.ToSlash(out) + "/"
+	if err := run("checkout-index", "-a", "--prefix="+prefix); err != nil {
 		os.RemoveAll(out)
-		return "", fmt.Errorf("git archive HEAD^: extract=%v wait=%v", extractErr, waitErr)
+		return "", err
 	}
 	return out, nil
-}
-
-// extractTar writes regular files and directories from a tar stream under dst,
-// refusing any entry that would escape dst.
-func extractTar(r io.Reader, dst string) error {
-	tr := tar.NewReader(r)
-	for {
-		h, err := tr.Next()
-		if err == io.EOF {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		name := filepath.Clean(filepath.FromSlash(h.Name))
-		if name == "." || filepath.IsAbs(name) || strings.HasPrefix(name, ".."+string(filepath.Separator)) || name == ".." {
-			return fmt.Errorf("tar entry escapes export root: %q", h.Name)
-		}
-		target := filepath.Join(dst, name)
-		switch h.Typeflag {
-		case tar.TypeDir:
-			if err := os.MkdirAll(target, 0o755); err != nil {
-				return err
-			}
-		case tar.TypeReg:
-			if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil {
-				return err
-			}
-			f, err := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
-			if err != nil {
-				return err
-			}
-			if _, err := io.Copy(f, tr); err != nil {
-				f.Close()
-				return err
-			}
-			if err := f.Close(); err != nil {
-				return err
-			}
-		default:
-			// Symlinks and submodules are not needed to run a reader package's test.
-		}
-	}
 }
 
 // pkgFailure is one failing package from a go test transcript, with the test
