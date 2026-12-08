@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//go:build darwin || (linux && cgo)
+//go:build darwin
 
 package ffi
 
