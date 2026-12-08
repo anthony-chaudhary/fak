@@ -96,7 +96,7 @@ var (
 
 	requiredDriftDetectors = []labeledPath{
 		{"readme freshness", "tools/readme_freshness_audit.py"},
-		{"index / llms sync", "tools/check_index_sync.py"},
+		{"index / llms sync", "internal/hooks/gate_indexsync.go"},
 		{"commit-stamp coverage", "tools/commit_stamp_doctor.py"},
 		{"claims salience (no-loss)", "tools/claims_salience_register.py"},
 		{"portfolio debt trend", "tools/scorecard_control_pane.py"},

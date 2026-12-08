@@ -36,32 +36,34 @@ go test ./internal/skillfootprint   # the enforcing test; -v logs the same figur
 ## Baseline (measured)
 
 ```
-skill footprint [interactive]: 76 skill(s); resident floor = 8276 bytes (~2069 tokens);
-  description floor = 8276 B; name-only floor = 1012 B; at-rest card floor = 10528 bytes
-  at-rest intent slice (#5560): 5858 B across 76 skill(s)
+skill footprint [interactive]: 76 skill(s); resident floor = 8173 bytes (~2043 tokens);
+  description floor = 8173 B; name-only floor = 1012 B; at-rest card floor = 10504 bytes
+  at-rest intent slice (#5560): 5834 B across 76 skill(s)
 ```
 
 Heaviest resident descriptions — the trim targets:
 
 | rank | bytes | skill |
 |-----:|------:|-------|
-| 1 | 205 | reap-20 |
-| 2 | 114 | conflation-score |
-| 3 | 113 | agent-readiness |
-| 4 | 113 | curate-cluster |
-| 5 | 111 | appeal-score |
-| 6 | 111 | claim-repro-score |
-| 7 | 111 | commit-clean |
-| 8 | 111 | dos-dispatch |
+| 1 | 114 | conflation-score |
+| 2 | 113 | agent-readiness |
+| 3 | 113 | curate-cluster |
+| 4 | 111 | appeal-score |
+| 5 | 111 | claim-repro-score |
+| 6 | 111 | commit-clean |
+| 7 | 111 | dos-dispatch |
+| 8 | 111 | harness-creator |
 
 The full 76-skill breakdown is what `fak skill footprint --top 0` prints; only the
 head is pinned here so a drift is legible in review.
 
-`name-only floor = 1012 B` is the size of the headroom: **7.3 kB of the 8.3 kB
+`name-only floor = 1012 B` is the size of the headroom: **7.2 kB of the 8.2 kB
 resident floor is description prose**, and every skill stays invocable by name
 without a single byte of it.
 
-**Last re-pin: 33934 → 8276 B (−25658, 76 skills)** — the Tier-1 description trim to
+**Last re-pin: 8276 → 8173 B (−103, 76 skills)** — the reap-20 and engine-creator description trims (ea285b7a0a) shrank the measured floor 103 B below the pin, so the ceiling banks the reduction, per the #5444 ratchet contract.
+
+**Prior re-pin: 33934 → 8276 B (−25658, 76 skills)** — the Tier-1 description trim to
 <=120 B shrank the measured floor 25658 B below the pin, so the ceiling banks the
 reduction in the same commit, per the #5444 ratchet contract.
 
@@ -109,7 +111,7 @@ in the twenty days that followed, the measured floor grew from 36,237 B to 47,23
 and taste lost 30% in three weeks.
 
 `internal/skillfootprint.CheckDescriptions` gates the measured floor against a
-committed ceiling, `SkillDescriptionBudgetBytes` (currently **8276**), as a one-way
+committed ceiling, `SkillDescriptionBudgetBytes` (currently **8173**), as a one-way
 ratchet:
 
 | Direction | Reason | What it means |

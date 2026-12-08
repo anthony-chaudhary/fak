@@ -28,7 +28,7 @@ package skillfootprint
 import "fmt"
 
 // SkillDescriptionBudgetBytes is the committed ceiling pinned in docs/context-budget/skill-description-floor.md.
-const SkillDescriptionBudgetBytes = 8276
+const SkillDescriptionBudgetBytes = 8173
 
 // SkillDescriptionRatchetSlackBytes is how far the measured floor may sit BELOW the
 // budget before the gate demands the ceiling be re-pinned. It absorbs incidental

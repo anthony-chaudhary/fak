@@ -22,6 +22,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/windowgate"
 )
 
 const (
@@ -61,6 +63,7 @@ func run() error {
 		fakBin = filepath.Join(tmp, "fak"+exeSuffix())
 		logf("building fak (cold Go cache can take several minutes)")
 		build := exec.Command("go", "build", "-o", fakBin, "./cmd/fak")
+		windowgate.ConfigureBackgroundCommand(build)
 		build.Stdout, build.Stderr = os.Stdout, os.Stderr
 		if err := build.Run(); err != nil {
 			return fmt.Errorf("building fak: %w", err)
