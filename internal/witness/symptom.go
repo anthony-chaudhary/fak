@@ -189,10 +189,13 @@ func (r *Resolver) resolveSymptomWithDetail(ctx context.Context, ref string, man
 	if ref == "" {
 		return abi.WitnessAbstain, "missing symptom ref"
 	}
-	git := r.run
-	if git == nil {
-		git = gitRunner
+	// Resolve the git runner once, here, so every callee (existing-test mode's
+	// parentDeclaresTests included) receives a non-nil runner. NewWithRunner(nil, dir)
+	// otherwise leaves r.run nil and the callees below dereference it.
+	if r.run == nil {
+		r.run = gitRunner
 	}
+	git := r.run
 
 	// STRUCTURAL rung: which _test.go files did the commit add or modify?
 	showArgs := []string{"show", "--name-only"}
@@ -1181,6 +1184,9 @@ func symptomPackageTestFiles(tests []string, pkg string) []string {
 // changed candidate file declares lives in an unchanged file, so it is declared at
 // the parent too.
 func parentDeclaresTests(ctx context.Context, git Runner, repoDir, commit, parent string, pkgTests, names []string) map[string]bool {
+	if git == nil {
+		git = gitRunner
+	}
 	atCandidate := map[string]bool{}
 	atParent := map[string]bool{}
 	for _, rel := range pkgTests {
