@@ -257,9 +257,9 @@
       "family": "attention",
       "kind": "symbol",
       "definition": "The HF-named `post_attention_layernorm.weight` — the RMSNorm applied to the residual BEFORE the MLP/SwiGLU sublayer (its name notwithstanding).",
-      "distinction": "Despite the name it normalizes the MLP input, NOT the attention sublayer's pre-norm (attentionNorms.pre).",
+      "distinction": "Despite the name it normalizes the MLP input, NOT the attention sublayer's pre-norm (attentionNorms.pre). The ergo attention residual-scale tensor (cds100x-attention-ergoattnresidscale) is a separate per-layer scale, not a norm.",
       "distinct_from": [
-        "attentionNorms (attention norm bundle)"
+        "attentionNorms (attention norm bundle)", "cds100x-attention-ergoattnresidscale"
       ],
       "aliases": [
         "postattnnorm"

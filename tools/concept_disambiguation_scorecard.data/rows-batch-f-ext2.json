@@ -97,9 +97,9 @@
       "family": "session-runtime",
       "kind": "symbol",
       "definition": "requireGLMDsaSession is a generated model-layer fence (sibling of requirePreNorm) asserting that a model.Session uses the GLM DSA attention path, recorded in the regenerated snapshot the harness commits.",
-      "distinction": "Not the gateway DRIVE-state session: it is a per-model-Session capability assertion guarding the GLM DSA forward path, not a run-state/budget control record.",
+      "distinction": "Not the gateway DRIVE-state session: it is a per-model-Session capability assertion guarding the GLM DSA forward path, not a run-state/budget control record. requireErgoSession (cds100x-session-runtime-requireergosession) is the Ergo sibling fence and panics on Metal or PrecisionPolicy paths instead of asserting a DSA path.",
       "distinct_from": [
-        "session.State"
+        "session.State", "cds100x-session-runtime-requireergosession"
       ],
       "aliases": [],
       "grounding": "requireglmdsasession",
