@@ -94,7 +94,7 @@ original text omitted three tools and the posture).
 ## Honest fences
 
 - This is **SGLang-serves + fak-fronts**, *not* fak's native CUDA engine (no
-  quantized multi-GPU 27B path yet; f32 27B is about 108 GB by nominal parameter count; no committed file sources the 80 GB device capacity). Same fence as the
+  quantized multi-GPU 27B path yet; f32 27B is about 108 GB by nominal parameter count). Same fence as the
   throughput doc (corrected 2026-12-07: "not yet", not "cannot").
 - A 1-instance selection is a **single sample**. The data do not support a
   500-set score or a general claim that completion is decided by the trust floor.
