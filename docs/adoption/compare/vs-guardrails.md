@@ -39,8 +39,8 @@ default outcome of a miss is that the text flows through.
 
 fak is a **gate**. The control unit is the tool call, not the text. Every tool call is
 default-denied under the opt-in fail_closed posture unless the policy allows the capability, so a lever that is off the allow-list
-cannot fire no matter what the model was convinced to emit. Under the shipped default_open posture, an unlisted tool is permitted unless a structural deny or danger rule refuses it (corrected 2026-12-07; SECURITY.md:11). A miss does not open the door,
-because there is no recognition step to miss. That is the fail-closed property of the opt-in posture. fak also
+cannot fire no matter what the model was convinced to emit. Under the shipped default_open posture, an unlisted tool is permitted unless a structural deny or danger rule refuses it (corrected 2026-12-07; SECURITY.md:11). Under the opt-in `fail_closed` posture, a miss does not open the door,
+because there is no recognition step to miss. That is the fail-closed property of the opt-in posture; under `default_open` it does not hold. fak also
 ships a result *detector*, and that detector is roughly 100% evadable by design — but it is
 explicitly not the load-bearing part. The floor is the capability lock plus structural
 containment (a suspicious tool result is held out of context by a `QUARANTINE` verdict, not
@@ -86,7 +86,7 @@ not replace it.
 ## Where they overlap
 
 There is one honest overlap. NeMo Guardrails has flow-level controls that may constrain which
-actions a flow is allowed to invoke (vendor behaviour not verified against primary NeMo docs in this audit; corrected 2026-12-07), which sounds like fak's capability gate. And fak ships
+actions a flow is allowed to invoke (the flow-control claim is not checked against a specific NeMo docs section; the only NeMo source cited for this audit is the Basis line of the NeMo entry above; corrected 2026-12-07), which sounds like fak's capability gate. And fak ships
 a result detector that classifies tool output, which sounds like a guardrails validator. So
 the surfaces touch at two points: action-constraint and content-classification. The
 difference is which side owns the guarantee. NeMo's action constraint is expressed in a
