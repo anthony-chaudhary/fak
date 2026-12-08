@@ -284,12 +284,10 @@ func AddGeneratedArtifacts(c Catalog, plan Plan) (Plan, error) {
 func generateShadow(c Catalog, plan Plan) (Plan, shadowSnapshot, error) {
 	var snap shadowSnapshot
 	root := filepath.Dir(filepath.Dir(c.Dir))
-	if _, err := os.Stat(filepath.Join(root, "tools", "concept_disambiguation_scorecard.py")); os.IsNotExist(err) {
+	// The generator is the in-process Go scorecard; the only precondition is an on-disk
+	// corpus to score. An in-memory catalog has none and plans without regenerating.
+	if _, err := os.Stat(c.Dir); os.IsNotExist(err) {
 		return plan, snap, nil
-	}
-	script := filepath.Join(root, "tools", "concept_disambiguation_scorecard.py")
-	if _, err := os.Stat(script); err != nil {
-		return Plan{}, snap, fmt.Errorf("canonical generator: %w", err)
 	}
 	shadow, err := os.MkdirTemp("", "fak-concept-data-*")
 	if err != nil {

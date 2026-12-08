@@ -152,8 +152,8 @@ func TestCheckFreshDetectsHeadlineFamilyAndNoop(t *testing.T) {
 	readme := filepath.Join(root, filepath.FromSlash(GeneratedReadme))
 	original, _ := os.ReadFile(readme)
 	cases := []struct{ name, old, new string }{
-		{"score headline", "Legacy bounded score (saturates; not the driver) |", "Legacy bounded score (saturates; not the driver) stale |"},
-		{"family count", "**Crystal-clear concepts (and climbing)** |", "**Crystal-clear concepts (and climbing)** stale |"},
+		{"score headline", "| As of |", "| As of stale |"},
+		{"family count", "| * crystal | defined", "| * crystal stale | defined"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -433,7 +433,7 @@ func TestRegenerateFromGitTreeClearsTheFreshnessGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	const marker = "Legacy bounded score (saturates; not the driver) |"
+	const marker = "| As of |"
 	mutated := strings.Replace(string(original), marker, marker+" stale", 1)
 	if mutated == string(original) {
 		t.Fatalf("fixture marker %q missing", marker)

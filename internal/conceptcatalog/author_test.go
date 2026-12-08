@@ -5,13 +5,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/conceptcatalog/scorecard"
 )
 
 func fixture(t *testing.T) (Catalog, string) {
@@ -26,7 +27,12 @@ func fixture(t *testing.T) (Catalog, string) {
 	os.WriteFile(gl, []byte("# Glossary\n"), 0600)
 	c := good()
 	c.Dir = data
-	meta, _ := json.MarshalIndent(c.Meta, "", "  ")
+	// The Go scorecard refuses an undated corpus: the "meta" block must carry as_of and
+	// fak_version, alongside the families the catalog loads.
+	meta, _ := json.MarshalIndent(map[string]any{
+		"meta":     map[string]any{"as_of": "2026-08-06", "fak_version": "0.0.0-test"},
+		"families": c.Meta.Families,
+	}, "", "  ")
 	if err := os.WriteFile(filepath.Join(data, "_meta.json"), append(meta, '\n'), 0600); err != nil {
 		t.Fatal(err)
 	}
@@ -40,12 +46,12 @@ func fixture(t *testing.T) (Catalog, string) {
 }
 func TestPlanPositionAtomicDryRunAndApply(t *testing.T) {
 	c, root := fixture(t)
-	req := PositionRequest{ID: "cache-c", Canonical: "Cache C", Family: "cache", Definition: "the third cache", Distinction: "not the first cache", Kind: "symbol", Grounding: "CacheC", GroundingKind: "symbol", Glossary: "docs/glossary.md", DistinctFrom: []string{"cache-a"}}
+	req := PositionRequest{ID: "vault-slot", Canonical: "Vault Slot", Family: "cache", Definition: "the third cache", Distinction: "not the first cache", Kind: "symbol", Grounding: "VaultSlot", GroundingKind: "symbol", Glossary: "docs/glossary.md", DistinctFrom: []string{"cache-a"}}
 	p, err := PlanPosition(c, req)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if p.BeforeFamilyCount != 2 || p.AfterFamilyCount != 3 || len(p.Files) != 3 {
+	if p.BeforeFamilyCount != 2 || p.AfterFamilyCount != 3 || len(p.Files) != 3+len(generatedArtifacts) {
 		t.Fatalf("bad plan: %+v", p)
 	}
 	if _, err = os.Stat(filepath.Join(c.Dir, "rows-cache-authored.json")); !os.IsNotExist(err) {
@@ -58,7 +64,7 @@ func TestPlanPositionAtomicDryRunAndApply(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(loaded.Rows) != 1 || loaded.Rows[0].ID != "cache-c" {
+	if len(loaded.Rows) != 1 || loaded.Rows[0].ID != "vault-slot" {
 		t.Fatalf("written row mismatch: %+v", loaded.Rows)
 	}
 	b, _ := os.ReadFile(filepath.Join(root, "docs", "glossary.md"))
@@ -88,12 +94,13 @@ func TestPlanPositionSkipsBackReferenceForRowNoFileOwns(t *testing.T) {
 	for i := range c.Rows {
 		c.Rows[i].Source = ""
 	}
-	p, err := PlanPosition(c, PositionRequest{ID: "cache-c", Canonical: "Cache C", Family: "cache", Definition: "the third cache", Distinction: "not the first cache", Kind: "symbol", Grounding: "CacheC", GroundingKind: "symbol", Glossary: "docs/glossary.md", DistinctFrom: []string{"cache-a"}})
+	p, err := PlanPosition(c, PositionRequest{ID: "vault-slot", Canonical: "Vault Slot", Family: "cache", Definition: "the third cache", Distinction: "not the first cache", Kind: "symbol", Grounding: "VaultSlot", GroundingKind: "symbol", Glossary: "docs/glossary.md", DistinctFrom: []string{"cache-a"}})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Files) != 2 {
-		t.Fatalf("want the row file and the glossary only, got %v", p.Files)
+	// The row file and glossary, plus the scorecard docs every position regenerates (#6521).
+	if len(p.Files) != 2+len(generatedArtifacts) {
+		t.Fatalf("want the row file, the glossary and the generated docs only, got %v", p.Files)
 	}
 	for _, f := range p.Files {
 		if filepath.Clean(f) == filepath.Clean(c.Dir) {
@@ -158,7 +165,9 @@ func TestPlanClassifyAndRefuseGroundedConcept(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(p.Files) != 1 || p.BeforeFamilyCount != p.AfterFamilyCount {
+	// Classify regenerates the two committed scorecard docs from the same corpus (#6521), so
+	// the plan carries the classified row file plus those generated artifacts.
+	if len(p.Files) != 1+len(generatedArtifacts) || p.BeforeFamilyCount != p.AfterFamilyCount {
 		t.Fatalf("bad classify plan: %+v", p)
 	}
 	_, err = PlanClassify(c, ClassifyRequest{Family: "cache", Token: "CacheA", Category: "incidental", Reason: "hide it"})
@@ -446,14 +455,6 @@ func scorecardE2EFixture(t *testing.T, gap string) (Catalog, string) {
 	if err := os.MkdirAll(filepath.Join(root, "tools"), 0755); err != nil {
 		t.Fatal(err)
 	}
-	src := filepath.Join("..", "..", "tools", "concept_disambiguation_scorecard.py")
-	py, err := os.ReadFile(src)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(root, "tools", "concept_disambiguation_scorecard.py"), py, 0600); err != nil {
-		t.Fatal(err)
-	}
 	c, err := Load(root)
 	if err != nil {
 		t.Fatal(err)
@@ -463,14 +464,13 @@ func scorecardE2EFixture(t *testing.T, gap string) (Catalog, string) {
 
 func scorecardRun(t *testing.T, root string, args ...string) (string, error) {
 	t.Helper()
-	python, err := ResolvePython()
-	if err != nil {
-		t.Fatalf("resolve python: %v", err)
+	// The scorecard is the in-process Go port; the deleted Python script is not run.
+	var out, errb bytes.Buffer
+	argv := append([]string{"--workspace", root, "--data", filepath.Join(root, DataRel)}, args...)
+	if code := scorecard.Main(argv, &out, &errb, root); code != 0 {
+		return out.String() + errb.String(), fmt.Errorf("scorecard exit %d", code)
 	}
-	base := []string{filepath.Join(root, "tools", "concept_disambiguation_scorecard.py"), "--workspace", root, "--data", filepath.Join(root, DataRel)}
-	cmd := exec.Command(python, append(base, args...)...)
-	out, err := cmd.CombinedOutput()
-	return string(out), err
+	return out.String() + errb.String(), nil
 }
 
 func TestAuthoringModesCloseOneGapWithCriticalCleanAndFreshDocs(t *testing.T) {

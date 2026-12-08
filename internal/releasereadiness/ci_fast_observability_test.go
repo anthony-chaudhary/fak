@@ -540,16 +540,19 @@ func TestCIProvenanceFullGateRejectsMixedAttempts(t *testing.T) {
 // keyed to the package that defines them. Each grades the live repository's
 // shape or history rather than shipped behavior; ci.yml still runs them all.
 var fastAdvisoryRatchets = map[string]string{
-	"TestLiveTreeUnderCeiling":                             "internal/godfileceiling",
-	"TestTreeEnumExhaustivenessNotGrowing":                 "internal/enumlint",
-	"TestLiveInternalGoPackagesResolveToExplicitLaneTrees": "internal/devindex",
-	"TestCheckedInPageIsFresh":                             "cmd/verbsdoc",
-	"TestLiveGitGatherIsWellFormed":                        "internal/flowmetrics",
-	"TestTestSuitePolicy":                                  "internal/boundarylint",
-	"TestDogfoodRealTreeNetTrue":                           "internal/tokencache",
+	"TestLiveTreeUnderCeiling":                              "internal/godfileceiling",
+	"TestTreeEnumExhaustivenessNotGrowing":                  "internal/enumlint",
+	"TestLiveInternalGoPackagesResolveToExplicitLaneTrees":  "internal/devindex",
+	"TestCheckedInPageIsFresh":                              "cmd/verbsdoc",
+	"TestLiveGitGatherIsWellFormed":                         "internal/flowmetrics",
+	"TestTestSuitePolicy":                                   "internal/boundarylint",
+	"TestDogfoodRealTreeNetTrue":                            "internal/tokencache",
+	"TestRegenerateFromGitTreeClearsTheFreshnessGate":       "internal/conceptcatalog",
+	"TestRegenerateFromMergedMatchesCheckedInWhenUnchanged": "internal/conceptcatalog",
+	"TestCheckFreshDetectsHeadlineFamilyAndNoop":            "internal/conceptcatalog",
 }
 
-const fastAdvisorySkip = "^(TestLiveTreeUnderCeiling|TestTreeEnumExhaustivenessNotGrowing|TestLiveInternalGoPackagesResolveToExplicitLaneTrees|TestCheckedInPageIsFresh|TestLiveGitGatherIsWellFormed|TestTestSuitePolicy|TestDogfoodRealTreeNetTrue)$"
+const fastAdvisorySkip = "^(TestLiveTreeUnderCeiling|TestTreeEnumExhaustivenessNotGrowing|TestLiveInternalGoPackagesResolveToExplicitLaneTrees|TestCheckedInPageIsFresh|TestLiveGitGatherIsWellFormed|TestTestSuitePolicy|TestDogfoodRealTreeNetTrue|TestRegenerateFromGitTreeClearsTheFreshnessGate|TestRegenerateFromMergedMatchesCheckedInWhenUnchanged|TestCheckFreshDetectsHeadlineFamilyAndNoop)$"
 
 func fastShardCommand(packages ...string) []string {
 	return append([]string{"go", "test", "-timeout=12m", "-skip", fastAdvisorySkip}, packages...)

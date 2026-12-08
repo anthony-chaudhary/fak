@@ -71,7 +71,7 @@ func renderFromGitTree(root, treeish string, overlay map[string][]byte) (map[str
 // from that exact tree.
 func addClassifyGeneratedArtifacts(c Catalog, plan Plan) (Plan, error) {
 	root := filepath.Dir(filepath.Dir(c.Dir))
-	if _, err := os.Stat(filepath.Join(root, "tools", "concept_disambiguation_scorecard.py")); os.IsNotExist(err) {
+	if _, err := os.Stat(c.Dir); os.IsNotExist(err) {
 		// No canonical generator in this workspace: there is nothing to regenerate. The
 		// same no-op generateShadow takes, so in-memory catalogs still plan.
 		return plan, nil

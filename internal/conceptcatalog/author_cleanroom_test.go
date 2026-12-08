@@ -1,11 +1,14 @@
 package conceptcatalog
 
 import (
+	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/anthony-chaudhary/fak/internal/conceptcatalog/scorecard"
 )
 
 // gitInitFixture turns a scorecard fixture root into a git repository whose HEAD commit
@@ -85,24 +88,19 @@ func TestClassifyRendersScorecardFromTheGitTreeNotThePeerDirtyWorktree(t *testin
 
 	// Guard against a vacuous pass: the peer file must actually move the render, or this
 	// test would hold for a classify that still walked the worktree.
-	worktreeRender := filepath.Join(t.TempDir(), "worktree")
-	if err := generate(root, worktreeRender); err != nil {
-		t.Fatal(err)
-	}
-	treeRender := filepath.Join(t.TempDir(), "tree")
-	if _, err := RegenerateFromGitTree(root, gitWriteTree(t, root), treeRender); err != nil {
-		t.Fatal(err)
-	}
-	dirty, err := os.ReadFile(filepath.Join(worktreeRender, "README.md"))
+	// The committed README deliberately omits whole-tree totals (5e70ed3851), so a README
+	// diff cannot witness the dirt. The witness is the scorer itself: the worktree walk must
+	// see the untracked symbol, or the classify comparison below would hold vacuously.
+	dirtyPayload, err := scorecard.Generate(context.Background(), root, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	clean, err := os.ReadFile(filepath.Join(treeRender, GeneratedReadme))
+	dirtyJSON, err := dirtyPayload.JSON()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if generatedBytesEqual(dirty, clean) {
-		t.Fatal("fixture cannot witness the bug: the untracked peer symbol moves no scorecard number")
+	if !strings.Contains(strings.ToLower(string(dirtyJSON)), "cachepeernoise") {
+		t.Fatal("fixture cannot witness the bug: the worktree scorer does not see the untracked peer symbol")
 	}
 
 	plan, err := PlanClassify(c, ClassifyRequest{Family: "cache", Token: "CacheNoise", Category: "incidental", Reason: "fixture-only incidental name"})
