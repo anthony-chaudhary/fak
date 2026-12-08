@@ -48,7 +48,7 @@
       "name": "NVFP4 W4A4 prefill",
       "pillar": "INFERENCE",
       "callout": "1.95× fork · 2.73× stock",
-      "foot": "best available comparison: W4A4 numerics differ (KL 0.0037 vs 0.0015). Matched same-day int8: fak 3,880 vs fork 3,092 tok/s (1.25×). 1.95× and 2.73× are one window; int8 spread ~18%. Private raw receipt.",
+      "foot": "best available comparison: W4A4 numerics differ. Same-day int8 pair, prompt only: fak 3,880 vs fork 3,092 tok/s (1.25×); KV dtype unrecorded, end-to-end slower. 1.95× and 2.73× are one window. Private raw receipt.",
       "commit": "d3317d16fc",
       "y_max": 6700,
       "bars": [

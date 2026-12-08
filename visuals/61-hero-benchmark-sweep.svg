@@ -68,10 +68,10 @@
   <rect x="428" y="386" width="157" height="26" rx="13" fill="#ffffff" stroke="#2e6fb0" stroke-width="1.5"/>
   <text x="506" y="404" class="pill" text-anchor="middle">NVFP4 W4A4 prefill</text>
   <text x="506" y="430" class="foot" text-anchor="middle">best available comparison: W4A4 numerics</text>
-  <text x="506" y="443" class="foot" text-anchor="middle">differ (KL 0.0037 vs 0.0015). Matched same-day</text>
-  <text x="506" y="456" class="foot" text-anchor="middle">int8: fak 3,880 vs fork 3,092 tok/s (1.25×).</text>
-  <text x="506" y="469" class="foot" text-anchor="middle">1.95× and 2.73× are one window; int8 spread</text>
-  <text x="506" y="482" class="foot" text-anchor="middle">~18%. Private raw receipt.</text>
+  <text x="506" y="443" class="foot" text-anchor="middle">differ. Same-day int8 pair, prompt only: fak</text>
+  <text x="506" y="456" class="foot" text-anchor="middle">3,880 vs fork 3,092 tok/s (1.25×); KV dtype</text>
+  <text x="506" y="469" class="foot" text-anchor="middle">unrecorded, end-to-end slower. 1.95× and 2.73×</text>
+  <text x="506" y="482" class="foot" text-anchor="middle">are one window. Private raw receipt.</text>
   <text x="506" y="498" class="cm" text-anchor="middle">d3317d16fc</text>
   <line x1="684" y1="356" x2="944" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="721" y="313.4" width="50" height="42.6" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>

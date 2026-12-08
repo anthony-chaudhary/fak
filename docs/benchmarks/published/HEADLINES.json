@@ -90,7 +90,7 @@
       "display_decimals": 1,
       "comparator_id": "batched.c8.rows_off_tok_s",
       "comparator_value": 312.65,
-      "ratio": null,
+      "ratio": 1.07,
       "method": "ABBA n=2 per arm, lockstep batch C8, ctx 512, 64 tokens, few-row kernels on vs off",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -98,7 +98,7 @@
       "campaign": "aegis-inkling2-batched-decode-barriers-20261125",
       "receipt_sha256": "438dfdfd8e52edd3f945ad21bb7a7cde74e2ab7f9c57a7b130f05036a9c8da46",
       "receipt_pointer": "/throughput/window2_rows_abba_C8/rows_on",
-      "caveat": "Ratio withheld: the receipt cited for this row (438dfdfd8e) and its 312.65 tok/s comparator are not in either tracked tree."
+      "caveat": "Best available comparison: same-box feature A/B, few-row kernels on vs off (the feature is the subject); the off arm is 312.65 tok/s (312.1, 313.2). Raw receipt retained in the private source tree (aegis-inkling2-batched-decode-barriers-20261125/perf-receipt-v2.json)."
     },
     {
       "id": "batched.single_stream.tok_s",
@@ -726,7 +726,7 @@
       "display_decimals": 1,
       "comparator_id": "metal.m3pro.p128_32.splash_tok_s",
       "comparator_value": 119.583,
-      "ratio": null,
+      "ratio": 1.48,
       "method": "paired decode, two runs per arm, profile off",
       "bit_exact": "n/a",
       "hw_class": "M3 Pro 36 GB",
@@ -734,7 +734,7 @@
       "campaign": "m3pro-inkling2-mini-metal-20261124",
       "receipt_sha256": "b20059a09db398c0d91cf9bcca3614aa132de7fa80990ba6f5f6189e587d449f",
       "receipt_pointer": "/by_workload/p128~132/decode/fak",
-      "caveat": "Ratio withheld: the 177 tok/s figure is a workload-specific draft path on verbatim-repeating text, not a general decode win, and its receipt was not located in either tracked tree. On the natural prompts the engines are close (capitals 128: 47.76 vs 46.49; fibonacci 128: 63.57 vs 65.21)."
+      "caveat": "Best available comparison: repeated-text prompt (128 in / 32 out) where verified prompt lookup supplies long exact runs; this is a workload-specific path, not a general decode win. On the natural prompts the engines are close (capitals 128: 47.76 vs 46.49; fibonacci 128: 63.57 vs 65.21). Raw receipt retained in the private source tree (m3pro-inkling2-mini-metal-20261124/RESULTS.md)."
     },
     {
       "id": "metal.m3pro.p128_32.splash_tok_s",
@@ -974,7 +974,7 @@
       "campaign": "aegis-inkling2-prefill-w13-matched-20261125",
       "receipt_sha256": "d6ee06faddf274e58522e2483e6b06a3069d325e24770510e8d7c08406a20f1d",
       "receipt_pointer": "/http/512/native_A/prompt_tok_s",
-      "caveat": "Best available comparison: same box and window as the fork, matched same-day int8 pair (the W4A4 path changes numerics); prompt rate only, not end-to-end latency. Measured build 97ccb4a7d9 with the prefill chunk unset. Cross-window spread on the int8 path about 18%. Raw receipt retained in the private source tree (aegis-inkling2-prefill-w13-matched-20261125/perf-receipt-v2.json)."
+      "caveat": "Best available comparison: same box and window, same-day int8 pair; prompt time only. Native KV dtype unrecorded vs fork f16 KV; endpoint token IDs unverified; all 12 samples per engine finish_reason=length; end-to-end wall slower on native (456.5 vs 439.8 ms). Raw receipt retained in the private source tree (aegis-inkling2-prefill-w13-matched-20261125/perf-receipt-v2.json)."
     },
     {
       "id": "samewindow.fak.decode_tok_s",
@@ -1001,7 +1001,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/candidate/decode_tok_s",
-      "caveat": "Same card and GGUF: fak in-process decode bench 118.14 tok/s (n=4; capitals 19-token prompt, 127 decode steps, default knobs) against stock llama.cpp ad50351f5 llama-bench tg128 80.98 tok/s (n=4, means of r=3, from the aegis-inkling2-mini-oss-baseline-20261122 run). Best available comparison: different harnesses and a different run for the comparator; the fak KV dtype is not recorded; not a served-endpoint comparison. Raw receipt retained in the private source tree (aegis-inkling2-mini-oss-baseline-20261122/RESULTS.md)."
+      "caveat": "Same window, card and GGUF: fak in-process bench 118.14 tok/s (n=4) vs stock llama.cpp ad50351f5 llama-bench tg128 80.98 tok/s (n=4). Best available comparison: different harnesses; fak KV dtype and bench placement not recorded. Raw receipt retained in the private source tree (inkling2-launch-samewindow-20261124/RESULTS.md)."
     },
     {
       "id": "samewindow.fak.excl_first.decode_tok_s",
@@ -1019,7 +1019,7 @@
       "display_decimals": 1,
       "comparator_id": "samewindow.stock.decode_tok_s",
       "comparator_value": 80.98,
-      "ratio": null,
+      "ratio": 1.48,
       "method": "interleaved ABBA, fak in-process go test, same window, first fak run excluded",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -1027,7 +1027,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/candidate/decode_tok_s/1,/token_time/candidate/decode_tok_s/2,/token_time/candidate/decode_tok_s/3",
-      "caveat": "Ratio withheld: the comparator run used for the ratio is post-hoc (run 1 excluded after the fact), and no receipt for the excluded window is in either tracked tree."
+      "caveat": "Best available comparison: post-hoc subset, with the first fak run (113.64 tok/s) excluded after seeing the data; the full four-run mean (118.14, ratio 1.46) is the headline. Ratio is 1.477 unrounded. Same cross-harness confounds as the headline row: Go in-process test vs llama-bench, fak KV dtype and bench placement not recorded. Raw receipt retained in the private source tree (inkling2-launch-samewindow-20261124/RESULTS.md)."
     },
     {
       "id": "samewindow.stock.decode_tok_s",
@@ -1054,7 +1054,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/baseline/decode_tok_s",
-      "caveat": "Comparator for samewindow.fak.decode_tok_s: stock llama.cpp ad50351f5 llama-bench tg128 -fa 1 -ngl 99, n=4 (means of r=3), from the aegis-inkling2-mini-oss-baseline-20261122 run. Best available comparison: a different run from the fak bench, so not same-window. Raw receipt retained in the private source tree (aegis-inkling2-mini-oss-baseline-20261122/RESULTS.md)."
+      "caveat": "Comparator for the fak row: stock llama.cpp ad50351f5 llama-bench tg128, n=4, same window. Best available comparison: llama-bench vs the fak in-process bench. Raw receipt retained in the private source tree (inkling2-launch-samewindow-20261124/RESULTS.md)."
     },
     {
       "id": "spec.d2.prompt_max_ratio",
@@ -1081,7 +1081,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/per_prompt/spec_d2_tok_s/capitals over /per_prompt/plain_tok_s/capitals,/per_prompt/spec_d2_tok_s/fibonacci over /per_prompt/plain_tok_s/fibonacci,/per_prompt/spec_d2_tok_s/passphrase_1946 over /per_prompt/plain_tok_s/passphrase_1946,/per_prompt/spec_d2_tok_s/chat_template over /per_prompt/plain_tok_s/chat_template",
-      "caveat": "Ratio withheld: the per-prompt numbers came from tree 5915ef42be and no receipt for the per-prompt rows is in either tracked tree."
+      "caveat": "Best available comparison: single run per arm; fibonacci prompt, spec depth 2 vs plain decode in the same campaign (plain legs 121.67 and 121.81 tok/s, ratio taken against the first). Per-prompt rows from the wO run (aegis-inkling2-spec-decode-20261124/RESULTS.md lines 119-125). Raw receipt retained in the private source tree (aegis-inkling2-spec-decode-20261124/RESULTS.md)."
     },
     {
       "id": "spec.d2.prompt_min_ratio",
@@ -1108,7 +1108,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/per_prompt/spec_d2_tok_s/capitals over /per_prompt/plain_tok_s/capitals,/per_prompt/spec_d2_tok_s/fibonacci over /per_prompt/plain_tok_s/fibonacci,/per_prompt/spec_d2_tok_s/passphrase_1946 over /per_prompt/plain_tok_s/passphrase_1946,/per_prompt/spec_d2_tok_s/chat_template over /per_prompt/plain_tok_s/chat_template",
-      "caveat": "Ratio withheld: the per-prompt numbers came from tree 5915ef42be and no receipt for the per-prompt rows is in either tracked tree."
+      "caveat": "Best available comparison: single run per arm; chat-template prompt, spec depth 2 vs plain decode in the same campaign (plain legs 120.90 and 120.97 tok/s). Per-prompt rows from the wO run (aegis-inkling2-spec-decode-20261124/RESULTS.md lines 119-125). Raw receipt retained in the private source tree (aegis-inkling2-spec-decode-20261124/RESULTS.md)."
     },
     {
       "id": "spec.d2.tok_s",
