@@ -1293,6 +1293,15 @@ __global__ void k_ink2_sigmoid_mul(float *x, const float *gate, int n) {
   if (i < n) x[i] = __fmul_rn(x[i], ink2_sigmoid(gate[i]));
 }
 
+__global__ void k_ink2_relu2(float *x, int n) {
+  ink2_pdl_enter();
+  const int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i < n) {
+    const float v = x[i];
+    x[i] = v > 0.f ? __fmul_rn(v, v) : 0.f;
+  }
+}
+
 // MoE routing: sigmoid probabilities, top-k of probs+bias (ties to the lower index),
 // weights renormalized over the selected probabilities and scaled. One warp.
 __global__ void k_ink2_route(const float *logits, const float *bias, int *ids, float *wts, int nexp, int k,
@@ -2316,6 +2325,11 @@ extern "C" int fcuda_ink2_attend_packed(const float *q, const float *r, const fl
 
 extern "C" int fcuda_ink2_sigmoid_mul(float *x, const float *gate, int n) {
   FCUDA_TS("k_ink2_sigmoid_mul", (n + 255) / 256, k_ink2_sigmoid_mul<<<(n + 255) / 256, 256, 0, g_stream>>>(x, gate, n));
+  return ink2_last_error();
+}
+
+extern "C" int fcuda_ink2_relu2(float *x, int n) {
+  FCUDA_TS("k_ink2_relu2", (n + 255) / 256, k_ink2_relu2<<<(n + 255) / 256, 256, 0, g_stream>>>(x, n));
   return ink2_last_error();
 }
 

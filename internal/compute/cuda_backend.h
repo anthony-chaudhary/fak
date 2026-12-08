@@ -1089,6 +1089,7 @@ int fcuda_ink2_attend(const float *q, const float *r, const float *sinks, const 
     const float *kcache, const float *vcache, double *scores, float *out, const float *meta,
     int heads, int kvHeads, int headDim, int relLen, int extent, int window, int cap, float scale);
 int fcuda_ink2_sigmoid_mul(float *x, const float *gate, int n);
+int fcuda_ink2_relu2(float *x, int n);
 int fcuda_ink2_route(const float *logits, const float *bias, int *ids, float *wts, int nexp, int k, float wscale);
 int fcuda_ink2_expert_scale(float *y, const int *ids, const float *scale, int k, int rows);
 int fcuda_ink2_situ(const float *gu, float *act, int k, int width, int actStride, double beta, double lb);

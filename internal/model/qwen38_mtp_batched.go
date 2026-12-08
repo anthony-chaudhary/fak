@@ -108,7 +108,7 @@ func (v *Qwen38BatchedVerifier) VerifyBlockWithDraftTime(draftTokens []int, boun
 			result.Accounting.Synchronization.Nanoseconds += time.Since(retirementStarted).Nanoseconds()
 			result.Accounting.Synchronization.Measured = true
 			result.SyncTimeNS = time.Duration(result.Accounting.Synchronization.Nanoseconds)
-			result.TotalWallTimeNS = draftTime + time.Since(started)
+			result.TotalWallTimeNS = draftTime + max(time.Since(started), result.VerifyTimeNS+result.RejectionTimeNS+result.SyncTimeNS)
 		}
 	}()
 	setupStarted := time.Now()

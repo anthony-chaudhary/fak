@@ -1274,7 +1274,7 @@ var cudaKernelOtherAllowlist = map[string]bool{
 	// Inkling-2 attention prep: clips, tau, RoPE and cache append fused in one row.
 	"k_ink2_qkv_post": true, "k_ink2p_qkv_post": true, "k_ink2_qkv_post_suffix": true, "k_ink2d_qk": true, "k_ink2d_qk_fp8": true,
 	// Inkling-2 elementwise glue, activation quantization and key-to-index publication.
-	"k_ink2_add": true, "k_ink2_sigmoid_mul": true, "k_ink2d_silu_mul": true, "k_ink2_expert_scale": true,
+	"k_ink2_add": true, "k_ink2_sigmoid_mul": true, "k_ink2_relu2": true, "k_ink2d_silu_mul": true, "k_ink2_expert_scale": true,
 	"k_ink2_q8_quant_gated": true, "k_ink2_argkey_index": true,
 	"k_ink2p_dense_quant": true, "k_ink2q_quant": true, "k_ink2p_nv2_quant": true, "k_ink2p_nvf4_quant": true,
 	// Inkling-2 NVFP4 image capability probe: one thread publishes a flag.

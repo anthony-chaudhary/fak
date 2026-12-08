@@ -44,6 +44,7 @@ type ErgoExpertLRUStats struct {
 	Fallbacks           int64  `json:"fallbacks"`
 	LastFallback        string `json:"last_fallback,omitempty"`
 	DeviceScratchAllocs int    `json:"device_scratch_allocs"`
+	FusedReLU2MLPs      int64  `json:"fused_relu2_mlps"`
 }
 
 type ergoExpertSource int
@@ -54,9 +55,7 @@ const (
 )
 
 type ergoExpertLRU struct {
-	up, down                *MoEExpertBinder
-	upDtype, downDtype      compute.Dtype
-	upBytes, downBytes      int64
+	up, down                *ergoExpertProj
 	slots, moeLayers        int
 	tokens                  int64
 	missBytes, curTokenMiss int64
@@ -64,10 +63,74 @@ type ergoExpertLRU struct {
 	keep                    []compute.Tensor
 
 	mappedBytes, residentBytes, pinnedBytes int64
-	fallbacks                               int64
+	fallbacks, fusedMLPs                    int64
 	lastFallback                            string
+	loggedFallback                          map[string]bool
 	cudaHAL                                 *compute.CUDAExpertPtrHALAdapter
+	ownedHAL                                *compute.CUDAExpertPtrHALAdapter
 	up32, down32                            []float32
+}
+
+type ergoProjGroup struct {
+	b      *MoEExpertBinder
+	dt     compute.Dtype
+	eb     int64
+	layers int
+}
+
+type ergoExpertProj struct {
+	groups  []*ergoProjGroup
+	byLayer map[int]*ergoProjGroup
+}
+
+func (p *ergoExpertProj) group(layer int) *ergoProjGroup {
+	g := p.byLayer[layer]
+	if g == nil {
+		panic(fmt.Sprintf("model: ergo expert-lru layer %d has no bound expert group", layer))
+	}
+	return g
+}
+
+func (p *ergoExpertProj) refillBytes() int64 {
+	var n int64
+	for _, g := range p.groups {
+		n += g.b.Stats().Refills * g.eb
+	}
+	return n
+}
+
+func (p *ergoExpertProj) slotBytes(slots int) int64 {
+	var n int64
+	for _, g := range p.groups {
+		n += int64(g.layers) * int64(slots) * g.eb
+	}
+	return n
+}
+
+func (p *ergoExpertProj) stats() MoEExpertBinderStats {
+	var st MoEExpertBinderStats
+	for _, g := range p.groups {
+		gs := g.b.Stats()
+		st.Hits += gs.Hits
+		st.Misses += gs.Misses
+		st.Refills += gs.Refills
+	}
+	return st
+}
+
+func (p *ergoExpertProj) resetStats() {
+	for _, g := range p.groups {
+		g.b.ResetStats()
+	}
+}
+
+func (p *ergoExpertProj) Close() {
+	if p == nil {
+		return
+	}
+	for _, g := range p.groups {
+		g.b.Close()
+	}
 }
 
 func ergoExpertLRUSlots(v string, ringBytes, freeVRAM, pairBytes int64, moeLayers int) (slots int, auto, ok bool, err error) {
@@ -139,8 +202,8 @@ func (s *Session) ergoExpertLRU() *ergoExpertLRU {
 			free = f
 		}
 	}
-	up, down, sizeErr := s.ergoExpertSlabBytes()
-	slots, auto, ok, err := ergoExpertLRUSlots(v, s.ExpertRingBytes, free, up+down, len(MoELayerIndices(s.M.Cfg)))
+	pair, sizeErr := s.ergoExpertSlabBytes()
+	slots, auto, ok, err := ergoExpertLRUSlots(v, s.ExpertRingBytes, free, pair, len(MoELayerIndices(s.M.Cfg)))
 	if err == nil && ok && sizeErr != nil {
 		err = sizeErr
 	}
@@ -216,16 +279,24 @@ func (s *Session) ergoExpertSlab(name string) (compute.Tensor, compute.Dtype, in
 	return compute.NewF32(compute.Default(), []int{meta.Shape[0], meta.Shape[1]}, w), compute.F32, int64(len(w)) * 4, ergoSourceResident, nil
 }
 
-func (s *Session) ergoExpertSlabBytes() (up, down int64, err error) {
+func (s *Session) ergoExpertSlabBytes() (int64, error) {
 	layers := MoELayerIndices(s.M.Cfg)
 	if len(layers) == 0 {
-		return 0, 0, fmt.Errorf("no MoE layers")
+		return 0, fmt.Errorf("no MoE layers")
 	}
-	if _, _, up, _, err = s.ergoExpertSlab(expertName(layers[0], 0, "up_proj.weight")); err != nil {
-		return 0, 0, err
+	var maxPair int64
+	for _, layer := range layers {
+		var pair int64
+		for _, suffix := range []string{"up_proj.weight", "down_proj.weight"} {
+			_, _, eb, _, err := s.ergoExpertSlab(expertName(layer, 0, suffix))
+			if err != nil {
+				return 0, err
+			}
+			pair += eb
+		}
+		maxPair = max(maxPair, pair)
 	}
-	_, _, down, _, err = s.ergoExpertSlab(expertName(layers[0], 0, "down_proj.weight"))
-	return up, down, err
+	return maxPair, nil
 }
 
 func (s *Session) AttachErgoExpertLRU(cfg ErgoExpertLRUConfig) error {
@@ -237,6 +308,7 @@ func (s *Session) AttachErgoExpertLRU(cfg ErgoExpertLRUConfig) error {
 		return fmt.Errorf("ergo expert-lru: already attached")
 	}
 	hal := cfg.HAL
+	var owned *compute.CUDAExpertPtrHALAdapter
 	if hal == nil {
 		switch be := s.Backend.(type) {
 		case nil:
@@ -244,7 +316,7 @@ func (s *Session) AttachErgoExpertLRU(cfg ErgoExpertLRUConfig) error {
 		case compute.Inkling2ExpertPtrDevice:
 			cudaHAL := compute.NewCUDAExpertPtrHALAdapter(be)
 			cudaHAL.UsePersistentScratch()
-			hal = cudaHAL
+			hal, owned = cudaHAL, cudaHAL
 		default:
 			return fmt.Errorf("ergo expert-lru: backend %s has no expert-pointer HAL", s.Backend.Name())
 		}
@@ -254,57 +326,80 @@ func (s *Session) AttachErgoExpertLRU(cfg ErgoExpertLRUConfig) error {
 		return fmt.Errorf("ergo expert-lru: no MoE layers")
 	}
 	slots := min(max(cfg.SlotsPerLayer, mc.NumExpertsPerTok), mc.NumExperts)
-	l := &ergoExpertLRU{slots: slots, moeLayers: len(layers)}
+	l := &ergoExpertLRU{slots: slots, moeLayers: len(layers), ownedHAL: owned}
 	l.cudaHAL, _ = hal.(*compute.CUDAExpertPtrHALAdapter)
 	var err error
-	if l.up, l.upDtype, l.upBytes, err = s.bindErgoExpertProj(hal, cfg, layers, slots, "up_proj.weight", l); err != nil {
+	if l.up, err = s.bindErgoExpertProj(hal, cfg, layers, slots, "up_proj.weight", l); err != nil {
+		l.Close()
 		return err
 	}
-	if l.down, l.downDtype, l.downBytes, err = s.bindErgoExpertProj(hal, cfg, layers, slots, "down_proj.weight", l); err != nil {
-		l.up.Close()
+	if l.down, err = s.bindErgoExpertProj(hal, cfg, layers, slots, "down_proj.weight", l); err != nil {
+		l.Close()
 		return err
 	}
-	l.up.ResetStats()
-	l.down.ResetStats()
+	l.up.resetStats()
+	l.down.resetStats()
 	s.ergoLRU = l
 	s.ergoLRUEnvChecked = true
 	return nil
 }
 
-func (s *Session) bindErgoExpertProj(hal compute.ExpertPtrHAL, cfg ErgoExpertLRUConfig, layers []int, slots int, suffix string, l *ergoExpertLRU) (*MoEExpertBinder, compute.Dtype, int64, error) {
+type ergoProjKey struct {
+	dt         compute.Dtype
+	eb         int64
+	rows, cols int
+}
+
+func (s *Session) bindErgoExpertProj(hal compute.ExpertPtrHAL, cfg ErgoExpertLRUConfig, layers []int, slots int, suffix string, l *ergoExpertLRU) (proj *ergoExpertProj, err error) {
 	mc := s.M.Cfg
 	E := mc.NumExperts
 	keep := &l.keep
-	first, dt, eb, _, err := s.ergoExpertSlab(expertName(layers[0], 0, suffix))
-	if err != nil {
-		return nil, 0, 0, fmt.Errorf("ergo expert-lru: %w", err)
-	}
-	rows, cols := first.Shape[0], first.Shape[1]
-	b, err := NewMoEExpertBinder(MoEExpertBinderConfig{
-		Model: mc, Family: MoEFamilyErgo, HAL: hal,
-		TotalVRAMBytes: int64(len(layers)) * int64(slots) * eb,
-		ExpertBytes:    eb, AdmitThreshold: 1,
-	})
-	if err != nil {
-		return nil, 0, 0, err
-	}
 	uploader, canMap := s.Backend.(compute.MappedHostWeightUploader)
 	if cfg.MappedHost && !canMap {
-		b.Close()
-		return nil, 0, 0, fmt.Errorf("ergo expert-lru: %s=mapped needs a mapped-host backend", ErgoExpertLRUHostEnv)
+		return nil, fmt.Errorf("ergo expert-lru: %s=mapped needs a mapped-host backend", ErgoExpertLRUHostEnv)
 	}
+	proj = &ergoExpertProj{byLayer: make(map[int]*ergoProjGroup, len(layers))}
+	defer func() {
+		if err != nil {
+			proj.Close()
+			proj = nil
+		}
+	}()
+	byKey := map[ergoProjKey]*ergoProjGroup{}
 	for _, layer := range layers {
+		first, dt, eb, _, ferr := s.ergoExpertSlab(expertName(layer, 0, suffix))
+		if ferr != nil {
+			return proj, fmt.Errorf("ergo expert-lru: %w", ferr)
+		}
+		rows, cols := first.Shape[0], first.Shape[1]
+		key := ergoProjKey{dt: dt, eb: eb, rows: rows, cols: cols}
+		g := byKey[key]
+		if g == nil {
+			b, berr := NewMoEExpertBinder(MoEExpertBinderConfig{
+				Model: mc, Family: MoEFamilyErgo, HAL: hal,
+				TotalVRAMBytes: int64(len(layers)) * int64(slots) * eb,
+				ExpertBytes:    eb, AdmitThreshold: 1,
+			})
+			if berr != nil {
+				return proj, berr
+			}
+			g = &ergoProjGroup{b: b, dt: dt, eb: eb}
+			byKey[key] = g
+			proj.groups = append(proj.groups, g)
+		}
+		g.layers++
+		proj.byLayer[layer] = g
 		mapped := make([]compute.ExpertSlotAddr, E)
 		for e := 0; e < E; e++ {
-			src, edt, ebytes, kind, err := s.ergoExpertSlab(expertName(layer, e, suffix))
-			if err == nil && (edt != dt || ebytes != eb || src.Shape[0] != rows || src.Shape[1] != cols) {
-				err = fmt.Errorf("%s: %v %d B %v, want %v %d B [%d %d]", expertName(layer, e, suffix), edt, ebytes, src.Shape, dt, eb, rows, cols)
+			src, edt, ebytes, kind, serr := s.ergoExpertSlab(expertName(layer, e, suffix))
+			if serr == nil && (edt != dt || ebytes != eb || src.Shape[0] != rows || src.Shape[1] != cols) {
+				serr = fmt.Errorf("%s: %v %d B %v, want %v %d B [%d %d] like expert 0 of its layer", expertName(layer, e, suffix), edt, ebytes, src.Shape, dt, eb, rows, cols)
 			}
-			if err == nil && cfg.MappedHost && kind == ergoSourceMapped {
-				err = fmt.Errorf("%s: %s=mapped would pin a host copy of file-mapped routed experts; use demand", expertName(layer, e, suffix), ErgoExpertLRUHostEnv)
+			if serr == nil && cfg.MappedHost && kind == ergoSourceMapped {
+				serr = fmt.Errorf("%s: %s=mapped would pin a host copy of file-mapped routed experts; use demand", expertName(layer, e, suffix), ErgoExpertLRUHostEnv)
 			}
 			switch {
-			case err != nil:
+			case serr != nil:
 			case cfg.MappedHost:
 				l.pinnedBytes += ebytes
 			case kind == ergoSourceMapped:
@@ -312,40 +407,36 @@ func (s *Session) bindErgoExpertProj(hal compute.ExpertPtrHAL, cfg ErgoExpertLRU
 			default:
 				l.residentBytes += ebytes
 			}
-			if err == nil && cfg.MappedHost {
+			if serr == nil && cfg.MappedHost {
 				var ok bool
-				src, ok, err = uploader.UploadMappedHostWeight(src, dt, eb)
-				if err == nil && !ok {
-					err = fmt.Errorf("mapped-host allocation declined %s (%d B)", expertName(layer, e, suffix), eb)
+				src, ok, serr = uploader.UploadMappedHostWeight(src, dt, eb)
+				if serr == nil && !ok {
+					serr = fmt.Errorf("mapped-host allocation declined %s (%d B)", expertName(layer, e, suffix), eb)
 				}
 				*keep = append(*keep, src)
 			}
-			if err != nil {
-				b.Close()
-				return nil, 0, 0, fmt.Errorf("ergo expert-lru: %w", err)
+			if serr != nil {
+				return proj, fmt.Errorf("ergo expert-lru: %w", serr)
 			}
 			mapped[e] = compute.ExpertSlotAddr{Backing: src}
 		}
-		pool, err := s.ergoSlotPool(first, slots*rows, cols, int64(slots)*eb)
-		if err != nil {
-			b.Close()
-			return nil, 0, 0, err
+		pool, perr := s.ergoSlotPool(dt, slots*rows, cols, int64(slots)*eb)
+		if perr != nil {
+			return proj, perr
 		}
 		*keep = append(*keep, pool)
 		vram := make([]compute.ExpertSlotAddr, slots)
 		for sl := range vram {
 			vram[sl] = compute.ExpertSlotAddr{Backing: pool, OffsetBytes: sl * int(eb)}
 		}
-		if err := b.BindLayer(layer, mapped, vram); err != nil {
-			b.Close()
-			return nil, 0, 0, err
+		if berr := g.b.BindLayer(layer, mapped, vram); berr != nil {
+			return proj, berr
 		}
 	}
-	return b, dt, eb, nil
+	return proj, nil
 }
 
-func (s *Session) ergoSlotPool(proto compute.Tensor, rows, cols int, nbytes int64) (compute.Tensor, error) {
-	dt := proto.Dtype
+func (s *Session) ergoSlotPool(dt compute.Dtype, rows, cols int, nbytes int64) (compute.Tensor, error) {
 	if dt == compute.F32 {
 		host := compute.NewF32(compute.Default(), []int{rows, cols}, make([]float32, rows*cols))
 		if s.Backend == nil {
@@ -375,19 +466,19 @@ func (l *ergoExpertLRU) routedDelta(m *Model, layer int, picks []routePick, x []
 		ids[i] = int32(pk.expert)
 	}
 	before := l.refillBytes()
-	up := growF32(&l.up32, k*I)
-	if err := l.up.ExpertMatVec(layer, I, H, l.upDtype, ids, x, compute.ExpertXShared, up, k, nil, nil); err != nil {
-		panic(fmt.Sprintf("model: ergo expert-lru layer %d up: %v", layer, err))
-	}
-	l.requireResident(l.up, layer, ids)
-	if err := ffn.ReLU2InPlace(up); err != nil {
-		panic(err)
-	}
+	ug, dg := l.up.group(layer), l.down.group(layer)
 	down := growF32(&l.down32, k*H)
-	if err := l.down.ExpertMatVec(layer, H, I, l.downDtype, ids, up, I, down, k, nil, nil); err != nil {
-		panic(fmt.Sprintf("model: ergo expert-lru layer %d down: %v", layer, err))
+	fused, err := ug.b.ExpertReLU2MLP(dg.b, layer, I, H, ug.dt, dg.dt, ids, x, down, k)
+	if err != nil {
+		panic(fmt.Sprintf("model: ergo expert-lru layer %d fused relu2 mlp: %v", layer, err))
 	}
-	l.requireResident(l.down, layer, ids)
+	if fused {
+		l.fusedMLPs++
+		l.requireResident(ug.b, layer, ids)
+		l.requireResident(dg.b, layer, ids)
+	} else {
+		l.routedTwoStep(layer, I, H, ug, dg, ids, x, down)
+	}
 	l.curTokenMiss += l.refillBytes() - before
 
 	eps := float32(cfg.RMSNormEps)
@@ -403,6 +494,22 @@ func (l *ergoExpertLRU) routedDelta(m *Model, layer int, picks []routePick, x []
 	return delta
 }
 
+func (l *ergoExpertLRU) routedTwoStep(layer, I, H int, ug, dg *ergoProjGroup, ids []int32, x, down []float32) {
+	k := len(ids)
+	up := growF32(&l.up32, k*I)
+	if err := ug.b.ExpertMatVec(layer, I, H, ug.dt, ids, x, compute.ExpertXShared, up, k, nil, nil); err != nil {
+		panic(fmt.Sprintf("model: ergo expert-lru layer %d up: %v", layer, err))
+	}
+	l.requireResident(ug.b, layer, ids)
+	if err := ffn.ReLU2InPlace(up); err != nil {
+		panic(err)
+	}
+	if err := dg.b.ExpertMatVec(layer, H, I, dg.dt, ids, up, I, down, k, nil, nil); err != nil {
+		panic(fmt.Sprintf("model: ergo expert-lru layer %d down: %v", layer, err))
+	}
+	l.requireResident(dg.b, layer, ids)
+}
+
 func growF32(buf *[]float32, n int) []float32 {
 	if cap(*buf) < n {
 		*buf = make([]float32, n)
@@ -413,7 +520,11 @@ func growF32(buf *[]float32, n int) []float32 {
 
 func (l *ergoExpertLRU) noteFallback(reason string) {
 	l.fallbacks++
-	if l.lastFallback != reason {
+	if !l.loggedFallback[reason] {
+		if l.loggedFallback == nil {
+			l.loggedFallback = map[string]bool{}
+		}
+		l.loggedFallback[reason] = true
 		fmt.Fprintf(os.Stderr, "ergo expert-lru: routed experts fell back to the per-expert kernel (%s); counted in fallbacks\n", reason)
 	}
 	l.lastFallback = reason
@@ -431,8 +542,26 @@ func (l *ergoExpertLRU) requireResident(b *MoEExpertBinder, layer int, ids []int
 	}
 }
 
+func (l *ergoExpertLRU) Close() {
+	if l == nil {
+		return
+	}
+	l.up.Close()
+	l.down.Close()
+	l.ownedHAL.Close()
+	l.ownedHAL = nil
+}
+
+func (s *Session) closeErgoExpertLRU() {
+	if s == nil || s.ergoLRU == nil {
+		return
+	}
+	s.ergoLRU.Close()
+	s.ergoLRU = nil
+}
+
 func (l *ergoExpertLRU) refillBytes() int64 {
-	return l.up.Stats().Refills*l.upBytes + l.down.Stats().Refills*l.downBytes
+	return l.up.refillBytes() + l.down.refillBytes()
 }
 
 func (l *ergoExpertLRU) endToken() {
@@ -447,12 +576,12 @@ func (s *Session) ErgoExpertLRU() (ErgoExpertLRUStats, bool) {
 		return ErgoExpertLRUStats{}, false
 	}
 	l := s.ergoLRU
-	up, down := l.up.Stats(), l.down.Stats()
+	up, down := l.up.stats(), l.down.stats()
 	st := ErgoExpertLRUStats{
 		Enabled:            true,
 		SlotsPerLayer:      l.slots,
 		MoELayers:          l.moeLayers,
-		VRAMSlotBytes:      int64(l.moeLayers) * int64(l.slots) * (l.upBytes + l.downBytes),
+		VRAMSlotBytes:      l.up.slotBytes(l.slots) + l.down.slotBytes(l.slots),
 		Tokens:             l.tokens,
 		Hits:               up.Hits + down.Hits,
 		Misses:             up.Misses + down.Misses,
@@ -465,6 +594,7 @@ func (s *Session) ErgoExpertLRU() (ErgoExpertLRUStats, bool) {
 		PinnedCopyBytes:     l.pinnedBytes,
 		Fallbacks:           l.fallbacks,
 		LastFallback:        l.lastFallback,
+		FusedReLU2MLPs:      l.fusedMLPs,
 	}
 	if l.cudaHAL != nil {
 		st.DeviceScratchAllocs = l.cudaHAL.ScratchAllocs()

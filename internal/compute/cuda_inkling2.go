@@ -735,6 +735,12 @@ func (c *cudaBackend) Ink2SigmoidMul(x, gate Ink2Ref, n int) error {
 	return ink2Status("sigmoid mul", C.fcuda_ink2_sigmoid_mul(c.ink2F(x), c.ink2F(gate), C.int(n)))
 }
 
+func (c *cudaBackend) Ink2ReLU2(x Ink2Ref, n int) error {
+	cudaMu.Lock()
+	defer cudaMu.Unlock()
+	return ink2Status("relu2", C.fcuda_ink2_relu2(c.ink2F(x), C.int(n)))
+}
+
 func (c *cudaBackend) Ink2Route(logits, bias, ids, wts Ink2Ref, nexp, k int, scale float32) error {
 	if nexp > ink2MaxExperts {
 		return fmt.Errorf("cuda inkling2 route: %d experts exceeds %d", nexp, ink2MaxExperts)

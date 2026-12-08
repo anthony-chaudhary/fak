@@ -166,6 +166,7 @@ func (s *Session) closeOwned(scope *backendExecutionScope) {
 		s.q4kMLPOutputSlab = nil
 		s.mixedQKV = mixedQKVSession{}
 		s.closeQwen35HALState()
+		s.closeErgoExpertLRU()
 		s.closeDenseDecodeGraph()
 		if s.Backend != nil {
 			s.halClosed = true

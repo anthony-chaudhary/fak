@@ -825,6 +825,40 @@ func (b *MoEExpertBinder) ExpertMatVec(
 	return b.hal.ExpertMatVecIndirect(lb.tbl, expertRows, inCols, dtype, ids, x, xStride, y, k, scale, situ)
 }
 
+// ExpertReLU2MLP runs down(ReLU²(up·x)) on a fused HAL; handled is false with no slot touched otherwise.
+func (b *MoEExpertBinder) ExpertReLU2MLP(down *MoEExpertBinder, layer, inter, hidden int, upDtype, downDtype compute.Dtype, ids []int32, x, y []float32, k int) (bool, error) {
+	fused, ok := b.hal.(compute.ExpertPtrReLU2MLPHAL)
+	if !ok || !fused.CanReLU2MLP() || down == nil || down == b || down.hal != b.hal || k <= 0 || len(ids) < k {
+		return false, nil
+	}
+	b.closeMu.RLock()
+	defer b.closeMu.RUnlock()
+	down.closeMu.RLock()
+	defer down.closeMu.RUnlock()
+	if b.closed || down.closed {
+		return false, fmt.Errorf("moe_expert_binder: binder is closed")
+	}
+	ub, err := b.bindingFor(layer)
+	if err != nil {
+		return false, err
+	}
+	db, err := down.bindingFor(layer)
+	if err != nil {
+		return false, err
+	}
+	ub.mu.Lock()
+	defer ub.mu.Unlock()
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if _, err := b.prepareLocked(ub, ids[:k], compute.ExpertStreamCompute); err != nil {
+		return false, err
+	}
+	if _, err := down.prepareLocked(db, ids[:k], compute.ExpertStreamCompute); err != nil {
+		return false, err
+	}
+	return fused.ExpertReLU2MLPIndirect(ub.tbl, db.tbl, upDtype, downDtype, inter, hidden, ids, x, y, k)
+}
+
 // LayerEntries returns a snapshot of the current indirect pointer entries for layer.
 func (b *MoEExpertBinder) LayerEntries(layer int) ([]compute.ExpertSlotAddr, error) {
 	lb, err := b.bindingFor(layer)

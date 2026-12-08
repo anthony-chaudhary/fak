@@ -189,9 +189,9 @@ func TestErgoExpertLRUServesRoutedExpertsFromFileMappingWithoutCopying(t *testin
 	}
 	lo := uintptr(unsafe.Pointer(&blob[0]))
 	hi := lo + uintptr(len(blob))
-	for _, b := range []*MoEExpertBinder{s.ergoLRU.up, s.ergoLRU.down} {
+	for _, proj := range []*ergoExpertProj{s.ergoLRU.up, s.ergoLRU.down} {
 		for _, l := range MoELayerIndices(cfg) {
-			entries, err := b.LayerEntries(l)
+			entries, err := proj.group(l).b.LayerEntries(l)
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -190,6 +190,16 @@ type ExpertPtrHAL interface {
 	ExpertMatVecIndirect(tbl *ExpertPtrHALTable, expertRows, inCols int, dtype Dtype, ids []int32, x []float32, xStride int, y []float32, k int, scale []float32, situ *Ink2Situ) error
 }
 
+// ExpertPtrReLU2MLPHAL keeps routed up activations on the device between the up and down GEMVs.
+type ExpertPtrReLU2MLPHAL interface {
+	CanReLU2MLP() bool
+	ExpertReLU2MLPIndirect(up, down *ExpertPtrHALTable, upDtype, downDtype Dtype, inter, hidden int, ids []int32, x, y []float32, k int) (handled bool, err error)
+}
+
+type Ink2ReLU2Device interface {
+	Ink2ReLU2(x Ink2Ref, n int) error
+}
+
 // CPUExpertPtrOracle is the cpu-ref software oracle implementing ExpertPtrHAL
 // using synchronous host-memory slot copies and cpuBackend.MatMul.
 type CPUExpertPtrOracle struct {

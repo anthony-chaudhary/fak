@@ -27,10 +27,14 @@ const (
 	cudaExpertScratchX
 	cudaExpertScratchY
 	cudaExpertScratchScale
+	cudaExpertScratchMid
 	cudaExpertScratchSlots
 )
 
-var _ ExpertPtrHAL = (*CUDAExpertPtrHALAdapter)(nil)
+var (
+	_ ExpertPtrHAL         = (*CUDAExpertPtrHALAdapter)(nil)
+	_ ExpertPtrReLU2MLPHAL = (*CUDAExpertPtrHALAdapter)(nil)
+)
 
 // NewCUDAExpertPtrHALAdapter wraps an Inkling2ExpertPtrDevice as an ExpertPtrHAL.
 // If dev also implements Inkling2Device, ExpertMatVecIndirect stages operands
@@ -235,13 +239,7 @@ func (a *CUDAExpertPtrHALAdapter) ExpertMatVecIndirect(
 		idBits[s] = math.Float32frombits(uint32(ids[s]))
 	}
 
-	stack := Tensor{Shape: []int{len(tbl.Entries) * expertRows, inCols}, Dtype: dtype}
-	if len(tbl.Entries) > 0 {
-		b := tbl.Entries[0].Backing
-		if b.Dtype == dtype && len(b.Shape) == 2 && b.Shape[1] == inCols {
-			stack = b
-		}
-	}
+	stack := expertPtrStack(tbl, expertRows, inCols, dtype)
 
 	if shared {
 		x = x[:reqCols]
@@ -470,6 +468,113 @@ func (a *CUDAExpertPtrHALAdapter) dispatchViaScratch(
 	}
 	copy(y, out[:k*expertRows])
 	return nil
+}
+
+func expertPtrStack(tbl *ExpertPtrHALTable, expertRows, inCols int, dtype Dtype) Tensor {
+	stack := Tensor{Shape: []int{len(tbl.Entries) * expertRows, inCols}, Dtype: dtype}
+	if len(tbl.Entries) > 0 {
+		b := tbl.Entries[0].Backing
+		if b.Dtype == dtype && len(b.Shape) == 2 && b.Shape[1] == inCols {
+			stack = b
+		}
+	}
+	return stack
+}
+
+func (a *CUDAExpertPtrHALAdapter) CanReLU2MLP() bool {
+	if a == nil || a.dev == nil || a.ink2 == nil || !a.usesPersistentScratch() {
+		return false
+	}
+	_, ok := a.ink2.(Ink2ReLU2Device)
+	return ok
+}
+
+// ExpertReLU2MLPIndirect runs y = down(ReLU²(up·x)) with one host write and one readback.
+func (a *CUDAExpertPtrHALAdapter) ExpertReLU2MLPIndirect(up, down *ExpertPtrHALTable, upDtype, downDtype Dtype, inter, hidden int, ids []int32, x, y []float32, k int) (bool, error) {
+	if !a.CanReLU2MLP() {
+		return false, nil
+	}
+	relu := a.ink2.(Ink2ReLU2Device)
+	if up == nil || up.Freed || down == nil || down.Freed {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: invalid or freed pointer table")
+	}
+	upPtrs, okUp := a.lookupTable(up)
+	downPtrs, okDown := a.lookupTable(down)
+	if !okUp || !okDown || upPtrs == nil || downPtrs == nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: pointer table not owned by adapter")
+	}
+	if k <= 0 || inter <= 0 || hidden <= 0 {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: invalid relu2 mlp k=%d inter=%d hidden=%d", k, inter, hidden)
+	}
+	if len(ids) < k || len(x) < hidden || len(y) < k*hidden {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: relu2 mlp ids %d x %d y %d too small for k=%d hidden=%d", len(ids), len(x), len(y), k, hidden)
+	}
+	idBits := make([]float32, k)
+	for s := 0; s < k; s++ {
+		eid := int(ids[s])
+		if eid < 0 || eid >= len(up.Entries) || eid >= len(down.Entries) {
+			return false, fmt.Errorf("cuda_expert_ptr_hal: expert id %d out of range [0, %d)", eid, min(len(up.Entries), len(down.Entries)))
+		}
+		idBits[s] = math.Float32frombits(uint32(ids[s]))
+	}
+	upStack := expertPtrStack(up, inter, hidden, upDtype)
+	downStack := expertPtrStack(down, hidden, inter, downDtype)
+
+	var stale []Tensor
+	defer func() { a.freeScratch(stale) }()
+	a.scratchMu.Lock()
+	defer a.scratchMu.Unlock()
+	write := func(slot int, data []float32) (Ink2Ref, error) {
+		t, err := a.scratchSlot(slot, len(data), &stale)
+		if err != nil {
+			return Ink2Ref{}, err
+		}
+		ref := Ink2At(t, 0)
+		return ref, a.ink2.Ink2Write(ref, data)
+	}
+	dIDs, err := write(cudaExpertScratchIDs, idBits)
+	if err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: stage ids: %w", err)
+	}
+	dx, err := write(cudaExpertScratchX, x[:hidden])
+	if err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: stage x: %w", err)
+	}
+	mt, err := a.scratchSlot(cudaExpertScratchMid, k*inter, &stale)
+	if err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: alloc up: %w", err)
+	}
+	yt, err := a.scratchSlot(cudaExpertScratchY, k*hidden, &stale)
+	if err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: alloc y: %w", err)
+	}
+	dMid, dy := Ink2At(mt, 0), Ink2At(yt, 0)
+	handled, err := a.dev.Ink2ExpertMatVecPtrs(upStack, upPtrs, inter, dIDs, dx, 0, dMid, k, Ink2Ref{}, nil)
+	if err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: up matvec ptrs: %w", err)
+	}
+	if !handled {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: Ink2ExpertMatVecPtrs unsupported for dtype %v", upDtype)
+	}
+	if err := relu.Ink2ReLU2(dMid, k*inter); err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: relu2: %w", err)
+	}
+	handled, err = a.dev.Ink2ExpertMatVecPtrs(downStack, downPtrs, hidden, dIDs, dMid, inter, dy, k, Ink2Ref{}, nil)
+	if err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: down matvec ptrs: %w", err)
+	}
+	if !handled {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: Ink2ExpertMatVecPtrs unsupported for dtype %v", downDtype)
+	}
+	if err := a.dev.Ink2StreamSync(); err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: stream sync: %w", err)
+	}
+	out, err := a.ink2.Ink2Read(dy, k*hidden)
+	if err != nil {
+		return false, fmt.Errorf("cuda_expert_ptr_hal: read y: %w", err)
+	}
+	copy(y, out[:k*hidden])
+	return true, nil
 }
 
 func (a *CUDAExpertPtrHALAdapter) lookupTable(tbl *ExpertPtrHALTable) (unsafe.Pointer, bool) {

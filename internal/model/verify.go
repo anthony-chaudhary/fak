@@ -246,7 +246,7 @@ func targetVerificationDowngrade(reason string) *TargetVerificationDowngradeErro
 }
 
 func measuredSpeculativeCost(started time.Time) SpeculativeCostComponent {
-	return SpeculativeCostComponent{Nanoseconds: time.Since(started).Nanoseconds(), Measured: true}
+	return SpeculativeCostComponent{Nanoseconds: max(time.Since(started).Nanoseconds(), 1), Measured: true}
 }
 
 func verificationRows(act *Activations) int {
