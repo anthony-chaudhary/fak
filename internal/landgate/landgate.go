@@ -31,24 +31,38 @@ import (
 
 // Gate names, stable for receipts and tests.
 const (
-	GateGofmt         = "LAND_GOFMT"
-	GateWindowExec    = "LAND_WINDOW_EXEC"
-	GateDeletedPath   = "DELETED_PATH_REF"
-	GateReaderTests   = "LAND_READER_TESTS"
-	GateDiffUnread    = "LAND_DIFF_UNREADABLE"
-	MaxReaderPackages = 80
-	minBasenameNeedle = 8
+	GateGofmt             = "LAND_GOFMT"
+	GateWindowExec        = "LAND_WINDOW_EXEC"
+	GateDeletedPath       = "DELETED_PATH_REF"
+	GateReaderTests       = "LAND_READER_TESTS"
+	GateReaderPreexisting = "LAND_READER_PREEXISTING"
+	GateDiffUnread        = "LAND_DIFF_UNREADABLE"
+	MaxReaderPackages     = 80
+	minBasenameNeedle     = 8
 )
 
-// Refusal is one failed gate with a bounded, actionable detail.
+// Refusal is one gate finding. An Advisory finding is reported in the land
+// receipt but does not block (for example, a reader red already on base).
 type Refusal struct {
-	Gate   string
-	Detail string
+	Gate     string
+	Detail   string
+	Advisory bool
+}
+
+// Blocking keeps only the findings that refuse the land.
+func Blocking(rs []Refusal) []Refusal {
+	var out []Refusal
+	for _, r := range rs {
+		if !r.Advisory {
+			out = append(out, r)
+		}
+	}
+	return out
 }
 
 // GoTestFunc runs `go test` over pkgs (import-relative, "./dir") inside dir and
-// reports pass/fail with bounded output. Injected so tests need no toolchain.
-type GoTestFunc func(dir string, pkgs []string) (ok bool, detail string)
+// returns pass/fail with the raw transcript. Injected so tests need no toolchain.
+type GoTestFunc func(dir string, pkgs []string) (ok bool, output string)
 
 // Check runs every land gate over dir's HEAD^..HEAD. It returns all refusals;
 // an empty slice means the candidate may proceed to the go build.
@@ -158,11 +172,11 @@ func readerTestRefusals(dir string, d *hooks.StagedDiff, goTest GoTestFunc) []Re
 	if goTest == nil {
 		return []Refusal{{Gate: GateReaderTests, Detail: "no test runner configured; refusing (fail closed)"}}
 	}
-	ok, detail := goTest(dir, pkgs)
+	ok, output := goTest(dir, pkgs)
 	if ok {
 		return nil
 	}
-	return []Refusal{{Gate: GateReaderTests, Detail: fmt.Sprintf("go test failed for reader packages %s: %s", strings.Join(pkgs, " "), detail)}}
+	return classifyReaderRed(dir, pkgs, output, goTest)
 }
 
 // nonGoPaths is the changed or deleted or renamed-from set that is not Go source:

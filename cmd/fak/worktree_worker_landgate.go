@@ -12,12 +12,12 @@ import (
 
 // worktreeWorkerLandVerify is the public worker land's verify hook. It runs the
 // land gates (gofmt, no-window exec, blocking deleted-path refs, and go test for
-// the packages that read changed or deleted non-Go paths), then compiles only
-// the packages the candidate touches. The whole-module build measured 4m28s, so
-// the full ./... build moved to ci-fast. Any refusal fails before trunk CAS.
+// the packages that read changed or deleted non-Go paths; a reader red already
+// on base is advisory), then compiles only the packages the candidate touches.
+// The whole-module build measured 4m28s, so the full ./... build moved to ci-fast.
 func worktreeWorkerLandVerify(wtPath string) (bool, string) {
-	if refusals := landgate.Check(wtPath, worktreeWorkerReaderGoTest); len(refusals) > 0 {
-		return false, "land gate refused: " + landgate.Format(refusals)
+	if blocking := landgate.Blocking(landgate.Check(wtPath, worktreeWorkerReaderGoTest)); len(blocking) > 0 {
+		return false, "land gate refused: " + landgate.Format(blocking)
 	}
 	pkgs, err := landgate.TouchedPackages(wtPath)
 	if err != nil {
@@ -26,10 +26,15 @@ func worktreeWorkerLandVerify(wtPath string) (bool, string) {
 	if len(pkgs) == 0 {
 		return true, ""
 	}
-	return worktreeWorkerGoRun(wtPath, []string{"test", "-run=^$", "-count=1", "-trimpath", "-buildvcs=false", "-timeout", "4m"}, pkgs)
+	ok, out := worktreeWorkerGoRun(wtPath, []string{"test", "-run=^$", "-count=1", "-trimpath", "-buildvcs=false", "-timeout", "4m"}, pkgs)
+	if ok {
+		return true, ""
+	}
+	return false, worktreeWorkerBuildFailureDetail([]byte(out))
 }
 
-// worktreeWorkerReaderGoTest runs go test over the reader packages.
+// worktreeWorkerReaderGoTest runs go test over the reader packages and returns the
+// raw transcript, so landgate can name failing packages and classify them against base.
 func worktreeWorkerReaderGoTest(dir string, pkgs []string) (bool, string) {
 	return worktreeWorkerGoRun(dir, []string{"test", "-count=1", "-trimpath", "-buildvcs=false", "-timeout", "4m"}, pkgs)
 }
@@ -58,5 +63,5 @@ func worktreeWorkerGoRun(dir string, goArgs []string, pkgs []string) (bool, stri
 	if err == nil {
 		return true, ""
 	}
-	return false, worktreeWorkerBuildFailureDetail(out)
+	return false, string(out)
 }

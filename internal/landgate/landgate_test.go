@@ -81,7 +81,7 @@ func realGoTest(dir string, pkgs []string) (bool, string) {
 	if err == nil {
 		return true, ""
 	}
-	return false, strings.TrimSpace(string(out))
+	return false, string(out)
 }
 
 func gates(rs []Refusal) map[string]bool {
@@ -196,5 +196,32 @@ func TestReaderPackagesNoMatchIsNotAFailure(t *testing.T) {
 	pkgs, err := ReaderPackages(f.dir, []string{"docs/never-named.md"})
 	if err != nil || len(pkgs) != 0 {
 		t.Fatalf("want no readers, got %v err=%v", pkgs, err)
+	}
+}
+
+// A reader red that also fails on the base commit is already present on base:
+// it is reported as advisory and must not refuse the land. Before base-diff
+// scoping this candidate was refused (red then green).
+func TestReaderRedAlreadyOnBaseIsAdvisory(t *testing.T) {
+	base := map[string]string{
+		"docs/notes.md":           "# notes\n",
+		"pkg/notes/notes.go":      "package notes\n",
+		"pkg/notes/notes_test.go": "package notes\n\nimport \"testing\"\n\n// reads ../../docs/notes.md, so a docs change makes this package a reader.\nconst notesDoc = \"../../docs/notes.md\"\n\nfunc TestPreexistingRed(t *testing.T) {\n\tt.Fatal(\"red on base before this change\")\n}\n",
+		"go.mod":                  "module example.com/fx\n\ngo 1.22\n",
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"docs/notes.md": ptr("# notes\n\nmore prose\n")})
+	rs := Check(f.dir, realGoTest)
+	if blocking := Blocking(rs); len(blocking) != 0 {
+		t.Fatalf("red already on base must not refuse: %s", Format(blocking))
+	}
+	found := false
+	for _, r := range rs {
+		if r.Gate == GateReaderPreexisting && r.Advisory && strings.Contains(r.Detail, "already present on base") {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatalf("want advisory already-on-base finding, got %s", Format(rs))
 	}
 }
