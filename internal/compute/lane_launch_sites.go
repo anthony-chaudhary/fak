@@ -124,6 +124,10 @@ func launchSiteRows() []launchSiteRow {
 }
 
 func parseLaunchSiteRows(data string) ([]launchSiteRow, error) {
+	// A Windows checkout with core.autocrlf or text=auto leaves CRLF line endings, and a
+	// stray \r on the header or any row fails the exact-match header and the tab split.
+	// Normalize to LF so the table parses the same on every host.
+	data = strings.ReplaceAll(data, "\r\n", "\n")
 	lines := strings.Split(strings.TrimSuffix(data, "\n"), "\n")
 	if lines[0] != launchSiteDataHeader {
 		return nil, fmt.Errorf("line 1 must be the header %q", launchSiteDataHeader)

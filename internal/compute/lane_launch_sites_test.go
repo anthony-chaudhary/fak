@@ -586,3 +586,21 @@ func TestLaunchSiteEmbeddedResolutionClasses(t *testing.T) {
 		}
 	}
 }
+
+// TestParseLaunchSiteRowsAcceptsCRLF pins the Windows checkout case: a git checkout with
+// CRLF line endings must parse to the same rows as the LF form, not fail the header check.
+func TestParseLaunchSiteRowsAcceptsCRLF(t *testing.T) {
+	lf := strings.ReplaceAll(launchSiteData, "\r\n", "\n")
+	crlf := strings.ReplaceAll(lf, "\n", "\r\n")
+	want, err := parseLaunchSiteRows(lf)
+	if err != nil {
+		t.Fatalf("LF table: %v", err)
+	}
+	got, err := parseLaunchSiteRows(crlf)
+	if err != nil {
+		t.Fatalf("CRLF table rejected: %v", err)
+	}
+	if fmt.Sprint(got) != fmt.Sprint(want) {
+		t.Fatalf("CRLF table parsed to different rows than LF: got %d rows, want %d", len(got), len(want))
+	}
+}
