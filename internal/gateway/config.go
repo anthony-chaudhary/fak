@@ -143,10 +143,10 @@ type Config struct {
 	EngineCacheBaseURL      string
 	EngineCacheAdminKey     string
 	// EngineCacheIdleTimeout is SGLang's optional /flush_cache idle timeout.
-	EngineCacheIdleTimeout      time.Duration
+	EngineCacheIdleTimeout time.Duration
 	// DefaultReasoningEffort applies to chat and responses requests that set no
 	// reasoning effort of their own. Empty leaves such requests unchanged.
-	DefaultReasoningEffort string
+	DefaultReasoningEffort      string
 	EngineCacheRequireExactSpan bool
 	InKernelModel               *model.Model
 	NativeChatPlanner           agent.Planner
