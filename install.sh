@@ -22,7 +22,7 @@
 #                     and no working docker is available.
 #
 # Knobs (environment):
-#   FAK_VERSION       pin a version, e.g. 0.64.0 (default: latest release; for
+#   FAK_VERSION       pin a version, e.g. 0.65.0 (default: latest release; for
 #                     --variant cuda, the source ref defaults to main)
 #   FAK_INSTALL_DIR   install target (default: /usr/local/bin, else ~/.local/bin)
 #   FAK_PREFER_DIRECT bypass Homebrew on macOS and force direct binary download (default: 0)

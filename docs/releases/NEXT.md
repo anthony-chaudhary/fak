@@ -1,10 +1,10 @@
-# fak vNext (targeting v0.65.0): Work in Progress
+# fak vNext (targeting v0.66.0): Work in Progress
 
-This document tracks in-flight work on `main` targeting the upcoming `v0.65.0` release.
+This document tracks in-flight work on `main` targeting the upcoming `v0.66.0` release.
 It is updated as commits land so that release notes are maintained proactively rather than scrambled at cut time.
 
-- **Projected version:** `0.65.0` (`minor` bump)
-- **Base release tag:** `v0.64.0`
+- **Projected version:** `0.66.0` (`minor` bump)
+- **Base release tag:** `v0.65.0`
 - **Commits in flight:** 0
 
 ## Release highlights
