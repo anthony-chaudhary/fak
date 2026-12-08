@@ -328,7 +328,11 @@ func TestFixProofExecuteNeverConfirmsZeroMatchRedBuildFailureCancelOrTimeout(t *
 			result, err := Execute(tc.ctx(), fixProofRoots(f), req)
 			detailOK := result.Detail == tc.wantDetail
 			if tc.name == "timeout" {
-				detailOK = strings.Contains(result.Detail, "timed out before a trustworthy verdict") && strings.Contains(result.Detail, "context deadline exceeded")
+				// The witness reports a budget kill from two places: before the selected run
+				// starts ("timed out before a trustworthy verdict ...") or during it ("candidate
+				// selected symptom test timed out (...)"). Which one a 10ms budget hits is a
+				// race, so both are accepted; both must name the expired budget as the cause.
+				detailOK = strings.Contains(result.Detail, "timed out") && strings.Contains(result.Detail, "symptom budget expired: context deadline exceeded")
 			}
 			if err != nil || result.Verdict != tc.wantVerdict || !detailOK {
 				t.Fatalf("%s result=%+v err=%v, want verdict=%s detail=%q", tc.name, result, err, tc.wantVerdict, tc.wantDetail)
