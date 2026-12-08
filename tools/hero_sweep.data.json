@@ -47,7 +47,8 @@
     {
       "name": "NVFP4 W4A4 prefill",
       "pillar": "INFERENCE",
-      "foot": "RTX 5080 · pp512 · 1.95× fork · 2.73× stock",
+      "callout": "no committed raw",
+      "foot": "16 GB desktop GPU · pp512 · ratios withdrawn",
       "commit": "d3317d16fc",
       "y_max": 6700,
       "bars": [
@@ -105,7 +106,8 @@
     {
       "name": "Concurrent HTTP prefill",
       "pillar": "SERVING",
-      "foot": "RTX 5080 · C=2 matched ABBA · 1.80× (flat to C=8)",
+      "callout": "no committed raw",
+      "foot": "16 GB desktop GPU · C=2 matched ABBA · no committed raw",
       "commit": "e7ad0c8dee5",
       "y_max": 6900,
       "bars": [
@@ -236,5 +238,5 @@
     }
   ],
   "footer": "Same GGUF per comparison (Blackwell RTX 5080 sm_120f \u0026 RTX PRO 6000 sm_120; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). AMD Vulkan Strix Halo last measured Oct 2026. Kernel: BENCHMARK-AUTHORITY.md.",
-  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on NVIDIA Blackwell: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp; served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock (1.84x faster); concurrent HTTP prefill 6,038 vs 3,337 tok/s fork; C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork; greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram; 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (1.23x vs fork); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
+  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on 16 GB and 96 GB sm_120 GPUs: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (no committed raw artifact, so unverified); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill 6,038 vs 3,337 tok/s fork (no committed raw artifact); C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork (no committed raw artifact); greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram; 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (unverified: KV dtype mismatch, no committed raw); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
 }
