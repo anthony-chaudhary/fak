@@ -360,13 +360,22 @@ func TestLiveChildTreeTriageFreezeStop(t *testing.T) {
 	}
 	childPID := cmd.Process.Pid
 	var grandchildPID int
+	// Reap the direct child as soon as it exits. A killed but unreaped child is
+	// a zombie, and kill(pid, 0) reports zombies as alive, so Stop's verify-dead
+	// poll would otherwise race the test's own Wait call.
+	reaped := make(chan struct{})
+	go func() { _ = cmd.Wait(); close(reaped) }()
 	t.Cleanup(func() {
 		if grandchildPID > 0 && procalive.Alive(grandchildPID) {
 			_ = terminateProcess(grandchildPID)
 		}
 		if cmd.Process != nil {
 			_ = cmd.Process.Kill()
-			_ = cmd.Wait()
+		}
+		select {
+		case <-reaped:
+		case <-time.After(10 * time.Second):
+			t.Errorf("helper parent pid %d not reaped within 10s", childPID)
 		}
 	})
 
@@ -444,7 +453,11 @@ func TestLiveChildTreeTriageFreezeStop(t *testing.T) {
 	if !stp.OK || len(stp.Outcomes) != 1 || !stp.Outcomes[0].VerifiedDead {
 		t.Fatalf("Stop live tree must succeed and verify dead: %+v", stp)
 	}
-	_ = cmd.Wait()
+	select {
+	case <-reaped:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("helper parent pid %d not reaped within 10s after Stop", childPID)
+	}
 	if procalive.Alive(childPID) || procalive.Alive(grandchildPID) {
 		t.Fatalf("expected both child=%d and grandchild=%d dead after Stop(Tree:true)", childPID, grandchildPID)
 	}
