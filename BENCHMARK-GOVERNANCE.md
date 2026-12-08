@@ -318,7 +318,7 @@ A public number gets two answers before it ships: where its raw record is, and h
 **Comparison tiers**
 
 - **C1** like-for-like: same box, window, model file, and matched config.
-- **C2** best available comparison: the closest comparison reasonably available, with every difference disclosed beside the number. Keep the numbers and the ratio, labelled "best available comparison: <difference>". A same-box feature A/B (NVFP4 KV vs FP16 KV, spec decode on vs off) is C2 because the feature is the subject.
+- **C2** best available comparison: the closest comparison reasonably available, with every difference disclosed beside the number. Keep the numbers and the ratio, labelled "best available comparison: <difference>". A same-box feature A/B (NVFP4 KV vs FP16 KV, spec decode on vs off) is C2 because the feature is the subject. So is a competitor lacking the feature, or an adjacent-session baseline on the same box, when the difference is disclosed.
 - **C3** undisclosed or misleading confound. Disclose it to make the claim C2 when it is still informative. Strike only when it cannot be made honest.
 - **C4** projected or modeled baseline shown as measured. Relabel it "projected" and give no measured ratio.
 

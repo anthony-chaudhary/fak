@@ -76,14 +76,14 @@ stack (the `~60×` vs naive is mentioned only as the thing we *don't* lead with)
 
 fak's analog of the per-benchmark bar grid, and the README hero: eight panels, each a grouped bar chart with **fak in the bright accent** against one named reference, sorted from the strongest leads to the one fence where fak trails. On the 16 GB RTX 5080 (`sm_120f`, Inkling-2-Mini `UD-Q3_K_XL`) the panels are:
 
-- **128k all-resident prefill** with `nvfp4` KV against `fp16` KV, `1,190` against `283` tok/s (`4.21×`). The arms come from different builds, so this is a best available comparison, not like-for-like.
-- **NVFP4 W4A4 `pp512` prefill**, `5,861` against `3,012` fork and `2,145` stock llama.cpp tok/s. The `1.95×` and `2.73×` come from one window; the same-day matched int8 pair is `3,880` against `3,092` (`1.25×`).
-- **Served `C4_p2048_d256` median TTFT**, `2.02 s` against `3.72 s` fork and `4.68 s` stock. The llama.cpp KV dtype and run window were not recorded.
-- **Concurrent HTTP `pp512` prefill at `C=2`**, absolute `6,038` against `3,337` fork and `1,966` llama.cpp tok/s, with no ratio because the harness verdict was NOT_PASS.
-- **`C=16` batch decode** on the 96 GB RTX PRO 6000, `558.2` against `555.1` llama.cpp and `545.1` fork: an honest tie.
-- **Greedy speculative decode**, `136.2` tok/s with spec on against `115.6` with spec off (`1.18×`, the feature under test).
-- **512k deep-KV decode**, `59.3` tok/s with FP8 KV against `48.3` and `34.4` tok/s for the f16 forks, with no ratio across KV dtypes.
-- **The fence**: AMD Vulkan decode at `4.61` tok/s against a `30` tok/s target (last run October 2026; AMD deprioritized).
+- **128k all-resident prefill** with `nvfp4` KV against `fp16` KV, `1,190` against `283` tok/s (`4.21×`). Best available comparison: different builds and runs; the FP16 arm spilled 12 of 24 expert layers, and the prompts were 121,352 vs 121,906 tokens. The NVFP4 figure is a summary receipt.
+- **NVFP4 W4A4 `pp512` prefill**, `5,861` against `3,012` fork and `2,145` stock llama.cpp tok/s. Best available comparison: the W4A4 path changes numerics (KL 0.0037 vs 0.0015 for int8). The `1.95×` and `2.73×` come from one window; the same-day matched int8 pair is `3,880` against `3,092` (`1.25×`), and that int8 path spread about 18% across windows.
+- **Served `C4_p2048_d256` median TTFT**, `2.02 s` against `3.72 s` fork and `4.68 s` stock. Best available comparison: the fak receipt is from an earlier build; the llama.cpp and fork KV dtype and run window were not recorded.
+- **Concurrent HTTP `pp512` prefill at `C=2`**, a mixed result: `6,038` against `3,337` fork and `1,966` llama.cpp tok/s on 2026-11-26, but a same-revision re-run on 2026-11-30 reversed it (`1,505` native against `1,756` OSS). The harness verdict was NOT_PASS and the timing and configs differ, so these are absolute rates with no ratio.
+- **`C=16` batch decode** on the 96 GB RTX PRO 6000, `558.2` against `555.1` llama.cpp and `545.1` fork: an honest tie. Best available comparison: fak from a separate session (build `19c562aa68`), and the baselines from a different 2026-11-27 run, not same-window. The tie rests on that cross-run comparison.
+- **Greedy speculative decode**, `136.2` tok/s with spec on against `115.6` with spec off (`1.18×`). Best available comparison: spec decode on vs off, the feature under test. Summary receipt.
+- **512k deep-KV decode**, `59.3` tok/s with FP8 KV against `48.3` and `34.4` tok/s for the f16 forks, with no ratio across KV dtypes. Best available comparison: FP8 KV against f16 forks from different sessions (2026-11-28 and 2026-11-27); matched f16 fak `45.1` trails the `48.3` fork, and `34.4` is stock llama.cpp, not a fork.
+- **The fence**: AMD Vulkan decode of DeepSeek-V4.1-Flash Q2_K (fak native, one 128 GB Strix Halo) at `4.61` tok/s against a `30` tok/s target (last run October 2026; AMD deprioritized).
 
 The guard-hop overhead is projected, not measured: a spawned hook at 6.9 ms against 2.4 µs in-process is a modeled baseline with no measured ratio (see `docs/benchmarks/GUARD-HOP-OVERHEAD-PENDING.md`).
 

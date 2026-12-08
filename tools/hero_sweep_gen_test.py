@@ -87,10 +87,21 @@ def test_no_stamp_strings_in_callouts_titles_or_svg():
         assert stamp not in DATA["title"] and stamp not in DATA["subtitle"]
 
 
-def test_barless_panel_only_when_data_marks_no_record():
+def test_barless_panel_only_when_data_marks_no_record_or_mixed_result():
     for p in DATA["panels"]:
         if not p["bars"]:
-            assert p.get("no_record") is True, f"{p['name']!r} has no bars but no no_record flag"
+            assert p.get("no_record") is True or p.get("mixed_result") is True, (
+                f"{p['name']!r} has no bars but neither no_record nor mixed_result is set"
+            )
+
+
+def test_mixed_result_panel_is_not_accented_as_a_win():
+    mixed = [p for p in DATA["panels"] if p.get("mixed_result")]
+    assert len(mixed) == 1
+    p = mixed[0]
+    assert not any(b.get("subject") for b in p["bars"]), "a mixed result must not accent fak as the winner"
+    assert "mixed" in p["callout"].lower()
+    assert "1,505" in p["foot"] and "1,756" in p["foot"] and "6,038" in p["foot"]
 
 
 def test_desc_names_the_figures_shown():

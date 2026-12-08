@@ -9,7 +9,7 @@
   },
   "kicker": "BENCHMARK SWEEP · INKLING-2-MINI ON BLACKWELL & KERNEL · 2026-11-28",
   "title": "fak benchmarks: largest leads to where fak trails",
-  "subtitle": "Inkling-2-Mini UD-Q3_K_XL on NVIDIA Blackwell (RTX 5080 sm_120f & RTX PRO 6000 sm_120) plus kernel checks, sorted from largest leads to single-stream decode where fak trails.",
+  "subtitle": "Inkling-2-Mini UD-Q3_K_XL on NVIDIA Blackwell (RTX 5080 sm_120f & RTX PRO 6000 sm_120) plus kernel checks; the trailing AMD fence is DeepSeek-V4.1-Flash, sorted from largest leads to single-stream decode where fak trails.",
   "legend": [
     {
       "label": "fak",
@@ -25,7 +25,7 @@
       "name": "128k all-resident prefill",
       "pillar": "INFERENCE",
       "callout": "4.21× vs FP16 KV",
-      "foot": "best available comparison: NVFP4 vs FP16 KV; different build; FP16 spilled 12/24 expert layers; prompts 121,352 vs 121,906 tok. NVFP4 summary receipt; FP16 private raw receipt.",
+      "foot": "best available comparison: NVFP4 vs FP16 KV; different build and run; FP16 spilled 12/24 expert layers; prompts 121,352 vs 121,906 tok. NVFP4 summary receipt; FP16 private raw receipt.",
       "commit": "eb68a8cf8a",
       "y_max": 1360,
       "bars": [
@@ -48,7 +48,7 @@
       "name": "NVFP4 W4A4 prefill",
       "pillar": "INFERENCE",
       "callout": "1.95× fork · 2.73× stock",
-      "foot": "best available comparison: W4A4 numerics differ (KL 0.0037 vs 0.0015 for int8). Same-day matched int8 path: fak 3,880 vs fork 3,092 tok/s (1.25×); the 1.95× and 2.73× come from one window. Private raw receipt.",
+      "foot": "best available comparison: W4A4 numerics differ (KL 0.0037 vs 0.0015). Matched same-day int8: fak 3,880 vs fork 3,092 tok/s (1.25×). 1.95× and 2.73× are one window; int8 spread ~18%. Private raw receipt.",
       "commit": "d3317d16fc",
       "y_max": 6700,
       "bars": [
@@ -76,7 +76,7 @@
     {
       "name": "Served TTFT (C4, 2k)",
       "pillar": "SERVING",
-      "foot": "RTX 5080 · lower is better · median TTFT, absolute ms. llama.cpp KV dtype and run window not recorded; fak receipt from an earlier build.",
+      "foot": "RTX 5080 · lower is better · median TTFT, absolute ms. best available comparison: fak receipt from an earlier build; llama.cpp and fork KV dtype and run window not recorded.",
       "commit": "7ba76a1caf",
       "callout": "2,017.61 vs 3,718.34 ms",
       "lower_is_better": true,
@@ -106,37 +106,18 @@
     {
       "name": "Concurrent HTTP prefill",
       "pillar": "SERVING",
-      "callout": "absolute tok/s, no ratio",
-      "foot": "RTX 5080 · C=2 · mixed timing estimators and serving configs; harness verdict NOT_PASS, so no ratio. A same-revision re-run on 2026-11-30 reversed the order (fak native 1,505 vs OSS 1,756 tok/s, refusals). Private raw receipt.",
+      "callout": "mixed: re-run reversed",
+      "mixed_result": true,
+      "foot": "Mixed result. 2026-11-26: fak 6,038 tok/s, fork 3,337, llama.cpp 1,966. Same-revision re-run 2026-11-30 reversed it: fak 1,505 vs OSS 1,756. NOT_PASS, timing and configs differ: absolute tok/s, no ratio.",
       "commit": "e7ad0c8dee5",
       "y_max": 6900,
-      "bars": [
-        {
-          "who": "fak",
-          "badge": "f",
-          "v": 6037.6,
-          "label": "6,038 tok/s",
-          "subject": true
-        },
-        {
-          "who": "fork",
-          "badge": "F",
-          "v": 3337.4,
-          "label": "3,337"
-        },
-        {
-          "who": "llama.cpp",
-          "badge": "L",
-          "v": 1965.6,
-          "label": "1,966"
-        }
-      ]
+      "bars": []
     },
     {
       "name": "C=16 batch decode",
       "pillar": "INFERENCE",
       "callout": "tie, within 1%",
-      "foot": "RTX PRO 6000 (96 GB) · ctx 512 · best available comparison: fak from a separate session (build 19c562aa68); flashgqa batch harness, not the OSS-matrix concurrency harness. Private raw receipts.",
+      "foot": "RTX PRO 6000 · ctx 512 · best available comparison: fak from a separate session (19c562aa68); baselines from a different 2026-11-27 run, not same-window. Tie rests on a cross-run comparison.",
       "commit": "19c562aa68",
       "y_max": 1080,
       "bars": [
@@ -216,7 +197,7 @@
     {
       "name": "AMD Vulkan decode",
       "pillar": "FENCE",
-      "foot": "last run Oct 2026; AMD deprioritized",
+      "foot": "DeepSeek-V4.1-Flash Q2_K, fak native, one 128 GB Strix Halo (Vulkan). Last run Oct 2026; AMD deprioritized.",
       "commit": "caa02db68",
       "fence": true,
       "y_max": 35,
@@ -238,5 +219,5 @@
     }
   ],
   "footer": "Comparisons are same-GGUF unless a panel foot names its best available comparison and the differences. Provenance: private raw receipt = raw kept in the private source tree; summary receipt = bench-record numbers, raw kept on the bench machine. 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). AMD Vulkan last measured Oct 2026. Kernel: BENCHMARK-AUTHORITY.md.",
-  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on an RTX 5080 (16 GB) and an RTX PRO 6000 (96 GB), plus kernel checks: 128k all-resident prefill 1,190 vs 283 tok/s (NVFP4 KV vs FP16 KV, best available comparison, 4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (best available comparison, 1.95x vs fork); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill at C=2, absolute 6,038 vs 3,337 fork and 1,966 llama.cpp tok/s, no ratio; C=16 batch decode 558.2 vs 555.1 llama.cpp and 545.1 fork, an honest tie; greedy spec decode 136.2 vs 115.6 tok/s, spec on vs off (1.18x, the feature under test); 512k deep-KV decode 59.3 tok/s with FP8 KV vs 48.3 fork and 34.4 llama.cpp at f16 KV (no ratio across KV dtypes); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
+  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on an RTX 5080 (16 GB) and an RTX PRO 6000 (96 GB), plus kernel checks: 128k all-resident prefill 1,190 vs 283 tok/s (NVFP4 KV vs FP16 KV, best available comparison, 4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (best available comparison, 1.95x vs fork); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill at C=2 is a mixed result, absolute 6,038 vs 3,337 fork and 1,966 llama.cpp tok/s on 2026-11-26, and a 2026-11-30 same-revision re-run reversed it (1,505 vs 1,756), no ratio; C=16 batch decode 558.2 vs 555.1 llama.cpp and 545.1 fork, an honest tie; greedy spec decode 136.2 vs 115.6 tok/s, spec on vs off (1.18x, the feature under test); 512k deep-KV decode 59.3 tok/s with FP8 KV vs 48.3 fork and 34.4 llama.cpp at f16 KV (no ratio across KV dtypes); trailing case: AMD Vulkan decode of DeepSeek-V4.1-Flash Q2_K, 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
 }

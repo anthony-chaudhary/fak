@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1320" height="956" viewBox="0 0 1320 956" role="img" aria-labelledby="sw-title sw-desc">
   <title id="sw-title">fak benchmark sweep</title>
-  <desc id="sw-desc">An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on an RTX 5080 (16 GB) and an RTX PRO 6000 (96 GB), plus kernel checks: 128k all-resident prefill 1,190 vs 283 tok/s (NVFP4 KV vs FP16 KV, best available comparison, 4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (best available comparison, 1.95x vs fork); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill at C=2, absolute 6,038 vs 3,337 fork and 1,966 llama.cpp tok/s, no ratio; C=16 batch decode 558.2 vs 555.1 llama.cpp and 545.1 fork, an honest tie; greedy spec decode 136.2 vs 115.6 tok/s, spec on vs off (1.18x, the feature under test); 512k deep-KV decode 59.3 tok/s with FP8 KV vs 48.3 fork and 34.4 llama.cpp at f16 KV (no ratio across KV dtypes); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized).</desc>
+  <desc id="sw-desc">An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on an RTX 5080 (16 GB) and an RTX PRO 6000 (96 GB), plus kernel checks: 128k all-resident prefill 1,190 vs 283 tok/s (NVFP4 KV vs FP16 KV, best available comparison, 4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (best available comparison, 1.95x vs fork); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill at C=2 is a mixed result, absolute 6,038 vs 3,337 fork and 1,966 llama.cpp tok/s on 2026-11-26, and a 2026-11-30 same-revision re-run reversed it (1,505 vs 1,756), no ratio; C=16 batch decode 558.2 vs 555.1 llama.cpp and 545.1 fork, an honest tie; greedy spec decode 136.2 vs 115.6 tok/s, spec on vs off (1.18x, the feature under test); 512k deep-KV decode 59.3 tok/s with FP8 KV vs 48.3 fork and 34.4 llama.cpp at f16 KV (no ratio across KV dtypes); trailing case: AMD Vulkan decode of DeepSeek-V4.1-Flash Q2_K, 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized).</desc>
   <defs>
     <linearGradient id="sw-bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#fbfcfd"/>
@@ -26,8 +26,8 @@
   <rect width="1320" height="956" fill="url(#sw-bg)"/>
   <text x="56" y="58" class="k">BENCHMARK SWEEP · INKLING-2-MINI ON BLACKWELL &amp; KERNEL · 2026-11-28</text>
   <text x="56" y="96" class="ti">fak benchmarks: largest leads to where fak trails</text>
-  <text x="56" y="124" class="sub">Inkling-2-Mini UD-Q3_K_XL on NVIDIA Blackwell (RTX 5080 sm_120f &amp; RTX PRO 6000 sm_120) plus kernel checks, sorted from largest leads to</text>
-  <text x="56" y="146" class="sub">single-stream decode where fak trails.</text>
+  <text x="56" y="124" class="sub">Inkling-2-Mini UD-Q3_K_XL on NVIDIA Blackwell (RTX 5080 sm_120f &amp; RTX PRO 6000 sm_120) plus kernel checks; the trailing AMD fence is</text>
+  <text x="56" y="146" class="sub">DeepSeek-V4.1-Flash, sorted from largest leads to single-stream decode where fak trails.</text>
   <line x1="68" y1="356" x2="328" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="125" y="256.2" width="58" height="99.8" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
   <text x="154" y="246.2" class="val" text-anchor="middle">1,190 tok/s</text>
@@ -43,10 +43,11 @@
   <rect x="92" y="386" width="213" height="26" rx="13" fill="#ffffff" stroke="#2e6fb0" stroke-width="1.5"/>
   <text x="198" y="404" class="pill" text-anchor="middle">128k all-resident prefill</text>
   <text x="198" y="430" class="foot" text-anchor="middle">best available comparison: NVFP4 vs FP16 KV;</text>
-  <text x="198" y="443" class="foot" text-anchor="middle">different build; FP16 spilled 12/24 expert</text>
-  <text x="198" y="456" class="foot" text-anchor="middle">layers; prompts 121,352 vs 121,906 tok. NVFP4</text>
-  <text x="198" y="469" class="foot" text-anchor="middle">summary receipt; FP16 private raw receipt.</text>
-  <text x="198" y="485" class="cm" text-anchor="middle">eb68a8cf8a</text>
+  <text x="198" y="443" class="foot" text-anchor="middle">different build and run; FP16 spilled 12/24</text>
+  <text x="198" y="456" class="foot" text-anchor="middle">expert layers; prompts 121,352 vs 121,906 tok.</text>
+  <text x="198" y="469" class="foot" text-anchor="middle">NVFP4 summary receipt; FP16 private raw</text>
+  <text x="198" y="482" class="foot" text-anchor="middle">receipt.</text>
+  <text x="198" y="498" class="cm" text-anchor="middle">eb68a8cf8a</text>
   <line x1="376" y1="356" x2="636" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="413" y="256.3" width="50" height="99.7" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
   <text x="438" y="246.3" class="val" text-anchor="middle">5,861 tok/s</text>
@@ -67,10 +68,10 @@
   <rect x="428" y="386" width="157" height="26" rx="13" fill="#ffffff" stroke="#2e6fb0" stroke-width="1.5"/>
   <text x="506" y="404" class="pill" text-anchor="middle">NVFP4 W4A4 prefill</text>
   <text x="506" y="430" class="foot" text-anchor="middle">best available comparison: W4A4 numerics</text>
-  <text x="506" y="443" class="foot" text-anchor="middle">differ (KL 0.0037 vs 0.0015 for int8).</text>
-  <text x="506" y="456" class="foot" text-anchor="middle">Same-day matched int8 path: fak 3,880 vs fork</text>
-  <text x="506" y="469" class="foot" text-anchor="middle">3,092 tok/s (1.25×); the 1.95× and 2.73× come</text>
-  <text x="506" y="482" class="foot" text-anchor="middle">from one window. Private raw receipt.</text>
+  <text x="506" y="443" class="foot" text-anchor="middle">differ (KL 0.0037 vs 0.0015). Matched same-day</text>
+  <text x="506" y="456" class="foot" text-anchor="middle">int8: fak 3,880 vs fork 3,092 tok/s (1.25×).</text>
+  <text x="506" y="469" class="foot" text-anchor="middle">1.95× and 2.73× are one window; int8 spread</text>
+  <text x="506" y="482" class="foot" text-anchor="middle">~18%. Private raw receipt.</text>
   <text x="506" y="498" class="cm" text-anchor="middle">d3317d16fc</text>
   <line x1="684" y1="356" x2="944" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="721" y="313.4" width="50" height="42.6" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
@@ -92,34 +93,19 @@
   <rect x="728" y="386" width="173" height="26" rx="13" fill="#ffffff" stroke="#3a7d9c" stroke-width="1.5"/>
   <text x="814" y="404" class="pill" text-anchor="middle">Served TTFT (C4, 2k)</text>
   <text x="814" y="430" class="foot" text-anchor="middle">RTX 5080 · lower is better · median TTFT,</text>
-  <text x="814" y="443" class="foot" text-anchor="middle">absolute ms. llama.cpp KV dtype and run window</text>
-  <text x="814" y="456" class="foot" text-anchor="middle">not recorded; fak receipt from an earlier</text>
-  <text x="814" y="469" class="foot" text-anchor="middle">build.</text>
+  <text x="814" y="443" class="foot" text-anchor="middle">absolute ms. best available comparison: fak</text>
+  <text x="814" y="456" class="foot" text-anchor="middle">receipt from an earlier build; llama.cpp and</text>
+  <text x="814" y="469" class="foot" text-anchor="middle">fork KV dtype and run window not recorded.</text>
   <text x="814" y="485" class="cm" text-anchor="middle">7ba76a1caf</text>
   <line x1="992" y1="356" x2="1252" y2="356" stroke="#dfe5ea" stroke-width="1.5"/>
-  <rect x="1029" y="256.2" width="50" height="99.8" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
-  <text x="1054" y="246.2" class="val" text-anchor="middle">6,038 tok/s</text>
-  <rect x="1045" y="260.2" width="18" height="18" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1.1"/>
-  <text x="1054" y="273.2" class="bdg" text-anchor="middle" style="fill:#ffffff;">f</text>
-  <text x="1054" y="371" class="who" text-anchor="middle">fak</text>
-  <rect x="1097" y="300.9" width="50" height="55.1" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
-  <text x="1122" y="290.9" class="valm" text-anchor="middle">3,337</text>
-  <rect x="1113" y="304.9" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
-  <text x="1122" y="317.9" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">F</text>
-  <text x="1122" y="371" class="who" text-anchor="middle">fork</text>
-  <rect x="1165" y="323.5" width="50" height="32.5" rx="5" fill="#cdd5dd" stroke="#aeb9c4" stroke-width="1"/>
-  <text x="1190" y="313.5" class="valm" text-anchor="middle">1,966</text>
-  <rect x="1181" y="327.5" width="18" height="18" rx="5" fill="#ffffff" stroke="#c2ccd6" stroke-width="1.1"/>
-  <text x="1190" y="340.5" class="bdg" text-anchor="middle" style="fill:#5b6a7a;">L</text>
-  <text x="1190" y="371" class="who" text-anchor="middle">llama.cpp</text>
-  <text x="1248" y="202" class="lmul" text-anchor="end">absolute tok/s, no ratio</text>
+  <text x="1248" y="202" class="lmul" text-anchor="end">mixed: re-run reversed</text>
   <rect x="1024" y="386" width="197" height="26" rx="13" fill="#ffffff" stroke="#3a7d9c" stroke-width="1.5"/>
   <text x="1122" y="404" class="pill" text-anchor="middle">Concurrent HTTP prefill</text>
-  <text x="1122" y="430" class="foot" text-anchor="middle">RTX 5080 · C=2 · mixed timing estimators and</text>
-  <text x="1122" y="443" class="foot" text-anchor="middle">serving configs; harness verdict NOT_PASS, so</text>
-  <text x="1122" y="456" class="foot" text-anchor="middle">no ratio. A same-revision re-run on 2026-11-30</text>
-  <text x="1122" y="469" class="foot" text-anchor="middle">reversed the order (fak native 1,505 vs OSS</text>
-  <text x="1122" y="482" class="foot" text-anchor="middle">1,756 tok/s, refusals). Private raw receipt.</text>
+  <text x="1122" y="430" class="foot" text-anchor="middle">Mixed result. 2026-11-26: fak 6,038 tok/s,</text>
+  <text x="1122" y="443" class="foot" text-anchor="middle">fork 3,337, llama.cpp 1,966. Same-revision</text>
+  <text x="1122" y="456" class="foot" text-anchor="middle">re-run 2026-11-30 reversed it: fak 1,505 vs</text>
+  <text x="1122" y="469" class="foot" text-anchor="middle">OSS 1,756. NOT_PASS, timing and configs</text>
+  <text x="1122" y="482" class="foot" text-anchor="middle">differ: absolute tok/s, no ratio.</text>
   <text x="1122" y="498" class="cm" text-anchor="middle">e7ad0c8dee5</text>
   <line x1="68" y1="682" x2="328" y2="682" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="105" y="623.1" width="50" height="58.9" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
@@ -140,11 +126,11 @@
   <text x="324" y="528" class="lmul" text-anchor="end">tie, within 1%</text>
   <rect x="124" y="712" width="149" height="26" rx="13" fill="#ffffff" stroke="#2e6fb0" stroke-width="1.5"/>
   <text x="198" y="730" class="pill" text-anchor="middle">C=16 batch decode</text>
-  <text x="198" y="756" class="foot" text-anchor="middle">RTX PRO 6000 (96 GB) · ctx 512 · best</text>
-  <text x="198" y="769" class="foot" text-anchor="middle">available comparison: fak from a separate</text>
-  <text x="198" y="782" class="foot" text-anchor="middle">session (build 19c562aa68); flashgqa batch</text>
-  <text x="198" y="795" class="foot" text-anchor="middle">harness, not the OSS-matrix concurrency</text>
-  <text x="198" y="808" class="foot" text-anchor="middle">harness. Private raw receipts.</text>
+  <text x="198" y="756" class="foot" text-anchor="middle">RTX PRO 6000 · ctx 512 · best available</text>
+  <text x="198" y="769" class="foot" text-anchor="middle">comparison: fak from a separate session</text>
+  <text x="198" y="782" class="foot" text-anchor="middle">(19c562aa68); baselines from a different</text>
+  <text x="198" y="795" class="foot" text-anchor="middle">2026-11-27 run, not same-window. Tie rests on</text>
+  <text x="198" y="808" class="foot" text-anchor="middle">a cross-run comparison.</text>
   <text x="198" y="824" class="cm" text-anchor="middle">19c562aa68</text>
   <line x1="376" y1="682" x2="636" y2="682" stroke="#dfe5ea" stroke-width="1.5"/>
   <rect x="433" y="585.0" width="58" height="97.0" rx="5" fill="#2e8b57" stroke="#1f6b46" stroke-width="1"/>
@@ -202,8 +188,10 @@
   <text x="1166" y="697" class="who" text-anchor="middle">30 tok/s target</text>
   <rect x="1048" y="712" width="149" height="26" rx="13" fill="#ffffff" stroke="#6a7685" stroke-width="1.5"/>
   <text x="1122" y="730" class="pill" text-anchor="middle">AMD Vulkan decode</text>
-  <text x="1122" y="756" class="foot" text-anchor="middle">last run Oct 2026; AMD deprioritized</text>
-  <text x="1122" y="772" class="cm" text-anchor="middle">caa02db68</text>
+  <text x="1122" y="756" class="foot" text-anchor="middle">DeepSeek-V4.1-Flash Q2_K, fak native, one 128</text>
+  <text x="1122" y="769" class="foot" text-anchor="middle">GB Strix Halo (Vulkan). Last run Oct 2026; AMD</text>
+  <text x="1122" y="782" class="foot" text-anchor="middle">deprioritized.</text>
+  <text x="1122" y="798" class="cm" text-anchor="middle">caa02db68</text>
   <rect x="176" y="849" width="22" height="14" rx="3" fill="#2e8b57"/>
   <text x="206" y="862" class="leg">fak</text>
   <rect x="396" y="849" width="22" height="14" rx="3" fill="#9aa6b2"/>
