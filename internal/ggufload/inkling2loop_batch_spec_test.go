@@ -455,8 +455,13 @@ func TestInkling2BatchSpecParity(t *testing.T) {
 			be:     newFakeInk2VerifyCohort(),
 			dspark: &Inkling2DSparkModel{},
 		}
+		// Default-off regression guard: an unset env never enables batch spec,
+		// even when an active serveSpec is wired.
 		if got := inkling2BatchSpecDepthFrom(env(nil), lookupSpec, false); got != 0 {
-			t.Fatalf("lookup-only serveSpec default = %d, want 0", got)
+			t.Fatalf("default-off guard: unset env with active lookup serveSpec = %d, want 0", got)
+		}
+		if got := inkling2BatchSpecDepthFrom(env(map[string]string{inkling2BatchSpecEnv: "on"}), lookupSpec, false); got != 6 {
+			t.Fatalf("explicit BATCH_SPEC=on with lookup serveSpec = %d, want 6", got)
 		}
 		if got := inkling2BatchSpecDepthFrom(env(map[string]string{inkling2BatchSpecEnv: "1"}), lookupSpec, false); got != 6 {
 			t.Fatalf("explicit BATCH_SPEC=1 with lookup serveSpec = %d, want 6", got)
@@ -464,11 +469,14 @@ func TestInkling2BatchSpecParity(t *testing.T) {
 		if got := inkling2BatchSpecDepthFrom(env(map[string]string{inkling2BatchSpecEnv: "1"}), nil, false); got != 4 {
 			t.Fatalf("explicit BATCH_SPEC=1 without serveSpec = %d, want 4", got)
 		}
-		if got := inkling2BatchSpecDepthFrom(env(nil), dflashSpec, false); got != 6 {
-			t.Fatalf("dflash2 serveSpec default = %d, want 6", got)
+		if got := inkling2BatchSpecDepthFrom(env(nil), dflashSpec, false); got != 0 {
+			t.Fatalf("unset env with dflash2 serveSpec = %d, want 0", got)
 		}
-		if got := inkling2BatchSpecDepthFrom(env(nil), dsparkSpec, false); got != 5 {
-			t.Fatalf("dspark serveSpec default = %d, want 5", got)
+		if got := inkling2BatchSpecDepthFrom(env(nil), dsparkSpec, false); got != 0 {
+			t.Fatalf("unset env with dspark serveSpec = %d, want 0", got)
+		}
+		if got := inkling2BatchSpecDepthFrom(env(nil), nil, true); got != 4 {
+			t.Fatalf("programmatic custom drafter with unset env = %d, want 4", got)
 		}
 		if got := inkling2BatchSpecDepthFrom(env(map[string]string{inkling2BatchSpecEnv: "0"}), dflashSpec, false); got != 0 {
 			t.Fatalf("explicit off with neural serveSpec = %d, want 0", got)

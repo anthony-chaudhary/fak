@@ -513,6 +513,8 @@ func inkling2BatchSpecHasNeural(serveSpec *Inkling2ServeSpec) bool {
 	return serveSpec != nil && serveSpec.Active() && (serveSpec.dflash2 != nil || serveSpec.dspark != nil)
 }
 
+// Batch spec is opt-in: at C=2 it measured slower than no-spec and was not
+// bit-exact against the C=1 oracle, so an unset env never enables it.
 func inkling2BatchSpecDepthFrom(lookup func(string) (string, bool), serveSpec *Inkling2ServeSpec, hasCustomDrafter bool) int {
 	if v, ok := inkling2Lookup(lookup, inkling2BatchSpecEnv); ok {
 		s := strings.ToLower(strings.TrimSpace(v))
@@ -531,9 +533,6 @@ func inkling2BatchSpecDepthFrom(lookup func(string) (string, bool), serveSpec *I
 			}
 			return 0
 		}
-	}
-	if inkling2BatchSpecHasNeural(serveSpec) {
-		return min(serveSpec.Depth(), inkling2SpecMaxDraft)
 	}
 	if hasCustomDrafter {
 		return 4
