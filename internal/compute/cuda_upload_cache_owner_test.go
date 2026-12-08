@@ -250,6 +250,7 @@ type cudaBuf struct {
 	hostLo                         Layout
 	graphOncePinned, managedWeight bool
 	budgetedWeightBytes            int
+	n                              int
 	codes                          []int8
 	scaleValues                    []float32
 	view                           bool
@@ -325,8 +326,10 @@ func cudaV41CompressorDeferFreeLocked(*cudaBackend, *cudaBuf) bool { return fals
 func cudaQ4KAsyncRequireDrainLocked(c *cudaBackend)                { c.drains++ }
 
 var awaited []unsafe.Pointer
+var awaitedPinned []unsafe.Pointer
 
-func awaitAsyncUploadLocked(p unsafe.Pointer) { awaited = append(awaited, p) }
+func awaitAsyncUploadLocked(p unsafe.Pointer)            { awaited = append(awaited, p) }
+func awaitPinnedRingUploadLocked(p unsafe.Pointer, _ int) { awaitedPinned = append(awaitedPinned, p) }
 
 var freed map[unsafe.Pointer]int
 
@@ -358,6 +361,7 @@ func TestUploadCacheOwner(t *testing.T) {
 	uploadCache = make(map[ucKey]Tensor)
 	freed = make(map[unsafe.Pointer]int)
 	awaited = nil
+	awaitedPinned = nil
 	t.Run("LayoutAdmission", func(t *testing.T) {
 		for _, tc := range []struct {
 			name string
@@ -421,14 +425,14 @@ func TestUploadCacheOwner(t *testing.T) {
 	if ab.ptr != nil || ab.scales != nil || ab.hostKeep != nil || ab.budgetedWeightBytes != 0 || c.dlUsed != 12 || c.managedN != 0 {
 		t.Fatal("A storage or accounting was not released normally")
 	}
-	if freed[ap] != 1 || freed[as] != 1 || freed[bp] != 0 || freed[bs] != 0 || len(freed) != 2 || !slices.Equal(awaited, []unsafe.Pointer{ap}) || c.dependencies != 1 || c.drains != 1 {
+	if freed[ap] != 1 || freed[as] != 1 || freed[bp] != 0 || freed[bs] != 0 || len(freed) != 2 || !slices.Equal(awaited, []unsafe.Pointer{ap}) || !slices.Equal(awaitedPinned, []unsafe.Pointer{ap}) || c.dependencies != 1 || c.drains != 1 {
 		t.Fatal("displaced free changed release/drain dependencies or freed B")
 	}
 	if got := c.Upload(second, Q2_0); got.buf != bb || c.uploadCounts != counts || c.dlUsed != 12 {
 		t.Fatal("B cache hit repeated allocation, transfer, or accounting")
 	}
 	c.Free(a)
-	if uploadCache[key].buf != bb || len(freed) != 2 || freed[ap] != 1 || freed[as] != 1 || len(awaited) != 1 || c.dependencies != 1 || c.drains != 2 {
+	if uploadCache[key].buf != bb || len(freed) != 2 || freed[ap] != 1 || freed[as] != 1 || len(awaited) != 1 || len(awaitedPinned) != 1 || c.dependencies != 1 || c.drains != 2 {
 		t.Fatal("repeated Free(A) changed storage or the newer cache owner")
 	}
 	if got := c.Upload(second, Q2_0); got.buf != bb || c.uploadCounts != counts {
@@ -466,6 +470,7 @@ func testUploadOwnerTerminalRetention(t *testing.T) {
 				uploadCache = make(map[ucKey]Tensor)
 				freed = make(map[unsafe.Pointer]int)
 				awaited = nil
+				awaitedPinned = nil
 				q56ReleaseBlocked, q56ReleaseChecks, profileBoundaries = false, 0, 0
 				defer func() { q56ReleaseBlocked = false }() // fake isolation, not native recovery
 				codes := []byte{0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa, 0xaa}
@@ -513,13 +518,13 @@ func testUploadOwnerTerminalRetention(t *testing.T) {
 					if q56ReleaseChecks != 2 || !weightRetained() || tb.ptr != tp || len(c.transient) != 1 || c.transient[0] != tb || tb.owner != c {
 						t.Fatal("terminal release lost a live pointer, source, cache, transient or accounting owner")
 					}
-					if len(freed) != 0 || len(awaited) != 0 || c.dependencies != 0 || c.drains != 0 || c.compressorDrains != 0 || profileBoundaries != 0 || c.uploadCounts != counts {
+					if len(freed) != 0 || len(awaited) != 0 || len(awaitedPinned) != 0 || c.dependencies != 0 || c.drains != 0 || c.compressorDrains != 0 || profileBoundaries != 0 || c.uploadCounts != counts {
 						t.Fatal("terminal release reached a drain, driver call, dependency or accounting effect")
 					}
 					return
 				}
 				if name == "Free" || name == "Storage" {
-					if wb.ptr != nil || wb.scales != nil || wb.hostKeep != nil || wb.budgetedWeightBytes != 0 || wb.managedWeight || c.dlUsed != 0 || c.managedN != 0 || len(uploadCache) != 0 || freed[wp] != 1 || freed[ws] != 1 || len(freed) != 2 || !slices.Equal(awaited, []unsafe.Pointer{wp}) {
+					if wb.ptr != nil || wb.scales != nil || wb.hostKeep != nil || wb.budgetedWeightBytes != 0 || wb.managedWeight || c.dlUsed != 0 || c.managedN != 0 || len(uploadCache) != 0 || freed[wp] != 1 || freed[ws] != 1 || len(freed) != 2 || !slices.Equal(awaited, []unsafe.Pointer{wp}) || !slices.Equal(awaitedPinned, []unsafe.Pointer{wp}) {
 						t.Fatal("healthy weight release did not retain its existing storage/cache/accounting behavior")
 					}
 					want := 0
@@ -530,7 +535,7 @@ func testUploadOwnerTerminalRetention(t *testing.T) {
 						t.Fatal("healthy weight release changed unrelated transient or drain behavior")
 					}
 				} else {
-					if tb.ptr != nil || len(c.transient) != 0 || freed[tp] != 1 || len(freed) != 1 || len(awaited) != 0 || !weightRetained() || c.dependencies != 1 || c.drains != 1 {
+					if tb.ptr != nil || len(c.transient) != 0 || freed[tp] != 1 || len(freed) != 1 || len(awaited) != 0 || len(awaitedPinned) != 0 || !weightRetained() || c.dependencies != 1 || c.drains != 1 {
 						t.Fatal("healthy transient release changed cache owners or failed to release its target")
 					}
 					want := 0

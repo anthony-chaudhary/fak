@@ -421,7 +421,8 @@ func (c *cudaBackend) cudaFreeStorageLocked(t Tensor) {
 		return
 	}
 	if db, ok := t.buf.(*cudaBuf); ok && db.ptr != nil {
-		awaitAsyncUploadLocked(db.ptr) // never pool a buffer the copy stream still writes
+		awaitAsyncUploadLocked(db.ptr)
+		awaitPinnedRingUploadLocked(db.ptr, db.n)
 		if db.host != 0 {
 			// A later upload may have replaced this key with another resident.
 			// Only the current owner may evict it; freeing an older buffer must

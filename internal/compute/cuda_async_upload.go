@@ -262,6 +262,24 @@ func (f *cudaPinnedRingFence) pollLocked(block bool) bool {
 
 var cudaPinnedRingPending = map[unsafe.Pointer]*cudaPinnedRingFence{}
 
+func awaitPinnedRingUploadLocked(ptr unsafe.Pointer, n int) {
+	if len(cudaPinnedRingPending) == 0 {
+		return
+	}
+	base := uintptr(ptr)
+	var end uintptr
+	if n > 0 && uintptr(n) <= ^uintptr(0)-base {
+		end = base + uintptr(n)
+	}
+	for dst, f := range cudaPinnedRingPending {
+		addr := uintptr(dst)
+		if dst == ptr || (end > base && addr >= base && addr < end) {
+			f.pollLocked(true)
+			delete(cudaPinnedRingPending, dst)
+		}
+	}
+}
+
 type CUDAPinnedSlot struct {
 	slot   C.int
 	gen    C.uint64_t
