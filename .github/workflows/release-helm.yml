@@ -85,8 +85,11 @@ jobs:
           set -euo pipefail
           mkdir -p /tmp/helm-pkg
           # Package-time stamping: the published chart ALWAYS carries the release
-          # version, even though the committed Chart.yaml appVersion lags (it is
-          # the checkout-install default).
+          # version. This step deliberately does NOT fail when the committed
+          # Chart.yaml appVersion differs from the tag: that value is only the
+          # checkout-install default, and the release cut bumps it. Drift is
+          # caught locally by TestHelmChartVersionsAreSemver (internal/appversion)
+          # rather than blocking a publish that stamps the right version anyway.
           helm package deploy/helm/fak \
             --version "${{ steps.meta.outputs.version }}" \
             --app-version "${{ steps.meta.outputs.version }}" \

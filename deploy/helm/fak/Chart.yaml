@@ -17,7 +17,7 @@ name: fak
 description: fak serve — the kernel gateway that adjudicates every proposed tool call before the client sees it (proxy mode, or GPU in-kernel)
 type: application
 version: 0.1.0
-appVersion: "0.36.0"
+appVersion: "0.65.0"
 keywords:
   - fak
   - llm
