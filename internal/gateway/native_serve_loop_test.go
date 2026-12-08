@@ -683,7 +683,7 @@ func TestNativeServeGoTestCompilationContained(t *testing.T) {
 		}
 	}
 
-	gotmpDir := filepath.Join(root, "_scratch", "gotmp")
+	gotmpDir := filepath.Join(root, "_scratch", "go-tmp")
 	gotmpEntries, err := os.ReadDir(gotmpDir)
 	if err != nil {
 		t.Fatalf("cannot read gotmp dir %s: %v", gotmpDir, err)

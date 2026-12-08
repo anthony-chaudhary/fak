@@ -1582,6 +1582,60 @@ paths:
               example: { error: { message: "policy reload is not configured", type: "invalid_request_error", code: null, param: null } }
         '405': { $ref: '#/components/responses/MethodNotAllowed' }
 
+  /v1/fak/policy/rollback:
+    post:
+      tags: [fak-native]
+      summary: Roll back the policy manifest to the displaced floor
+      description: >-
+        Restores the capability floor that the most recent policy reload displaced. The
+        rollback callback is injected by the host CLI, so the gateway stays policy-schema
+        blind. Returns 404 when no rollback callback is configured for this deployment.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: { type: object }
+      responses:
+        '200':
+          description: The rollback result.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PolicyReloadResponse' }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '404':
+          description: Policy rollback is not configured for this deployment.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ErrorResponse' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+
+  /v1/fak/mcp:
+    post:
+      tags: [fak-native]
+      summary: Operator control-plane MCP (JSON-RPC 2.0)
+      description: >-
+        JSON-RPC 2.0 endpoint for the operator control plane, served alongside the
+        public `/mcp` endpoint. Requests are operator-plane scoped, so key scope rules
+        treat this route as an operator route. Methods and tool results follow the
+        `/mcp` contract.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/JsonRpcRequest' }
+      responses:
+        '200':
+          description: A single JSON-RPC response.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/JsonRpcResponse' }
+        '202':
+          description: Accepted — a notification (no `id`) was received; no body is returned.
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+
   /v1/control/config:
     get:
       tags: [serving-control]
