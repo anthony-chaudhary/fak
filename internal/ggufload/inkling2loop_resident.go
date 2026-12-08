@@ -835,6 +835,19 @@ func inkling2ResolveAutoCtxFor(be compute.Backend, hp model.Inkling2LoopHParams,
 	return inkling2ResolveAutoCtxForLocal(be, hp, batched, chunk, other, dtype, Inkling2KVF32)
 }
 
+func inkling2AutoCtxFitForLocal(be compute.Backend, hp model.Inkling2LoopHParams, batched bool, chunk int, other int64, dtype, localDtype Inkling2KVDType) int {
+	_, free, known := compute.DeviceMemoryInfo(be)
+	if !known || free == compute.FreeUnknown || free < 0 {
+		return Inkling2ResidentCtxDefault
+	}
+	_, left := inkling2ResidentKVBudget(free, other)
+	if left <= 0 {
+		return 0
+	}
+	ceil := inkling2AutoCtxMax(be.Name(), dtype != Inkling2KVF32)
+	return inkling2MaxResidentCtxForLocal(hp, batched, chunk, dtype, localDtype, ceil, left) / 256 * 256
+}
+
 func inkling2ResolveAutoCtxForLocal(be compute.Backend, hp model.Inkling2LoopHParams, batched bool, chunk int, other int64, dtype, localDtype Inkling2KVDType) (int, error) {
 	_, free, known := compute.DeviceMemoryInfo(be)
 	if !known || free == compute.FreeUnknown || free < 0 {
@@ -842,13 +855,7 @@ func inkling2ResolveAutoCtxForLocal(be compute.Backend, hp model.Inkling2LoopHPa
 		return Inkling2ResidentCtxDefault, nil
 	}
 	perPos := inkling2ResidentPerPosBytesFor(hp, dtype)
-	_, left := inkling2ResidentKVBudget(free, other)
-	ceil := inkling2AutoCtxMax(be.Name(), dtype != Inkling2KVF32)
-	ctx := 0
-	if left > 0 {
-		ctx = inkling2MaxResidentCtxForLocal(hp, batched, chunk, dtype, localDtype, ceil, left)
-		ctx = ctx / 256 * 256
-	}
+	ctx := inkling2AutoCtxFitForLocal(be, hp, batched, chunk, other, dtype, localDtype)
 	if ctx < Inkling2ResidentCtxMin {
 		return 0, fmt.Errorf("inkling2 resident: %d free bytes after weights hold no %d-token global cache at %d bytes per position; set %s to a smaller context",
 			free, Inkling2ResidentCtxMin, perPos, "FAK_INKLING2_CTX")
@@ -1230,8 +1237,15 @@ func newInkling2ResidentRingForLookup(m *Inkling2LoopModel, be compute.Backend, 
 		if s.batched && !s.hostRouting {
 			autoChunk = max(s.chunkMax, inkling2PrefillChunkBase)
 		}
-		autoOther := inkling2ResidentOtherBytes(hp, arenaFloats, autoChunk, s.maxPadK())
-		resolved, err := inkling2ResolveAutoCtxForLocal(be, hp, s.batched, autoChunk, autoOther, s.kvDType(), s.localKVDtype)
+		fit := func(chunk int) int {
+			other := inkling2ResidentOtherBytes(hp, arenaFloats, chunk, s.maxPadK())
+			return inkling2AutoCtxFitForLocal(be, hp, s.batched, chunk, other, s.kvDType(), s.localKVDtype)
+		}
+		if c := inkling2AutoCtxChunk(autoChunk, fit); c != autoChunk {
+			s.chunkMax, autoChunk = c, c
+		}
+		other := inkling2ResidentOtherBytes(hp, arenaFloats, autoChunk, s.maxPadK())
+		resolved, err := inkling2ResolveAutoCtxForLocal(be, hp, s.batched, autoChunk, other, s.kvDType(), s.localKVDtype)
 		if err != nil {
 			s.close()
 			return nil, err

@@ -1011,8 +1011,6 @@ func TestInkling2WideFreeFromMetalWorkingSet(t *testing.T) {
 	}
 }
 
-// A device with room for a 1024-token chunk but not the 2048 asked for binds at 1024,
-// not at the base chunk.
 func TestInkling2PrefillChunkScalarAdmissionHalvesTowardBase(t *testing.T) {
 	logged := captureInk2Log(t)
 	t.Setenv(inkling2PrefillChunkEnv, "2048")
@@ -1042,8 +1040,8 @@ func TestInkling2PrefillChunkScalarAdmissionHalvesTowardBase(t *testing.T) {
 	logged.Reset()
 	s, d := bind(lo - 1)
 	defer s.close()
-	if s.chunkMax != 1024 || s.prefillCap != 1024 || s.caps[0] != fakeInk2RingWindow+1024 || d.refusals != 0 {
-		t.Fatalf("bound chunk %d, arenas %d, ring %d, %d refusals; want 1024", s.chunkMax, s.prefillCap, s.caps[0], d.refusals)
+	if s.chunkMax != 2032 || s.prefillCap != 2032 || s.caps[0] != fakeInk2RingWindow+2032 || d.refusals != 0 {
+		t.Fatalf("bound chunk %d, arenas %d, ring %d, %d refusals; want 2032", s.chunkMax, s.prefillCap, s.caps[0], d.refusals)
 	}
 	if ink2LogLines(logged) != 0 {
 		t.Fatalf("an admitted narrower chunk logged %q", logged)

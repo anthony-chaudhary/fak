@@ -274,18 +274,40 @@ func (s *inkling2Resident) admitWide(ctx, chunk int) error {
 	return inkling2WideAdmit(1, s.wideBindBytes(ctx, chunk), free, known)
 }
 
-// admitWideChunk narrows s.chunkMax, halving it toward the base chunk, to the widest
-// chunk the device admits, so a device short of the asked width still gets a wide
-// chunk; the error is the refusal of the narrowest wide width tried.
+// admitWideChunk narrows s.chunkMax to the widest chunk both the bind and the resident KV fit admit.
 func (s *inkling2Resident) admitWideChunk(ctx int) error {
 	var err error
-	for c := s.chunkMax; c > inkling2PrefillChunkBase; c = (c / 2) &^ 15 {
-		if err = s.admitWide(ctx, c); err == nil {
-			s.chunkMax = c
-			return nil
+	c := inkling2WidestAdmitted(s.chunkMax, func(c int) bool {
+		if err = s.admitWide(ctx, c); err != nil {
+			return false
+		}
+		other := inkling2ResidentOtherBytes(s.hp, s.arenaFloats, c, s.maxPadK())
+		_, err = inkling2FitResidentKVForLocal(s.be, s.hp, ctx, s.batched, c, s.kvDType(), s.localKVDtype, other)
+		return err == nil
+	})
+	if c <= inkling2PrefillChunkBase {
+		return err
+	}
+	s.chunkMax = c
+	return nil
+}
+
+func inkling2WidestAdmitted(want int, fits func(chunk int) bool) int {
+	for c := want &^ 15; c > inkling2PrefillChunkBase; c -= 16 {
+		if fits(c) {
+			return c
 		}
 	}
-	return err
+	return inkling2PrefillChunkBase
+}
+
+func inkling2AutoCtxChunk(want int, ctxFor func(chunk int) int) int {
+	if want <= inkling2PrefillChunkBase {
+		return want
+	}
+	return inkling2WidestAdmitted(want, func(c int) bool {
+		return ctxFor(c) >= Inkling2ResidentCtxDefault
+	})
 }
 
 // inkling2WideAdmit admits the bytes of a wide chunk against the probed free memory.

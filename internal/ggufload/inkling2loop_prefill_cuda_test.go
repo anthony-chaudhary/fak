@@ -59,19 +59,23 @@ func TestInkling2CUDABatchedPrefillMatchesPerToken(t *testing.T) {
 			defer m.Close()
 			for _, n := range []int{513, 1024, 1025, 1300} {
 				prompt := inkling2PrefillPrompt(n)
-				run := func(batched string, widest int) []int {
+				run := func(batched string, lo, hi int) []int {
 					t.Setenv("FAK_INKLING2_BATCHED_PREFILL", batched)
 					got, st, err := Inkling2LoopGreedyTimed(m, be, prompt, 8)
 					if err != nil {
 						t.Fatal(err)
 					}
 					t.Logf("pp%d batched=%s chunk %d prefill %s: %v", n, batched, st.PrefillChunk, st.Prefill, got)
-					if st.PrefillChunk != widest {
-						t.Fatalf("pp%d batched=%s: widest prefill forward %d tokens, want %d", n, batched, st.PrefillChunk, widest)
+					if st.PrefillChunk < lo || st.PrefillChunk > hi {
+						t.Fatalf("pp%d batched=%s: widest prefill forward %d tokens, want %d..%d", n, batched, st.PrefillChunk, lo, hi)
 					}
 					return got
 				}
-				want, got := run("0", 0), run("1", min(n, arm.chunk))
+				hi, lo := min(n, arm.chunk), min(n, arm.chunk)
+				if arm.chunk > inkling2PrefillChunkBase {
+					lo = min(n, inkling2PrefillChunkBase+16)
+				}
+				want, got := run("0", 0, 0), run("1", lo, hi)
 				for i := range want {
 					if got[i] != want[i] {
 						t.Fatalf("pp%d greedy token %d: batched %d, per-token %d", n, i, got[i], want[i])

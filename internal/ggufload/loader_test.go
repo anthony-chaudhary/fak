@@ -53,6 +53,8 @@ func TestGGUFLoadMemoryLimitPreserved(t *testing.T) {
 		t.Setenv("GOMEMLIMIT", "")
 		debug.SetMemoryLimit(math.MaxInt64)
 		defer debug.SetMemoryLimit(origLimit)
+		t.Setenv("GOMEMLIMIT", "")
+		t.Setenv("FAK_MEMORY_LIMIT_FRACTION", "")
 
 		applied, changed := ConfigureHostMemoryLimit(DefaultMemoryLimitFraction)
 		expectedLimit := int64(float64(total) * DefaultMemoryLimitFraction)
