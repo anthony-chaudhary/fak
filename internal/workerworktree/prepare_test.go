@@ -118,28 +118,24 @@ func TestPrepareWithOptionsSparseFallbackToFullCheckout(t *testing.T) {
 	res := PrepareWithOptions(root, "cmd", "sparsefb1", "abc123def456", wtRoot, git, PrepareOptions{
 		SparseCone: []string{"internal/workerworktree"},
 	})
-	if !res.OK {
-		t.Fatalf("expected clean fallback to full checkout, got: %+v", res)
+	// A failed sparse init no longer falls back to a full-tree checkout: it
+	// fails typed, so the shared budget is never spent on a full materialization.
+	if res.OK || res.Code != PrepareCodeSparseFailed {
+		t.Fatalf("expected typed %s on sparse init failure, got: %+v", PrepareCodeSparseFailed, res)
 	}
 
 	wantDisable := false
-	wantFallbackCheckout := false
-	wantFallbackReset := false
 	for _, c := range calls {
 		joined := strings.Join(c, " ")
 		if joined == "sparse-checkout disable" {
 			wantDisable = true
 		}
-		if slices.Contains(c, "checkout") && slices.Contains(c, "--force") {
-			wantFallbackCheckout = true
-		}
 		if slices.Contains(c, "reset") && slices.Contains(c, "--hard") {
-			wantFallbackReset = true
+			t.Fatalf("sparse failure must not run reset --hard fallback; calls: %v", calls)
 		}
 	}
-	if !wantDisable || !wantFallbackCheckout || !wantFallbackReset {
-		t.Fatalf("expected fallback calls (disable=%v checkout=%v reset=%v), got: %v",
-			wantDisable, wantFallbackCheckout, wantFallbackReset, calls)
+	if !wantDisable {
+		t.Fatalf("expected sparse-checkout disable cleanup, got: %v", calls)
 	}
 }
 

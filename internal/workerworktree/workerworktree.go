@@ -751,7 +751,7 @@ func prepareTargetWithOptions(root, lane, key, baseSHA, wtRoot string, git GitRu
 		return res
 	}
 	if verifyReady {
-		if ready := verifyPreparedWorktree(res, git); !ready.OK {
+		if ready := verifyPreparedWorktreeWithOptions(res, git, opts); !ready.OK {
 			if !res.Reused {
 				cleanupPartialPrepare(root, res.Path, git)
 			}
@@ -846,10 +846,23 @@ func discardReuseMetadata(wtPath string) (preserved bool) {
 }
 
 func verifyPreparedWorktree(res Result, git GitRunner) Result {
+	return verifyPreparedWorktreeWithOptions(res, git, PrepareOptions{})
+}
+
+// verifyPreparedWorktreeWithOptions fails closed. Beyond HEAD, clean status and
+// the index lock, it requires a non-empty index that matches HEAD's tracked
+// entry count, a materialized go.mod when HEAD tracks one, and every tracked
+// entry under a sparse-cone directory to be materialized. Git reports a
+// zero-entry or half-written index as clean, which is how a broken tree once
+// verified ready.
+func verifyPreparedWorktreeWithOptions(res Result, git GitRunner, opts PrepareOptions) Result {
 	fail := func(code, reason, detail string) Result {
 		return Result{OK: false, Code: code, Path: res.Path, BaseSHA: res.BaseSHA,
 			Reused: res.Reused, Preserved: res.Reused,
 			Reason: reason + " - no ready receipt emitted", Detail: detail}
+	}
+	if fi, err := os.Stat(res.Path); err != nil || !fi.IsDir() {
+		return fail(PrepareCodeIncomplete, "worker worktree directory is missing after prepare", errString(err))
 	}
 	rc, out := run(git, res.Path, []string{"rev-parse", "HEAD"})
 	if rc == ReapTimeoutExitCode {
@@ -888,8 +901,86 @@ func verifyPreparedWorktree(res Result, git GitRunner) Result {
 	} else if !os.IsNotExist(lockErr) {
 		return fail("PREPARE_NOT_READY", "worker worktree index lock state is unknown", lockErr.Error())
 	}
+	// Completeness: one `ls-files -t` read gives every index entry and its
+	// skip-worktree tag (S = intentionally not materialized by sparse checkout).
+	rc, listing := run(git, res.Path, []string{"ls-files", "-t"})
+	if rc == ReapTimeoutExitCode {
+		return fail("PREPARE_TIMEOUT", "worker worktree prepare timed out during index completeness verification", tail(listing, 500))
+	}
+	if rc != 0 {
+		return fail("PREPARE_NOT_READY", "worker worktree index could not be listed", tail(listing, 500))
+	}
+	tags := map[string]byte{}
+	for _, line := range strings.Split(listing, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if len(line) < 3 {
+			continue
+		}
+		tags[line[2:]] = line[0]
+	}
+	if len(tags) == 0 {
+		return fail(PrepareCodeIncomplete, "index tracks 0 entries; tracked-entry count must be greater than 0", "")
+	}
+	rc, treeListing := run(git, res.Path, []string{"ls-tree", "-r", "--name-only", "HEAD"})
+	if rc == ReapTimeoutExitCode {
+		return fail("PREPARE_TIMEOUT", "worker worktree prepare timed out listing HEAD for completeness", tail(treeListing, 500))
+	}
+	if rc != 0 {
+		return fail("PREPARE_NOT_READY", "HEAD tree could not be listed for completeness", tail(treeListing, 500))
+	}
+	var treePaths []string
+	for _, line := range strings.Split(treeListing, "\n") {
+		if p := strings.TrimRight(line, "\r"); p != "" {
+			treePaths = append(treePaths, p)
+		}
+	}
+	if len(tags) != len(treePaths) {
+		return fail(PrepareCodeIncomplete,
+			fmt.Sprintf("index tracks %d entries but HEAD tracks %d - incomplete checkout", len(tags), len(treePaths)), "")
+	}
+	headHasGoMod := false
+	for _, p := range treePaths {
+		if p == "go.mod" {
+			headHasGoMod = true
+			break
+		}
+	}
+	if headHasGoMod {
+		if _, err := os.Stat(filepath.Join(res.Path, "go.mod")); err != nil {
+			return fail(PrepareCodeIncomplete, "go.mod is tracked at HEAD but not materialized in the worktree", errString(err))
+		}
+	}
+	for _, dir := range opts.SparseCone {
+		d := strings.Trim(strings.TrimSpace(dir), "/")
+		if d == "" {
+			continue
+		}
+		prefix := d + "/"
+		tracked, materialized := false, false
+		for p, tag := range tags {
+			if strings.HasPrefix(p, prefix) {
+				tracked = true
+				if tag != 'S' {
+					materialized = true
+				}
+			}
+		}
+		if !tracked {
+			continue
+		}
+		if fi, err := os.Stat(filepath.Join(res.Path, filepath.FromSlash(d))); err != nil || !fi.IsDir() || !materialized {
+			return fail(PrepareCodeIncomplete, "sparse-cone path "+d+" is tracked at HEAD but not materialized", errString(err))
+		}
+	}
 	res.OK = true
 	return res
+}
+
+func errString(err error) string {
+	if err == nil {
+		return ""
+	}
+	return err.Error()
 }
 
 // cleanupPartialPrepare names only the path derived for this prepare attempt.
@@ -1048,31 +1139,18 @@ func (gitWorktree) materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot 
 			}
 		}
 		if rc == 0 {
-			if applySparseCheckout(wt, root, base, git, opts) {
-				return Result{OK: true, Path: wt, BaseSHA: base, Reused: false}
+			// No silent full-tree fallback: a failed sparse checkout used to run
+			// `checkout --force` + `reset --hard` under the same budget, which both
+			// stalled the prepare and could leave a half-written tree. Fail typed,
+			// and remove the partial tree this attempt created.
+			if code, detail := applySparseCheckout(wt, root, base, git, opts); code != "" {
+				ForceReap(root, wt, git)
+				_ = os.RemoveAll(wt)
+				return Result{OK: false, Code: code, Path: wt, BaseSHA: base,
+					Reason: "sparse checkout could not be applied - no full-tree fallback; pass --no-sparse to prepare an explicit full checkout",
+					Detail: tail(detail, 500)}
 			}
-			// Fall back cleanly to full checkout when sparse-checkout is unavailable or fails.
-			rc3, out3 := run(git, wt, []string{"-c", "core.longpaths=true", "checkout", "--force", base})
-			rc4, out4 := run(git, wt, []string{"-c", "core.longpaths=true", "reset", "--hard", base})
-			if rc3 == 0 && rc4 == 0 {
-				return Result{OK: true, Path: wt, BaseSHA: base, Reused: false}
-			}
-			ForceReap(root, wt, git)
-			_ = os.RemoveAll(wt)
-			code := ""
-			if rc3 == ReapTimeoutExitCode || rc4 == ReapTimeoutExitCode {
-				code = "PREPARE_TIMEOUT"
-			}
-			detail := out3
-			if out4 != "" {
-				if detail != "" {
-					detail += "\n"
-				}
-				detail += out4
-			}
-			return Result{OK: false, Code: code, Path: wt, BaseSHA: base,
-				Reason: "git checkout/reset failed after --no-checkout sparse fallback - fail open",
-				Detail: tail(detail, 500)}
+			return Result{OK: true, Path: wt, BaseSHA: base, Reused: false}
 		}
 		ForceReap(root, wt, git)
 		_ = os.RemoveAll(wt)

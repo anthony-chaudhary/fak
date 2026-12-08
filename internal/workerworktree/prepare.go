@@ -138,7 +138,7 @@ func resolveSparseMode(opts PrepareOptions) string {
 // --no-checkout) and checks out base. Returns true if sparse-checkout succeeded;
 // on any error it disables sparse-checkout so the caller can fall back cleanly to
 // a full checkout.
-func applySparseCheckout(wt, root, base string, git GitRunner, opts PrepareOptions) bool {
+func applySparseCheckout(wt, root, base string, git GitRunner, opts PrepareOptions) (code, detail string) {
 	var modeFlag string
 	var patterns []string
 
@@ -160,27 +160,36 @@ func applySparseCheckout(wt, root, base string, git GitRunner, opts PrepareOptio
 	}
 
 	if len(patterns) == 0 {
-		return false
+		return PrepareCodeSparseFailed, "sparse checkout requested but no patterns resolved (.worktreeinclude empty or no --sparse-cone); pass --no-sparse for an explicit full checkout"
 	}
 
-	if rc, _ := run(git, wt, []string{"sparse-checkout", "init", modeFlag}); rc != 0 {
+	if rc, out := run(git, wt, []string{"sparse-checkout", "init", modeFlag}); rc != 0 {
 		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
-		return false
+		return sparseFailureCode(rc), "sparse-checkout init failed: " + tail(out, 300)
 	}
 	setArgs := append([]string{"sparse-checkout", "set"}, patterns...)
-	if rc, _ := run(git, wt, setArgs); rc != 0 {
+	if rc, out := run(git, wt, setArgs); rc != 0 {
 		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
-		return false
+		return sparseFailureCode(rc), "sparse-checkout set failed: " + tail(out, 300)
 	}
 	if modeFlag == "--cone" {
 		_, _ = run(git, root, []string{"config", "extensions.worktreeConfig", "true"})
 		_, _ = run(git, wt, []string{"config", "--worktree", "index.sparse", "true"})
 	}
-	if rc, _ := run(git, wt, []string{"-c", "core.longpaths=true", "-c", "checkout.workers=" + strconv.Itoa(sparseCheckoutWorkers()), "checkout", "--force", base}); rc != 0 {
+	if rc, out := run(git, wt, []string{"-c", "core.longpaths=true", "-c", "checkout.workers=" + strconv.Itoa(sparseCheckoutWorkers()), "checkout", "--force", base}); rc != 0 {
 		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
-		return false
+		return sparseFailureCode(rc), "sparse checkout failed: " + tail(out, 300)
 	}
-	return true
+	return "", ""
+}
+
+// sparseFailureCode maps a git exit code to a typed prepare code. A spent
+// budget stays PREPARE_TIMEOUT; anything else is PREPARE_SPARSE_FAILED.
+func sparseFailureCode(rc int) string {
+	if rc == ReapTimeoutExitCode {
+		return "PREPARE_TIMEOUT"
+	}
+	return PrepareCodeSparseFailed
 }
 
 func opportunisticBirthReap(ctx context.Context, root, target string, git GitRunner) int {

@@ -2857,6 +2857,10 @@ func TestVerifyPreparedWorktree_IndexLockTransientPoll(t *testing.T) {
 			return 0, ""
 		case "rev-parse --git-dir":
 			return 0, gitDir
+		case "ls-files -t":
+			return 0, "H x.go\n"
+		case "ls-tree -r --name-only HEAD":
+			return 0, "x.go\n"
 		}
 		return 1, "unexpected"
 	}

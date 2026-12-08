@@ -39,6 +39,13 @@ const (
 	// PrepareCodeReuseLost reports a same-key reuse whose checkout or git
 	// registration disappeared before prepare could emit its receipt.
 	PrepareCodeReuseLost = "PREPARE_REUSE_LOST"
+	// PrepareCodeIncomplete reports a worktree git calls ready whose checkout is
+	// not the requested tree: zero or partial index, go.mod or a sparse-cone
+	// directory tracked at HEAD but not materialized, or the directory missing.
+	PrepareCodeIncomplete = "PREPARE_INCOMPLETE"
+	// PrepareCodeSparseFailed reports that the sparse checkout could not be
+	// applied. Prepare fails typed instead of silently materializing the full tree.
+	PrepareCodeSparseFailed = "PREPARE_SPARSE_FAILED"
 )
 
 var errPrepareTargetBusy = errors.New("prepare target is held by another attempt")
