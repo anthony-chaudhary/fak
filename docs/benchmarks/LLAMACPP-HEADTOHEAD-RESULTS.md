@@ -51,7 +51,7 @@ description: "Measures fak against llama.cpp on CPU across single-stream decode,
 | **single-stream decode** (1-thread, Q8_0) | 6.91 ms/tok | 7.75 ms/tok | parity: fak **1.12× behind** (`comparison.json`; memory-bandwidth-bound) |
 | **single-stream prefill** (P=256, 1-thread, Q8_0) | 74.7 ms | 931.8 ms | fak **12.5× behind** (`comparison.json`; the earlier 0.337 vs 0.346 ms/tok "parity" has no committed raw, corrected 2026-12-07) |
 | **batched decode throughput** (peak, 32-thread) | ~2816 tok/s at B=256, no committed raw | 2916 tok/s at B=960, no committed raw; committed `batch-decode-q8.json` peaks at 862 tok/s (B=512) | UNVERIFIED: no matched batch size, no ratio claimed (corrected 2026-12-07) |
-| **cross-agent shared-prefix** (peak agents/s, P=1024 D=32) | 17.2 at C=32, preliminary, no committed raw | 5.2 at C=32 / 6.0 at C=64, no committed raw | OPEN: no ratio claimed (see Axis 4) |
+| **cross-agent shared-prefix** (peak agents/s, P=1024 D=32) | withdrawn, no committed raw (see the shared-prefix probe note below) | withdrawn, no committed raw | OPEN: no ratio claimed (see Axis 4) (corrected 2026-12-07: probe values removed from this row) |
 | **turns × agents bounded-long baseline** (P=1024 T=40/80 A=8/20 D=32 R=48, reps=1) | 1.59-2.71 agent-turns/s, no committed raw | 0.58-0.87 agent-turns/s, no committed raw | no ratio claimed (corrected 2026-12-07) |
 
 The single-stream decode row matches the committed `comparison.json` (`q8_parity`). The

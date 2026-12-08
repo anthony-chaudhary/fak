@@ -1,6 +1,6 @@
 ---
 title: "fak Hopper kernel: the next steps and their unmeasured projections, decomposed"
-description: "An evidence-backed decomposition of the measured fak-on-Hopper gap (2026-09-05 run: fak-cuda f32 decode 95.4 tok/s vs llama.cpp Q8_0 362.7 tok/s; prefill 58.2 vs 18,797.7 tok/s; corrected 2026-12-07 from the superseded 96.3 and 361.6 pair) into ranked, code-anchored levers — Q8 device decode, a reusable replay-many CUDA graph, the prefill-amortization defect, and tensor-core prefill — with expected multipliers, confidence, and the next checkable step for each."
+description: "An evidence-backed decomposition of the measured fak-on-datacenter-GPU gap (2026-09-05 run: fak-cuda f32 decode 95.4 tok/s vs llama.cpp Q8_0 362.7 tok/s; prefill 58.2 vs 18,797.7 tok/s; corrected 2026-12-07 from the superseded 96.3 and 361.6 pair) into ranked, code-anchored levers — Q8 device decode, a reusable replay-many CUDA graph, the prefill-amortization gap, and tensor-core prefill — with expected multipliers, confidence, and the next checkable step for each."
 ---
 
 # Hopper kernel roadmap — how fak's own CUDA kernel could get faster (projected, not measured)
@@ -124,7 +124,7 @@ per-token-capture no-win on H100 (cheap, no code). Then implement device-residen
 and re-measure; success = decode tok/s rising materially above the Q8-only number with the
 forward still bit-faithful to cpuref.
 
-### Lever 3 — Fix the prefill amortization defect  ·  projected, not measured (prefill)  ·  MED  ·  needs a phase profile first
+### Lever 3 — Close the prefill amortization gap  ·  projected, not measured (prefill)  ·  MED  ·  needs a phase profile first
 
 **What.** fak-cuda prefill (58.2 tok/s, 2026-09-05 run) being *slower per token than decode* (95.4) is an
 unprofiled inversion; prefill should stream each weight once for all P=512 tokens. The GEMMs
@@ -219,7 +219,7 @@ python tools/gcp_bench.py --tier a3-high-h100-1g --spot \
 python tools/gcp_bench.py --tier a3-high-h100-1g --spot \
     --engine llama,fak-cuda,fak-cuda-tf32
 
-# diagnose the prefill defect (Lever 3) on the same box, if --keep is used
+# diagnose the prefill amortization gap (Lever 3) on the same box, if --keep is used
 modelbench-cuda -gguf <qwen2.5-3b-q8_0.gguf> -lean -backend cuda -phase-profile
 # and confirm TF32 moved the prefill phase specifically:
 FAK_CUDA_TF32=1 modelbench-cuda -gguf <qwen2.5-3b-q8_0.gguf> -backend cuda -phase-profile

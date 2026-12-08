@@ -55,7 +55,7 @@ Reading it honestly:
   ratio is stated (corrected 2026-12-07: cross-session baseline; the earlier multiplier
   paired f32 GPU with Q8_0 CPU).
 - **fak-cuda is behind llama.cpp** (3.24× behind on Q8 decode: 111.9 vs 362.7 tok/s; the
-  prefill gap is larger, consistent with the un-amortized launch overhead defect). The
+  prefill gap is larger, consistent with an un-amortized launch-overhead hypothesis, not yet profiled). The
   residual decode gap has not been profiled (corrected 2026-12-07: no profile or kernel-launch
   count is in the raw artifacts). Launch overhead (an unmeasured estimate of roughly 500–700 launches per
   token) is the leading hypothesis, and the Q8 step (+17.4%) did not close it; no run here isolates memory bandwidth as the
@@ -72,7 +72,7 @@ The prior reachable-GPU run was a GCP **L4** (`gcp-g2-l4`), where **fak-cuda
 failed**: the CUDA backend built cleanly (nvcc sm_89 + `go build -tags cuda` OK)
 but `modelbench-cuda` was **SIGKILLed** — consistent with an OOM on the L4 box's **32 GB host
 RAM** (fak-cuda materializes f32 weights, ~12 GB, plus load-time spikes). The
-`a3-highgpu-1g` H100 shape carries **234 GB host RAM** (vs 32 GB on the L4 box), which is the likely reason fak-cuda completes here (the OOM cause is not separately verified; corrected 2026-12-07: "exactly why" removed). This is now encoded in the tier's
+the larger tier's machine shape carries **234 GB host RAM** (vs 32 GB on the smaller-host box), which is the likely reason fak-cuda completes here (the OOM cause is not separately verified; corrected 2026-12-07: "exactly why" removed). This is now encoded in the tier's
 registry note (`tools/gcp_accel.py`).
 
 ## Reproduce
