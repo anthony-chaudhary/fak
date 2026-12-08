@@ -121,6 +121,9 @@ type Evidence struct {
 	ExcessComments         bool               `json:"excess_comments"`
 	HasCode                bool               `json:"has_code"`
 	HasTests               bool               `json:"has_tests"`
+	FuncDeclCount          int                `json:"func_decl_count,omitempty"`
+	TypeDeclCount          int                `json:"type_decl_count,omitempty"`
+	ThinDelegatingMain     bool               `json:"thin_delegating_main,omitempty"`
 	Integrated             bool               `json:"integrated"`
 	Dogfooded              bool               `json:"dogfooded"`
 	Benchmarked            bool               `json:"benchmarked"`

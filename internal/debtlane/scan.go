@@ -62,6 +62,55 @@ func matchModelFamilyLiteral(raw string) (string, bool) {
 	return "", false
 }
 
+func countFuncDecls(node *ast.File, ev *Evidence) {
+	for _, decl := range node.Decls {
+		switch d := decl.(type) {
+		case *ast.FuncDecl:
+			ev.FuncDeclCount++
+		case *ast.GenDecl:
+			if d.Tok == token.TYPE {
+				ev.TypeDeclCount += len(d.Specs)
+			}
+		}
+	}
+	if node.Name != nil && node.Name.Name == "main" && isThinDelegatingMainFile(node) {
+		ev.ThinDelegatingMain = true
+	}
+}
+
+// isThinDelegatingMainFile reports a package main whose main() is at most a
+// few statements and imports a repo platform/ or internal/ package to do work.
+func isThinDelegatingMainFile(node *ast.File) bool {
+	delegates := false
+	for _, imp := range node.Imports {
+		p, err := strconv.Unquote(imp.Path.Value)
+		if err == nil && (strings.Contains(p, "/platform/") || strings.Contains(p, "/internal/")) {
+			delegates = true
+		}
+	}
+	if !delegates {
+		return false
+	}
+	for _, decl := range node.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv != nil || fn.Name.Name != "main" || fn.Body == nil {
+			continue
+		}
+		return len(fn.Body.List) <= 3
+	}
+	return false
+}
+
+// isLaneMissingTestsExempt reports lanes with no testable logic of their own:
+// type-only packages (code but zero func declarations) and thin main wrappers
+// that delegate to a platform package.
+func isLaneMissingTestsExempt(ev Evidence) bool {
+	if ev.HasCode && ev.TypeDeclCount > 0 && ev.FuncDeclCount == 0 {
+		return true
+	}
+	return ev.ThinDelegatingMain && ev.FuncDeclCount == 1
+}
+
 func inspectGoModularity(fset *token.FileSet, fullPath string, content []byte, node *ast.File, lane string, ev *Evidence) {
 	fileLines := strings.Count(string(content), "\n") + 1
 	if node != nil {
@@ -79,6 +128,8 @@ func inspectGoModularity(fset *token.FileSet, fullPath string, content []byte, n
 	if node == nil {
 		return
 	}
+
+	countFuncDecls(node, ev)
 
 	if !isModelExemptPackage(lane) && !isDedicatedModelWireFile(filepath.Base(fullPath)) {
 		tagLits := make(map[*ast.BasicLit]struct{})
@@ -601,8 +652,11 @@ func Scan(opts Options) (Report, error) {
 
 // EvaluateLaneHealth computes the multi-dimensional health verdict, composite score, and issues.
 func EvaluateLaneHealth(l DebtLane) LaneHealth {
+	testExempt := isLaneMissingTestsExempt(l.Evidence)
 	testStatus := "passing"
-	if !l.Evidence.HasTests || l.Evidence.TestFilesCount == 0 {
+	if testExempt {
+		testStatus = "not_applicable"
+	} else if !l.Evidence.HasTests || l.Evidence.TestFilesCount == 0 {
 		testStatus = "missing"
 	}
 
@@ -627,7 +681,7 @@ func EvaluateLaneHealth(l DebtLane) LaneHealth {
 	}
 
 	var issues []string
-	if !l.Evidence.HasTests {
+	if !l.Evidence.HasTests && !testExempt {
 		issues = append(issues, "missing_tests")
 	}
 	if l.Evidence.ExcessComments {
@@ -659,7 +713,7 @@ func EvaluateLaneHealth(l DebtLane) LaneHealth {
 	}
 
 	score := 1.0
-	if !l.Evidence.HasTests {
+	if !l.Evidence.HasTests && !testExempt {
 		score -= 0.30
 	}
 	if l.Evidence.ExcessComments {
@@ -696,7 +750,7 @@ func EvaluateLaneHealth(l DebtLane) LaneHealth {
 	score = math.Round(score*100) / 100
 
 	status := HealthHealthy
-	if l.Interest.Band == InterestCritical || (!l.Evidence.HasTests && l.Criticality == CriticalityCore) || score < 0.30 {
+	if l.Interest.Band == InterestCritical || (!l.Evidence.HasTests && !testExempt && l.Criticality == CriticalityCore) || score < 0.30 {
 		status = HealthCritical
 	} else if len(issues) > 0 || score < 0.85 {
 		status = HealthDegraded
