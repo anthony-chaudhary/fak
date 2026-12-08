@@ -34,6 +34,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 45
     container: ${{ matrix.devel_image }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:
@@ -44,7 +47,7 @@ jobs:
             gencode: "-gencode arch=compute_120f,code=sm_120f -gencode arch=compute_120,code=compute_120"
             sass_marker: sm_120f.cubin
             ptx_marker: sm_120.ptx
-            devel_image: nvcr.io/nvidia/cuda:12.9.1-devel-ubuntu22.04@sha256:bd4e2680a261c26f71497dc67a417f73175d794ec8212b5ba8
+            devel_image: nvcr.io/nvidia/cuda:12.9.1-devel-ubuntu22.04@sha256:bd4e2680a261c212f1e2fea241606f71497dc67a417f73175d794ec8212b5ba8
             runtime_image: nvidia/cuda:12.9.1-runtime-ubuntu22.04
           - target: linux-amd64-cuda-sm89
             arch: sm_89
@@ -138,6 +141,9 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     container: ${{ matrix.runtime_image }}
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
       matrix:

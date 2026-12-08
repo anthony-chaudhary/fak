@@ -98,7 +98,8 @@ jobs:
             archive="fak_${VERSION}_linux_${arch}.tar.gz"
             gh release download "$TAG" --pattern "$archive" --dir "$tmp" --clobber
             mkdir -p "prebuilt/linux/${arch}"
-            tar -xzf "$tmp/$archive" -C "prebuilt/linux/${arch}" fak
+            # Archives are packed with `tar -C pkg -czf X .`, so the member is `./fak`.
+            tar -xzf "$tmp/$archive" -C "prebuilt/linux/${arch}" ./fak
             chmod +x "prebuilt/linux/${arch}/fak"
           done
 

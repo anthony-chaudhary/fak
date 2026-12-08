@@ -134,10 +134,10 @@ void main() {
             uint owner = subgroupBallotFindLSB(subgroupBallot(faultSlot == sgFaultSlot));
             sgFaultScore = subgroupShuffle(faultScore, owner);
         }
-        for (uint s = 1u; s < gl_SubgroupSize; s <<= 1u) {
-            float other = subgroupShuffleXor(localMax, s);
-            localMax = max(localMax, other);
-        }
+        // Subgroup-wide max: avoids GLSL.std.450 FMax and the gl_SubgroupSize
+        // builtin, which the SPIR-V admission gate (vulkan_spirv_admission.h)
+        // rejects (only Exp is admitted; RelaxedPrecision is refused).
+        localMax = subgroupMax(localMax);
         if (subgroupElect()) {
             uint sg = gl_SubgroupID;
             sWaveMax[sg] = localMax;

@@ -1047,7 +1047,7 @@ jobs:
           ARCHIVE="fak_${VERSION}_linux_amd64.tar.gz"
           mkdir -p "$RUNNER_TEMP/fak-bin"
           if gh release download "$TAG" --pattern "$ARCHIVE" --dir "$RUNNER_TEMP/fak-bin" --clobber; then
-            tar -xzf "$RUNNER_TEMP/fak-bin/$ARCHIVE" -C "$RUNNER_TEMP/fak-bin" fak
+            tar -xzf "$RUNNER_TEMP/fak-bin/$ARCHIVE" -C "$RUNNER_TEMP/fak-bin" ./fak
             chmod +x "$RUNNER_TEMP/fak-bin/fak"
             echo "FAK_BIN=$RUNNER_TEMP/fak-bin/fak" >> "$GITHUB_ENV"
           else
