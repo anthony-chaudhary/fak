@@ -41,27 +41,27 @@ func TestAuthorityView_BindsCommittedRegistry(t *testing.T) {
 	if !reflect.DeepEqual(v.LaunderedIDs, wantLaundered) {
 		t.Errorf("LaunderedIDs = %v, want %v", v.LaunderedIDs, wantLaundered)
 	}
-	if v.CitableModeled != 6 {
-		t.Errorf("CitableModeled = %d, want 6 (modeled witness in a citable status)", v.CitableModeled)
+	if v.CitableModeled != 7 {
+		t.Errorf("CitableModeled = %d, want 7 (modeled witness in a citable status)", v.CitableModeled)
 	}
 	if v.UnknownProvenance != 6 {
 		t.Errorf("UnknownProvenance = %d, want 6", v.UnknownProvenance)
 	}
 	// Headline current-value vs future-potential split (entitled == now is current value).
-	if v.CurrentValue != 30 {
-		t.Errorf("CurrentValue = %d, want 30", v.CurrentValue)
+	if v.CurrentValue != 28 {
+		t.Errorf("CurrentValue = %d, want 28", v.CurrentValue)
 	}
 	if v.FuturePotential != v.Total-v.CurrentValue {
 		t.Errorf("FuturePotential = %d, want %d (Total-CurrentValue)", v.FuturePotential, v.Total-v.CurrentValue)
 	}
 
 	// Entitled-horizon histogram over the closed vocabulary.
-	wantEntitled := map[string]int{"now": 30, "next": 9, "future": 8, HorizonRetired: 5}
+	wantEntitled := map[string]int{"now": 28, "next": 9, "future": 9, HorizonRetired: 6}
 	if !reflect.DeepEqual(v.ByEntitled, wantEntitled) {
 		t.Errorf("ByEntitled = %v, want %v", v.ByEntitled, wantEntitled)
 	}
 	// Promotion-relevance histogram (closed four-token set).
-	wantRelevance := map[string]int{RelHolding: 31, RelPromoting: 14, RelGated: 2, RelRetired: 5}
+	wantRelevance := map[string]int{RelHolding: 30, RelPromoting: 14, RelGated: 2, RelRetired: 6}
 	if !reflect.DeepEqual(v.ByRelevance, wantRelevance) {
 		t.Errorf("ByRelevance = %v, want %v", v.ByRelevance, wantRelevance)
 	}
