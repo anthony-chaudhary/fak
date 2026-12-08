@@ -72,7 +72,7 @@ The prior reachable-GPU run was a GCP **L4** (`gcp-g2-l4`), where **fak-cuda
 failed**: the CUDA backend built cleanly (nvcc sm_89 + `go build -tags cuda` OK)
 but `modelbench-cuda` was **SIGKILLed** — consistent with an OOM on the L4 box's **32 GB host
 RAM** (fak-cuda materializes f32 weights, ~12 GB, plus load-time spikes). The
-the larger tier's machine shape carries **234 GB host RAM** (vs 32 GB on the smaller-host box), which is the likely reason fak-cuda completes here (the OOM cause is not separately verified; corrected 2026-12-07: "exactly why" removed). This is now encoded in the tier's
+larger tier's machine shape carries **234 GB host RAM** (vs 32 GB on the smaller-host box), which is the likely reason fak-cuda completes here (the OOM cause is not separately verified; corrected 2026-12-07: "exactly why" removed). This is now encoded in the tier's
 registry note (`tools/gcp_accel.py`).
 
 ## Reproduce
