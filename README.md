@@ -99,11 +99,15 @@ See the [Engine Kit & live-dev guide](docs/engine-init.md) and the [RTX 5080 liv
 
 ![fak benchmark sweep: Inkling-2-Mini on Blackwell and AMD Vulkan gap, sorted from largest leads to where fak trails](visuals/61-hero-benchmark-sweep.png)
 
-On one 16 GB RTX 5080, `fak`’s CUDA engine decodes Inkling-2-Mini at 122.34 tok/s in-process (`kv=f16`, auto context 29,184). Over HTTP at 16K context (`C4_p2048_d256`), `fak` reaches 2,017.61 ms median TTFT. It also reaches 130.44 tok/s aggregate E2E output. That leads the `realugbun/llama.cpp` fork (3,718.34 ms / 122.47 tok/s) and stock `llama.cpp` (4,683.83 ms / 115.69 tok/s) (`-np 4 -c 16384 -fa on`). Best available comparison: the fak receipt is from an earlier build, and the llama.cpp and fork KV dtype and run window were not recorded.
+On one 16 GB RTX 5080, `fak`’s CUDA engine decodes Inkling-2-Mini at 122.34 tok/s in-process (`kv=f16`, auto context 29,184). Over HTTP at 16K context (`C4_p2048_d256`), `fak` reaches 2,017.61 ms median TTFT. It also reaches 130.44 tok/s aggregate E2E output. That leads the `realugbun/llama.cpp` fork (3,718.34 ms / 122.47 tok/s) and stock `llama.cpp` (4,683.83 ms / 115.69 tok/s) (`-np 4 -c 16384 -fa on`).
 
-Single-stream served decode at `C1_p512_d128` trails `realugbun` (HTTP decode 102.45 vs 118.63 tok/s). `realugbun` also leads on TTFT (267.81 vs 274.35 ms) and aggregate E2E (95.62 vs 84.54 tok/s) (the published v0.60 page and its `perf-receipt-v2.json` sit in one directory, and that receipt shows fak trailing realugbun on C1_p512).
+Best available comparison: the fak receipt is from an earlier build, and the llama.cpp and fork KV dtype and run window were not recorded.
 
-At 128K context on a 16 GB RTX 5080, opt-in NVFP4 KV prefills at `1,190 tok/s` against `283 tok/s` with FP16 KV, a `4.21×` ratio. Best available comparison: the two arms come from different builds and runs, the FP16 arm spilled 12 of 24 expert layers to host memory, and the prompts differ (121,352 vs 121,906 tokens). The NVFP4 figure comes from a summary receipt; the FP16 figure from a private raw receipt.
+Single-stream served decode at `C1_p512_d128` trails `realugbun` (HTTP decode 102.45 vs 118.63 tok/s).
+
+`realugbun` also leads on TTFT (267.81 vs 274.35 ms) and aggregate E2E (95.62 vs 84.54 tok/s). The published v0.60 page and its `perf-receipt-v2.json` sit in one directory, and that receipt shows fak trailing realugbun on C1_p512.
+
+At 128K context on a 16 GB RTX 5080, opt-in NVFP4 KV prefills at `1,190 tok/s` against `283 tok/s` with FP16 KV, a `4.21×` ratio. Best available comparison: the two arms come from different builds and runs. The FP16 arm spilled 12 of 24 expert layers to host memory, and the prompts differ (121,352 vs 121,906 tokens). The NVFP4 figure comes from a summary receipt; the FP16 figure from a private raw receipt.
 
 On `sm_120f` (RTX 5080), NVFP4 W4A4 prefill reads a 512-token HTTP prompt at `5,861 tok/s`, against `3,012 tok/s` for the realugbun fork (`1.95×`, one window) and `2,145 tok/s` for stock `llama.cpp`. Best available comparison: the W4A4 path changes numerics (KL 0.0037 vs 0.0015 for int8). The same-day matched int8 path gives `fak` `3,880 tok/s` against the fork's `3,092 tok/s` (`1.25×`), so the `1.95×` comes from one window, and that int8 path spread about 18% across windows (`docs/benchmarks/published/aegis-inkling2-prefill-nvfp4-w4a4/RESULTS.md`).
 
@@ -111,7 +115,7 @@ At 512K context on a 96 GB RTX PRO 6000, `fak` decodes FP8 KV at `59.3 tok/s` an
 
 Greedy speculative decode on a 16 GB RTX 5080 runs at `136.2 tok/s` with spec on and `115.6 tok/s` with spec off (`1.18×`). Best available comparison: spec decode on vs off, the feature under test (summary receipt).
 
-At `C=16` (`ctx=512`) on the 96 GB RTX PRO 6000, `fak` runs at `558.2 tok/s` against `555.1` for stock `llama.cpp` and `545.1` for the realugbun fork, an honest tie. Best available comparison: `fak` came from a separate session at build `19c562aa68`, the baselines come from a different 2026-11-27 run and are not same-window, and the flashgqa batch harness is not the OSS-matrix concurrency harness. The tie rests on that cross-run comparison.
+At `C=16` (`ctx=512`) on the 96 GB RTX PRO 6000, `fak` runs at `558.2 tok/s` against `555.1` for stock `llama.cpp` and `545.1` for the realugbun fork, an honest tie. Best available comparison: `fak` came from a separate session at build `19c562aa68`. The baselines come from a different 2026-11-27 run and are not same-window, and the flashgqa batch harness is not the OSS-matrix concurrency harness. The tie rests on that cross-run comparison.
 
 At `C=2`, concurrent HTTP prefill on the RTX 5080 is a mixed result. It reaches `6,038 tok/s` for `fak`, `3,337 tok/s` for the fork, and `1,966 tok/s` for stock `llama.cpp`. These are absolute rates with no ratio: the timing estimators and serving settings differ, and the harness verdict for the run was NOT_PASS. A same-revision re-run on 2026-11-30 reversed the order (`fak` native 1,505 vs OSS 1,756 tok/s at C=2, with refusals).
 

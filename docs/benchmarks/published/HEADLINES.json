@@ -24,7 +24,7 @@
       "campaign": "aegis-inkling2-batched-decode-barriers-20261125",
       "receipt_sha256": "438dfdfd8e52edd3f945ad21bb7a7cde74e2ab7f9c57a7b130f05036a9c8da46",
       "receipt_pointer": "/throughput/window4_fp32_ladder/C1",
-      "caveat": "loss: batch path at one stream, 65.3 tok/s (lockstep C=1, fp32 KV, ctx 512, 63 decode steps, one run, window 4). Best available comparison: the 119.9 tok/s comparator is the resident single-stream reader from a different window and build, and the two arms use different harnesses, so no ratio is stated. The batch path only wins at width. Raw receipt retained in the private source tree (aegis-inkling2-batched-decode-barriers-20261125/RESULTS.md)."
+      "caveat": "Loss: batch path at one stream, 65.3 tok/s (lockstep C=1, fp32 KV, ctx 512, one run). Best available comparison: 119.9 tok/s single-stream reader, different window, build and harness; no ratio. Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "batched.c24_f16.agg_tok_s",
@@ -98,7 +98,7 @@
       "campaign": "aegis-inkling2-batched-decode-barriers-20261125",
       "receipt_sha256": "438dfdfd8e52edd3f945ad21bb7a7cde74e2ab7f9c57a7b130f05036a9c8da46",
       "receipt_pointer": "/throughput/window2_rows_abba_C8/rows_on",
-      "caveat": "Best available comparison: same-box feature A/B, few-row kernels on vs off (the feature is the subject); the off arm is 312.65 tok/s (312.1, 313.2). Raw receipt retained in the private source tree (aegis-inkling2-batched-decode-barriers-20261125/perf-receipt-v2.json)."
+      "caveat": "Best available comparison: same-box feature A/B, few-row kernels on vs off; the off arm is 312.65 tok/s (312.1, 313.2). Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "batched.single_stream.tok_s",
@@ -122,7 +122,7 @@
       "campaign": "aegis-inkling2-batched-decode-barriers-20261125",
       "receipt_sha256": "438dfdfd8e52edd3f945ad21bb7a7cde74e2ab7f9c57a7b130f05036a9c8da46",
       "receipt_pointer": "/throughput/headline/single_stream_tok_s",
-      "caveat": "reference for the batch rows; the resident single-stream reader, not the batch path. Raw receipt retained in the private source tree (aegis-inkling2-batched-decode-barriers-20261125/RESULTS.md)."
+      "caveat": "Reference for the batch rows: the resident single-stream reader, not the batch path. Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "c16.cohort_prefill.lockstep_e2e_tok_s",
@@ -176,7 +176,7 @@
       "campaign": "aegis-inkling2-c16-batch-climb-20261125",
       "receipt_sha256": "58d7448722850c8f82ba4fe091435db7ad2f27190d67c3df870378371853f7ed",
       "receipt_pointer": "receipts/cohort-prefill/serve/serve-c16pf-summary.json#/rounds/s2-B-c16-r1/agg_e2e_tok_s,/rounds/s2-B-c16-r2/agg_e2e_tok_s,/rounds/s3-B-c16-r1/agg_e2e_tok_s,/rounds/s3-B-c16-r2/agg_e2e_tok_s",
-      "caveat": "aggregate across 16 streams, not per-stream; 82-88-token chat prompts; B adds the cohort prefill to the same serve path as A. Best available comparison: cohort prefill on against off (the feature under test). Raw receipt retained in the private source tree (aegis-inkling2-c16-batch-climb-20261125/receipts/cohort-prefill)."
+      "caveat": "Aggregate across 16 streams, not per-stream; 82-88-token chat prompts; B adds cohort prefill to the same serve path as A. Best available comparison: cohort prefill on vs off (the feature under test). Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "climb.first_native.tok_s",
@@ -371,7 +371,7 @@
       "campaign": "aegis-inkling2-fork-parity-20261124",
       "receipt_sha256": "253f4419b37d105d88858d3cb4f52908a49d6dd363a9ad302e849a4ec9c0c764",
       "receipt_pointer": "/depth_1946/fak_tok_s",
-      "caveat": "Best available comparison: different harness and run length (fak oracle passphrase case, 31 decode steps; fork tg32 at depth 1946); no same-harness pair, indicative only. Raw receipt retained in the private source tree (aegis-inkling2-fork-parity-20261124/RESULTS.md)."
+      "caveat": "Best available comparison: different harness and run length; no same-harness pair, indicative only. Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "fork.depth1946.fork_tok_s",
@@ -445,7 +445,7 @@
       "campaign": "aegis-inkling2-fork-parity-20261124",
       "receipt_sha256": "253f4419b37d105d88858d3cb4f52908a49d6dd363a9ad302e849a4ec9c0c764",
       "receipt_pointer": "/token_time/baseline/decode_tok_s",
-      "caveat": "cross-engine: realugbun llama.cpp 2eb2530e vs fak in-process; parity, no ratio"
+      "caveat": "cross-engine: fak in-process vs realugbun llama.cpp 2eb2530e; parity, no ratio"
     },
     {
       "id": "freshuser.build_s",
@@ -854,7 +854,7 @@
       "campaign": "aegis-inkling2-pdl-20261125",
       "receipt_sha256": "5863b9d8a52ceb5c504e96f3f4a3f38e1660d79fd804b63d109aaecc3bae2ddf",
       "receipt_pointer": "md:RESULTS.md#| 117.16 | 110.67 | -5.5% |",
-      "caveat": "PDL measured slower on sm_120; opt-in FAK_INKLING2_PDL=1, default off. Best available comparison: PDL on against off (the feature under test). Raw receipt retained in the private source tree (aegis-inkling2-pdl-20261125/RESULTS.md)."
+      "caveat": "PDL measured slower, with and without spec depth 2; opt-in, default off. Best available comparison: PDL on vs off (the feature under test). Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "pdl.spec.off_tok_s",
@@ -902,7 +902,7 @@
       "campaign": "aegis-inkling2-pdl-20261125",
       "receipt_sha256": "5863b9d8a52ceb5c504e96f3f4a3f38e1660d79fd804b63d109aaecc3bae2ddf",
       "receipt_pointer": "md:RESULTS.md#| 146.94 | 137.10 | -6.7% |",
-      "caveat": "PDL measured slower with spec depth 2 as well; opt-in FAK_INKLING2_PDL=1, default off. Best available comparison: PDL on against off with spec depth 2 (the feature under test). Raw receipt retained in the private source tree (aegis-inkling2-pdl-20261125/RESULTS.md)."
+      "caveat": "PDL measured slower, with and without spec depth 2; opt-in, default off. Best available comparison: PDL on vs off (the feature under test). Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "prefill.batched.pp512_tok_s",
@@ -974,7 +974,7 @@
       "campaign": "aegis-inkling2-prefill-w13-matched-20261125",
       "receipt_sha256": "d6ee06faddf274e58522e2483e6b06a3069d325e24770510e8d7c08406a20f1d",
       "receipt_pointer": "/http/512/native_A/prompt_tok_s",
-      "caveat": "Best available comparison: same box and window, same-day int8 pair; prompt time only. Native KV dtype unrecorded vs fork f16 KV; endpoint token IDs unverified; all 12 samples per engine finish_reason=length; end-to-end wall slower on native (456.5 vs 439.8 ms). Raw receipt retained in the private source tree (aegis-inkling2-prefill-w13-matched-20261125/perf-receipt-v2.json)."
+      "caveat": "Best available comparison: same box and window, same-day int8 pair; prompt time only. Native KV dtype unrecorded vs fork f16 KV; end-to-end wall slower on native. Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "samewindow.fak.decode_tok_s",
@@ -1001,7 +1001,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/candidate/decode_tok_s",
-      "caveat": "Same window, card and GGUF: fak in-process bench 118.14 tok/s (n=4) vs stock llama.cpp ad50351f5 llama-bench tg128 80.98 tok/s (n=4). Best available comparison: different harnesses; fak KV dtype and bench placement not recorded. Raw receipt retained in the private source tree (inkling2-launch-samewindow-20261124/RESULTS.md)."
+      "caveat": "Same window, card and GGUF: fak in-process 118.14 tok/s (n=4) vs stock llama.cpp ad50351f5 llama-bench tg128 80.98 tok/s (n=4). Best available comparison: different harnesses; KV dtype unrecorded. Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "samewindow.fak.excl_first.decode_tok_s",
@@ -1054,7 +1054,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/baseline/decode_tok_s",
-      "caveat": "Comparator for the fak row: stock llama.cpp ad50351f5 llama-bench tg128, n=4, same window. Best available comparison: llama-bench vs the fak in-process bench. Raw receipt retained in the private source tree (inkling2-launch-samewindow-20261124/RESULTS.md)."
+      "caveat": "Comparator for the fak row, same window. Best available comparison: llama-bench vs the fak in-process bench. Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "spec.d2.prompt_max_ratio",
@@ -1133,7 +1133,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/spec/depth_2/spec_tok_s",
-      "caveat": "opt-in; not bit-exact on every prompt; capitals prompt. Best available comparison: spec decode depth 2 against plain decode (the feature under test); plain 119.7 tok/s. Raw receipt retained in the private source tree (aegis-inkling2-spec-decode-20261124/RESULTS.md)."
+      "caveat": "Opt-in; not bit-exact on every prompt. Best available comparison for spec depth 2 and 4: vs plain decode (the feature under test). Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "spec.d2_prior.tok_s",
@@ -1182,7 +1182,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/samples_after",
-      "caveat": "opt-in; not bit-exact on every prompt; capitals prompt. Best available comparison: spec decode depth 4 against plain decode on the same tree (the feature under test); plain 119.7 tok/s. Raw receipt retained in the private source tree (aegis-inkling2-spec-decode-20261124/RESULTS.md)."
+      "caveat": "Opt-in; not bit-exact on every prompt. Best available comparison for spec depth 2 and 4: vs plain decode (the feature under test). Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers."
     },
     {
       "id": "spec.plain.tok_s",

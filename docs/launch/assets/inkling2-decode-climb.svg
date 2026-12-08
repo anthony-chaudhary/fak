@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="423" viewBox="0 0 900 423" role="img" aria-labelledby="lv-title lv-desc" font-family="Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="434" viewBox="0 0 900 434" role="img" aria-labelledby="lv-title lv-desc" font-family="Helvetica, Arial, sans-serif">
   <title id="lv-title">Decode climb on one RTX 5080 16 GB, tok/s</title>
   <desc id="lv-desc">Plain steps climb to fork level; opt-in speculative bars are outlined; the hatched step is the second box.</desc>
   <defs><pattern id="lv-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbf3dc"/><line x1="0" y1="0" x2="0" y2="6" stroke="#9a6700" stroke-width="2"/></pattern></defs>
-  <rect width="900" height="423" fill="#ffffff"/>
+  <rect width="900" height="434" fill="#ffffff"/>
   <text x="40.00" y="22.00" font-size="11.00" font-weight="bold" fill="#1f6feb" text-anchor="start">INKLING-2-MINI DECODE CLIMB</text>
   <text x="40.00" y="44.00" font-size="18.00" font-weight="bold" fill="#111111" text-anchor="start">Decode climb on one RTX 5080 16 GB, tok/s</text>
   <text x="40.00" y="62.00" font-size="12.00" fill="#444444" text-anchor="start">Plain steps climb to fork level; opt-in speculative bars are outlined; the hatched step is the second box.</text>
@@ -53,8 +53,9 @@
   <text x="496.00" y="332.00" font-size="11.00" fill="#444444" text-anchor="start">opt-in, off by default</text>
   <text x="40.00" y="354.00" font-size="10.00" fill="#444444" text-anchor="start">Inkling-2-Mini UD-Q3_K_XL, RTX 5080 16 GB. Reference lines come from separate harnesses; the row captions below apply.</text>
   <text x="40.00" y="365.00" font-size="10.00" fill="#444444" text-anchor="start">The opt-in speculative bars are not bit-exact on every prompt and are off by default.</text>
-  <text x="40.00" y="376.00" font-size="10.00" fill="#444444" text-anchor="start">cross-engine: realugbun llama.cpp 2eb2530e vs fak in-process; parity, no ratio</text>
-  <text x="40.00" y="387.00" font-size="10.00" fill="#444444" text-anchor="start">same window, ABBA x2; fak in-process decode bench vs llama-bench. second box: compare within that box only; not a cross-box ratio</text>
-  <text x="40.00" y="398.00" font-size="10.00" fill="#444444" text-anchor="start">cross-engine: fak in-process vs realugbun llama.cpp 2eb2530e; parity, no ratio</text>
-  <text x="40.00" y="409.00" font-size="10.00" fill="#444444" text-anchor="start">opt-in; not bit-exact on every prompt; capitals prompt</text>
+  <text x="40.00" y="376.00" font-size="10.00" fill="#444444" text-anchor="start">cross-engine: fak in-process vs realugbun llama.cpp 2eb2530e; parity, no ratio. Comparator for the fak row, same window.</text>
+  <text x="40.00" y="387.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison: llama-bench vs the fak in-process bench.</text>
+  <text x="40.00" y="398.00" font-size="10.00" fill="#444444" text-anchor="start">Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers.</text>
+  <text x="40.00" y="409.00" font-size="10.00" fill="#444444" text-anchor="start">second box: compare within that box only; not a cross-box ratio. Opt-in; not bit-exact on every prompt.</text>
+  <text x="40.00" y="420.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison for spec depth 2 and 4: vs plain decode (the feature under test).</text>
 </svg>

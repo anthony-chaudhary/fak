@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="728" viewBox="0 0 900 728" role="img" aria-labelledby="lv-title lv-desc" font-family="Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="783" viewBox="0 0 900 783" role="img" aria-labelledby="lv-title lv-desc" font-family="Helvetica, Arial, sans-serif">
   <title id="lv-title">Batched serving on one RTX 5080 16 GB</title>
   <desc id="lv-desc">Aggregate tok/s across streams, and the cohort prefill end to end; a single stream is the per-stream reference.</desc>
   <defs><pattern id="lv-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbf3dc"/><line x1="0" y1="0" x2="0" y2="6" stroke="#9a6700" stroke-width="2"/></pattern></defs>
-  <rect width="900" height="728" fill="#ffffff"/>
+  <rect width="900" height="783" fill="#ffffff"/>
   <text x="40.00" y="22.00" font-size="11.00" font-weight="bold" fill="#1f6feb" text-anchor="start">INKLING-2-MINI BATCHED SERVING</text>
   <text x="40.00" y="44.00" font-size="18.00" font-weight="bold" fill="#111111" text-anchor="start">Batched serving on one RTX 5080 16 GB</text>
   <text x="40.00" y="62.00" font-size="12.00" fill="#444444" text-anchor="start">Aggregate tok/s across streams, and the cohort prefill end to end; a single stream is the per-stream reference.</text>
@@ -24,7 +24,6 @@
   <text x="153.80" y="280.00" font-size="10.50" fill="#444444" text-anchor="middle">single stream</text>
   <rect class="lv-bar" x="273.40" y="256.04" width="72.00" height="9.96" fill="#b42318"/>
   <text x="309.40" y="250.04" font-size="11.00" font-weight="bold" fill="#111111" text-anchor="middle">65.3</text>
-  <text x="309.40" y="237.04" font-size="10.50" font-weight="bold" fill="#b42318" text-anchor="middle">0.54x</text>
   <text x="309.40" y="280.00" font-size="10.50" fill="#444444" text-anchor="middle">C1 batch</text>
   <rect class="lv-bar" x="429.00" y="218.32" width="72.00" height="47.68" fill="#6e7781"/>
   <text x="465.00" y="212.32" font-size="11.00" font-weight="bold" fill="#111111" text-anchor="middle">312.7</text>
@@ -65,11 +64,16 @@
   <text x="40.00" y="615.00" font-size="10.00" fill="#444444" text-anchor="start">Aggregate rows are summed across streams and are not per-stream rates; the cohort rows use chat prompts, the OSS row uses raw</text>
   <text x="40.00" y="626.00" font-size="10.00" fill="#444444" text-anchor="start">prompts.</text>
   <text x="40.00" y="637.00" font-size="10.00" fill="#444444" text-anchor="start">The C1 batch row is the batch path at one stream: a loss by design, since the batch path only wins at width.</text>
-  <text x="40.00" y="648.00" font-size="10.00" fill="#444444" text-anchor="start">reference for the batch rows; the resident single-stream reader, not the batch path</text>
-  <text x="40.00" y="659.00" font-size="10.00" fill="#444444" text-anchor="start">loss: the batch path at one stream runs at about half the resident single-stream rate; the batch path only wins at width</text>
-  <text x="40.00" y="670.00" font-size="10.00" fill="#444444" text-anchor="start">aggregate across 8 streams, not per-stream. aggregate across 24 streams, not a per-stream rate; opt-in f16 KV; single run</text>
-  <text x="40.00" y="681.00" font-size="10.00" fill="#444444" text-anchor="start">aggregate across 16 streams, not per-stream; 82-88-token chat prompts, not the 19-token OSS prompts</text>
-  <text x="40.00" y="692.00" font-size="10.00" fill="#444444" text-anchor="start">aggregate across 16 streams, not per-stream; 82-88-token chat prompts; B adds the cohort prefill to the same serve path as A</text>
-  <text x="40.00" y="703.00" font-size="10.00" fill="#444444" text-anchor="start">aggregate across 16 streams, not per-stream; 19-token raw prompts, so the prompt shape differs from the fak C16 rows; absolute</text>
-  <text x="40.00" y="714.00" font-size="10.00" fill="#444444" text-anchor="start">value, no ratio</text>
+  <text x="40.00" y="648.00" font-size="10.00" fill="#444444" text-anchor="start">Reference for the batch rows: the resident single-stream reader, not the batch path.</text>
+  <text x="40.00" y="659.00" font-size="10.00" fill="#444444" text-anchor="start">Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers.</text>
+  <text x="40.00" y="670.00" font-size="10.00" fill="#444444" text-anchor="start">Loss: batch path at one stream, 65.3 tok/s (lockstep C=1, fp32 KV, ctx 512, one run).</text>
+  <text x="40.00" y="681.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison: 119.9 tok/s single-stream reader, different window, build and harness; no ratio.</text>
+  <text x="40.00" y="692.00" font-size="10.00" fill="#444444" text-anchor="start">aggregate across 8 streams, not per-stream</text>
+  <text x="40.00" y="703.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison: same-box feature A/B, few-row kernels on vs off; the off arm is 312.65 tok/s (312.1, 313.2).</text>
+  <text x="40.00" y="714.00" font-size="10.00" fill="#444444" text-anchor="start">aggregate across 24 streams, not a per-stream rate; opt-in f16 KV; single run</text>
+  <text x="40.00" y="725.00" font-size="10.00" fill="#444444" text-anchor="start">aggregate across 16 streams, not per-stream; 82-88-token chat prompts, not the 19-token OSS prompts</text>
+  <text x="40.00" y="736.00" font-size="10.00" fill="#444444" text-anchor="start">Aggregate across 16 streams, not per-stream; 82-88-token chat prompts; B adds cohort prefill to the same serve path as A.</text>
+  <text x="40.00" y="747.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison: cohort prefill on vs off (the feature under test).</text>
+  <text x="40.00" y="758.00" font-size="10.00" fill="#444444" text-anchor="start">aggregate across 16 streams, not per-stream; 19-token raw prompts, so the prompt shape differs from the fak C16 rows; absolute</text>
+  <text x="40.00" y="769.00" font-size="10.00" fill="#444444" text-anchor="start">value, no ratio</text>
 </svg>

@@ -1,8 +1,8 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="900" height="750" viewBox="0 0 900 750" role="img" aria-labelledby="lv-title lv-desc" font-family="Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="772" viewBox="0 0 900 772" role="img" aria-labelledby="lv-title lv-desc" font-family="Helvetica, Arial, sans-serif">
   <title id="lv-title">Decode and prefill on one RTX 5080 16 GB</title>
   <desc id="lv-desc">Higher is better. Decode panels share one tok/s axis; prefill has its own axis.</desc>
   <defs><pattern id="lv-hatch" width="6" height="6" patternUnits="userSpaceOnUse" patternTransform="rotate(45)"><rect width="6" height="6" fill="#fbf3dc"/><line x1="0" y1="0" x2="0" y2="6" stroke="#9a6700" stroke-width="2"/></pattern></defs>
-  <rect width="900" height="750" fill="#ffffff"/>
+  <rect width="900" height="772" fill="#ffffff"/>
   <text x="40.00" y="22.00" font-size="11.00" font-weight="bold" fill="#1f6feb" text-anchor="start">INKLING-2-MINI DECODE AND PREFILL</text>
   <text x="40.00" y="44.00" font-size="18.00" font-weight="bold" fill="#111111" text-anchor="start">Decode and prefill on one RTX 5080 16 GB</text>
   <text x="40.00" y="62.00" font-size="12.00" fill="#444444" text-anchor="start">Higher is better. Decode panels share one tok/s axis; prefill has its own axis.</text>
@@ -57,6 +57,7 @@
   <line x1="673.00" y1="266.00" x2="854.00" y2="266.00" stroke="#333333" stroke-width="1.00"/>
   <rect class="lv-bar" x="692.91" y="211.73" width="50.68" height="54.27" fill="#b42318"/>
   <text x="718.25" y="205.73" font-size="11.00" font-weight="bold" fill="#111111" text-anchor="middle">89.0</text>
+  <text x="718.25" y="192.73" font-size="10.50" font-weight="bold" fill="#b42318" text-anchor="middle">0.78x</text>
   <text x="718.25" y="280.00" font-size="10.50" fill="#444444" text-anchor="middle">fak</text>
   <rect class="lv-bar" x="783.41" y="196.58" width="50.68" height="69.42" fill="#6e7781"/>
   <text x="808.75" y="190.58" font-size="11.00" font-weight="bold" fill="#111111" text-anchor="middle">113.8</text>
@@ -110,15 +111,17 @@
   <text x="237.60" y="582.00" font-size="11.00" fill="#444444" text-anchor="start">loss</text>
   <text x="40.00" y="604.00" font-size="10.00" fill="#444444" text-anchor="start">Inkling-2-Mini UD-Q3_K_XL, RTX 5080 16 GB.</text>
   <text x="40.00" y="615.00" font-size="10.00" fill="#444444" text-anchor="start">Decode is an in-process decode bench, not served-endpoint rates; decode parity with the fork holds at depth 0 only.</text>
-  <text x="40.00" y="626.00" font-size="10.00" fill="#444444" text-anchor="start">same window, ABBA x2; fak in-process decode bench vs llama-bench</text>
-  <text x="40.00" y="637.00" font-size="10.00" fill="#444444" text-anchor="start">cross-engine: fak in-process vs realugbun llama.cpp 2eb2530e; parity, no ratio</text>
-  <text x="40.00" y="648.00" font-size="10.00" fill="#444444" text-anchor="start">cross-engine: realugbun llama.cpp 2eb2530e vs fak in-process; parity, no ratio</text>
-  <text x="40.00" y="659.00" font-size="10.00" fill="#444444" text-anchor="start">opt-in; not bit-exact on every prompt; capitals prompt</text>
-  <text x="40.00" y="670.00" font-size="10.00" fill="#444444" text-anchor="start">single 31-step run at 1946 tokens of depth; trails the realugbun fork on a different harness; cross-engine, no ratio</text>
-  <text x="40.00" y="681.00" font-size="10.00" fill="#444444" text-anchor="start">external comparator: realugbun llama.cpp 2eb2530e; cross-engine, different harness (llama-bench tg32 at depth), no ratio</text>
-  <text x="40.00" y="692.00" font-size="10.00" fill="#444444" text-anchor="start">same box and window as the fork; prompt rate only, not end-to-end latency; 32-token cap so the answer check abstained for every</text>
-  <text x="40.00" y="703.00" font-size="10.00" fill="#444444" text-anchor="start">engine; measured build 97ccb4a7d9 with the prefill chunk unset</text>
-  <text x="40.00" y="714.00" font-size="10.00" fill="#444444" text-anchor="start">external comparator: realugbun llama.cpp 2eb2530e, same box and window as the native HTTP row</text>
-  <text x="40.00" y="725.00" font-size="10.00" fill="#444444" text-anchor="start">PDL measured slower on sm_120; opt-in FAK_INKLING2_PDL=1, default off</text>
-  <text x="40.00" y="736.00" font-size="10.00" fill="#444444" text-anchor="start">PDL measured slower with spec depth 2 as well; opt-in FAK_INKLING2_PDL=1, default off</text>
+  <text x="40.00" y="626.00" font-size="10.00" fill="#444444" text-anchor="start">Same window, card and GGUF: fak in-process 118.14 tok/s (n=4) vs stock llama.cpp ad50351f5 llama-bench tg128 80.98 tok/s (n=4).</text>
+  <text x="40.00" y="637.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison: different harnesses; KV dtype unrecorded.</text>
+  <text x="40.00" y="648.00" font-size="10.00" fill="#444444" text-anchor="start">Raw receipts are in the private source tree; basis in BENCHMARK-GOVERNANCE.md, evidence tiers.</text>
+  <text x="40.00" y="659.00" font-size="10.00" fill="#444444" text-anchor="start">Comparator for the fak row, same window. Best available comparison: llama-bench vs the fak in-process bench.</text>
+  <text x="40.00" y="670.00" font-size="10.00" fill="#444444" text-anchor="start">cross-engine: fak in-process vs realugbun llama.cpp 2eb2530e; parity, no ratio. Opt-in; not bit-exact on every prompt.</text>
+  <text x="40.00" y="681.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison for spec depth 2 and 4: vs plain decode (the feature under test).</text>
+  <text x="40.00" y="692.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison: different harness and run length; no same-harness pair, indicative only.</text>
+  <text x="40.00" y="703.00" font-size="10.00" fill="#444444" text-anchor="start">external comparator: realugbun llama.cpp 2eb2530e; cross-engine, different harness (llama-bench tg32 at depth), no ratio</text>
+  <text x="40.00" y="714.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison: same box and window, same-day int8 pair; prompt time only.</text>
+  <text x="40.00" y="725.00" font-size="10.00" fill="#444444" text-anchor="start">Native KV dtype unrecorded vs fork f16 KV; end-to-end wall slower on native.</text>
+  <text x="40.00" y="736.00" font-size="10.00" fill="#444444" text-anchor="start">external comparator: realugbun llama.cpp 2eb2530e, same box and window as the native HTTP row</text>
+  <text x="40.00" y="747.00" font-size="10.00" fill="#444444" text-anchor="start">PDL measured slower, with and without spec depth 2; opt-in, default off.</text>
+  <text x="40.00" y="758.00" font-size="10.00" fill="#444444" text-anchor="start">Best available comparison: PDL on vs off (the feature under test).</text>
 </svg>
