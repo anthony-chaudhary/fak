@@ -77,13 +77,13 @@ stack (the `~60×` vs naive is mentioned only as the thing we *don't* lead with)
 fak's analog of the per-benchmark bar grid, and the README hero: eight panels,
 sorted from strongest verified wins to the honest single-stream fence, each a
 grouped bar chart with **fak in the bright accent** against one honest reference.
-On an RTX 5080 16 GB (`sm_120f`, Inkling-2-Mini `UD-Q3_K_XL`): opt-in 128k
-all-resident prefill with `nvfp4` KV (1,190 vs 283 tok/s on `fp16` KV, 4.21×),
-NVFP4 W4A4 `pp512` prefill (5,861 vs 3,012 fork and 2,145 stock llama.cpp),
-served `C4_p2048_d256` median TTFT (2.02 s vs 3.72 s fork and 4.68 s stock), and concurrent HTTP `pp512` prefill (6,038 vs 3,337 tok/s fork at
-`C=2`, flat through `C=8`). Two model-independent kernel panels follow: a guard
+On a 16 GB desktop GPU (`sm_120f`, Inkling-2-Mini `UD-Q3_K_XL`): opt-in 128k
+all-resident prefill with `nvfp4` KV (no committed raw; NVFP4 KV against `fp16` KV, not a like-for-like ratio),
+NVFP4 W4A4 `pp512` prefill (no committed raw: 5,861 vs 3,012 fork and 2,145 stock llama.cpp),
+served `C4_p2048_d256` median TTFT (2.02 s vs 3.72 s fork and 4.68 s stock), and concurrent HTTP `pp512` prefill (no committed raw: 6,038 vs 3,337 tok/s fork at
+`C=2`; the C=8 flatness claim is struck). Two model-independent kernel panels follow: a guard
 decision that costs 2.4 µs in-process against 6.9 ms for a spawned hook
-(2,849×), and bit-exact cache invalidation after an external write (`max|Δ|=0`).
+(ratio struck, corrected 2026-12-07), and bit-exact cache invalidation after an external write (`max|Δ|=0`).
 Then served `C4_p2048_d256` aggregate E2E throughput (130.4 vs 122.5 fork and
 115.7 stock). The final panel is the fence and **inverts** the accent: at
 `C1_p2048_d256` single-stream served decode, the fork owns the tall bar

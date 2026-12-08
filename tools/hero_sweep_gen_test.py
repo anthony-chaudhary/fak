@@ -47,7 +47,7 @@ def test_every_panel_and_headline_figure_renders():
         assert p["name"] in svg
         for b in p["bars"]:
             assert b["label"] in svg, f"missing bar label {b['label']!r}"
-    for fig in ["1,190 tok/s", "283", "4.21× faster", "5,861 tok/s", "3,012", "2,145",
+    for fig in ["1,190 tok/s", "283", "no committed raw", "5,861 tok/s", "3,012", "2,145",
                 "2.02 s", "3.72 s", "4.68 s", "2,017.61 vs 3,718.34 ms",
                 "6,038 tok/s", "3,337", "944.5*", "555.1*", "545.1*",
                 "136.4 tok/s", "116.2", "116.1",

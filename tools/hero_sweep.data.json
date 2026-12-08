@@ -24,9 +24,9 @@
     {
       "name": "128k all-resident prefill",
       "pillar": "INFERENCE",
-      "foot": "RTX 5080 16 GB · 4.21× · 0 spill · opt-in NVFP4 KV",
+      "foot": "16 GB desktop GPU · 0 spill · opt-in NVFP4 KV",
       "commit": "eb68a8cf8a",
-      "callout": "4.21× faster",
+      "callout": "no committed raw",
       "y_max": 1360,
       "bars": [
         {
@@ -159,7 +159,7 @@
       "name": "Greedy spec decode (C1)",
       "headline_id": "spec.d4.coding_http.tok_s",
       "pillar": "SERVING",
-      "foot": "RTX 5080 · temp=0 · 3-prompt coding · 1.18× fork",
+      "foot": "16 GB desktop GPU · temp=0 · 3-prompt coding · no committed raw",
       "commit": "ad7083736feb",
       "y_max": 160,
       "bars": [
@@ -187,7 +187,7 @@
     {
       "name": "512k deep-KV decode",
       "pillar": "INFERENCE",
-      "foot": "96 GB card · FP8 KV · fork and stock are f16, no ratio",
+      "foot": "96 GB card · FP8 KV · fork and stock are f16, no ratio · no committed raw",
       "commit": "e9389a4684",
       "callout": "FP8 KV, no ratio",
       "y_max": 68,
@@ -238,5 +238,5 @@
     }
   ],
   "footer": "Same GGUF per comparison (Blackwell RTX 5080 sm_120f \u0026 RTX PRO 6000 sm_120; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). AMD Vulkan Strix Halo last measured Oct 2026. Kernel: BENCHMARK-AUTHORITY.md.",
-  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on 16 GB and 96 GB sm_120 GPUs: opt-in 128k all-resident prefill 1,190 vs 283 tok/s FP16 KV (4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (no committed raw artifact, so unverified); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill 6,038 vs 3,337 tok/s fork (no committed raw artifact); C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork (no committed raw artifact); greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram; 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (unverified: KV dtype mismatch, no committed raw); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
+  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on 16 GB and 96 GB sm_120 GPUs: opt-in 128k all-resident prefill 1,190 vs 283 tok/s (NVFP4 KV vs FP16 KV, no committed raw, not like-for-like); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (no committed raw artifact, so unverified); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill 6,038 vs 3,337 tok/s fork (no committed raw artifact); C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork (no committed raw artifact); greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram (no committed raw); 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (unverified: KV dtype mismatch, no committed raw); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
 }

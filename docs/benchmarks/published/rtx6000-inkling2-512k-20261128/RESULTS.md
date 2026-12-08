@@ -14,7 +14,7 @@ description: "Scrubbed HW-WITNESSED Blackwell (sm_120 / sm_120f) receipt for fak
 - Runs: Live hardware runs on 2026-11-27 and 2026-11-28 against same-window `realugbun/llama.cpp` and upstream `llama.cpp` (`0e4e925e`)
 - Artifacts: Landed public commits `e9389a4684`, `19c562aa68`, `2596e9e471`, `fab3abe599`
 - `physics_ceiling_tok_s`: N/A (historical 2026-11-28 receipt; 512K KV+MoE bandwidth roofline not recorded in raw log)
-- `nominal_ref_tok_s`: 48.26 (`realugbun/llama.cpp` `f16`, 512K); `fak` 45.12 tok/s `f16`; `fak` 59.28 tok/s `fp8` (KV dtypes differ, so no ratio) (corrected 2026-12-07: no raw artifact in tree for these numbers; percent-of-nominal removed; the same-dtype f16 pair is 45.12 vs 48.26 tok/s)
+- `nominal_ref_tok_s`: 48.26 (`realugbun/llama.cpp` `f16`, 512K); `fak` 45.12 tok/s `f16`; `fak` 59.28 tok/s `fp8` (KV dtypes differ, so no ratio) (corrected 2026-12-07: no raw artifact in tree for these numbers; percent-of-nominal removed)
 - `perf_regime`: withdrawn (corrected 2026-12-07: the NOMINAL label was derived from the struck percent-of-nominal figures)
 
 ## 1. 512K Deep-KV Decode (`OPT3D` FlashDecoding GQA, `e9389a4684`)
