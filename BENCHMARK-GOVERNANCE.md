@@ -304,17 +304,60 @@ When benchmarking Qwen3.6-27B:
 
 ---
 
+## Evidence tiers and best available comparisons
+
+A public number gets two answers before it ships: where its raw record is, and how close its comparison is. Like-for-like is the goal. An imperfect comparison does not make a number wrong; it means the difference is disclosed beside the number.
+
+**Evidence tiers**
+
+- **E1** raw tracked in this repo. Backed.
+- **E2** raw kept in the private source tree, in git history, or in a long-term receipt store. Backed. Public wording: "raw receipt retained in the private source tree".
+- **E3** summary-only receipt: the numbers, method, host, and commit are recorded, but the raw stayed on the bench machine. Keep the numbers and mark them "summary receipt".
+- **E4** no record anywhere.
+
+**Comparison tiers**
+
+- **C1** like-for-like: same box, window, model file, and matched config.
+- **C2** best available comparison: the closest comparison reasonably available, with every difference disclosed beside the number. Keep the numbers and the ratio, labelled "best available comparison: <difference>". A same-box feature A/B (NVFP4 KV vs FP16 KV, spec decode on vs off) is C2 because the feature is the subject.
+- **C3** undisclosed or misleading confound. Disclose it to make the claim C2 when it is still informative. Strike only when it cannot be made honest.
+- **C4** projected or modeled baseline shown as measured. Relabel it "projected" and give no measured ratio.
+
+**Action rule.** Strike or withdraw only for E4 or an unfixable C3. Missing public raw alone never strikes a number or a ratio; it adds one short provenance note in a foot line, never in a headline, title, chart callout, or hero panel. A wrong number is corrected to the receipted value. Before any "no raw" verdict, search both repos' tracked trees and git history.
+
+**Verdicts** (closed set)
+
+| Verdict | Tier | Outcome |
+| --- | --- | --- |
+| LIKE_FOR_LIKE | C1 with E1 or E2 | Keep |
+| BEST_AVAILABLE | C2, disclosed | Keep, labelled |
+| BACKED_PRIVATE_RAW | E2 | Keep; public wording per E2 |
+| SUMMARY_RECEIPT | E3 | Keep, marked |
+| CONFOUNDED_UNDISCLOSED | C3 | Disclose; strike only if unfixable |
+| PROJECTED_BASELINE | C4 | Relabel; no measured ratio |
+| CONTRADICTED | receipt disagrees | Correct to receipted value |
+| NO_RECORD | E4 | Strike |
+
+Only NO_RECORD and an unfixable CONFOUNDED_UNDISCLOSED may STRIKE.
+
+**Worked examples from the hero sweep**
+
+- **128k NVFP4 vs FP16 KV (C2, E2 and E3).** Keep `1,190` vs `283` tok/s and the `4.21×` ratio. The foot names the difference: different builds, FP16 spilled 12 of 24 expert layers, prompts 121,352 vs 121,906. The NVFP4 figure is marked as a summary receipt.
+- **Concurrent C=2 prefill (C3, made honest).** The timing estimators and serving configs differ and the harness verdict was NOT_PASS. Keep the absolute rates, give no ratio, and disclose the mismatch in the foot.
+- **Guard hop, 6.9 ms (C4).** A spawned-hook cost that is modeled, not measured. Label it "projected" and state that no measured ratio is claimed.
+
+---
+
 ## The DOS Discipline Summary
 
 **No claim without witness.** Every benchmark number must have:
 
-1. **Committed artifact** (JSON in repo)
+1. **Committed artifact** (JSON in repo), or an evidence tier of E2 or E3 under "Evidence tiers and best available comparisons" above (raw kept in the private source tree, or a summary receipt marked as such)
 2. **Git commit** with `dos_commit_audit` verification
 3. **Authority entry** in BENCHMARK-AUTHORITY.md
 4. **Clear baseline** (what we're comparing against)
 5. **Reproduction command** (how to re-run)
 
-**If any of these is missing, the claim is not shipped.**
+**A claim with no record at all (tier E4) is struck. Any other claim ships at the tier its evidence supports, with its comparison disclosed.**
 
 ---
 

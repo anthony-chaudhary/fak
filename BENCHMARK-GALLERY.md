@@ -74,22 +74,22 @@ stack (the `~60×` vs naive is mentioned only as the thing we *don't* lead with)
 
 ## 61 · Benchmark sweep
 
-fak's analog of the per-benchmark bar grid, and the README hero: eight panels,
-sorted from strongest verified wins to the honest single-stream fence, each a
-grouped bar chart with **fak in the bright accent** against one honest reference.
-On a 16 GB desktop GPU (`sm_120f`, Inkling-2-Mini `UD-Q3_K_XL`): opt-in 128k
-all-resident prefill with `nvfp4` KV (no committed raw; NVFP4 KV against `fp16` KV, not a like-for-like ratio),
-NVFP4 W4A4 `pp512` prefill (no committed raw: 5,861 vs 3,012 fork and 2,145 stock llama.cpp),
-served `C4_p2048_d256` median TTFT (2.02 s vs 3.72 s fork and 4.68 s stock), and concurrent HTTP `pp512` prefill (no committed raw: 6,038 vs 3,337 tok/s fork at
-`C=2`; the C=8 flatness claim is struck). Two model-independent kernel panels follow: a guard
-decision that costs 2.4 µs in-process against 6.9 ms for a spawned hook
-(ratio struck, corrected 2026-12-07), and bit-exact cache invalidation after an external write (`max|Δ|=0`).
-Then served `C4_p2048_d256` aggregate E2E throughput (130.4 vs 122.5 fork and
-115.7 stock). The final panel is the fence and **inverts** the accent: at
-`C1_p2048_d256` single-stream served decode, the fork owns the tall bar
-(116.0 tok/s) and fak shows its lower 93.2.
-The figures come from [the Wave-2 RTX 5080 receipt](docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md),
+fak's analog of the per-benchmark bar grid, and the README hero: eight panels, each a grouped bar chart with **fak in the bright accent** against one named reference, sorted from the strongest leads to the one fence where fak trails. On the 16 GB RTX 5080 (`sm_120f`, Inkling-2-Mini `UD-Q3_K_XL`) the panels are:
+
+- **128k all-resident prefill** with `nvfp4` KV against `fp16` KV, `1,190` against `283` tok/s (`4.21×`). The arms come from different builds, so this is a best available comparison, not like-for-like.
+- **NVFP4 W4A4 `pp512` prefill**, `5,861` against `3,012` fork and `2,145` stock llama.cpp tok/s. The `1.95×` and `2.73×` come from one window; the same-day matched int8 pair is `3,880` against `3,092` (`1.25×`).
+- **Served `C4_p2048_d256` median TTFT**, `2.02 s` against `3.72 s` fork and `4.68 s` stock. The llama.cpp KV dtype and run window were not recorded.
+- **Concurrent HTTP `pp512` prefill at `C=2`**, absolute `6,038` against `3,337` fork and `1,966` llama.cpp tok/s, with no ratio because the harness verdict was NOT_PASS.
+- **`C=16` batch decode** on the 96 GB RTX PRO 6000, `558.2` against `555.1` llama.cpp and `545.1` fork: an honest tie.
+- **Greedy speculative decode**, `136.2` tok/s with spec on against `115.6` with spec off (`1.18×`, the feature under test).
+- **512k deep-KV decode**, `59.3` tok/s with FP8 KV against `48.3` and `34.4` tok/s for the f16 forks, with no ratio across KV dtypes.
+- **The fence**: AMD Vulkan decode at `4.61` tok/s against a `30` tok/s target (last run October 2026; AMD deprioritized).
+
+The guard-hop overhead is projected, not measured: a spawned hook at 6.9 ms against 2.4 µs in-process is a modeled baseline with no measured ratio (see `docs/benchmarks/GUARD-HOP-OVERHEAD-PENDING.md`).
+
+The figures come from [the RTX 5080 receipt](docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md),
 [the NVFP4 W4A4 prefill receipt](docs/benchmarks/published/aegis-inkling2-prefill-nvfp4-w4a4/RESULTS.md),
+[the 512K Blackwell receipt](docs/benchmarks/published/rtx6000-inkling2-512k-20261128/RESULTS.md),
 [docs/benchmarks/README.md](docs/benchmarks/README.md), and
 [BENCHMARK-AUTHORITY.md](BENCHMARK-AUTHORITY.md).
 

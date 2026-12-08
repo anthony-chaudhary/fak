@@ -1,22 +1,22 @@
 {
-  "_about": "SOURCE OF TRUTH for the fak BENCHMARK SWEEP grid (visuals/61-hero-benchmark-sweep.svg and .png), rendered by tools/hero_sweep_gen.py. Sorted most important / best to worst, ending with single-stream decode where fak trails. Edit this file, then run `python tools/hero_sweep_gen.py`.",
+  "_about": "SOURCE OF TRUTH for the fak BENCHMARK SWEEP grid (visuals/61-hero-benchmark-sweep.svg and .png), rendered by tools/hero_sweep_gen.py. Sorted most important / best to worst, ending with single-stream decode where fak trails. Every panel names its best available comparison and every difference in its foot (see BENCHMARK-GOVERNANCE.md, Evidence tiers and best available comparisons). Edit this file, then run `python tools/hero_sweep_gen.py`.",
   "meta": {
     "title": "fak benchmark sweep",
     "as_of": "2026-11-28",
     "out_svg": "visuals/61-hero-benchmark-sweep.svg",
     "authority": "fak/BENCHMARK-AUTHORITY.md",
-    "receipts": "docs/benchmarks/published/rtx6000-inkling2-512k-20261128; docs/benchmarks/published/rtx5080-inkling2-v060; docs/benchmarks/published/aegis-inkling2-prefill-nvfp4-w4a4; docs/benchmarks/README.md; BENCHMARK-AUTHORITY.md"
+    "receipts": "docs/benchmarks/published/rtx5080-inkling2-v060; docs/benchmarks/published/aegis-inkling2-prefill-nvfp4-w4a4; docs/benchmarks/published/rtx6000-inkling2-512k-20261128; docs/benchmarks/README.md; BENCHMARK-AUTHORITY.md"
   },
-  "kicker": "BENCHMARK SWEEP · INKLING-2-MINI ON BLACKWELL \u0026 KERNEL · 2026-11-28",
+  "kicker": "BENCHMARK SWEEP · INKLING-2-MINI ON BLACKWELL & KERNEL · 2026-11-28",
   "title": "fak benchmarks: largest leads to where fak trails",
-  "subtitle": "Inkling-2-Mini UD-Q3_K_XL on NVIDIA Blackwell (RTX 5080 sm_120f \u0026 RTX PRO 6000 sm_120) plus kernel checks, sorted from largest leads to single-stream decode where fak trails.",
+  "subtitle": "Inkling-2-Mini UD-Q3_K_XL on NVIDIA Blackwell (RTX 5080 sm_120f & RTX PRO 6000 sm_120) plus kernel checks, sorted from largest leads to single-stream decode where fak trails.",
   "legend": [
     {
       "label": "fak",
       "color": "#2e8b57"
     },
     {
-      "label": "baseline: comparison engine on the same GPU and GGUF, or tuned reference",
+      "label": "baseline: comparison engine, feature-off arm, or tuned reference (named in each foot)",
       "color": "#9aa6b2"
     }
   ],
@@ -24,25 +24,38 @@
     {
       "name": "128k all-resident prefill",
       "pillar": "INFERENCE",
-      "withdrawn": true,
-      "foot": "16 GB desktop GPU · NVFP4 vs FP16 KV · no ratio",
-      "commit": "withdrawn 2026-12-07 (was eb68a8cf8a)",
-      "callout": "withdrawn · no committed raw",
+      "callout": "4.21× vs FP16 KV",
+      "foot": "best available comparison: NVFP4 vs FP16 KV; different build; FP16 spilled 12/24 expert layers; prompts 121,352 vs 121,906 tok. NVFP4 summary receipt; FP16 private raw receipt.",
+      "commit": "eb68a8cf8a",
       "y_max": 1360,
-      "bars": []
+      "bars": [
+        {
+          "who": "fak NVFP4 KV",
+          "badge": "f",
+          "v": 1190.07,
+          "label": "1,190 tok/s",
+          "subject": true
+        },
+        {
+          "who": "fak FP16 KV",
+          "badge": "·",
+          "v": 283.01,
+          "label": "283"
+        }
+      ]
     },
     {
       "name": "NVFP4 W4A4 prefill",
       "pillar": "INFERENCE",
-      "callout": "no committed raw",
-      "foot": "16 GB desktop GPU · pp512 · ratios withdrawn",
+      "callout": "1.95× fork · 2.73× stock",
+      "foot": "best available comparison: W4A4 numerics differ (KL 0.0037 vs 0.0015 for int8). Same-day matched int8 path: fak 3,880 vs fork 3,092 tok/s (1.25×); the 1.95× and 2.73× come from one window. Private raw receipt.",
       "commit": "d3317d16fc",
       "y_max": 6700,
       "bars": [
         {
           "who": "fak",
           "badge": "f",
-          "v": 5861,
+          "v": 5861.0,
           "label": "5,861 tok/s",
           "subject": true
         },
@@ -63,7 +76,7 @@
     {
       "name": "Served TTFT (C4, 2k)",
       "pillar": "SERVING",
-      "foot": "16 GB card · lower is better · median TTFT, absolute ms",
+      "foot": "RTX 5080 · lower is better · median TTFT, absolute ms. llama.cpp KV dtype and run window not recorded; fak receipt from an earlier build.",
       "commit": "7ba76a1caf",
       "callout": "2,017.61 vs 3,718.34 ms",
       "lower_is_better": true,
@@ -93,96 +106,109 @@
     {
       "name": "Concurrent HTTP prefill",
       "pillar": "SERVING",
-      "withdrawn": true,
-      "callout": "withdrawn · no committed raw",
-      "foot": "16 GB desktop GPU · chart removed 2026-12-07",
-      "commit": "withdrawn 2026-12-07 (was e7ad0c8dee5)",
+      "callout": "absolute tok/s, no ratio",
+      "foot": "RTX 5080 · C=2 · mixed timing estimators and serving configs; harness verdict NOT_PASS, so no ratio. A same-revision re-run on 2026-11-30 reversed the order (fak native 1,505 vs OSS 1,756 tok/s, refusals). Private raw receipt.",
+      "commit": "e7ad0c8dee5",
       "y_max": 6900,
-      "bars": []
+      "bars": [
+        {
+          "who": "fak",
+          "badge": "f",
+          "v": 6037.6,
+          "label": "6,038 tok/s",
+          "subject": true
+        },
+        {
+          "who": "fork",
+          "badge": "F",
+          "v": 3337.4,
+          "label": "3,337"
+        },
+        {
+          "who": "llama.cpp",
+          "badge": "L",
+          "v": 1965.6,
+          "label": "1,966"
+        }
+      ]
     },
     {
       "name": "C=16 batch decode",
       "pillar": "INFERENCE",
-      "foot": "96 GB card · f16 · ctx=512 · * no committed raw",
+      "callout": "tie, within 1%",
+      "foot": "RTX PRO 6000 (96 GB) · ctx 512 · best available comparison: fak from a separate session (build 19c562aa68); flashgqa batch harness, not the OSS-matrix concurrency harness. Private raw receipts.",
       "commit": "19c562aa68",
-      "callout": "no committed raw",
       "y_max": 1080,
       "bars": [
         {
           "who": "fak",
           "badge": "f",
-          "v": 944.5,
-          "label": "944.5*",
+          "v": 558.15,
+          "label": "558.2",
           "subject": true
         },
         {
           "who": "llama.cpp",
           "badge": "L",
-          "v": 555.1,
-          "label": "555.1*"
+          "v": 555.12,
+          "label": "555.1"
         },
         {
           "who": "fork",
           "badge": "F",
           "v": 545.1,
-          "label": "545.1*"
+          "label": "545.1"
         }
       ]
     },
     {
-      "name": "Greedy spec decode (C1)",
-      "headline_id": "spec.d4.coding_http.tok_s",
+      "name": "Greedy spec decode",
       "pillar": "SERVING",
-      "foot": "16 GB desktop GPU · temp=0 · 3-prompt · no committed raw",
-      "commit": "ad7083736feb",
+      "callout": "1.18× spec on vs off",
+      "foot": "RTX 5080 · KV f32 · ctx 4096 · best available comparison: spec decode on vs off, the feature under test. Summary receipt.",
+      "commit": "fab3abe599",
       "y_max": 160,
       "bars": [
         {
-          "who": "fak",
+          "who": "fak spec on",
           "badge": "f",
-          "v": 136.43,
-          "label": "136.4 tok/s",
+          "v": 136.19,
+          "label": "136.2 tok/s",
           "subject": true
         },
         {
-          "who": "fork",
-          "badge": "F",
-          "v": 116.2,
-          "label": "116.2"
-        },
-        {
-          "who": "fork ngram",
-          "badge": "N",
-          "v": 116.1,
-          "label": "116.1"
+          "who": "fak spec off",
+          "badge": "·",
+          "v": 115.59,
+          "label": "115.6"
         }
       ]
     },
     {
       "name": "512k deep-KV decode",
       "pillar": "INFERENCE",
-      "foot": "96 GB · FP8 KV vs f16 forks · no committed raw",
-      "commit": "e9389a4684",
       "callout": "FP8 KV, no ratio",
+      "foot": "RTX PRO 6000 (96 GB) · best available comparison: FP8 KV vs f16 forks, no ratio. FP8 (2026-11-28) and f16 forks (2026-11-27) ran in different sessions; matched f16 fak 45.1 trails fork 48.3. Private raw receipt.",
+      "commit": "e9389a4684",
       "y_max": 68,
       "bars": [
         {
-          "who": "fak",
+          "who": "fak FP8 KV",
           "badge": "f",
-          "v": 59.3,
+          "v": 59.28,
           "label": "59.3 tok/s",
           "subject": true
         },
         {
-          "who": "fork",
+          "who": "fork f16",
           "badge": "F",
-          "v": 48.3,
+          "v": 48.26,
           "label": "48.3"
         },
         {
-          "who": "llama.cpp",
+          "who": "llama.cpp f16",
           "badge": "L",
-          "v": 34.4,
+          "v": 34.39,
           "label": "34.4"
         }
       ]
@@ -211,6 +237,6 @@
       ]
     }
   ],
-  "footer": "Same GGUF per comparison (Blackwell RTX 5080 sm_120f \u0026 RTX PRO 6000 sm_120; plain in-process decode 122.34 tok/s). 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). AMD Vulkan Strix Halo last measured Oct 2026. Kernel: BENCHMARK-AUTHORITY.md.",
-  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on 16 GB and 96 GB sm_120 GPUs: 128k all-resident prefill withdrawn (no committed raw; NVFP4 KV vs FP16 KV was confounded); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (no committed raw artifact, so unverified); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill withdrawn (no committed raw); C=16 batch decode 944.5 vs 555.1 stock and 545.1 fork (no committed raw artifact); greedy spec decode C1 136.4 vs 116.2 fork and 116.1 fork ngram (no committed raw artifact); 512k deep-KV FP8 decode 59.3 vs 48.3 fork and 34.4 stock (unverified: KV dtype mismatch, no committed raw); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
+  "footer": "Comparisons are same-GGUF unless a panel foot names its best available comparison and the differences. Provenance: private raw receipt = raw kept in the private source tree; summary receipt = bench-record numbers, raw kept on the bench machine. 128k NVFP4 KV is opt-in (FAK_INKLING2_KV=nvfp4). AMD Vulkan last measured Oct 2026. Kernel: BENCHMARK-AUTHORITY.md.",
+  "desc": "An eight-panel benchmark sweep sorted from largest leads to where fak trails. Inkling-2-Mini on an RTX 5080 (16 GB) and an RTX PRO 6000 (96 GB), plus kernel checks: 128k all-resident prefill 1,190 vs 283 tok/s (NVFP4 KV vs FP16 KV, best available comparison, 4.21x); NVFP4 W4A4 pp512 prefill 5,861 vs 3,012 fork and 2,145 stock llama.cpp (best available comparison, 1.95x vs fork); served C4 2k TTFT 2.02 s vs 3.72 s fork and 4.68 s stock; concurrent HTTP prefill at C=2, absolute 6,038 vs 3,337 fork and 1,966 llama.cpp tok/s, no ratio; C=16 batch decode 558.2 vs 555.1 llama.cpp and 545.1 fork, an honest tie; greedy spec decode 136.2 vs 115.6 tok/s, spec on vs off (1.18x, the feature under test); 512k deep-KV decode 59.3 tok/s with FP8 KV vs 48.3 fork and 34.4 llama.cpp at f16 KV (no ratio across KV dtypes); trailing case: AMD Vulkan decode 4.61 vs 30.0 tok/s target (Oct 2026, deprioritized)."
 }

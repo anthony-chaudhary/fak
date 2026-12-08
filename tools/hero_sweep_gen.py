@@ -60,12 +60,17 @@ N_COLS, N_ROWS = 4, 2
 COL_GAP, ROW_GAP = 24, 26
 PC_W = (W - 2 * MARGIN - (N_COLS - 1) * COL_GAP) // N_COLS  # 284
 PLOT_H = 150
+CALLOUT_BAND = 36          # headroom above the tallest bar for the value label, kept clear of the callout line
 BAR_W = 58
 BAR_GAP = 30
 GRID_TOP = 206
-PC_H = PLOT_H + 118        # plot + name pill + foot + commit
+# foot = the best-available-comparison note, wrapped to panel width (up to FOOT_MAX_LINES)
+FOOT_WRAP = 46
+FOOT_LEADING = 13
+FOOT_MAX_LINES = 5
+PC_H = PLOT_H + 150        # plot + name pill + foot (up to FOOT_MAX_LINES) + commit
 ROW_PITCH = PC_H + ROW_GAP
-H = GRID_TOP + N_ROWS * PC_H + ROW_GAP + 92
+H = GRID_TOP + N_ROWS * PC_H + ROW_GAP + 124
 
 STYLE = '''  <defs>
     <linearGradient id="sw-bg" x1="0" y1="0" x2="1" y2="1">
@@ -140,7 +145,7 @@ def render_panel(out: list, p: dict, px: int, py: int) -> None:
         subj = bool(b.get("subject"))
         bx = bx0 + j * (bar_w + bar_gap)
         v = float(b["v"])
-        bh = max(0.0, (v / y_max) * PLOT_H)
+        bh = max(0.0, (v / y_max) * (PLOT_H - CALLOUT_BAND))
         bt = baseline - bh
         if subj:
             fill = NAVY if fence else GREEN
@@ -155,7 +160,8 @@ def render_panel(out: list, p: dict, px: int, py: int) -> None:
             out.append(f'  <rect x="{bx}" y="{baseline - 3}" width="{bar_w}" height="3" rx="1.5" fill="{GREY_BAR}"/>')
 
         # value label above the bar
-        vy = (bt - 10) if bh >= 2 else (baseline - 12)
+        # short bars: the monogram badge sits at baseline-16, so the value label clears it from above
+        vy = (baseline - 34) if bh < 26 else (bt - 10)
         vcls = "val" if subj else "valm"
         out.append(f'  <text x="{bx + bar_w // 2}" y="{vy:.1f}" class="{vcls}" text-anchor="middle">{esc(b["label"])}</text>')
 
@@ -174,9 +180,9 @@ def render_panel(out: list, p: dict, px: int, py: int) -> None:
     if p.get("callout"):
         callout_x = (px + 18) if p.get("lower_is_better") else (px + PC_W - 16)
         callout_anchor = "start" if p.get("lower_is_better") else "end"
-        out.append(f'  <text x="{callout_x}" y="{py + 20}" class="lmul" text-anchor="{callout_anchor}">{esc(p["callout"])}</text>')
+        out.append(f'  <text x="{callout_x}" y="{py - 4}" class="lmul" text-anchor="{callout_anchor}">{esc(p["callout"])}</text>')
     elif p.get("log_multiplier"):
-        out.append(f'  <text x="{px + PC_W - 16}" y="{py + 20}" class="lmul" text-anchor="end">{esc(p["log_multiplier"])} faster</text>')
+        out.append(f'  <text x="{px + PC_W - 16}" y="{py - 4}" class="lmul" text-anchor="end">{esc(p["log_multiplier"])} faster</text>')
 
     # name pill (pillar-coloured outline)
     pill_y = baseline + 30
@@ -185,9 +191,12 @@ def render_panel(out: list, p: dict, px: int, py: int) -> None:
     pill_cx = px + PC_W // 2
     out.append(f'  <rect x="{pill_cx - pill_w // 2}" y="{pill_y}" width="{pill_w}" height="26" rx="13" fill="#ffffff" stroke="{accent}" stroke-width="1.5"/>')
     out.append(f'  <text x="{pill_cx}" y="{pill_y + 18}" class="pill" text-anchor="middle">{esc(name)}</text>')
-    # foot note + commit
-    out.append(f'  <text x="{pill_cx}" y="{pill_y + 44}" class="foot" text-anchor="middle">{esc(p.get("foot", ""))}</text>')
-    out.append(f'  <text x="{pill_cx}" y="{pill_y + 60}" class="cm" text-anchor="middle">{esc(p.get("commit", ""))}</text>')
+    # foot note (wrapped, one line per FOOT_LEADING) + commit under the last foot line
+    foot_lines = wrap(str(p.get("foot", "")), FOOT_WRAP) or [""]
+    for i, line in enumerate(foot_lines):
+        out.append(f'  <text x="{pill_cx}" y="{pill_y + 44 + i * FOOT_LEADING}" class="foot" text-anchor="middle">{esc(line)}</text>')
+    commit_y = pill_y + 44 + (len(foot_lines) - 1) * FOOT_LEADING + 16
+    out.append(f'  <text x="{pill_cx}" y="{commit_y}" class="cm" text-anchor="middle">{esc(p.get("commit", ""))}</text>')
 
 
 def svg_sweep(d: dict) -> str:
@@ -226,8 +235,11 @@ def svg_sweep(d: dict) -> str:
         x += seg[j] if j < len(seg) else 260
 
     # footer
-    for j, line in enumerate(wrap(d["footer"], 168)):
-        out.append(f'  <text x="{MARGIN}" y="{H - 32 + j * 15}" class="ftr">{esc(line)}</text>')
+    # footer grows upward from a fixed bottom margin so the last line is never clipped
+    footer_lines = wrap(d["footer"], 168)
+    for j, line in enumerate(footer_lines):
+        y = H - 24 - (len(footer_lines) - 1 - j) * 15
+        out.append(f'  <text x="{MARGIN}" y="{y}" class="ftr">{esc(line)}</text>')
 
     out.append('</svg>\n')
     return "\n".join(out)
