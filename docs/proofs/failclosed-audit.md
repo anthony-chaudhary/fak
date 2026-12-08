@@ -184,6 +184,7 @@ reds, and a row naming no live reason reds.
 | Entry | Default severity | Fail mode | Note |
 |---|---|---|---|
 | BUILD_CACHE_CLEAN_RACE | deny | fail-closed | ambient Go build-cache deletion is blocked while peer builds may consume it |
+| DESTRUCTIVE_GIT | warn | fail-open | hint returned, call proceeds |
 | FOREGROUND_NETWORK_LOOP | warn | fail-open | hint returned, call proceeds |
 | FOREGROUND_POWERSHELL_INVENTORY | warn | fail-open | hint returned, call proceeds |
 | FOREGROUND_SLEEP | warn | fail-open | hint returned, call proceeds |
