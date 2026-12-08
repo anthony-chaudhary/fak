@@ -85,15 +85,16 @@ not replace it.
 
 ## Where they overlap
 
-There is one honest overlap. NeMo Guardrails has execution rails that validate and control
-custom actions or tools, including their inputs and outputs (NeMo Guardrails docs, architecture
-overview, "Request Flow" section; corrected 2026-12-07). The page does not say outright that a
-rail blocks a flow from invoking a given action, so reading that as an action constraint is an
-inference from "control", and it sounds like fak's capability gate. And fak ships
+There is one honest overlap. NeMo Guardrails has tool rails that check the tool calls a model
+emits and the tool results returned to it (NeMo Guardrails README, "What You Can Build"; docs
+page "Tool Calling", `docs/configure-rails/guardrail-catalog/tool-calling.mdx`; corrected
+2026-12-07). Neither source says the rails constrain which actions a flow may invoke, so reading
+them as an action constraint is an inference from "check", and it sounds like fak's capability
+gate. And fak ships
 a result detector that classifies tool output, which sounds like a guardrails validator. So
 the surfaces touch at two points: action-constraint and content-classification. The
-difference is which side owns the guarantee. NeMo's action constraint is expressed in a
-model-mediated flow, so it holds to the extent the flow logic and the LLM behave; fak's is a
+difference is which side owns the guarantee. NeMo's tool rails inspect the traffic the model
+produces, so they hold to the extent the rails classify that traffic correctly; fak's is a
 structural-deny and danger-rule check in the call path that holds regardless of what the model decides (default-deny only under the opt-in fail_closed posture). And
 fak's content classifier is the deliberately non-load-bearing bonus, whereas a guardrails
 library's classifier is its primary, and much more developed, product.
@@ -105,7 +106,7 @@ library's classifier is its primary, and much more developed, product.
 | Primary unit of control | Content — a prompt, response, or retrieved passage | The tool call (a capability on the call path) |
 | Failure mode on a miss | Fail-open: unrecognized content passes | Fail-closed only under the opt-in `fail_closed` posture: an un-allowed tool call cannot fire (the shipped default is `default_open`; corrected 2026-12-07) |
 | Content classification / PII / toxicity / schema | Strong — this is the core job | Weak; a bonus detector, ~100% evadable by design |
-| Stops a destructive action the model was tricked into | Partial: NeMo execution rails can constrain flow actions, but that runs inside the model-mediated flow; Guardrails AI and Llama Guard do not gate tool calls | Yes under the opt-in `fail_closed` posture (default-deny allow-list); under the shipped `default_open` posture, only structural denies and danger rules refuse a call (corrected 2026-12-07) |
+| Stops a destructive action the model was tricked into | Partial: NeMo tool rails check the tool calls a model emits and the tool results returned to it; Guardrails AI and Llama Guard do not gate tool calls | Yes under the opt-in `fail_closed` posture (default-deny allow-list); under the shipped `default_open` posture, only structural denies and danger rules refuse a call (corrected 2026-12-07) |
 | Poisoned tool *result* held out of context by structure | No | Yes — `QUARANTINE` verdict, not a classifier catch |
 | Conversational / dialog-flow control | Yes (NeMo dialog rails) | No — not fak's job |
 | Packaging | Python libraries / a model you host | Single static Go binary, drop-in via one base URL |
