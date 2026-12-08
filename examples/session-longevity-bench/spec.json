@@ -1,0 +1,37 @@
+{
+  "schema": "fak-lightgap-session-longevity-spec/1",
+  "benchmark": "solo-max-session-longevity",
+  "target_cell": "solo-max/session-longevity",
+  "parity_invariants": [
+    "byte-identical initial prompt (verified by prompt_sha256)",
+    "identical repository commit SHA and clean starting worktree",
+    "identical Claude Code binary version, model, and account tier",
+    "identical available tool set and MCP servers"
+  ],
+  "arms": [
+    {
+      "id": "bare",
+      "command": ["claude", "-p", "<PROMPT_FILE>", "--output-format", "stream-json", "--verbose"],
+      "notes": "Baseline unmediated Claude Code with its own native auto-compaction."
+    },
+    {
+      "id": "fak",
+      "command": ["fak", "guard", "--compact-history-budget", "48000", "--", "claude", "-p", "<PROMPT_FILE>", "--output-format", "stream-json", "--verbose"],
+      "notes": "Mediated Claude Code with fak guard prefix-preserving compaction and decision journal."
+    }
+  ],
+  "metrics": [
+    "completed_turns",
+    "turns_to_exhaustion",
+    "input_tokens",
+    "cache_read_input_tokens",
+    "cache_creation_input_tokens",
+    "cache_read_ratio",
+    "transcript_sha256",
+    "unparsed_lines"
+  ],
+  "not_yet_computed": [
+    "re_explanation_events",
+    "exit_code"
+  ]
+}
