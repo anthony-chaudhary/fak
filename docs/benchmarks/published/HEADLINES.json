@@ -24,7 +24,7 @@
       "campaign": "aegis-inkling2-batched-decode-barriers-20261125",
       "receipt_sha256": "438dfdfd8e52edd3f945ad21bb7a7cde74e2ab7f9c57a7b130f05036a9c8da46",
       "receipt_pointer": "/throughput/window4_fp32_ladder/C1",
-      "caveat": "loss: batch path at one stream, 65.3 tok/s (lockstep C=1, fp32 KV, ctx 512, 63 decode steps, one run, window 4); the comparator 119.9 tok/s came from a different window and build, and the two arms use different harnesses, so no ratio is stated (corrected 2026-12-07). The batch path only wins at width"
+      "caveat": "loss: batch path at one stream, 65.3 tok/s (lockstep C=1, fp32 KV, ctx 512, 63 decode steps, one run, window 4); the comparator 119.9 tok/s came from a different window and build, and the two arms use different harnesses, so no ratio is stated (corrected 2026-12-07). The batch path only wins at width. Corrected 2026-12-07: the 119.9 comparator and the 65.3 value have no committed raw for this window (receipt 438dfdfd8e not in tree); the 119.9 comparator is not the 119.64 same-window figure."
     },
     {
       "id": "batched.c24_f16.agg_tok_s",
@@ -77,7 +77,7 @@
     },
     {
       "id": "batched.c8.rows_on_tok_s",
-      "kind": "win",
+      "kind": "neutral",
       "metric": "aggregate_decode_tok_s",
       "unit": "tok/s",
       "higher_is_better": true,
@@ -90,7 +90,7 @@
       "display_decimals": 1,
       "comparator_id": "batched.c8.rows_off_tok_s",
       "comparator_value": 312.65,
-      "ratio": 1.07,
+      "ratio": null,
       "method": "ABBA n=2 per arm, lockstep batch C8, ctx 512, 64 tokens, few-row kernels on vs off",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -98,7 +98,7 @@
       "campaign": "aegis-inkling2-batched-decode-barriers-20261125",
       "receipt_sha256": "438dfdfd8e52edd3f945ad21bb7a7cde74e2ab7f9c57a7b130f05036a9c8da46",
       "receipt_pointer": "/throughput/window2_rows_abba_C8/rows_on",
-      "caveat": "aggregate across 8 streams, not per-stream"
+      "caveat": "aggregate across 8 streams, not per-stream. Corrected 2026-12-07: receipt 438dfdfd8e is not in tree, so the ratio 1.07 has no committed raw and is struck."
     },
     {
       "id": "batched.single_stream.tok_s",
@@ -122,7 +122,7 @@
       "campaign": "aegis-inkling2-batched-decode-barriers-20261125",
       "receipt_sha256": "438dfdfd8e52edd3f945ad21bb7a7cde74e2ab7f9c57a7b130f05036a9c8da46",
       "receipt_pointer": "/throughput/headline/single_stream_tok_s",
-      "caveat": "reference for the batch rows; the resident single-stream reader, not the batch path"
+      "caveat": "reference for the batch rows; the resident single-stream reader, not the batch path. Corrected 2026-12-07: no committed raw for 119.9 (receipt 438dfdfd8e not in tree)."
     },
     {
       "id": "c16.cohort_prefill.lockstep_e2e_tok_s",
@@ -153,7 +153,7 @@
     },
     {
       "id": "c16.cohort_prefill.ragged_e2e_tok_s",
-      "kind": "win",
+      "kind": "neutral",
       "metric": "aggregate_e2e_tok_s",
       "unit": "tok/s",
       "higher_is_better": true,
@@ -168,7 +168,7 @@
       "display_decimals": 1,
       "comparator_id": "c16.cohort_prefill.lockstep_e2e_tok_s",
       "comparator_value": 137.702,
-      "ratio": 2.7,
+      "ratio": null,
       "method": "HTTP C16 cohort, 4 rounds, median, ragged cohort prefill arm (B), 32 output tokens",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -176,7 +176,7 @@
       "campaign": "aegis-inkling2-c16-batch-climb-20261125",
       "receipt_sha256": "58d7448722850c8f82ba4fe091435db7ad2f27190d67c3df870378371853f7ed",
       "receipt_pointer": "receipts/cohort-prefill/serve/serve-c16pf-summary.json#/rounds/s2-B-c16-r1/agg_e2e_tok_s,/rounds/s2-B-c16-r2/agg_e2e_tok_s,/rounds/s3-B-c16-r1/agg_e2e_tok_s,/rounds/s3-B-c16-r2/agg_e2e_tok_s",
-      "caveat": "aggregate across 16 streams, not per-stream; 82-88-token chat prompts; B adds the cohort prefill to the same serve path as A"
+      "caveat": "aggregate across 16 streams, not per-stream; 82-88-token chat prompts; B adds the cohort prefill to the same serve path as A. Corrected 2026-12-07: receipt 58d7448722 is not in tree, so the ratio 2.7 has no committed raw and is struck."
     },
     {
       "id": "climb.first_native.tok_s",
@@ -303,7 +303,7 @@
     },
     {
       "id": "ctx.p8192_d16416.after_ms_tok",
-      "kind": "win",
+      "kind": "neutral",
       "metric": "ms_per_token",
       "unit": "ms/token",
       "higher_is_better": false,
@@ -315,7 +315,7 @@
       "display_decimals": 2,
       "comparator_id": "ctx.p8192_d16416.before_ms_tok",
       "comparator_value": 21.469,
-      "ratio": 1.61,
+      "ratio": null,
       "method": "ABBAAB n=3 per arm, ctx 16416, 128 output tokens, spec 0, 8192-token prompt",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -323,7 +323,7 @@
       "campaign": "aegis-inkling2-ctx-cliff-20261125",
       "receipt_sha256": "b781732f5b2e24fbe2697b924a7d47ce8d44e3aad911de3b14b1bfdc8d94b4bb",
       "receipt_pointer": "receipts/20261125T060829-ctx_cliff-hwl-e7e4cb5a62993a67/ctxcliff-result.json#/cells/p8192/after/median",
-      "caveat": "tiled large-cap attend; ratio is before over after; output ids identical across all runs"
+      "caveat": "tiled large-cap attend; ratio is before over after; output ids identical across all runs. Corrected 2026-12-07: receipt b781732f5b is not in tree, so the ratio 1.61 has no committed raw and is struck."
     },
     {
       "id": "ctx.p8192_d16416.before_ms_tok",
@@ -846,7 +846,7 @@
       "display_decimals": 1,
       "comparator_id": "pdl.plain.off_tok_s",
       "comparator_value": 117.16,
-      "ratio": 0.94,
+      "ratio": null,
       "method": "ABBA n=2 per arm, 127 steps, PDL off vs on, plain decode",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -854,7 +854,7 @@
       "campaign": "aegis-inkling2-pdl-20261125",
       "receipt_sha256": "5863b9d8a52ceb5c504e96f3f4a3f38e1660d79fd804b63d109aaecc3bae2ddf",
       "receipt_pointer": "md:RESULTS.md#| 117.16 | 110.67 | -5.5% |",
-      "caveat": "PDL measured slower on sm_120; opt-in FAK_INKLING2_PDL=1, default off"
+      "caveat": "PDL measured slower on sm_120; opt-in FAK_INKLING2_PDL=1, default off. Corrected 2026-12-07: receipt 5863b9d8a5 is not in tree, so the ratio 0.94 has no committed raw and is struck."
     },
     {
       "id": "pdl.spec.off_tok_s",
@@ -894,7 +894,7 @@
       "display_decimals": 1,
       "comparator_id": "pdl.spec.off_tok_s",
       "comparator_value": 146.94,
-      "ratio": 0.93,
+      "ratio": null,
       "method": "ABBA n=2 per arm, 127 steps, spec depth 2, PDL off vs on",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -902,7 +902,7 @@
       "campaign": "aegis-inkling2-pdl-20261125",
       "receipt_sha256": "5863b9d8a52ceb5c504e96f3f4a3f38e1660d79fd804b63d109aaecc3bae2ddf",
       "receipt_pointer": "md:RESULTS.md#| 146.94 | 137.10 | -6.7% |",
-      "caveat": "PDL measured slower with spec depth 2 as well; opt-in FAK_INKLING2_PDL=1, default off"
+      "caveat": "PDL measured slower with spec depth 2 as well; opt-in FAK_INKLING2_PDL=1, default off. Corrected 2026-12-07: receipt 5863b9d8a5 is not in tree, so the ratio 0.93 has no committed raw and is struck."
     },
     {
       "id": "prefill.batched.pp512_tok_s",
@@ -954,7 +954,7 @@
     },
     {
       "id": "prefill.http.native.pp512_tok_s",
-      "kind": "win",
+      "kind": "neutral",
       "metric": "prefill_tok_s",
       "unit": "tok/s",
       "higher_is_better": true,
@@ -966,7 +966,7 @@
       "display_decimals": 1,
       "comparator_id": "prefill.http.fork.pp512_tok_s",
       "comparator_value": 3092.2,
-      "ratio": 1.25,
+      "ratio": null,
       "method": "HTTP chat completions, 512-token prompts, C1, empty KV, order F1 NA1 NB1 NB2 NA2 F2, 12 samples, server prompt_ms median",
       "bit_exact": "n/a",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -974,11 +974,11 @@
       "campaign": "aegis-inkling2-prefill-w13-matched-20261125",
       "receipt_sha256": "d6ee06faddf274e58522e2483e6b06a3069d325e24770510e8d7c08406a20f1d",
       "receipt_pointer": "/http/512/native_A/prompt_tok_s",
-      "caveat": "same box and window as the fork; prompt rate only, not end-to-end latency; 32-token cap so the answer check abstained for every engine; measured build 97ccb4a7d9 with the prefill chunk unset"
+      "caveat": "same box and window as the fork; prompt rate only, not end-to-end latency; 32-token cap so the answer check abstained for every engine; measured build 97ccb4a7d9 with the prefill chunk unset. Corrected 2026-12-07: value 3880.4 has no committed raw (receipt d6ee06fa not committed); aegis-inkling2-prefill-nvfp4-w4a4/RESULTS.md says the 3092.2 comparator is not reconciled; ratio 1.25 struck."
     },
     {
       "id": "samewindow.fak.decode_tok_s",
-      "kind": "win",
+      "kind": "neutral",
       "metric": "decode_tok_s",
       "unit": "tok/s",
       "higher_is_better": true,
@@ -1001,11 +1001,11 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/candidate/decode_tok_s",
-      "caveat": "Same window, same card and GGUF: fak in-process decode bench 118.14 tok/s (n=4; capitals 19-token prompt, 127 decode steps, default knobs) vs stock llama.cpp ad50351f5 llama-bench tg128 -fa 1 -ngl 99 80.98 tok/s (n=4, means of r=3). Different harnesses, and the fak KV dtype is not recorded (corrected 2026-12-07: harness and workload differ; not a served-endpoint comparison; ratio removed)"
+      "caveat": "Same window, same card and GGUF: fak in-process decode bench 118.14 tok/s (n=4; capitals 19-token prompt, 127 decode steps, default knobs) vs stock llama.cpp ad50351f5 llama-bench tg128 -fa 1 -ngl 99 80.98 tok/s (n=4, means of r=3). Different harnesses, and the fak KV dtype is not recorded (corrected 2026-12-07: harness and workload differ; not a served-endpoint comparison; ratio removed). Corrected 2026-12-07: no committed raw for 118.14 or the 80.98 same-window comparator (receipt 8ccd22dd3f not in tree); not a committed win."
     },
     {
       "id": "samewindow.fak.excl_first.decode_tok_s",
-      "kind": "win",
+      "kind": "neutral",
       "metric": "decode_tok_s",
       "unit": "tok/s",
       "higher_is_better": true,
@@ -1027,7 +1027,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/candidate/decode_tok_s/1,/token_time/candidate/decode_tok_s/2,/token_time/candidate/decode_tok_s/3",
-      "caveat": "Same window: fak in-process bench 119.64 tok/s (n=3; the first fak run of the window, 113.64, is excluded after the fact) vs stock llama.cpp 80.98 tok/s (n=4, means of r=3); harnesses differ (corrected 2026-12-07: post-hoc exclusion of run 1, not a pre-specified statistic; ratio removed)"
+      "caveat": "Same window: fak in-process bench 119.64 tok/s (n=3; the first fak run of the window, 113.64, is excluded after the fact) vs stock llama.cpp 80.98 tok/s (n=4, means of r=3); harnesses differ (corrected 2026-12-07: post-hoc exclusion of run 1, not a pre-specified statistic; ratio removed). Corrected 2026-12-07: no committed raw for 119.64 or the 80.98 same-window comparator (receipt 8ccd22dd3f not in tree); not a committed win."
     },
     {
       "id": "samewindow.stock.decode_tok_s",
@@ -1054,7 +1054,7 @@
       "campaign": "inkling2-launch-samewindow-20261124",
       "receipt_sha256": "8ccd22dd3f3555820f6bf7a6187054779d2e35868c9e207050f1fda1bddead26",
       "receipt_pointer": "/token_time/baseline/decode_tok_s",
-      "caveat": "same window, ABBA x2; fak in-process decode bench vs llama-bench"
+      "caveat": "same window, ABBA x2; fak in-process decode bench vs llama-bench. Corrected 2026-12-07: no committed raw for 80.98 in this window (receipt 8ccd22dd3f not in tree)."
     },
     {
       "id": "spec.d2.prompt_max_ratio",
@@ -1112,7 +1112,7 @@
     },
     {
       "id": "spec.d2.tok_s",
-      "kind": "win",
+      "kind": "neutral",
       "metric": "decode_tok_s",
       "unit": "tok/s",
       "higher_is_better": true,
@@ -1125,7 +1125,7 @@
       "display_decimals": 1,
       "comparator_id": "spec.plain.tok_s",
       "comparator_value": 119.715,
-      "ratio": 1.43,
+      "ratio": null,
       "method": "interleaved ABBA n=2, spec depth 2, capitals prompt, profile off",
       "bit_exact": "false",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -1133,7 +1133,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/spec/depth_2/spec_tok_s",
-      "caveat": "opt-in; not bit-exact on every prompt; capitals prompt"
+      "caveat": "opt-in; not bit-exact on every prompt; capitals prompt. Corrected 2026-12-07: value 171.535 has no committed raw (receipt 1021669c not in tree); committed aegis-inkling2-spec-decode/RESULTS.md reports 151.60/151.70 tok/s (plain 119.84/119.78) for a different public commit (93b941b07f); ratio 1.43 struck until reconciled."
     },
     {
       "id": "spec.d2_prior.tok_s",
@@ -1161,7 +1161,7 @@
     },
     {
       "id": "spec.d4.tok_s",
-      "kind": "win",
+      "kind": "neutral",
       "metric": "decode_tok_s",
       "unit": "tok/s",
       "higher_is_better": true,
@@ -1174,7 +1174,7 @@
       "display_decimals": 1,
       "comparator_id": "spec.plain.tok_s",
       "comparator_value": 119.715,
-      "ratio": 1.51,
+      "ratio": null,
       "method": "interleaved ABBA n=2, spec depth 4 (confidence-gated), capitals prompt, profile off",
       "bit_exact": "false",
       "hw_class": "RTX 5080 16 GB sm_120",
@@ -1182,7 +1182,7 @@
       "campaign": "aegis-inkling2-spec-decode-20261124",
       "receipt_sha256": "1021669c7ba5aee7b605362a49a3cc9fbfa53144c5ea57bc8bb8f2a549fccc50",
       "receipt_pointer": "/samples_after",
-      "caveat": "opt-in; not bit-exact on every prompt; capitals prompt"
+      "caveat": "opt-in; not bit-exact on every prompt; capitals prompt. Corrected 2026-12-07: value 180.92 has no committed raw (receipt 1021669c not in tree); ratio 1.51 struck."
     },
     {
       "id": "spec.plain.tok_s",

@@ -15,7 +15,7 @@
     "NVIDIA": {
       "observed": "2026-11-28",
       "detail": "docs/benchmarks/published/rtx6000-inkling2-512k-20261128/RESULTS.md",
-      "row": "| NVIDIA | Active (2026-11-28): Inkling-2-Mini UD-Q3_K_XL hits 59.28 tok/s 512K decode with fp8 KV, against 48.26 tok/s realugbun and 34.39 tok/s stock llama.cpp, both f16 KV (corrected 2026-12-07: KV dtype mismatch; at matched f16 KV fak is 45.12 tok/s, below realugbun and above stock), and a 944.53 tok/s C=16 figure that is superseded (no current raw artifact in tree; corrected 2026-12-07); 122.34 tok/s in-process plain decode and C4 TTFT 2,017.61 ms vs 3,718.34 ms (realugbun) on RTX 5080 (sm_120f). | HW-witnessed (C1–C64, 512K FP8/F16, 4/4 greedy oracle). Trails single-stream HTTP decode at short context. [512K Blackwell receipt](published/rtx6000-inkling2-512k-20261128/RESULTS.md) |"
+      "row": "| CUDA sm_120 family | Active (2026-11-28): Inkling-2-Mini UD-Q3_K_XL hits 59.28 tok/s 512K decode with fp8 KV, against 48.26 tok/s realugbun and 34.39 tok/s stock llama.cpp, both f16 KV (corrected 2026-12-07: KV dtype mismatch; at matched f16 KV fak is 45.12 tok/s against 48.26 tok/s realugbun; no raw artifact is committed for 59.28, 45.12, 48.26 or 34.39, so these are unverified), and a 944.53 tok/s C=16 figure that is superseded (no current raw artifact in tree; corrected 2026-12-07); 122.34 tok/s in-process plain decode and C4 TTFT 2,017.61 ms vs 3,718.34 ms (realugbun) on a 16 GB sm_120f card. | HW-witnessed (C1–C64, 512K FP8/F16, 4/4 greedy oracle). Trails single-stream HTTP decode at short context. [512K receipt](published/rtx6000-inkling2-512k-20261128/RESULTS.md) |"
     }
   }
 }

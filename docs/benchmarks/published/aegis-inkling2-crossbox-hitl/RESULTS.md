@@ -13,13 +13,13 @@ The kernel changes were climbed and measured on rtx5080-host-2. This run repeats
 
 | arm | build | decode tok/s (127 steps, ABBA, profile off) | ms/token |
 |---|---|---|---|
-| A | fak a8030e394b (the resident path from the 2026-11-23 receipt) | 82.33 / 82.66 | 12.12 |
-| B | fak trunk 203f56bbcd | **104.65 / 104.64** | 9.56 |
+| A | fak a8030e394b (the resident path from the 2026-11-23 receipt) | 82.33 / 82.66 (no committed raw) | 12.12 (derived) |
+| B | fak trunk 203f56bbcd | **104.65 / 104.64** (no committed raw) | 9.56 (derived) |
 
 (corrected 2026-12-07: no raw artifact for either arm is in the tracked tree. The 2026-11-24 raw logs are absent. The tracked 2026-11-23 receipt reads 82.55 / 82.54 for the A build, and the B build reads 104.04 / 104.65 in another 2026-11-24 window in `aegis-inkling2-fork-parity`.)
 
-- Trunk 203f56bbcd measured 104.65 / 104.64 tok/s against 82.33 / 82.66 tok/s for a8030e394b in the same crossbox run, about 2.6 ms less per token. A reproduces the tracked 2026-11-23 receipt (82.55 / 82.54) to within 0.3%. (corrected 2026-12-07: the multiplier is removed.)
-- The bar is the realugbun/llama.cpp fork at 119.28 tok/s (8.38 ms/token) from a 2026-11-22 llama-bench tg128 run, a different session and harness. Same-day fork arm on the same box: 119.50 / 119.44 tok/s, against fak b64405de76 at 119.90 / 119.88 tok/s at depth 0 (`aegis-inkling2-fork-parity`). (corrected 2026-12-07: the 1.18 ms gap was measured for trunk 203f56bbcd, which is superseded by b64405de76.)
+- Trunk 203f56bbcd measured 104.65 / 104.64 tok/s against 82.33 / 82.66 tok/s for a8030e394b in the same crossbox run (no committed raw for either arm, so the derived ~2.6 ms per-token difference is not established). A reproduces the tracked 2026-11-23 receipt (82.55 / 82.54) to within 0.3%. (corrected 2026-12-07: the multiplier is removed.)
+- The bar is the realugbun/llama.cpp fork at 119.28 tok/s (8.38 ms/token) from a 2026-11-22 llama-bench tg128 run (no committed raw), a different session and harness. Same-day fork arm on the same box: 119.50 / 119.44 tok/s, against fak b64405de76 at 119.90 / 119.88 tok/s at depth 0 (`aegis-inkling2-fork-parity`). (corrected 2026-12-07: the 1.18 ms gap was measured for trunk 203f56bbcd, which is superseded by b64405de76.)
 - The 19-token prefill read 81 -> 103 tok/s in this run (no raw in the tracked tree; fak-internal, not an engine comparison). The default path still runs one token at a time; batched prefill landed as 66bcd27c6e behind `FAK_INKLING2_BATCHED_PREFILL=1` (`aegis2-inkling2-batched-prefill`, rtx5080-host-2: pp19 91.50 -> 162.16 tok/s). (corrected 2026-12-07: the work landed as 66bcd27c6e; the 81 -> 103 pair is unbacked.)
 
 ## Greedy parity against llama.cpp ad50351f5 (CPU oracle), trunk 203f56bbcd
@@ -63,3 +63,9 @@ Taken from the rtx5080-host-2 profiles in the receipts linked above.
 1. The IQ expert GEMVs (IQ3_XXS, IQ2_S, IQ3_S, IQ2_XS) cost about 1.43 ms per token. A shared-memory lookup-table and wide-load variant is in progress.
 2. 96 post-conv launches per token are still separate kernels.
 3. A GPU multi-token verify pass in the resident driver landed as opt-in spec decode (public fak `2730bebdff`, which measured 136.70 tok/s at depth 2); the current tree (public `93b941b07f`) measures depth 2 at 151.6 to 151.7 tok/s against 119.8 plain, 2.40 tokens per verify (`aegis-inkling2-spec-decode/RESULTS.md`). The host acceptance mean of 2.50 of 7 uses a different harness, and its raw is not in the tracked tree. Rows strata-10 and strata-11 are not checked here. (corrected 2026-12-07: the verify pass exists since 2730bebdff; 2.50 is a host acceptance harness, not the device run.)
+
+## Audit correction (2026-12-07)
+
+- The table values for trunk A (82.33 / 82.66 tok/s) and trunk B (104.65 / 104.64 tok/s), and the derived per-token difference, have no committed raw in the tree; they are labelled, not supported.
+- The 119.28 tok/s fork bar (2026-11-22) has no committed raw in the tree.
+- The 19-token prefill pair (81 to 103 tok/s) has no committed raw in the tree.

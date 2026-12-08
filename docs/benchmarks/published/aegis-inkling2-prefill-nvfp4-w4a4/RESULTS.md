@@ -17,8 +17,8 @@ server prompt milliseconds. Each arm has 12 timed samples in ABBA order.
 
 | Engine | Prefill tok/s | Answer check |
 |---|---:|---|
-| **fak, NVFP4 W4A4 prefill** | **5861.0** | 12/12 correct |
-| fak, int8 prefill (same binary, control) | 4585.8 | 12/12 correct |
+| **fak, NVFP4 W4A4 prefill** | **5861.0** (no committed raw) | 12/12 correct |
+| fak, int8 prefill (same binary, control) | 4585.8 (no committed raw) | 12/12 correct |
 | realugbun llama.cpp fork `2eb2530e` | 3012.4 (no committed raw) | 12/12 correct |
 | upstream llama.cpp `33aeb17` | 2144.6 (no committed raw) | 12/12 correct |
 
@@ -58,7 +58,7 @@ card (trunk `4b5fa3e11f`, sm_120f build):
 - **Prompt rate only.** In this W4A4 run, median first visible token was 1165.6 ms for fak
   against 195.5 ms for the fork, and median full request 1166.2 ms against 952.3 ms (no committed raw). A later same-card receipt measured C1_p512 TTFT at 274.35 ms for fak
   against 267.81 ms for realugbun (`docs/benchmarks/published/rtx5080-inkling2-v060/RESULTS.md:39`).
-  Server prompt time is about 87 ms per request, so the rest is non-prefill latency this run did
+  Server prompt time is about 87 ms per request (no committed raw), so the rest is non-prefill latency this run did
   not diagnose. Do not quote a prompt-rate ratio as an end-to-end latency win, and do not quote a
   TTFT ratio from either run (corrected 2026-12-07: the newer v0.60 receipt is on the same card).
 - **Build-gated.** The W4A4 default only applies to a CUDA image built with
@@ -68,3 +68,9 @@ card (trunk `4b5fa3e11f`, sm_120f build):
   completions and is excluded. The harness marked the full panel REFUSED, so the ratios above are
   drawn from a refused panel and are not a passing comparison. (corrected 2026-12-07: panel status
   was not surfaced in the headline.)
+
+## Audit correction (2026-12-07)
+
+- The bold 5861.0 and 4585.8 tok/s cells have no committed raw in the tree; each cell is now labelled.
+- The server prompt time of about 87 ms per request has no committed raw and was not diagnosed.
+- The prefill.http.native.pp512_tok_s ratio is struck in published/HEADLINES.json (value 3880.4 and comparator 3092.2 are not reconciled).

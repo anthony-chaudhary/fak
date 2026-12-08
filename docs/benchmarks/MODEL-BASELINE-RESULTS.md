@@ -1,6 +1,6 @@
 ---
 title: "fak model baseline: in-kernel forward pass vs peers"
-description: "Measures the in-kernel forward pass against HF and llama.cpp on CPU, then closes it to decode parity and near-raw-compute prefill parity, every rung bit-identical."
+description: "Measures the in-kernel forward pass against HF and llama.cpp on CPU, then narrows it toward decode and prefill parity (parity not established; see the corrections below), every rung bit-identical."
 ---
 
 # MODEL-BASELINE-RESULTS — the in-kernel forward pass, measured against the next-best baselines
@@ -9,7 +9,7 @@ description: "Measures the in-kernel forward pass against HF and llama.cpp on CP
 > witnessed bit-for-bit vs HuggingFace) and states plainly that it was **"correct, not
 > fast"** — naive triple-loop CPU matmul, single-threaded, no BLAS. This document is in
 > **two acts**: (1) *measure* the honest tax of that naive core against every baseline we
-> can run head-to-head on this 32-core CPU (**no GPU**); (2) *close it* — a pure-Go
+> can run head-to-head on this 16-core/32-thread CPU (**no GPU**); (2) *close it* — a pure-Go
 > parallel + batched-GEMM lane that reaches decode figures of 17.6 ms/tok (optimized fak f32, idle re-measure) against HF f32 at 28.9 ms/tok on 1 thread (`comparison.json`; thread counts differ) and cuts f32 prefill from 10975 ms to 683 ms (corrected 2026-12-07: the parity and multiplier wording is removed), every rung
 > still bit-identical (R2/R14 exact, oracle argmax-exact).
 >
@@ -24,7 +24,7 @@ description: "Measures the in-kernel forward pass against HF and llama.cpp on CP
 > `internal/model/compare.py`. Raw JSON + `comparison.json` under
 > `experiments/model-baseline/`.
 >
-> **ACT 5 (newest, first below; unverified until a raw artifact is committed) reports raw-compute prefill parity; ACT 3 reaches the actual SOTA peer; ACT 4 narrows the prefill gap.**
+> **ACT 5 (newest, first below; unverified until a raw artifact is committed) reports a raw-compute prefill parity read (unverified); ACT 3 targets the llama.cpp Q8_0 peer; ACT 4 narrows the prefill gap.**
 > Act 2's f32 lane reached the figures below against the *same-precision* peer (HF f32) but trailed
 > *quantized* llama.cpp — the real CPU SOTA. Act 3 closes most of that on llama.cpp's own terms: a
 > Q8_0 lane (the identical quantization llama.cpp's GGUF uses) with a hand-written SIMD
@@ -33,7 +33,7 @@ description: "Measures the in-kernel forward pass against HF and llama.cpp on CP
 > (corrected 2026-12-07: the earlier "near-parity", "faster than f16" and "over f32" framing is
 > reduced to these absolute figures). The f32 lane re-measured to 17.6 ms on an idle box. Act 4 then
 > moved the Q8 *prefill* to 146 ms native all-core (the as-found figure is not restated: no committed raw) against llama.cpp Q8_0 at 74.7 ms (1 thread) and 82.9 ms (32 threads)
-> with a register-blocked int8 tile GEMM. **All numbers below were re-measured 2026-06-17 on an
+> with a register-blocked int8 tile GEMM. **Act 2 and Act 4 numbers were re-measured 2026-06-17 on an
 > idle box and re-folded into `comparison.json`.**
 
 ## ACT 5 — Prefill: the newest section (unverified; see the correction below the table)
@@ -57,7 +57,7 @@ The parity wording below is not restated as a measured result.)
 
 The **per-token slope is the load-robust raw-compute metric** (fit time = fixed + P·slope
 across P∈{16,64,256}); parity is not claimed here (no committed run JSON). The residual end-to-end gap is **fixed per-prefill
-overhead** — ~135 MB of Q8 weights streamed from DRAM whose bandwidth is shared ~6 ways by
+overhead** — Q8 weights streamed from DRAM (size not in a committed artifact) whose bandwidth is shared ~6 ways by
 the other live fleet sessions — so it dominates short prefills (the P=16 ratio is not restated: no committed raw) and shrinks
 with P. Whether this is a contended-box artifact rather than a kernel deficit is not established by a committed run.
 
@@ -88,7 +88,7 @@ with P. Whether this is a contended-box artifact rather than a kernel deficit is
   *regression*. The current MAC choice is already optimal for this µarch. `VPDPBSSD`
   (AVX-VNNI-INT8, no sign-trick, the one real win) is not emittable by Go's assembler.
 - **GQA-shared attention** (read each K/V row once across the 3 query heads): bit-identical
-  but a *wash* at P=256 (K/V already fit L2; the 3× bigger score buffer hurt cache more).
+  but a *wash* at P=256 (K/V already fit L2; the larger score buffer hurt cache more).
 - **Persistent worker pool**: *falsified* the goroutine-spawn hypothesis — P=16 didn't
   improve and P=256 regressed, proving the fixed overhead is memory bandwidth, not dispatch.
 
@@ -120,7 +120,7 @@ the WSL-16t evidence (`fak-q8-legacy-wsl.json` →
 captured in a WDAC-open window as **session measurements** — and have now been
 **re-measured 2026-06-17 on an idle box (CPU ~10%) and folded into `comparison.json`** via
 `compare.py` (`fak-q8.json` is the native all-core tile run), so the Q8 prefill row there no
-longer holds the Act-3 as-found 266 ms.
+longer holds the Act-3 as-found figure (no committed raw).
 
 **WSL-16t (corrected 2026-12-07: the cited `fak-q8-legacy-wsl.json` and `fak-q8-tile-wsl.json` are not committed under `experiments/model-baseline/`, so these rows have no committed raw artifact):**
 
@@ -153,7 +153,7 @@ work), whereas fak's prefill *does* scale with cores. So the WSL-16t read (fak 2
 no committed raw for 238 ms) **handicaps fak at half the machine's threads**; the apples-to-apples comparison is native
 all-core (fak 146 ms vs llama 74.7–82.9 ms in `comparison.json`), where fak uses every core as a deployment would.
 The `fak-q8.json` / `comparison.json` that previously held the **Act-3 as-found kernel**
-(266.7 ms, prefill in the contended run) have now been **regenerated on the idle-box re-measure**:
+(no committed raw; prefill in the contended run) have now been **regenerated on the idle-box re-measure**:
 `comparison.json`'s Q8 prefill row reads 145.8 ms fak all-core against llama.cpp Q8_0 at 74.7 ms (1 thread)
 and 82.9 ms (32 threads); no before/after ratio is stated (corrected 2026-12-07: the 266.7 ms before-state
 came from a contended run and its raw file was overwritten). The WSL and native re-measures are described as
@@ -162,7 +162,7 @@ reproducing the tile speedup; their raw files are not committed.
 ### The surprise: at P=256 the GEMM is only ~⅓ of prefill
 
 `prefillBatchedQ` was profiled per phase (`FAK_QPROFILE=1`). The as-found split was **not**
-GEMM-dominated:
+GEMM-dominated (corrected 2026-12-07: the per-phase milliseconds below come from an uncommitted WSL-16t profile and have no committed raw):
 
 ```
 phase          as-found    this act    why                                     (FAK_QPROFILE=1, WSL-16t)
@@ -177,7 +177,7 @@ total          ~467 ms     ~238 ms                                        (no ra
 The doc's old claim — "the residual is the GEMM micro-kernel" — was **stale**: the single
 biggest prefill cost was the **serial SwiGLU activation** (`g[i] = silu(g[i])·u[i]`, a
 `math.Exp` per element, single-threaded). Parallelising it (bit-identical — each element is
-independent) was the largest single win, *larger than the GEMM kernel rewrite*. This is the
+independent) was the largest single win, *claimed larger than the GEMM kernel rewrite; that comparison rests on the uncommitted WSL-16t profile, so it is not established. This is the
 honest correction the measurement forced.
 
 ### How the GEMM was closed — the register-blocked tile (`quant_gemm.go`, `quant_amd64.s`)
@@ -216,17 +216,17 @@ the naive `int8(int32(x+0.5))` trick is *not* identical and was rejected, becaus
 addition rounds `0.49999997` up to a code of 1); attention scores moved naive `dot`→`fdot`
 (within the lossy-Q8 tolerance, not a bit-exact rung). **The proven f32 path and the Q8 decode
 kernel (`qdot8`) are byte-untouched** — every Act-1/2/3 rung stays green; full model suite passes
-uncached. *(All four claims above survived an adversarial review pass — 4 independent skeptics;
+uncached. *(Reported, not persisted (corrected 2026-12-07): four claims were reviewed by adversarial skeptics;
 the `q8round` divergence and an AVX-512VL gating gap they caught are fixed here, not papered over.)*
 
-### The honest residual — what reaching 1.0× would still take
+### The honest residual — what reaching parity would still take
 
 At 146 ms native (`comparison.json`), fak's prefill is 146 ms against llama.cpp's 82.9 ms (32 threads); the ratio is not restated here. The remaining gap is spread, not
 concentrated: the GEMM (now ~⅓), the **quantization** scan (amax+round, compute-bound, would
 need a SIMD quantize kernel), and the **attention** (naive O(P²) f32, would need a vectorised /
 batched-GEMM attention). Each is a further SIMD kernel — the same "hand-tuned assembly vs GGML"
 boundary Act 3 named, now applied to the whole pipeline rather than one matmul. The GEMM kernel
-deliberately avoids FMA to keep the scalar-bit-identity trust property; FMA would buy an estimated ~1.3× more
+deliberately avoids FMA to keep the scalar-bit-identity trust property; FMA would buy an estimated gain (no committed raw; no multiplier stated) more
 on that phase (no committed raw) at the cost of that property. Reproduce: `cmd/modelbench -quant`, `cmd/q8bench`,
 `FAK_QPROFILE=1` for the phase split, `FAK_QGEMM=legacy` to reconstruct the as-found path.
 
@@ -239,13 +239,13 @@ on that phase (no committed raw) at the cost of that property. Reproduce: `cmd/m
 > captures the whole pipeline at once rather than chasing a moving target. The numbers here remain
 > an honest, conservative (upper-bound) snapshot of the kernel at measurement time.
 
-## ACT 3 — SOTA parity: matching llama.cpp's Q8_0 (read this first)
+## ACT 3 — matching llama.cpp's Q8_0 (parity attempt, not established; read this first)
 
 Act 2 honestly conceded the residual: fak's f32 decode trailed *quantized* llama.cpp
-5–12×, "a precision + hand-tuned-SIMD gap, not f32," and declined to chase it to keep the
+(multiplier withdrawn 2026-12-07), "a precision + hand-tuned-SIMD gap, not f32," and declined to chase it to keep the
 pure-Go-scalar thesis. **This act chases it** — because the gap was never architectural,
 it was *bytes streamed* (decode is memory-bound at 0.50 flop/byte, so time ≈ weight-bytes
-÷ bandwidth, and llama.cpp streams ~4× fewer of them at Q8_0). Matching that needs two
+÷ bandwidth, and llama.cpp streams fewer of them at Q8_0 (about 1.06 vs 4 bytes per weight; no committed bandwidth measurement)). Matching that needs two
 things, both delivered here in pure Go (no cgo, and no module beyond the two
 `golang.org/x` ones go.mod already pins):
 **(1)** quantize to Q8_0, the *same* 32-element-block int8 format llama.cpp's GGUF uses,
@@ -253,9 +253,9 @@ and **(2)** a SIMD int8 kernel, because Go does not vectorize the int8 dot on it
 
 ### The result (native, this 16-core/32-thread Zen5 box, no GPU)
 
-All numbers below are **recomputed by `compare.py` from persisted raw JSON** under
-`experiments/model-baseline/` (`fak-q8-1t.json` = 1-thread, `fak-q8.json` = all-core,
-`llamacpp.json`), not hand-typed. **Caveat up front:** the fak runs were taken while
+All numbers below are **session measurements; no run JSON is committed** (corrected 2026-12-07: the cited
+`fak-q8-1t.json`, `fak-q8.json` and `llamacpp.json` are not under `experiments/model-baseline/`, so only the folded `comparison.json` rows have committed raw;
+the table below is not reproducible from the tree). **Caveat up front:** the fak runs were taken while
 several other Claude sessions were hammering this box, so they are *upper bounds* — decode
 is bandwidth-sensitive, and the 1-thread config (one core) is both the fastest and the most
 reproducible, which is why it is the decode anchor (and why llama.cpp is also anchored on
@@ -263,13 +263,13 @@ its 1-thread number).
 
 | engine | precision | decode ms/tok | prefill-256 ms |
 |---|---|---:|---:|
-| **fak Q8_0 (pure-Go AVX-512/AVX2 int8 SIMD)** | Q8_0 | **7.7** (1t) / 7.8 (all-core, idle; superseded) | 932 (1t) / **146** (all-core, idle; superseded) |
-| fak f32 (Act-2 optimized) | f32 | 28.6 (all-core) | 709 (all-core) |
+| **fak Q8_0 (pure-Go AVX-512/AVX2 int8 SIMD)** | Q8_0 | **7.7** (1t) / 7.8 (all-core; no committed raw) | 932 (1t) / **146** (all-core, idle; `comparison.json`) |
+| fak f32 (Act-2 optimized) | f32 | 17.6 (all-core, idle; `comparison.json`) | 683 (all-core, idle; `comparison.json`) |
 | llama.cpp | Q8_0 | 6.9 (1t) / 6.0 (32t) | 75 / 83 |
 | llama.cpp | f16 | 10.5 (1t) / 9.2 (32t) | 90 / 89 |
 | llama.cpp | Q4_K_M | 7.1 (1t) / 4.3 (32t) | 92 / 95 |
 
-(corrected 2026-12-07: the Act-3 table is superseded by the idle re-measure in `comparison.json`; the 9.8 ms, 1699 ms and 267 ms figures came from a contended run and have no committed raw.)
+(corrected 2026-12-07: the Act-3 table is superseded by the idle re-measure in `comparison.json`; llama.cpp f16 and Q4_K_M rows, and fak all-core decode 7.8, have no committed raw; the 9.8 ms, 1699 ms and 267 ms figures came from a contended run and have no committed raw.)
 
 - **Decode: fak 7.7 vs llama.cpp 6.9 ms/tok at 1 thread, both Q8_0** (same box; no committed run JSON for either side). Least-contended 1-thread sampling reached 7.4–7.7 ms (no committed raw). llama.cpp f16 (10.5 ms/tok) and Q4_K_M (7.1 ms/tok) are different precisions, so they are not a like-for-like comparison. (corrected 2026-12-07: the earlier 3.7 figure over fak's own f32 used the contended 28.6 ms f32 run and is struck; the idle f32 decode is 17.6 ms.) fak's
   all-core decode (9.8 ms this run) does *not* beat its 1-thread — decode is bandwidth-
@@ -277,7 +277,7 @@ its 1-thread number).
   plateau (6.9→6.0 from 1→32t). Honest residual: llama.cpp's *multi-thread* Q8 (6.0) and
   Q4 (4.3) stay ahead (fak all-core 9.8 ms in this contended run; 7.8 ms idle, against 6.05 ms for llama.cpp Q8_0 at 32 threads in `comparison.json`), a thread-scaling + GEMM gap,
   not a per-core kernel gap is claimed here: fak's per-core 1t parity is not established (no committed run JSON).
-- **Prefill (Act-3 loaded-box snapshot, superseded): fak f32 709 ms to Q8 261 ms.** (corrected 2026-12-07: Act 4 and `comparison.json` supersede this, with fak Q8 prefill at 146 ms all-core against llama.cpp Q8_0 at 74.7 to 82.9 ms; the earlier "3.2-3.5 behind" range is removed.)
+- **Prefill (Act-3 loaded-box snapshot, superseded; its figures have no committed raw).** (corrected 2026-12-07: Act 4 and `comparison.json` supersede this, with fak Q8 prefill at 146 ms all-core against llama.cpp Q8_0 at 74.7 to 82.9 ms; the earlier "3.2-3.5 behind" range is removed.)
   Prefill is compute-bound (batched GEMM), so it is not a bytes problem; the residual is
   GEMM **micro-kernel** quality (register-blocking / accumulation structure), not
   instruction-set access — fak and llama.cpp now use the same int8 SIMD ISA. This is the
@@ -287,12 +287,12 @@ its 1-thread number).
 ### How it was closed — and the surprise that defined the work
 
 1. **Q8_0 quantization (`quant.go`).** Weights *and* activations → 32-element blocks, each
-   a per-block f32 scale `d = maxabs/127` + int8 codes. ~1.06 B/weight vs f32's 4 (the
-   3.6× decode-bandwidth win). Only the seven weight matmuls + the LM head are quantized
-   (the 537 MB that dominates the per-token stream); the KV cache stays f32 (it is the
+   a per-block f32 scale `d = maxabs/127` + int8 codes. ~1.06 B/weight vs f32's 4 bytes (the
+   decode-bandwidth gain; no committed bandwidth measurement). Only the seven weight matmuls + the LM head are quantized
+   (the weights that dominate the per-token stream; the 537 MB size is not in a committed artifact); the KV cache stays f32 (it is the
    kernel-owned object Evict/Clone operate on, and is L2-resident, not bandwidth-bound).
 2. **The surprise: pure-Go scalar Q8 was a WASH.** First measurement — scalar int8 decode
-   was *21.9 ms (≈ f32) and single-thread 88 ms (2.5× SLOWER than f32's 35)*. The 4× byte
+   was *21.9 ms (≈ f32) and single-thread 88 ms (SLOWER than f32's 35 ms; no committed raw for these scalar-Q8 figures)*. The byte
    saving bought nothing because the int8 dot is **compute-bound**: Go emits per-byte
    sign-extend + scalar `imul`, heavier per element than the f32 FMA, and at 135M the
    parallel f32 decode wasn't purely DRAM-bound to begin with. The bytes only become the
@@ -305,7 +305,7 @@ its 1-thread number).
    the kernel owns the math), just not pure scalar. **Result: single-thread decode
    88 → 7.2 ms (loaded-box Act-3 run).** (corrected 2026-12-07: superseded; the idle re-measure records 7.75 ms at 1 thread in `comparison.json`. Parity with llama.cpp is not restated here, because it rested on the unbacked 6.9 ms figure.)
 4. **AVX-512 ≈ AVX2 (a profiling finding, not a let-down).** The 512-bit kernel halves the
-   MAC instruction count but is only ~3% faster (decode 8.2→7.9, prefill 271→265). Proof
+   MAC instruction count but is only ~3% faster (decode 8.2→7.9 ms and prefill 271→265 ms, no committed raw). Proof
    the kernel is **not** MAC-throughput-bound: decode is bandwidth-bound, prefill is bound
    by the per-block reduction + GEMM structure. (It also means VNNI `VPDPBUSD`, which this
    Zen5 has, would not move it much either — same per-block reduction.) Both tiers are kept
@@ -415,7 +415,7 @@ Unveiled, arXiv:2402.16363: "in the decode stage, all computations are memory-bo
 significantly below the computational capacity").
 
 So the Act-1 decode gap to llama.cpp (the pre-parity fak f32 path at 52.1 ms/tok against llama.cpp f16 at 10.5 ms/tok on 1 thread and Q4_K_M at 4.3 ms/tok on 32 threads; corrected 2026-12-07: the earlier "equal precision" multiplier was wrong, because fak was f32) is **SIMD kernel quality + quantization**, not architecture: llama.cpp's GGML
-kernels vectorize the inner product and stream 2× (Q8) or 4× (Q4) fewer weight bytes.
+kernels vectorize the inner product and stream fewer weight bytes (Q8_0 about 1.06 and Q4_K_M about 0.56 bytes per weight vs f32's 4; no committed bandwidth measurement).
 The profiler shows fak leaves headroom *on the table within a single core*:
 
 ```
@@ -452,7 +452,7 @@ engine" scope: (Act-1 text, superseded: Act 2 ships `matMulBatch`.)
 ## R15 — a real, free, bit-identical win found while measuring
 
 Reading the code to benchmark it surfaced a defect: `Session.Prefill` computed the
-**49,152 × 576 LM head** (the single largest weight, the 113 MB tied embedding) at
+**49,152 × 576 LM head** (the single largest weight, the tied embedding (size not in a committed artifact)) at
 *every* prefill position but returned only the last — so P−1 heads were computed and
 discarded. Splitting `token()` into `tokenHidden()` + `head()` and applying the head
 once is **bit-identical** (the head feeds neither the KV cache nor any hidden state),
@@ -460,8 +460,8 @@ so R0–R14 stay oracle-green. Measured:
 
 | | prefill P=256 | decode ms/tok (control) |
 |---|---:|---:|
-| before R15 | 13428 ms | 52.9 ms |
-| after R15 | **10975 ms (1.22×)** | 52.1 ms (unchanged ✓) |
+| before R15 | 13428 ms (no committed raw) | 52.9 ms (no committed raw) |
+| after R15 | **10975 ms** (`comparison.json`) | 52.1 ms (unchanged ✓) |
 
 Decode is the **control**: it legitimately consumes the head every step, so it should
 *not* change — and it doesn't. The profiler independently confirms R15 from the other
@@ -481,17 +481,17 @@ parallel.go` + `prefill_batch.go`:
    computed by one worker in the same inner order, so it is **bit-identical** to serial
    regardless of worker count; only *which core does which row* is parallel. This taps
    the machine's aggregate bandwidth the single-thread core left on the table. Decode
-   **52.1 → ~28 ms** (1.8×), saturating at ~8 workers — exactly the memory-bound roofline.
+   **52.1 → ~28 ms** (no committed raw for the ~28 ms value), saturating at ~8 workers — exactly the memory-bound roofline.
 2. **`matMulBatch` — batched prefill GEMM.** Process all P tokens together so each weight
    row is read once and reused across all P (raising arithmetic intensity from GEMV's 0.5
-   toward compute-bound — the exact thing that made HF/llama.cpp prefill 20–150× faster).
+   toward compute-bound — the exact thing that made HF/llama.cpp prefill faster; the absolute figures are in the Act 2 and Act 4 tables).
    `prefillBatched` fills the *same* KV cache the per-token path builds, proven
    byte-for-byte identical (K/Kraw/V/pos) by `TestPrefillBatchedMatchesSerial`. Prefill
-   **10975 → ~1190 ms** (9×).
+   **10975 → ~1190 ms** (no committed raw for the ~1190 ms value).
 3. **`fdot` — 8-accumulator inner product.** A single-accumulator sum is a serial
    dependency chain (FP-add *latency*-bound); 8 independent accumulators expose ILP (and
    let the Go compiler vectorize). Shared by all three matmul paths so they stay mutually
-   bit-identical. Prefill **1190 → ~677 ms**, decode **~28 → ~20 ms**. Bonus: the
+   bit-identical. Prefill **1190 → ~677 ms**, decode **~28 → ~20 ms** (no committed raw for these intermediate values; `comparison.json` holds the 683.31 ms and 17.58 ms endpoints). Bonus: the
    8-way (pairwise) sum is *more* accurate than the naive sequential one, so oracle drift
    **improved** (max|Δ| 4.96e-5 → 3.34e-5 — closer to HF, not further).
 
@@ -518,7 +518,7 @@ head-to-head on this box; the table says which axis each is fair on (sources bel
 | **vLLM** (PagedAttention) | GPU (CPU experimental) | **throughput at high concurrency** | out of scope — not fak's claim |
 
 - **vLLM** optimizes *aggregate GPU throughput under concurrency* (PagedAttention +
-  continuous batching, ~23× throughput vs baselines — Anyscale/SOSP'23). It explicitly
+  continuous batching, a cited ~23× throughput over baselines, not measured here — Anyscale/SOSP'23). It explicitly
   **trades single-stream latency** for that, and its CPU backend is documented
   experimental. Benchmarking fak's batch-1 CPU latency against it is apples-to-oranges
   in both directions; we don't.
@@ -533,7 +533,7 @@ head-to-head on this box; the table says which axis each is fair on (sources bel
   because their KV lives behind a serving boundary evicted by an LRU, not by an Admit gate.
 - **llama.cpp** is the legitimate single-stream CPU peer, and we generated the number
   the research could not find published for a model this small: **94.8 tok/s (f16) →
-  234 tok/s (Q4_K_M)** decode on this 32-core box. fak's pre-parity serial f32 path trailed it (corrected 2026-12-07: the earlier 5-12 multiplier mixed thread counts and precisions and is removed; fak Q8_0 decodes at 129 tok/s on 1 thread in `comparison.json`) — a *kernel
+  234 tok/s (Q4_K_M)** decode on this 16-core/32-thread box. fak's pre-parity serial f32 path trailed it (corrected 2026-12-07: the earlier 5-12 multiplier mixed thread counts and precisions and is removed; fak Q8_0 decodes at 129 tok/s on 1 thread in `comparison.json`) — a *kernel
   quality + quantization* gap, in the same regime, on the same hardware.
 
 ## A cross-engine finding the measurement surfaced: at 135M, more cores can be *slower*
@@ -552,13 +552,13 @@ headline is the **1-thread** peer (the Act-1 1.87 ratio is superseded): the 32-t
 
 ## Verification (adversarial pass — what it caught and what we fixed)
 
-Four independent skeptics each tried to *refute* one load-bearing claim. Verdicts:
+Four skeptic passes were reported; corrected 2026-12-07: transcripts are not persisted, so the verdicts below are not backed by committed evidence. Verdicts:
 
 | claim | verdict | action taken |
 |---|---|---|
-| comparison is apples-to-apples | **PARTIAL (minor)** | **FIXED**: HF prefill computed the head at all 256 positions (~17% extra work) while fak/llama.cpp compute it once — which *flattered* fak's prefill ratio. Added `logits_to_keep=1`, re-ran; prefill ratios grew 17.2→22.6× (HF-1t) etc. — fak is now shown *further* behind, honestly. |
+| comparison is apples-to-apples | **PARTIAL (minor)** | **FIXED**: HF prefill computed the head at all 256 positions (~17% extra work) while fak/llama.cpp compute it once — which *flattered* fak's prefill ratio. Added `logits_to_keep=1`, re-ran; the HF-1t prefill ratio widened (the earlier figures are superseded and have no committed raw; the direction, not the multiplier, is what the skeptic confirmed). |
 | profiler MACs/bytes correct | **PARTIAL (material)** | **FIXED**: the `attn` op charged the minimal GQA footprint (`2·nKV`) but the loop actually issues `2·nH` reads (each KV head re-read `grp=3×`); intensity was mislabeled 1.5. Corrected to loads-issued → **0.50**, consistent with every other GEMV. Headline verdict (memory-bound, ~40% util) unchanged. Pinning test still bit-identical. |
-| decode 1.6–1.9× is real, not noise | **CONFIRMED (cosmetic)** | each rep is a 32-step mean (variance ~32× damped); ratios reproduce to 12 digits in `comparison.json`. Anchored the single headline on the stable 1-thread peer (1.87×) per the reviewer's note. |
+| decode gap is real, not noise (for the superseded Act-1 figures only) | **CONFIRMED (cosmetic)** | each rep is a 32-step mean (variance damped by the 32-step mean); ratios reproduce to 12 digits in `comparison.json`. The earlier 1.87 anchor is superseded (see Act 2). |
 | R15 head-skip is bit-identical | **CONFIRMED (none)** | "proven structurally, not just by tolerance." No action. |
 
 The decode numbers were also re-run **in isolation** (no concurrent jobs) after an early
@@ -580,12 +580,12 @@ the oracle verifies.
   94.4% teacher-forced top-1 agreement with HF). The honest residual is llama.cpp's
   *multi-thread* quantized configs (Q8 6.0, Q4 4.3), a thread-scaling/GEMM gap, not a
   per-core one. The proven f32 path is untouched and stays green.
-- **Decode parity vs the same-precision f32 peer (Act 2) was the prior milestone.** In the
+- **Act 2 reported f32 decode against the same-precision peer; parity is not claimed.** In the
   agent-loop regime, optimized fak f32 (**~17.6 ms/tok**, idle re-measure) is measured at
   17.6 ms/tok against 28.9 to 35.2 ms/tok for the HF f32 configs (thread counts differ), bit-identical to the proven path. The residual to *quantized*
   llama.cpp it conceded is exactly what Act 3 closed — it was a bytes-streamed problem, not an
   architectural one.
-- **Prefill: 10975 ms (serial f32), then 683 ms (optimized f32, all cores), then 146 ms as fak Q8_0 (all cores, idle re-measure; `comparison.json`).** (corrected 2026-12-07: the earlier prefill ratios are removed.) The Q8 step bundles a precision change with the Act-4 register-blocked tile GEMM; the tile GEMM alone took the Q8 path from 299 ms to 146 ms (idle legacy re-measure). The batched GEMM removed the
+- **Prefill: 10975 ms (serial f32), then 683 ms (optimized f32, all cores), then 146 ms as fak Q8_0 (all cores, idle re-measure; `comparison.json`).** (corrected 2026-12-07: the earlier prefill ratios are removed.) The Q8 step bundles a precision change with the Act-4 register-blocked tile GEMM; the tile GEMM is credited with taking the Q8 path to 146 ms (idle re-measure; the 299 ms legacy starting point has no committed raw and is not restated). The batched GEMM removed the
   structural GEMV-per-token penalty; the int8 SIMD tile kernel + the parallel-SwiGLU fix (Act 4)
   cut it further. Prefill now sits at 146 ms against llama.cpp Q8_0 at 82.9 ms (32 threads) and 74.7 ms (1 thread) (corrected 2026-12-07: ratios removed), down
   from the Act-3 snapshot — the register-blocking the doc once named as the *residual* is now
@@ -601,11 +601,11 @@ the oracle verifies.
   fusion's value was never raw tok/s — it is **owning the KV cache for provable security
   operations** (span-eviction, prefix-clone) that throughput engines structurally cannot
   do (their KV sits behind a serving boundary). That thesis is now backed by a forward
-  pass that is *also* at decode parity with the same-precision reference, not one that
+  pass whose decode parity with the same-precision reference is not established (no thread-matched committed run), and not one that
   trades speed for ownership.
 
 ## Sources (regime claims)
 - LLM Inference Unveiled: Survey and Roofline Model Insights — arXiv:2402.16363 (decode memory-bound, ~1.0 OP/byte).
 - SGLang / RadixAttention — lmsys.org/blog/2024-01-17-sglang, arXiv:2312.07104 (radix-tree KV reuse, LRU eviction).
-- vLLM / PagedAttention — SOSP'23; Anyscale continuous-batching (≈23× throughput); vLLM CPU docs (experimental).
+- vLLM / PagedAttention — SOSP'23; Anyscale continuous-batching (cited, not measured here); vLLM CPU docs (experimental).
 - GGUFs: `bartowski/SmolLM2-135M-Instruct-GGUF` (f16/Q8_0/Q4_K_M).

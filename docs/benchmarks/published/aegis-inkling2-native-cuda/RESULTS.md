@@ -21,7 +21,7 @@ recall is not matched: passphrase-recall-1946 diverged at decode token 10 in the
 "token-identical" wording is qualified by the 1946-token result.)
 The first CUDA decode (fak `d09931ed93`, 127 decode steps after a capitals prompt, profiling off) measured
 **6.32 tok/s** on the RTX 5080 16 GB. llama.cpp `ad50351f5` llama-server (all on GPU, ctx 32768, n=3) measured
-**80.37 tok/s** on the same card and GGUF in a separate baseline window (`aegis-inkling2-mini-oss-baseline/RESULTS.md`; no committed raw).
+**80.37 tok/s** on the same card and GGUF in a separate baseline window (`aegis-inkling2-mini-oss-baseline/RESULTS.md`; no committed raw); the llama-bench tg128 figure for the same build is 80.99 tok/s (`aegis-inkling2-resident-cuda/RESULTS.md:16`), a different harness, so the two baselines are not interchangeable.
 The two use different harnesses, so no ratio is quoted. (corrected 2026-12-07: the earlier ratio is struck.)
 The gap is not yet attributed: the 6.32 tok/s run had profiling off, so per-GEMV launch, Read and sync cost is a
 hypothesis until a profile-ON run lands. (corrected 2026-12-07: no profile is in the receipt.)
@@ -30,7 +30,7 @@ hypothesis until a profile-ON run lands. (corrected 2026-12-07: no profile is in
 | --- | --- | --- | --- | --- | --- | --- |
 | H | fak host reference, fak `88dde7a2e8` | UD-Q3_K_XL mainline GGUF | rtx5080-host CPU, f32 | 64/64 tokens | ~1.4 incl. prefill | MEASURED |
 | C | fak CUDA, fak `d09931ed93` | same | all on GPU, 12.35 GiB in 298 allocations | 64/64 tokens | **6.32** (6.32, 6.32; 127 steps) | MEASURED |
-| L1 | llama.cpp `ad50351f5` llama-server (ctx 32768, `-b 512 -ub 128`) | same | all on GPU | n/a (it is the oracle's engine) | 80.37 (n=3); llama-bench tg128 80.99 | `aegis-inkling2-mini-oss-baseline/RESULTS.md:36-37` (corrected 2026-12-07: the linked `rtx5080-host-inkling2-mini-oss-baseline-20261122/` path is absent; different harness from the fak bench) |
+| L1 | llama.cpp `ad50351f5` llama-server (ctx 32768, `-b 512 -ub 128`) | same | all on GPU | n/a (it is the oracle's engine) | 80.37 (n=3, no committed raw); llama-bench tg128 80.99 (see resident-cuda RESULTS.md) | `aegis-inkling2-mini-oss-baseline/RESULTS.md:36-37` (corrected 2026-12-07: the linked `<host>-inkling2-mini-oss-baseline-20261122/` path is absent; different harness from the fak bench) |
 
 The oracle is llama.cpp `ad50351f5` llama-server on the CPU backend (`CUDA_VISIBLE_DEVICES=` empty,
 `-ngl 0 -fa off`), greedy with `top_k 1`. Prompts are passed as token IDs with no BOS.
@@ -62,5 +62,10 @@ The CUDA load takes 15.0 s. Prefill runs one token at a time at 6.56 tok/s.
 The highest-value next step is to remove the per-GEMV host sync. That means keeping the small ops on
 the device (depth mix, controllers, short conv, clip, rel-bias attention with sink, SITU MoE) and
 then capturing a CUDA graph per token. The current loop pays a launch plus Read for each of roughly
-1000 GEMVs per token. Its 6.32 tok/s (`d09931ed93`) works out to 158 ms/token; llama.cpp llama-server measured 80.37 tok/s, about 12.4 ms/token, in a separate harness. (corrected 2026-12-07: the per-GEMV host sync this paragraph proposes to remove was already removed in `60b536f89f`, which measured 82.55 tok/s, 12.11 ms/token, on the same host; see `aegis-inkling2-resident-cuda/RESULTS.md:15`.)
+1000 GEMVs per token (unsourced; no committed count). Its 6.32 tok/s (`d09931ed93`) works out to 158 ms/token; llama.cpp llama-server measured 80.37 tok/s (no committed raw), about 12.4 ms/token, in a separate harness. (corrected 2026-12-07: the per-GEMV host sync this paragraph proposes to remove was already removed in `60b536f89f`, which measured 82.55 tok/s, 12.11 ms/token, on the same host; see `aegis-inkling2-resident-cuda/RESULTS.md:15`.)
 Not done: the DSpark MTP sidecar, a >1024-token SWA-window oracle, and the varloop checkpoint.
+
+## Audit correction (2026-12-07)
+
+- Two llama.cpp baselines for the same build are cited: 80.37 tok/s (llama-server, n=3, no committed raw) and 80.99 tok/s (llama-bench tg128, aegis-inkling2-resident-cuda/RESULTS.md). They are different harnesses and are not interchangeable.
+- The roughly 1000 GEMVs per token count is unsourced; no committed count exists.
