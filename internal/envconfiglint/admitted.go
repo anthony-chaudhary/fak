@@ -1143,6 +1143,10 @@ var admittedPostFreeze = []string{
 	// Relocates to: a typed Inkling-2 prefill config.
 	"FAK_INKLING2_PREFILL_ARENA",
 
+	// internal/ggufload/inkling2_prefill_prune.go opt-in prefill ratios in (0, 1]; relocates to a typed Inkling-2 prefill config.
+	"FAK_INKLING2_PREFILL_EXPERT_MASS",
+	"FAK_INKLING2_PREFILL_LOOP_KEEP",
+
 	// internal/ggufload/inkling2loop_batch.go + inkling2loop_prefill.go — opt-in Q8 MMQ
 	// kernel selection for ordinary C=8 and verify chunks. Two kernel-selection toggles, not
 	// credentials.
