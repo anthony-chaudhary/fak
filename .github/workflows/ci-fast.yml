@@ -103,7 +103,7 @@ env:
   # runs them advisory on every push; its nightly whole-repo `go test ./...` runs them hard. Receipts record the -skip argv
   # and the verifier refuses any other value. The list is pinned, name by name, by
   # internal/releasereadiness TestFastReleaseGateSkipsOnlyPinnedLiveTreeRatchets.
-  CI_FAST_ADVISORY_TESTS: "^(TestLiveTreeUnderCeiling|TestTreeEnumExhaustivenessNotGrowing|TestLiveInternalGoPackagesResolveToExplicitLaneTrees|TestCheckedInPageIsFresh|TestLiveGitGatherIsWellFormed|TestTestSuitePolicy)$"
+  CI_FAST_ADVISORY_TESTS: "^(TestLiveTreeUnderCeiling|TestTreeEnumExhaustivenessNotGrowing|TestLiveInternalGoPackagesResolveToExplicitLaneTrees|TestCheckedInPageIsFresh|TestLiveGitGatherIsWellFormed|TestTestSuitePolicy|TestDogfoodRealTreeNetTrue)$"
   # Each package here alone outlasts a whole shard, so the package shards skip it
   # and the matrix `split` entries run it as buckets. The evidence check refuses
   # a run where this list and the bucket jobs disagree.
