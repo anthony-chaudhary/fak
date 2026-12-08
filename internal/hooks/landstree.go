@@ -381,6 +381,7 @@ func (d *StagedDiff) LandsTreeView() (*StagedDiff, bool) {
 			AddedPaths:        d.AddedPaths,
 			AddedRenamedPaths: d.AddedRenamedPaths,
 			DeletedPaths:      d.DeletedPaths,
+			RenamedFromPaths:  d.RenamedFromPaths,
 			IndexPaths:        d.IndexPaths,
 			Treeish:           d.Treeish,
 			fileCache:         map[string]fileEntry{},

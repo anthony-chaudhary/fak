@@ -96,6 +96,7 @@ func gateScopes() []gateScopeRow {
 		{"IMPORT_WITNESS", "gate_importwitness.go", SeamPreCommit, ClassLandsTree, ""},
 		{"CLEAR_INVENTORY_ADMISSION", "gate_inventory_admission.go", SeamPreCommit, ClassLandsTree, ""},
 		{"REAP_TOMBSTONE", "gate_reaptombstone.go", SeamPreCommit, ClassLandsTree, ""},
+		{"DELETED_PATH_REF", "gate_deletedpathref.go", SeamPreCommit, ClassLandsTree, ""},
 
 		// ---- pre-commit, deliberately NOT moved ----------------------------------------------
 		{"PUBLIC_LEAK", "gate_publicleak.go", SeamPreCommit, ClassWorktree,

@@ -2549,6 +2549,13 @@ summary  = "a staged commit deletes a path added within the recent trunk window,
 fix      = "restore the path if the deletion is collateral; if it is intentional, name the deleted path in the commit message or override once with FLEET_ALLOW_FRESH_DELETE=1. FLEET_FRESH_DELETE_GUARD=warn softens and =off disables. Floor: fak hooks commit-msg FreshDeletionFindings."
 see_also = ["internal/hooks/gate_freshdeletion.go", "fak/AGENTS.md", "issue #2320"]
 
+[reasons.DELETED_PATH_REF]
+category = "OPERATOR_GATE"
+refusal  = true
+summary  = "a commit deletes or renames a tracked path while surviving code, tests, workflows, Makefiles, hooks or config still name it, so the consumer reads a file that no longer exists (the shape of a red trunk gate that fails open or silently skips)"
+fix      = "update or remove the references to the removed path in the same commit; if the reference is intentional history, override once with ALLOW_DELETED_PATH_REF=1. FLEET_DELETED_REF_GUARD=block enforces and =off disables; the default is warn. Floor: fak hooks pre-commit (DeletedPathRef)."
+see_also = ["internal/hooks/gate_deletedpathref.go", "internal/hooks/gatescope.go", "docs/proofs/failclosed-audit.md"]
+
 [reasons.MESSAGE_RACE]
 category = "OPERATOR_GATE"
 refusal  = true

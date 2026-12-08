@@ -9,7 +9,7 @@
 // staged diff ONCE and runs every gate over it — the whole measured cost was spawn overhead,
 // so a single static-binary start recovers essentially all of it.
 //
-// The registry has grown well past that Python-era set: PreCommitGates() registers all 32 gates
+// The registry has grown well past that Python-era set: PreCommitGates() registers all 33 gates
 // today. That number is BOUND, not typed — exhaustiveness_claim_test.go re-derives it from the
 // registry and fails when the two disagree, so this sentence cannot quietly decay the way the
 // count it replaces did (#5605, epic #5601). Adding a gate is expected to update it.
@@ -175,6 +175,8 @@ func PreCommitGates() []Gate {
 		{Name: "BLOAT_PREVENT", ModeEnv: "FLEET_BLOAT_PREVENT_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_BLOAT_PREVENT", Check: CheckBloatPrevent},
 		{Name: "ORPHAN_BIRTH", ModeEnv: "FLEET_ORPHAN_BIRTH_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_ORPHAN_BIRTH", Check: CheckOrphanBirth},
 		{Name: "REAP_TOMBSTONE", ModeEnv: "FLEET_REAP_TOMBSTONE_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_REAP_TOMBSTONE", Check: CheckReapTombstone},
+		// DELETED_PATH_REF is warn by design: replay false-refusal rate is too high to block.
+		{Name: "DELETED_PATH_REF", ModeEnv: "FLEET_DELETED_REF_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_DELETED_PATH_REF", Check: CheckDeletedPathRef},
 		{Name: "UNWIRED_ADDITION", ModeEnv: "FLEET_UNWIRED_GUARD", EscapeEnv: "ALLOW_UNWIRED_ADDITION", Check: gateUnwiredAddition},
 		{Name: "DUPLICATION", ModeEnv: "FLEET_DUP_GUARD", DefaultMode: "warn", EscapeEnv: "ALLOW_DUP", Check: gateDuplication},
 	})
@@ -216,6 +218,7 @@ type StagedDiff struct {
 	AddedPaths        []string               // --diff-filter=A name list (newly added)
 	AddedRenamedPaths []string               // --diff-filter=AR name list (file-admission scope)
 	DeletedPaths      []string
+	RenamedFromPaths  []string // old names of R (renamed) rows: the path a rename removes from the tree
 	IndexPaths        []string // all candidate-index paths (for cross-file semantic gates)
 	Treeish           string   // ":" for index, or a committed tip for CI range checks
 	baseTree          string   // resolved selected base for a committed range; empty for staged/path views
@@ -333,7 +336,7 @@ func readStagedDiffWith(ctx context.Context, run Runner, root string) (*StagedDi
 	// Python checker exactly.
 	d.StagedPaths = nameList(run, ctx, root, "--diff-filter=ACMR")
 	d.AddedPaths = nameList(run, ctx, root, "--diff-filter=A")
-	d.AddedRenamedPaths = nameStatusPaths(run, ctx, root, "--diff-filter=AR")
+	d.AddedRenamedPaths, d.RenamedFromPaths = nameStatusRenames(run, ctx, root, "--diff-filter=AR")
 	d.DeletedPaths = nameList(run, ctx, root, "--diff-filter=D")
 	if out, code, err := run(ctx, root, "ls-files"); err == nil && code == 0 {
 		for _, line := range strings.Split(out, "\n") {
@@ -394,6 +397,9 @@ func ReadRangeDiff(root, base, tip string) (*StagedDiff, error) {
 				d.DeletedPaths = append(d.DeletedPaths, filepath.ToSlash(x))
 			}
 		}
+	}
+	if renOut, renCode, renErr := realRunner(d.ctx, root, "diff", "--name-status", "--diff-filter=R", base, tip, "--"); renErr == nil && renCode == 0 {
+		_, d.RenamedFromPaths = parseNameStatusRenames(renOut)
 	}
 	out, code, err = realRunner(d.ctx, root, "ls-tree", "-r", "--name-only", tip)
 	if err != nil || code != 0 {
@@ -468,7 +474,7 @@ func ReadPathsDiff(root string, paths []string) (*StagedDiff, error) {
 }
 
 // stagedPathLines runs a `git diff --cached <listFlag> <filter>` path listing and folds each
-// non-blank trimmed output line through pick. nameList / nameStatusPaths differ only in the list
+// non-blank trimmed output line through pick. nameList differs from the other listings only in the list
 // flag and how a line maps to a path, so the run + split + trim + skip-blank scaffold lives here.
 func stagedPathLines(run Runner, ctx context.Context, root, listFlag, filter string, pick func(line string) string) []string {
 	out, code, err := run(ctx, root, "diff", "--cached", listFlag, filter)
@@ -490,14 +496,27 @@ func nameList(run Runner, ctx context.Context, root, filter string) []string {
 	return stagedPathLines(run, ctx, root, "--name-only", filter, func(ln string) string { return ln })
 }
 
-// nameStatusPaths runs `git diff --cached --name-status <filter>` and takes the LAST tab-field
-// of each line — the Python checkers' `_staged_paths` shape, which for a rename ("R100\told\tnew")
-// correctly yields the new path.
-func nameStatusPaths(run Runner, ctx context.Context, root, filter string) []string {
-	return stagedPathLines(run, ctx, root, "--name-status", filter, func(ln string) string {
+func nameStatusRenames(run Runner, ctx context.Context, root, filter string) (paths, renamedFrom []string) {
+	out, code, err := run(ctx, root, "diff", "--cached", "--name-status", filter)
+	if err != nil || code != 0 {
+		return nil, nil
+	}
+	return parseNameStatusRenames(out)
+}
+
+func parseNameStatusRenames(out string) (paths, renamedFrom []string) {
+	for _, ln := range strings.Split(out, "\n") {
+		ln = strings.TrimSpace(ln)
+		if ln == "" {
+			continue
+		}
 		fields := strings.Split(ln, "\t")
-		return fields[len(fields)-1]
-	})
+		paths = append(paths, fields[len(fields)-1])
+		if len(fields) == 3 && strings.HasPrefix(fields[0], "R") {
+			renamedFrom = append(renamedFrom, filepath.ToSlash(fields[1]))
+		}
+	}
+	return paths, renamedFrom
 }
 
 // AddedLines returns every added line across all files, in file-then-order, for whole-diff

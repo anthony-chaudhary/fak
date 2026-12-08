@@ -155,6 +155,7 @@ cross-checked against the live registry in code.
 | ORPHAN_BIRTH | warn | fail-open | advisory by design; checks orphan-package, port-atomicity, and tombstone birth |
 | REAP_TOMBSTONE | warn | fail-open | advisory by design; checks that reaped Go packages/binaries record a tombstone entry in docs/reap-tombstones.json |
 | UNWIRED_ADDITION | block | fail-open | newly added internal production .go files must have a production caller or //go:build wip_* fence |
+| DELETED_PATH_REF | warn | fail-open | advisory by design; names surviving code, tests, workflows and config that still reference a path the commit removes |
 
 <!-- failclosed-ledger:end -->
 
