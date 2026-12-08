@@ -10,9 +10,9 @@ measure lease `hwl-66dbb68b85999389` (released). Eight short exclusive windows (
 each engine alone on the GPU with process-group teardown and a GPU-clean check between stages.
 The serving unit `fak-llama-qwen27b.service` was already down when the window opened. A peer's
 DS4.1 lease had stopped it. It was restarted and confirmed healthy after the last window.
-Machine-readable: the raw receipts (`perf-receipt-v2.json`, `probes.jsonl`) are not shipped in this public copy (corrected 2026-12-07: the earlier relative links were dead; the statements below about them could not be checked here). Probe rows are keyed by window (`w-20261122a`…`h`); window logs, argv and
+Machine-readable: the raw receipts (`perf-receipt-v2.json`, `probes.jsonl`) are not shipped in this public tree; raw receipt retained in the private source tree (perf-receipt-v2.json, sha256 f23e1b88050a6e0d); raw receipt retained in the private source tree (probes.jsonl, sha256 cadc8aec34774ec9) (corrected 2026-12-07: the earlier relative links were dead; the figures restored below cite `probes.jsonl`, `addendum-probes.jsonl` and `addendum-windows.txt`). Probe rows are keyed by window (`w-20261122a`…`h`); window logs, argv and
 server-log tails are in [`receipts/windows.txt`](receipts/windows.txt). The harness (`window.sh`, `tt.py`, chains)
-is [`receipts/harness.txt`](receipts/harness.txt); the local engine patches are described in `receipts/offload-wiring.patch`, which is not shipped in this public copy (corrected 2026-12-07: the link was dead).
+is [`receipts/harness.txt`](receipts/harness.txt); the local engine patches are described in `offload-wiring.patch`, which is not shipped in this public tree; raw receipt retained in the private source tree (offload-wiring.patch, sha256 448e8897985aafb5).
 
 Checkpoints are pinned by sha256, verified on the workstation and again on RTX 5080 host ([`receipts/sha256.txt`](receipts/sha256.txt); lease and serving-unit restore in [`receipts/lease.txt`](receipts/lease.txt); engine root-cause lines in [`receipts/engine-root-causes.txt`](receipts/engine-root-causes.txt)):
 Inkling-2-Mini@b85c3cfa `65e60f51…`, TML-d24-varloop-research@657b53ba `79e60b65…`, and Unsloth
@@ -21,7 +21,7 @@ UD-Q3_K_XL in its `Mainline_Support` layout `e2d03e8c…` (root layout `f72f396d
 ## Verdict
 
 On this 16 GB consumer Blackwell card, the fastest arm measured is **llama.cpp with a 3-bit GGUF
-held entirely on the GPU, at 80.37 tok/s decode (no committed raw)**. Serving the HF NVFP4 checkpoint on this card was measured only with CPU expert offload; no all-GPU NVFP4 arm was run (corrected 2026-12-07: no raw for the earlier "needs" claim). Of the engines tried in the 2026-11-22 windows, only **vLLM with a local wiring patch** (a local wiring patch; its size is not verifiable here because `receipts/offload-wiring.patch` is not shipped in this public copy; corrected 2026-12-07: the earlier "one-line" wording is contradicted and the "about seven changed lines" count is unbacked) decoded with CPU expert offload, at **14.1 tok/s**. SGLang reached decode only in a later window (2026-11-23), with a
+held entirely on the GPU, at 80.37 tok/s decode (raw receipt retained in the private source tree (probes.jsonl, sha256 cadc8aec34774ec9))**. Serving the HF NVFP4 checkpoint on this card was measured only with CPU expert offload; no all-GPU NVFP4 arm was run (corrected 2026-12-07: no raw for the earlier "needs" claim). Of the engines tried in the 2026-11-22 windows, only **vLLM with a local wiring patch** (a local wiring patch of 7 changed lines, 5 added and 2 removed, in the vLLM model file; raw receipt retained in the private source tree (offload-wiring.patch, sha256 448e8897985aafb5); corrected 2026-12-07: the earlier "one-line" wording was contradicted by the raw patch) decoded with CPU expert offload, at **14.1 tok/s**. SGLang reached decode only in a later window (2026-11-23), with a
 local OffloaderV2 patch. It ran at **3.57 tok/s** with a KV pool below 32k tokens
 ([SGLang V3 addendum](#addendum--sglang-v3-offload-decode-2026-11-23)).
 fak native refuses the family with a typed error (fak `d835bf8f35`). The native forward is ticket
@@ -29,7 +29,7 @@ fak native refuses the family with a typed error (fak `d835bf8f35`). The native 
 
 | arm | engine @ rev | weights | ctx | placement | decode tok/s (n=3) | TTFT s | state |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| L1 | llama.cpp `ad50351f5` (has #32704) | UD-Q3_K_XL mainline GGUF | 32768 | all on GPU, `-b 512 -ub 128` | **80.37** (80.34–80.38; no committed raw) | 0.058 | MEASURED |
+| L1 | llama.cpp `ad50351f5` (has #32704) | UD-Q3_K_XL mainline GGUF | 32768 | all on GPU, `-b 512 -ub 128` | **80.37** (80.34–80.38; raw receipt retained in the private source tree (probes.jsonl, sha256 cadc8aec34774ec9)) | 0.058 | MEASURED |
 | L1b | llama-bench, same build | same | — | all on GPU | tg128 **80.99 ±0.14**, pp512 **2362 ±13** | — | MEASURED |
 | V1 | vLLM `e72fc9ae5` + wiring patch | HF NVFP4/MXFP8 | 32768 | 10 GB experts in UVA host memory, `--max-num-batched-tokens 1024` | **14.12** (14.115–14.116) | 0.84 | MEASURED |
 | V0 | same | same | 4096 | same, default batch | 14.11 | 0.84 | MEASURED |
@@ -50,7 +50,7 @@ accuracy. Q3_K_XL is not quality-equivalent to the native NVFP4/MXFP8 weights. T
 1. **vLLM and SGLang never wire CPU offload into the Inkling2 decoder** (source-read, not run unpatched
    here). Both build the decoder as a plain `nn.ModuleList` and never call
    `get_offloader().wrap_modules`, so `--cpu-offload-gb` cannot move Inkling2 layer weights. Every vLLM
-   and SGLang run in this receipt used the local wiring in `receipts/offload-wiring.patch` (not shipped in this public copy). For vLLM
+   and SGLang run in this receipt used the local wiring in `offload-wiring.patch` (not shipped in this public tree; raw receipt retained in the private source tree (offload-wiring.patch, sha256 448e8897985aafb5)). For vLLM
    the working form is `--cpu-offload-params experts --offload-backend uva`.
 2. **SGLang did not reach decode in the 2026-11-22 windows.** (corrected 2026-12-07: the 2026-11-23 SGLang V3 addendum decoded at 3.57 tok/s.)
    (a) With the V1 wiring at `--mem-fraction-static 0.88`, prefill CUDA-graph capture OOMed in a
@@ -70,8 +70,8 @@ accuracy. Q3_K_XL is not quality-equivalent to the native NVFP4/MXFP8 weights. T
    about 1–3 GB host RAM each. That host-OOM-killed the scheduler (w-20261122c) until it was capped
    with `MAX_JOBS=3 FLASHINFER_NVCC_THREADS=1`.
 3. **Offloaded-expert decode is far slower than the resident GGUF.** vLLM, with 10 GB of experts read
-   zero-copy from UVA host memory, decodes at 14.12 tok/s against 80.37 tok/s (no committed raw) for llama.cpp with a 3-bit
-   GGUF fully on the GPU. That comparison changes engine, quantization and placement together (corrected 2026-12-07: the earlier multiplier is removed; the gap is not attributable to offload alone).
+   zero-copy from UVA host memory, decodes at 14.12 tok/s against 80.37 tok/s for llama.cpp with a 3-bit
+   GGUF fully on the GPU. best available comparison: engine, quantization and placement all differ (raw receipt retained in the private source tree (probes.jsonl, sha256 cadc8aec34774ec9); corrected 2026-12-07: the earlier multiplier is removed; the gap is not attributable to offload alone).
    Host-transfer boundedness is the likely cause but was not profiled.
 4. **Cost per layer visit is roughly constant, rising about 14% from 1 to 5 passes.** (corrected 2026-12-07: 1/(tok/s x visits) gives 14%, not 12%; the 5-pass run is at 16k context and in another window.) tok/s x visits is
    about 748 at 1 pass (24 visits), 678 at 3 (48) and 657 at 5 (72, at 16k context). Varloop at 1 pass
@@ -91,8 +91,8 @@ accuracy. Q3_K_XL is not quality-equivalent to the native NVFP4/MXFP8 weights. T
 ## Next
 
 - fak native: ticket `inkling2-loop-native-forward-port-20261122`. The decode target to beat on this
-  card is 80.37 tok/s (no committed raw; llama.cpp, UD-Q3_K_XL, fully resident). Whether resident low-bit experts are required is not established: that 80.37 vs 14.12 gap mixes engine, quantization and placement (corrected 2026-12-07: the causal claim is removed).
-- Upstream candidates, not filed: the one-line offload wiring for vLLM `vllm/models/inkling2/nvidia/model.py`,
+  card is 80.37 tok/s (raw receipt retained in the private source tree (probes.jsonl, sha256 cadc8aec34774ec9); llama.cpp, UD-Q3_K_XL, fully resident). Whether resident low-bit experts are required is not established: that 80.37 vs 14.12 gap mixes engine, quantization and placement (corrected 2026-12-07: the causal claim is removed).
+- Upstream candidates, not filed: the 7-line offload wiring for vLLM `vllm/models/inkling2/nvidia/model.py`,
   plus the SGLang controller-stack and offloaded-scale-swizzle issues in item 2.
 
 ## Addendum — prefill and 3-bit quality (2026-11-22)
@@ -161,7 +161,7 @@ Arm configurations:
    | 1024 | 1.26 | 816 |
    | 1536 | 3.51 | 438 |
 
-   A 512-token prompt takes 2.23 s against 1.26 s for a 1024-token one (table values; no committed raw), and 1536 = 1024 + 512 costs
+   A 512-token prompt takes 2.23 s against 1.26 s for a 1024-token one (raw receipt retained in the private source tree (addendum-windows.txt, sha256 2fac56e55502a9c3), window q median TTFT), and 1536 = 1024 + 512 costs
    1.26 + 2.25 s. The proposed cause is **source-read only**: the sm_120 MoE path
    (`trtllm_bmm.py`, `moe_sm120.py` tile selection) appears to pick a 64-token tile with 32-row blocks
    for 257–1023-token steps, which reads each expert's weights twice; at 1024 it picks a 128/128 tile
@@ -229,7 +229,7 @@ see the same first token.
 
 All CPU-expert arms run `--fit off -ngl 99 --no-op-offload --n-cpu-moe N` (see finding 3 below).
 
-(No committed raw for any value in this table; corrected 2026-12-07, see the receipts note at the top.)
+(raw receipt retained in the private source tree (addendum-probes.jsonl, sha256 a459df4ec623cada), rows `kld/quality-bf16ref.json` and `kld/quality-q8ref.json`. PPL is exp of each arm's mean NLL in those rows.)
 
 | arm | PPL | ΔPPL vs native (ln ratio, 95% CI) | top-1 vs native | KLD vs native (top-20 bound) | full KL vs BF16 | top-1 vs BF16 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -270,9 +270,9 @@ no.**
 
 1. **Placement, with its fit and op-offload flags, moves llama.cpp numerics by about as much as a quant step.** (corrected 2026-12-07: the UD-Q3_K_XL pair also changes `--fit` and `--no-op-offload`, so placement alone is not isolated; the Q4_K_M pair is flag-matched.) The same file, with
    experts mostly on GPU vs all on CPU:
-   - Q4_K_M (experts of layers 4–23 on GPU vs all on CPU): full KL vs BF16 **0.0094 vs 0.0033** (no committed raw),
+   - Q4_K_M (experts of layers 4–23 on GPU vs all on CPU): full KL vs BF16 **0.0094 vs 0.0033** (raw receipt retained in the private source tree (addendum-probes.jsonl, sha256 a459df4ec623cada)),
      top-1 95.65% vs 97.55%.
-   - UD-Q3_K_XL (all on GPU vs experts on CPU): 0.0183 vs 0.0137 (no committed raw).
+   - UD-Q3_K_XL (all on GPU vs experts on CPU): 0.0183 vs 0.0137 (same raw receipt retained in the private source tree (addendum-probes.jsonl, sha256 a459df4ec623cada)).
 
    The GPU expert path is also *farther* from native (q4km 0.0108 vs q4cpu 0.0087), so it does not
    bring llama.cpp closer to the native output. The mechanism (CUDA MMQ activation quantization vs
@@ -349,7 +349,7 @@ The server log witnesses the placement. `memory_allocated` grows about 118 MB pe
 
 The workload and reader are the same as the baseline: C1, greedy, the 57-token prompt, 256 completion tokens from `usage`, and one discarded warmup. The output is coherent reasoning text (`text_head` in the probe JSON). Every arm in this table ran eager except `f78-decodegraph`.
 
-1. **SGLang decodes, but at 3.57 tok/s** (HF NVFP4/MXFP8, V2 CPU offload, 19968-token KV pool, 2026-11-23). Other arms on the same card, from other windows: vLLM UVA offload 14.12 tok/s and llama.cpp UD-Q3_K_XL fully on GPU 80.37 tok/s (no committed raw; both 2026-11-22). Engine, quantization, offload mode and KV pool all differ, so these are not an engine-to-engine ratio (corrected 2026-12-07: the earlier multiplier pair is removed).
+1. **SGLang decodes, but at 3.57 tok/s** (HF NVFP4/MXFP8, V2 CPU offload, 19968-token KV pool, 2026-11-23). best available comparison: other arms on the same card and other windows, where engine, quantization, offload mode and KV pool all differ; vLLM UVA offload 14.12 tok/s and llama.cpp UD-Q3_K_XL fully on GPU 80.37 tok/s (raw receipt retained in the private source tree (probes.jsonl, sha256 cadc8aec34774ec9); both 2026-11-22). Engine, quantization, offload mode and KV pool all differ, so these are not an engine-to-engine ratio (corrected 2026-12-07: the earlier multiplier pair is removed).
    - The cause is structural. V2 `cpu` mode copies a layer's **whole** expert tensors to the GPU on every forward: about 7.6 GiB per token (8 NVFP4 layers at 486 MiB, 4 MXFP8 layers at 972 MiB).
    - At 3.57 tok/s that is about 27 GiB/s of host-to-device traffic, which is consistent with PCIe-bound copy. This was not profiled.
    - vLLM UVA reads expert bytes in place, so at decode it should touch only the routed experts' pages. That is source-read and was not profiled.
@@ -368,5 +368,5 @@ Not covered: prefill throughput on S3, a long-prompt decode, and a profile of th
 
 ## Audit correction (2026-12-07)
 
-- The 80.37 tok/s llama.cpp headline (UD-Q3_K_XL, fully resident) has no committed raw; the receipts are not shipped (see the note near the top).
-- The full-KL pairs (0.0094 vs 0.0033 for Q4_K_M; 0.0183 vs 0.0137 for UD-Q3_K_XL) and the KLD and top-1 table have no committed raw.
+- The 80.37 tok/s llama.cpp headline (UD-Q3_K_XL, fully resident) is backed by raw receipt retained in the private source tree (probes.jsonl, sha256 cadc8aec34774ec9), window h.
+- The full-KL pairs (0.0094 vs 0.0033 for Q4_K_M; 0.0183 vs 0.0137 for UD-Q3_K_XL) and the KLD and top-1 table are backed by raw receipt retained in the private source tree (addendum-probes.jsonl, sha256 a459df4ec623cada).

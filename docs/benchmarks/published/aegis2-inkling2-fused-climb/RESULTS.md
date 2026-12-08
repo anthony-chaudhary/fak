@@ -5,7 +5,7 @@ description: "Campaign record, not a general claim: read the page's status and e
 
 # Inkling-2-Mini resident CUDA decode: fused small-op climb on rtx5080-host-2 RTX 5080 (2026-11-24)
 
-Machine-readable receipt: not shipped in this repo (corrected 2026-12-07: perf-receipt-v2.json and receipts/ are absent from this tree; the raw ABBA logs are not tracked here).
+Machine-readable receipt: not shipped in this public tree; raw receipt retained in the private source tree (perf-receipt-v2.json, sha256 d926daadf5683c14); raw receipt retained in the private source tree (abba-T2-G1.txt, sha256 3844976a14f12e3a); raw receipt retained in the private source tree (abba-A-M1.txt, sha256 f237f1d83accf10f); raw receipt retained in the private source tree (abba-S1-V1.txt, sha256 10b1162231439728) (corrected 2026-12-07).
 
 ## Result
 
@@ -20,7 +20,7 @@ Machine-readable receipt: not shipped in this repo (corrected 2026-12-07: perf-r
 
 Net on rtx5080-host-2: 85.2 → 101.6 tok/s (+19.1%, 11.73 → 9.85 ms/token, same-window ABBA, steps 1-5). No realugbun fork run on rtx5080-host-2 is recorded, so no fork ratio is stated. (corrected 2026-12-07: the 119.28 tok/s fork figure is from rtx5080-host on 2026-11-22, a different box, session and harness; the same base commit reads 82.55 tok/s on rtx5080-host and 85.2 on rtx5080-host-2)
 
-STALE (corrected 2026-12-07): step 7 below re-reads 120.85 tok/s on this box in the same window (A 117.57 → B 120.85, `fak-private:docs/benchmarks/aegis2-inkling2-fused-climb-20261124/receipts/abba-T2-G1.txt`), so 101.6 is the step-5 figure, not the box's final rate.
+Note (corrected 2026-12-07): step 7 below is on a different base commit (6a0e1f1fcc, not the step 1-5 base a4e0af4066). One interleaved ABBA run reads A 117.57 → B 120.85 tok/s (raw receipt retained in the private source tree (abba-T2-G1.txt, sha256 3844976a14f12e3a)). It does not continue the step-5 ladder, so 120.85 is not the box's final rate, and 101.6 stays the step-5 figure.
 
 The rtx5080-host-2 base reads 85.2 tok/s where rtx5080-host read 82.55 for a8030e394b; same card model and GGUF, different box and driver/runtime (CUDA 13.5 runtime here). Compare steps within this receipt, not across boxes.
 
@@ -91,5 +91,5 @@ Ticket inkling2-q8-gemv-20261124. A = public trunk 6a0e1f1fcc, B = A + `k_ink2_q
 - Bit-exact: `TestCUDAInk2Q8GEMVFastMatchesReference` compares both kernels bitwise on 7 shapes and passes.
 - Microbench ([`receipts/micro-G1.txt`](receipts/micro-G1.txt), 400 back-to-back launches): 3072x2304 6.09 → 3.33 us, 1024x2304 3.50 → 2.03, 2304x3072 6.14 → 3.01, 48x2304 2.55 → 1.41. The weights stay hot in the 64 MB L2 there, so its GB/s reads above the 960 GB/s DRAM roofline. In decode the weights come from DRAM: the profile puts 3072x2304 at about 9 us (11.9 us minus about 3 us of event overhead), roughly 80% of roofline.
 - Oracle: capitals, fibonacci and chat-template PASS; passphrase-1946 diverges at token 10, the same as A.
-- ABBA: 117.57/117.62 → **120.85/120.88** (+2.8%), same box and window as A. The realugbun fork's 119.28 tok/s was measured on rtx5080-host on 2026-11-22, a different box and session, so no ratio is stated against it. (corrected 2026-12-07: cross-box, cross-session comparator; the same base commit differs by 3.2% between the two boxes)
+- ABBA: 117.57/117.62 → **120.85/120.88** (+2.8%), same interleaved ABBA run as A. The realugbun fork's 119.28 tok/s was measured on rtx5080-host on 2026-11-22, a different box and session, so no ratio is stated against it. (corrected 2026-12-07: cross-box, cross-session comparator; the same base commit differs by 3.2% between the two boxes)
 - Profile top-5 after the step: `k_ink2_expert_nvfp4_v2` 1.93 ms, `k_ink2_q8_gemv` (3072 rows) 0.90, `k_ink2_mixc` 0.81, `k_ink2_attend` 0.67, `k_ink2_q8_gemv` (2304 rows) 0.52.
