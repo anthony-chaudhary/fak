@@ -20,6 +20,8 @@ Machine-readable receipt: not shipped in this repo (corrected 2026-12-07: perf-r
 
 Net on rtx5080-host-2: 85.2 → 101.6 tok/s (+19.1%, 11.73 → 9.85 ms/token, same-window ABBA, steps 1-5). No realugbun fork run on rtx5080-host-2 is recorded, so no fork ratio is stated. (corrected 2026-12-07: the 119.28 tok/s fork figure is from rtx5080-host on 2026-11-22, a different box, session and harness; the same base commit reads 82.55 tok/s on rtx5080-host and 85.2 on rtx5080-host-2)
 
+STALE (corrected 2026-12-07): step 7 below re-reads 120.85 tok/s on this box in the same window (A 117.57 → B 120.85, `fak-private:docs/benchmarks/aegis2-inkling2-fused-climb-20261124/receipts/abba-T2-G1.txt`), so 101.6 is the step-5 figure, not the box's final rate.
+
 The rtx5080-host-2 base reads 85.2 tok/s where rtx5080-host read 82.55 for a8030e394b; same card model and GGUF, different box and driver/runtime (CUDA 13.5 runtime here). Compare steps within this receipt, not across boxes.
 
 ## Landed

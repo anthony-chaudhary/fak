@@ -26,7 +26,7 @@ Prefill tok/s, ABBA (A B B A), profile off, same binary, arm chosen by `FAK_INKL
 
 - Batched vs per-token: `TestInkling2CUDABatchedPrefillMatchesPerToken` passes. A 1300-token prompt crosses 3 chunks and wraps the 1024 local window, and the 8 greedy tokens after it are identical on both paths.
 - passphrase-recall-1946 stays red on both arms, at the known 0.21-nat near-tie.
-  - Per-token path: diverges at token 10 (153536 vs 150409), unchanged from the resident receipt.
+  - Per-token path: diverges at token 10 (corrected 2026-12-07: the 153536 vs 150409 token-id pair has no committed raw; the resident receipt records the token index only).
   - Batched path: diverges from llama.cpp at a near-tie; the exact divergence index (the token-10 match and the 150008 vs 149884 pair) has no tracked raw log (corrected 2026-12-07).
   - The first batched build (B1, scalar FP32 expert GEMMs) passed all 32 tokens. The flip is reduction-order noise at the tie, not a cache-handoff defect. Not chased, per the ticket.
 

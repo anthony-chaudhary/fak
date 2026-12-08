@@ -48,10 +48,10 @@ def test_every_panel_and_headline_figure_renders():
         for b in p["bars"]:
             assert b["label"] in svg, f"missing bar label {b['label']!r}"
     for fig in ["1,190 tok/s", "283", "4.21× faster", "5,861 tok/s", "3,012", "2,145",
-                "2.02 s", "3.72 s", "4.68 s", "1.84× faster",
-                "6,038 tok/s", "3,337", "944.5 tok/s", "555.1", "545.1",
+                "2.02 s", "3.72 s", "4.68 s", "2,017.61 vs 3,718.34 ms",
+                "6,038 tok/s", "3,337", "944.5*", "555.1*", "545.1*",
                 "136.4 tok/s", "116.2", "116.1",
-                "59.3 tok/s", "48.3", "34.4", "1.23× vs fork",
+                "59.3 tok/s", "48.3", "34.4", "FP8 KV, no ratio",
                 "4.61 tok/s", "30.0 tok/s"]:
         assert fig in svg, f"missing headline figure {fig!r}"
 

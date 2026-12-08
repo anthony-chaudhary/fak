@@ -15,7 +15,7 @@ description: "Scrubbed HW-WITNESSED Blackwell (sm_120 / sm_120f) receipt for fak
 - Artifacts: Landed public commits `e9389a4684`, `19c562aa68`, `2596e9e471`, `fab3abe599`
 - `physics_ceiling_tok_s`: N/A (historical 2026-11-28 receipt; 512K KV+MoE bandwidth roofline not recorded in raw log)
 - `nominal_ref_tok_s`: 48.26 (`realugbun/llama.cpp` `f16`, 512K); `fak` 45.12 tok/s `f16`; `fak` 59.28 tok/s `fp8` (KV dtypes differ, so no ratio) (corrected 2026-12-07: no raw artifact in tree for these numbers; percent-of-nominal removed; the same-dtype f16 pair is 45.12 vs 48.26 tok/s)
-- `perf_regime`: `NOMINAL`
+- `perf_regime`: withdrawn (corrected 2026-12-07: the NOMINAL label was derived from the struck percent-of-nominal figures)
 
 ## 1. 512K Deep-KV Decode (`OPT3D` FlashDecoding GQA, `e9389a4684`)
 
@@ -32,6 +32,6 @@ Measured on NVIDIA RTX PRO 6000 Blackwell Server Edition (96 GB GDDR7, `sm_120`,
 
 ## 2. Batch Lockstep & Concurrency Scaling (`19c562aa68`, `2596e9e471`)
 
-- **RTX PRO 6000 (`sm_120`, `f16` KV, `ctx=512`):** `C=16` **944.53 tok/s** (no raw artifact in tree for 944.53, 555.12 or 545.10; the ratio against upstream and fork is struck, corrected 2026-12-07: comparator concurrency and KV config unrecorded); `C=32` **1,479.19 tok/s** (no raw artifact in tree for 1,479.19 or 940.05; the ratio against upstream is struck, corrected 2026-12-07: comparator config unrecorded); `C=64` **2,255.14 tok/s**; `C=128` **2,739.31 tok/s**.
+- **96 GB `sm_120` card (`f16` KV, `ctx=512`):** `C=16` **944.53 tok/s** (STALE_SUPERSEDED: the 2026-11-26 fak-private lab record, RESULTS.md:25, measured build 19c562aa68 at 558.15 tok/s, a tie with 555.12 and 545.10; no raw artifact in tree for 944.53, 555.12 or 545.10; the ratio against upstream and fork is struck, corrected 2026-12-07: comparator concurrency and KV config unrecorded); `C=32` **1,479.19 tok/s** (no raw artifact in tree for 1,479.19 or 940.05; the ratio against upstream is struck, corrected 2026-12-07: comparator config unrecorded); `C=64` **2,255.14 tok/s**; `C=128` **2,739.31 tok/s**.
 - **Lockstep convergence (`19c562aa68`):** `C=1..64` sweep (`15/15` widths `rows identical true`), `TestInkling2CUDABatchDecodeMatchesOracle` PASS, `TestInkling2CUDACohortPrefillMatchesScalar` PASS.
-- **RTX 5080 16 GB (`sm_120f`, `2596e9e471` / `fab3abe599`):** `C=8` **488.78 agg tok/s**, `C=16` **615.49 agg tok/s** (no tracked raw for 615.49 or 488.78; the comparison against the `402.76` prior OSS `llama-server` is struck, corrected 2026-12-07: that comparator is upstream llama-server 33aeb17 from 2026-11-25 with 19-token raw prompts, not comparable to fak's 82-88-token C16 rows); `fak serve` `SPEC=4` **136.19 tok/s** (+17.8% over `115.59` plain).
+- **16 GB `sm_120f` card (`2596e9e471` / `fab3abe599`):** `C=8` **488.78 agg tok/s**, `C=16` **615.49 agg tok/s** (no tracked raw for 615.49 or 488.78; the comparison against the `402.76` prior OSS `llama-server` is struck, corrected 2026-12-07: that comparator is upstream llama-server 33aeb17 from 2026-11-25 with 19-token raw prompts, not comparable to fak's C16 rows (the source of 615.49 does not state its prompt length, so the 82-88-token linkage is unconfirmed)); `fak serve` `SPEC=4` **136.19 tok/s** (+17.8% over `115.59` plain; cited to fak-private `aegis-inkling2-oss-parity-20261127/RESULTS.md:19,73`).

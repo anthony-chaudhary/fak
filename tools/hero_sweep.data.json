@@ -75,9 +75,9 @@
     {
       "name": "Served TTFT (C4, 2k)",
       "pillar": "SERVING",
-      "foot": "RTX 5080 · lower is better · 2.32× vs stock",
+      "foot": "16 GB card · lower is better · median TTFT, absolute ms",
       "commit": "7ba76a1caf",
-      "callout": "1.84× faster",
+      "callout": "2,017.61 vs 3,718.34 ms",
       "lower_is_better": true,
       "y_max": 5.4,
       "bars": [
@@ -127,29 +127,29 @@
     {
       "name": "C=16 batch decode",
       "pillar": "INFERENCE",
-      "foot": "RTX PRO 6000 · f16 · ctx=512 · 1.70× stock",
+      "foot": "96 GB card · f16 · ctx=512 · * no committed raw",
       "commit": "19c562aa68",
-      "callout": "1.70× vs stock",
+      "callout": "no committed raw",
       "y_max": 1080,
       "bars": [
         {
           "who": "fak",
           "badge": "f",
           "v": 944.5,
-          "label": "944.5 tok/s",
+          "label": "944.5*",
           "subject": true
         },
         {
           "who": "llama.cpp",
           "badge": "L",
           "v": 555.1,
-          "label": "555.1"
+          "label": "555.1*"
         },
         {
           "who": "fork",
           "badge": "F",
           "v": 545.1,
-          "label": "545.1"
+          "label": "545.1*"
         }
       ]
     },
@@ -185,9 +185,9 @@
     {
       "name": "512k deep-KV decode",
       "pillar": "INFERENCE",
-      "foot": "RTX PRO 6000 · FP8 KV · 1.23× fork · 1.72× stock",
+      "foot": "96 GB card · FP8 KV · fork and stock are f16, no ratio",
       "commit": "e9389a4684",
-      "callout": "1.23× vs fork",
+      "callout": "FP8 KV, no ratio",
       "y_max": 68,
       "bars": [
         {

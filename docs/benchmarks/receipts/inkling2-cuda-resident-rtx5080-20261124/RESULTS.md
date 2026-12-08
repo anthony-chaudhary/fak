@@ -19,7 +19,7 @@ is the 127 steps after the first token, prefill excluded. Order A B B A, profile
 
 - `physics_ceiling_tok_s`: N/A (historical 2026-11-24 receipt; active-expert bandwidth roofline not recorded in raw log)
 - `nominal_ref_tok_s`: 119.28 (`realugbun/llama.cpp` fork, 2026-11-22 window; corrected 2026-12-07: the same-window pair on 2026-11-24 is fak 104.35 tok/s mean vs fork 119.52 tok/s mean, 87.3% of fork; the comparison to upstream `llama.cpp` 80.99 tok/s is cross-session and cross-harness and is struck)
-- `perf_regime`: `NOMINAL`
+- `perf_regime`: withdrawn (corrected 2026-12-07: the NOMINAL label rested on the superseded same-window fork ratio; no regime label stands)
 
 ## Result
 
@@ -28,15 +28,14 @@ is the 127 steps after the first token, prefill excluded. Order A B B A, profile
 | fak d09931ed9 (host-driven, one device MatVec per matrix) | 6.31 / 6.32 | 158.4 |
 | fak a8030e394 (resident forward, CUDA graph replay), 2026-11-23 | 82.55 / 82.54 | 12.11 |
 | llama.cpp ad50351f5 `llama-bench` tg128, same card and GGUF | 80.99 | 12.35 |
-| fak 203f56bbc (trunk with the fused small-op and expert-GEMV kernels), 2026-11-24 | **104.65 / 104.64** | 9.56 |
-| fastest llama.cpp fork measured on this card (realugbun) | 119.28 | 8.38 |
+| fak 203f56bbc (trunk with the fused small-op and expert-GEMV kernels), 2026-11-24, window 2 | **104.04 / 104.65** (mean 104.35; corrected 2026-12-07: 104.64 had no raw; raw `fak-private:docs/benchmarks/aegis-inkling2-fork-parity-20261124/receipts/window2/abba.txt`) | 9.56-9.61 |
+| fastest llama.cpp fork measured on this card (realugbun), 2026-11-22 window | 119.28 | 8.38 |
 
-- The resident path is 13.1x the host-driven path and level with upstream llama.cpp
-  tg128. The two use different harnesses (fak's Go bench against `llama-bench`), so
-  read that as parity, not a lead.
-- The 2026-11-24 trunk is 1.27x the resident path (2.57 ms less per token). Its A arm
-  re-measured a8030e394 at 82.33 / 82.66, within 0.3% of the 2026-11-23 number.
-- The fastest fork on the same card is still 1.18 ms/token ahead.
+- The resident path runs 82.55 / 82.54 tok/s against 6.31 / 6.32 for the host-driven path, same box and ABBA run (corrected 2026-12-07: the bare ratio is dropped).
+  The llama.cpp row is a different harness and day (zero-context `llama-bench`, 2026-11-22), so it is not a parity or lead claim; "level with upstream" is struck (BACKED_CONFOUNDED).
+- The 2026-11-24 trunk reads 104.04 / 104.65 tok/s (mean 104.35) against 82.55 / 82.54 for the resident path, about 2.5 ms less per token (12.11 vs 9.56-9.61 ms/token in the table).
+  Its A arm re-measured a8030e394 at 82.33 / 82.66, within 0.3% of the 2026-11-23 number.
+- The fastest fork on the same card: the 1.18 ms/token lead is STALE_SUPERSEDED (corrected 2026-12-07: it used the 2026-11-22 bar of 119.28 tok/s; the same-window 2026-11-24 fork reads 119.52 tok/s mean, against fak 104.35 tok/s mean).
 
 ## Correctness
 
