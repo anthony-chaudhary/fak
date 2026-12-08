@@ -205,7 +205,7 @@ than a fabricated zero. Running `fak cachevalue shapes` on a tree with no ledger
 ```text
 cache-value session shapes (Track 1, WITNESSED kernel reuse) — INSUFFICIENT
   0 session(s), all single-turn; no multi-turn shape to cluster reuse on yet
-  fence: marginal-over-tuned-warm-KV (~1.0x single-session; the vs-naive 1/(1-reuse) re-prefill multiple is excluded per #1066)
+  fence: marginal-over-tuned-warm-KV (fence string ~1.0x single-session, not measured; the vs-naive 1/(1-reuse) re-prefill multiple is excluded per #1066)
 ```
 
 That `INSUFFICIENT` is the thin-corpus fence falling open, not a broken verb — `ok` stays
@@ -258,7 +258,7 @@ Key modeled outcomes at $K=16$ concurrency (`[MODELED]` / `[SIMULATED]`, not yet
 - **Modeled Reused Tokens:** [MODELED, assumes perfect prefix sharing, not run on Metal] 61,440 of 69,632 prompt tokens reused (88.23% modeled reuse ratio, leaving 8,192 computed). These are typed table values under that reuse rule, not a measurement (corrected 2026-12-07).
 - **Modeled Latency Stability:** [MODELED, hand-set inputs, not run on Metal] Projected TTFT p50 is 180.0 ms under Cache ON versus 1,850.0 ms under Cache OFF at K=16. Both values are literals in `internal/cachevaluereport/mac_manyagent_test.go`; no run produced these cells (corrected 2026-12-07).
 - **Modeled Memory Density:** [MODELED, typed inputs] 2.1 agents / GB (7.62 GB for 16 agents) under Cache ON versus 0.6 agents / GB (26.67 GB) under Cache OFF. The 7.62 GB figure is a literal in `internal/cachevaluereport/mac_manyagent_test.go` with no committed derivation, so the ratio rests on assumed per-agent memory (corrected 2026-12-07).
-- **Modeled Headroom:** [MODELED] On a 36 GB laptop with an assumed 26 GB agent budget and the typed densities, the projection is about 54 Cache-ON agents versus 15 Cache-OFF. The 26 GB budget is an assumed literal, and swap and OOM were not simulated or measured (corrected 2026-12-07).
+- **Modeled Headroom:** [MODELED] On a 36 GB laptop with an assumed 26 GB agent budget and the typed densities, the projection is about 54 Cache-ON agents (26 GB ÷ 0.48 GB per agent) versus 15 Cache-OFF (26 GB ÷ 1.67 GB, floored). The 26 GB budget is an assumed literal, and swap and OOM were not simulated or measured (corrected 2026-12-07).
 
 ### Long-Horizon Many-Agent Spine Verification (K=4, Horizon H=20, `[MODELED]` / `[SIMULATED]`)
 
@@ -272,7 +272,7 @@ go run ./cmd/fak macbench many-agent -c 4 --json
 | Metric (`[MODELED]`) | Caching ON (`fak`) | Caching OFF (Stateless) | Modeled Impact |
 |---|---|---|---|
 | Prefix Evaluations | 1 | 80 | Prefix prefilled once in the model |
-| Reused Tokens | 469,504 (97.0%) | 0 (0.0%) | Computed prompt tokens: no committed raw for the 483,840 total or the 14,336 remainder (perfect prefix sharing assumed; corrected 2026-12-07: absolute counts replace the earlier multiplier) |
+| Reused Tokens | 469,504 (97.0%) | 0 (0.0%) | Computed prompt tokens: reused 469,504 of 483,840 prompt tokens is a literal in `cmd/fak/macbench_test.go:984-985`; the 14,336 remainder is arithmetic (perfect prefix sharing assumed; corrected 2026-12-07: absolute counts replace the earlier multiplier) |
 | Peak Memory | no committed raw | no committed raw | [MODELED, Qwen3.8-27B spec] no committed raw for the K=4 cells; the earlier 21.69 GB vs 24.69 GB sample came from a superseded 64-layer KV formula with no recurrent state (corrected 2026-12-07) |
 | Agents / GB | no committed raw | no committed raw | [MODELED] no committed raw for the K=4 cells (corrected 2026-12-07: the earlier 0.18 vs 0.16 inherited the superseded memory figures) |
 | P50 TTFT | no committed raw | no committed raw | [MODELED, hand-set constants] not measured on silicon (corrected 2026-12-07: neither value has a committed raw) |
@@ -287,7 +287,7 @@ go run ./cmd/fak macbench many-agent -c 4 --json
 - **#1066 marginal-over-warm-KV fence.** The published Track-1 number is realized
   KV-prefix reuse over multi-turn sessions. It is not the vs-naive re-prefill multiple
   `1/(1-reuse)`. The honest single-session cache value is marginal over a tuned warm-KV
-  server, approximately `1.0x`; the larger value can only come from cross-worker shared
+  server, a fence-string value of about `1.0x` (not measured); the larger value can only come from cross-worker shared
   prefix reuse. (corrected 2026-12-07: the ~1.0 figure is a fence string in
   `internal/cachevalueledger`, not a measurement. The nearest measurement is WebVoyager
   at 1 to 8 workers, about 1.0 to 1.10 against a tuned per-agent KV cache, in

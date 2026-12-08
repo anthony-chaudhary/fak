@@ -36,10 +36,10 @@ you). Both are shown — never just the flattering one.
 |---|---|---|
 | **`fanbench` fan-out, N=1024** | **1,005** sibling-only tool-result saves (fak shared vs isolated, synthetic research-goal profile, 16 trials; corrected 2026-12-07: the magnitude depends on profile parameters) · **61.7%** of the multi-agent token tax clawed back · **72.8** modeled critical-path turn ratio (4,149 total turns over 57 critical-path turns, `experiments/fanout/fanbench-research.csv` N=1024 row; synthetic model, not wall-clock) | The cross-agent dedup is measured *on top of* a warm per-agent prompt cache. The `61.7%` is modeled cache economics (saturates there); the `72.8` is a modeled turn count, not latency (corrected 2026-12-07), and it saturates past N≈256 as the fold dominates. |
 | **`fanrun` fan-out, N=1024 (single trial)** | **1,024** agent sessions complete one goal in **364 ms** serial wall-clock (one trial, deterministic offline planner, no GPU, no model) · **3,069** real cross-agent vDSO dedup hits · **`vdso_fills` flat at 3 for every N** | Real `agent.RunArm` loops, one trial (corrected 2026-12-07: 'LIVE' and 'MEASURED capstone' overstated a single offline-planner run). **Serial** (the world-version is process-global), so the number is *not* a parallel rate and it does **not** claim the fanbench 72.8 ratio. The win is prefill elision + real dedup — a *per-agent* cache would fill 3·N (3,072 at N=1024, derived, not a measured arm); cross-agent fills **3**. |
-| **`fleetbench` 50×50 corner** | deletes **2,344 / 2,500** tool calls · **+370** cross-agent tool round-trips (not reasoning turns) over isolated worlds | The `+370` cross-uplift is a fak shared-vs-isolated ablation in a read-only synthetic fleet (corrected 2026-12-07: from the 64-trial table, 2,344 shared vs 1,973 isolated saved calls; the printed 1,974 block is from a 24-trial run and its raw per-cell JSON is not checked in); it is **read-fleet only** — even a ~1% write rate flips it negative under the coarse eraser. |
+| **`fleetbench` 50×50 corner** | deletes **2,344 / 2,500** tool calls · **+370** cross-agent tool round-trips (not reasoning turns) over isolated worlds | The `+370` cross-uplift is a fak shared-vs-isolated ablation in a read-only synthetic fleet (corrected 2026-12-07: the +370 is the 24-trial printed block, 2,344 shared vs 1,974 isolated; the 64-trial table in FLEET-SWEEP-RESULTS.md shows 2,344 vs 1,973, a 371 difference because its displayed columns are rounded; no raw per-cell JSON is checked in); it is **read-fleet only** — even a ~1% write rate flips it negative under the coarse eraser. |
 | **`fak turntax` airline / happy** | **9** turns saved on airline (forced 5 + elision 4) · **0** on the clean control · safety floor (scripted 14-call trace; counterfactual replay, not a live engine run; corrected 2026-12-07): injections **1→0**, destructive **1→0** | The 9 is a *cache-favorable slice* (~64% addressable), **not** the ~0.7% real-world rate; turn-savings are **self-host-only**. The **safety floor** is the moat — engine-agnostic, on a separate axis. |
 | **`radixbench`** | **77–88%** cache hit across workloads · agents: FCFS **62.1% → 86.7%** cache-aware · policy-evict freed 8 tokens, kept the sibling | Hit rate on the agents workload is 86.7% (fak, CPU, synthetic shapes), inside the 50–99% band SGLang's published results report; SGLang was not run on these workloads, so this is a hit-rate match, not a throughput or wall-clock comparison (corrected 2026-12-07). The token-speedup is vs a *cold* baseline. |
-| **`ctxdemo` fleet-5×50** | **1.26M** cold tokens → **35,495** with fak (**35.5** = 1.26M ÷ 35,495 vs cold) | The 35.5 figure (1,259,857 → 35,495 tokens) is vs the cold no-cache *reference* (analytic token accounting). Against an in-house warm per-agent-KV accounting arm (39,591 → 35,495 tokens) the ratio is 1.1; both arms are computed by `prefillTokens()`, not a tuned-engine run (corrected 2026-12-07). |
+| **`ctxdemo` fleet-5×50** | **1.26M** cold tokens → **35,495** with fak (1,259,857 cold no-cache tokens → 35,495) | The comparison (1,259,857 → 35,495 tokens) is vs the cold no-cache *reference* (analytic token accounting). Against an in-house warm per-agent-KV accounting arm (39,591 → 35,495 tokens); both arms are computed by `prefillTokens()`, not a tuned-engine run (corrected 2026-12-07). |
 
 > **One framing law for the whole suite.** Compare against the **best already-shipped
 > baseline**, state the absolute number, and mark every `naive`/`cold` multiple so it can
@@ -237,12 +237,12 @@ thrashes away — exactly the fleet-scheduling lever that turns shared prefixes 
 go run ./cmd/radixbench -scale 1
 ```
 
-| Workload | reqs | cache hit | cross-subtree reuse vs fak's own declared-prefix path (corrected 2026-12-07) | bounded sched (FCFS → cache-aware) |
+| Workload | reqs | cache hit | declare-one-prefix hit → radix hit (absolute, RADIXATTENTION-RESULTS.md) | bounded sched (FCFS → cache-aware) |
 |---|---:|---:|---:|---|
-| few-shot | 16 | 88.2% | 1.00× | 88.2% → 88.2% (100% of optimal) |
-| multi-turn-chat | 8 | 79.5% | 2.50× | 79.5% → 79.5% |
-| tree-of-thought | 27 | 77.2% | 1.40× | 77.2% → 77.2% |
-| **agents (5×6)** | 30 | 86.7% | 1.48× | **62.1% → 86.7%** (cache-aware lift) |
+| few-shot | 16 | 88.2% | 88.2% → 88.2% | 88.2% → 88.2% (100% of optimal) |
+| multi-turn-chat | 8 | 79.5% | 31.8% → 79.5% | 79.5% → 79.5% |
+| tree-of-thought | 27 | 77.2% | 55.0% → 77.2% | 77.2% → 77.2% |
+| **agents (5×6)** | 30 | 86.7% | 58.4% → 86.7% | **62.1% → 86.7%** (cache-aware lift) |
 
 The agents hit rate of **86.7%** is inside SGLang's published 50–99% band; the cache-aware
 scheduler lifts FCFS's **62.1% → 86.7%** (100% of the DFS-optimal bound the paper proves).
@@ -285,14 +285,13 @@ fleet-5x50     5  50 1024  1,259,857    39,591   35,495    1.1×    35.5×    95
 deep-research  4   5 1536     40,188     9,358    4,750    2.0×     8.5×    2642
 ```
 
-The 5-agent × 50-turn fleet re-reads **1.26M tokens cold**; fak does **35,495** — **35.5×
-vs cold**, and **1.1× on top of an already-warm per-agent KV cache**.
+The 5-agent × 50-turn fleet re-reads **1.26M tokens cold** (1,259,857); fak does **35,495**, against **39,591** on an already-warm per-agent KV cache.
 
 **Honest fences.**
-- The **35.5× is vs the cold no-cache reference** (`(ref×)`), a labeled worst-case — not a
-  serving baseline. The number that survives contact with a tuned stack is **`fak-win`
-  = 1.1×** (vs warm per-agent KV), printed in the same table by design. `deep-research`,
-  with a heavier shared prefix and fewer turns, shows a larger **2.0×** honest win.
+- The cold no-cache reference (1,259,857 tokens) is a labeled worst case, not a
+  serving baseline. The number that survives contact with a tuned stack is the **`fak-win`**
+  column (39,591 warm-KV tokens vs 35,495 with fak), printed in the same table by design. `deep-research`,
+  with a heavier shared prefix and fewer turns, shows a larger honest win (9,358 warm-KV tokens vs 4,750 with fak).
 - This is the *prefill-token floor*, not a wall-clock. For the live race through a real
   in-kernel model, drop `-print` and serve the page (below), or use `-race deep-research`.
 
@@ -323,7 +322,7 @@ Every number on this page obeys the same rules, enforced in CI and in the per-de
 
 - **The baseline is a warm cache, not a straw man.** The fak-only win is the *cross-agent*
   reuse on top of an already-warm per-agent KV cache (what a tuned vLLM / SGLang / provider
-  stack gives you). The large figures are each labeled by baseline: `35.5` (1,259,857 ÷ 35,495 tokens) is against a cold no-cache reference, and the 72.8 figure is a modeled critical-path turn ratio, not a comparison to a cold or serving baseline (corrected 2026-12-07).
+  stack gives you). The large figures are each labeled by baseline: the 1,259,857 vs 35,495 token comparison is against a cold no-cache reference, and the 72.8 figure is a modeled critical-path turn ratio, not a comparison to a cold or serving baseline (corrected 2026-12-07).
 - **Measured vs modeled is never blended.** Kernel events (dedup, hit rate, turn levers,
   the safety floor) are measured path-swaps with zero-valued anti-inflation controls; only
   the per-turn *price* and the prompt-cache *economics* are modeled, with every knob a flag.
