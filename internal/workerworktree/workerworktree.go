@@ -212,6 +212,7 @@ type Result struct {
 	// under Code SYMPTOM_UNWITNESSED. Empty when no symptom witness ran.
 	SymptomVerdict   string                 `json:"symptom_verdict,omitempty"`
 	SymptomAdvisory  string                 `json:"symptom_advisory,omitempty"`
+	SymptomWitness   string                 `json:"symptom_witness,omitempty"`
 	WitnessSnapshots []WitnessSnapshotEvent `json:"witness_snapshots,omitempty"`
 	// pooled is internal lifecycle evidence: unlike generic same-key reuse, this
 	// Prepare exclusively reserved an idle member and may safely destroy it if the

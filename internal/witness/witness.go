@@ -276,6 +276,10 @@ type Resolver struct {
 	// The resolver still overlays every changed test file onto the parent.
 	symptomTests []string
 
+	symptomExistingPkgs []string
+	symptomMode         string
+	symptomExistingBase string
+
 	// The content-addressed verdict cache (#2152, cache.go): cacheDir is resolved
 	// once per Resolver from `git rev-parse --git-common-dir` ("" = cache disabled
 	// for this Resolver).

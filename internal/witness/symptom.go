@@ -195,13 +195,26 @@ func (r *Resolver) resolveSymptomWithDetail(ctx context.Context, ref string, man
 	}
 
 	// STRUCTURAL rung: which _test.go files did the commit add or modify?
-	out, code, err := git(ctx, r.dir, "show", "--name-only", "--format=", ref)
+	showArgs := []string{"show", "--name-only"}
+	if len(r.symptomExistingPkgs) > 0 {
+		showArgs = []string{"show", "-z", "--name-only", "--no-renames"}
+	}
+	out, code, err := git(ctx, r.dir, append(showArgs, "--format=", ref)...)
+	if len(r.symptomExistingPkgs) > 0 {
+		out = strings.ReplaceAll(out, "\x00", "\n")
+	}
 	if err != nil || code != 0 {
 		return abi.WitnessAbstain, "could not inspect changed tests" // never a false CONFIRM
 	}
 	tests := changedTestFiles(out)
 	if len(tests) == 0 {
+		if r.symptomExistingEligible(mandatoryExec) {
+			return r.resolveSymptomExisting(ctx, ref, out)
+		}
 		return abi.WitnessRefuted, "no changed test file"
+	}
+	if len(r.symptomExistingPkgs) > 0 {
+		r.symptomMode = SymptomModeChangedTest
 	}
 
 	// EXECUTION rung is opt-in via env or mandatoryExec; without it the structural pass is as far as we honestly go.
@@ -804,6 +817,7 @@ type selectedGoTestResult struct {
 	runErr                          error
 	buildOutput                     string
 	output                          string
+	raw                             string
 	allExcluded                     bool
 	// states and diag are indexed like the selectors passed to runSelectedGoTests; diag is
 	// the first non-noise output line of each selected test.
@@ -929,6 +943,7 @@ func runSelectedGoTests(ctx context.Context, run CommandRunner, dir string, pkgs
 			if code != 0 {
 				result.output = out
 			}
+			result.raw = out
 			return result
 		}
 	}
@@ -949,6 +964,7 @@ func runSelectedGoTests(ctx context.Context, run CommandRunner, dir string, pkgs
 	if code != 0 {
 		result.output = out
 	}
+	result.raw = out
 	return result
 }
 

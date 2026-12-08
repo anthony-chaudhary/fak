@@ -613,14 +613,15 @@ type worktreeWorkerPreparedLandOut struct {
 }
 
 type worktreeWorkerPreparedVerificationRecipe struct {
-	Schema           string     `json:"schema"`
-	Mode             string     `json:"mode"`
-	VerifierArgv     [][]string `json:"verifier_argv"`
-	PolicyChecks     []string   `json:"policy_checks,omitempty"`
-	FixPolicy        string     `json:"fix_policy"`
-	SymptomSelection string     `json:"symptom_selection,omitempty"`
-	SymptomTests     []string   `json:"symptom_tests,omitempty"`
-	GOFLAGS          string     `json:"goflags"`
+	Schema                  string     `json:"schema"`
+	Mode                    string     `json:"mode"`
+	VerifierArgv            [][]string `json:"verifier_argv"`
+	PolicyChecks            []string   `json:"policy_checks,omitempty"`
+	FixPolicy               string     `json:"fix_policy"`
+	SymptomSelection        string     `json:"symptom_selection,omitempty"`
+	SymptomTests            []string   `json:"symptom_tests,omitempty"`
+	SymptomExistingPackages []string   `json:"symptom_existing_packages,omitempty"`
+	GOFLAGS                 string     `json:"goflags"`
 }
 
 func worktreeWorkerPreparedVerificationBinding(verify string, requireSymptomWitness bool, tags []string) (workerworktree.ProspectiveVerificationBinding, error) {
@@ -636,6 +637,10 @@ func worktreeWorkerPreparedVerificationBindingForPolicy(verify, fixPolicy string
 }
 
 func worktreeWorkerPreparedVerificationBindingForPolicyAndTests(verify, fixPolicy string, tags, symptomTests []string) (workerworktree.ProspectiveVerificationBinding, error) {
+	return worktreeWorkerPreparedVerificationBindingForExistingPolicy(verify, fixPolicy, tags, symptomTests, nil)
+}
+
+func worktreeWorkerPreparedVerificationBindingForExistingPolicy(verify, fixPolicy string, tags, symptomTests, existingPkgs []string) (workerworktree.ProspectiveVerificationBinding, error) {
 	mode := strings.ToLower(strings.TrimSpace(verify))
 	verifierArgv := make([][]string, 0, 1)
 	switch mode {
@@ -652,17 +657,21 @@ func worktreeWorkerPreparedVerificationBindingForPolicyAndTests(verify, fixPolic
 		policyChecks = append(policyChecks, "resolve-symptom(parent=red,candidate=green,ref=HEAD)")
 	}
 	normalizedTests := normalizeWorkerLandStrings(symptomTests)
+	normalizedExisting := normalizeWorkerLandStrings(existingPkgs)
 	selectionMode := ""
 	if fixPolicy == "red-parent-green-candidate" {
 		selectionMode = "automatic-changed-top-level"
 		if len(normalizedTests) > 0 {
 			selectionMode = "explicit-changed-top-level"
 		}
+		if len(normalizedExisting) > 0 {
+			selectionMode = "existing-package"
+		}
 	}
 	recipe, err := json.Marshal(worktreeWorkerPreparedVerificationRecipe{
 		Schema: "fak.worker-land-verification/v1", Mode: mode, VerifierArgv: verifierArgv,
 		PolicyChecks: policyChecks, FixPolicy: fixPolicy, SymptomSelection: selectionMode,
-		SymptomTests: normalizedTests, GOFLAGS: os.Getenv("GOFLAGS"),
+		SymptomTests: normalizedTests, SymptomExistingPackages: normalizedExisting, GOFLAGS: os.Getenv("GOFLAGS"),
 	})
 	if err != nil {
 		return workerworktree.ProspectiveVerificationBinding{}, err
@@ -974,6 +983,9 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 	var symptomTests repeatedString
 	fs.Var(&symptomTests, "symptom-test",
 		"Go test-name regex to run for the mandatory red-then-green witness (repeatable; changed tests are overlaid onto the parent)")
+	var symptomExistingPkgs repeatedString
+	fs.Var(&symptomExistingPkgs, "symptom-existing-package",
+		"package path (./rel/pkg) whose --symptom-test selectors must go red at the parent and green at the candidate when the commit has no changed test file (repeatable; requires --symptom-test)")
 	symptomTimeout := fs.Duration("symptom-timeout", defaultWorkerLandSymptomTimeout,
 		"wall-clock budget for the mandatory fix(*) red-then-green symptom witness (two scratch worktrees and two go test compiles); a run the budget kills abstains as SYMPTOM_TIMEOUT")
 	requireTestWitness := fs.Bool("require-test-witness", false,
@@ -1026,13 +1038,17 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 	if *symptomTimeout <= 0 {
 		return returnEarly(workerworktree.Result{OK: false, Code: "SYMPTOM_TIMEOUT_INVALID", Reason: "--symptom-timeout must be a positive duration", Detail: symptomTimeout.String()}, 2)
 	}
+	selectedExistingPkgs := normalizeWorkerLandStrings([]string(symptomExistingPkgs))
+	if msg := workerLandExistingPackageFlagError([]string(symptomExistingPkgs), selectedExistingPkgs, selectedSymptomTests); msg != "" {
+		return returnEarly(workerworktree.Result{OK: false, Code: "SYMPTOM_EXISTING_PACKAGE_INVALID", Reason: msg}, 2)
+	}
 	pendingMode := mode == "prepare-pending" || mode == "accept-pending"
 	if pendingMode {
 		verifyMode := strings.ToLower(strings.TrimSpace(*verify))
 		if verifyMode != "off" && verifyMode != "none" {
 			return returnEarly(workerworktree.Result{OK: false, Reason: "pending landing modes require --verify off"}, 2)
 		}
-		if *unsafeSkipSymptomWitness || len(selectedSymptomTests) > 0 || strings.TrimSpace(*symptomTags) != "" || *requireTestWitness {
+		if *unsafeSkipSymptomWitness || len(selectedSymptomTests) > 0 || len(selectedExistingPkgs) > 0 || strings.TrimSpace(*symptomTags) != "" || *requireTestWitness {
 			return returnEarly(workerworktree.Result{OK: false, Reason: "pending landing modes do not accept verification or bypass flags"}, 2)
 		}
 	}
@@ -1081,7 +1097,7 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 	subj := worktreeCommitSubject(worktreeDir, strings.TrimSpace(*baseSHA), strings.TrimSpace(*msgFile))
 	requireSymptomWitness := isFixSubject(subj) && !*unsafeSkipSymptomWitness
 	if requireSymptomWitness && (mode == "legacy" || mode == "prepare") {
-		if res, refused := workerLandSymptomPreflight([]string(paths)); refused {
+		if res, refused := workerLandSymptomPreflightWith([]string(paths), selectedExistingPkgs, selectedSymptomTests); refused {
 			fmt.Fprintln(stderr, "fak worktree worker land: "+res.Detail)
 			return returnEarly(res, 1)
 		}
@@ -1135,9 +1151,9 @@ func runWorktreeWorkerLand(stdout, stderr io.Writer, argv []string) (workerworkt
 		if mode == "prepare-pending" || mode == "accept-pending" {
 			return runWorktreeWorkerPendingLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *pendingContextFile, *receiptID, *debtAckFile, *expectedRecipeDigest, *retainWorktree, opts, returnEarly)
 		}
-		return runWorktreeWorkerPreparedLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), effectiveVerify, subj, requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *receiptID, *retainWorktree, hook, opts, returnEarly)
+		return runWorktreeWorkerPreparedLand(stdout, stderr, mode, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), effectiveVerify, subj, requireSymptomWitness, *symptomTags, selectedSymptomTests, selectedExistingPkgs, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *receiptID, *retainWorktree, hook, opts, returnEarly)
 	}
-	return executeLegacyWorktreeWorkerLand(stderr, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), requireSymptomWitness, *symptomTags, selectedSymptomTests, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *retainWorktree, hook, opts)
+	return executeLegacyWorktreeWorkerLand(stderr, repoRoot, worktreeDir, *baseSHA, *msgFile, []string(paths), requireSymptomWitness, *symptomTags, selectedSymptomTests, selectedExistingPkgs, *symptomTimeout, *disambiguationTimeoutMS, flagWasSet(fs, "disambiguation-timeout-ms"), *retainWorktree, hook, opts)
 }
 
 func selfReapLandedWorktree(stderr io.Writer, repoRoot, worktreeDir string, res *workerworktree.Result, retain bool) {
@@ -1190,7 +1206,7 @@ func leaveWorktreeCwd(repoRoot, worktreeDir string) {
 	_ = os.Chdir(filepath.Dir(wt))
 }
 
-func executeLegacyWorktreeWorkerLand(stderr io.Writer, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet, retainWorktree bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption) (workerworktree.Result, int) {
+func executeLegacyWorktreeWorkerLand(stderr io.Writer, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests, existingSymptomPkgs []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet, retainWorktree bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption) (workerworktree.Result, int) {
 	var symptomRes workerworktree.Result
 	res, err := withWorkerLandDisambiguationTimeout(disambiguationTimeoutMS, timeoutSet, func() workerworktree.Result {
 		if requireSymptomWitness {
@@ -1198,7 +1214,7 @@ func executeLegacyWorktreeWorkerLand(stderr io.Writer, repoRoot, worktreeDir, ba
 				if materializationErr != nil {
 					return workerLandSymptomUnwitnessed(materializationErr.Error())
 				}
-				symptomRes = verifyWorkerLandSymptomSelected(dir, "HEAD", splitTagList(symptomTags), selectedSymptomTests, symptomTimeout)
+				symptomRes = verifyWorkerLandSymptomWith(dir, "HEAD", splitTagList(symptomTags), selectedSymptomTests, existingSymptomPkgs, strings.TrimSpace(baseSHA), symptomTimeout)
 				return symptomRes
 			}
 			return workerworktree.LandProspectiveVerified(
@@ -1287,7 +1303,7 @@ func runWorktreeWorkerPendingLand(stdout, stderr io.Writer, mode, repoRoot, work
 	return res, 0
 }
 
-func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, verify, subj string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet bool, receiptID string, retainWorktree bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption, returnEarly func(workerworktree.Result, int) (workerworktree.Result, int)) (workerworktree.Result, int) {
+func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, worktreeDir, baseSHA, msgFile string, paths []string, verify, subj string, requireSymptomWitness bool, symptomTags string, selectedSymptomTests, existingSymptomPkgs []string, symptomTimeout time.Duration, disambiguationTimeoutMS string, timeoutSet bool, receiptID string, retainWorktree bool, hook workerworktree.VerifyHook, opts []workerworktree.LandOption, returnEarly func(workerworktree.Result, int) (workerworktree.Result, int)) (workerworktree.Result, int) {
 	fixPolicy := "not-required"
 	if isFixSubject(subj) {
 		fixPolicy = "unsafe-bypass"
@@ -1295,8 +1311,8 @@ func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, wor
 			fixPolicy = "red-parent-green-candidate"
 		}
 	}
-	binding, bindingErr := worktreeWorkerPreparedVerificationBindingForPolicyAndTests(
-		verify, fixPolicy, splitTagList(symptomTags), selectedSymptomTests,
+	binding, bindingErr := worktreeWorkerPreparedVerificationBindingForExistingPolicy(
+		verify, fixPolicy, splitTagList(symptomTags), selectedSymptomTests, existingSymptomPkgs,
 	)
 	if bindingErr != nil {
 		fmt.Fprintf(stderr, "fak worktree worker land: %v (want off|go-build)\n", bindingErr)
@@ -1316,7 +1332,7 @@ func runWorktreeWorkerPreparedLand(stdout, stderr io.Writer, mode, repoRoot, wor
 			}
 			if requireSymptomWitness {
 				if len(selectedSymptomTests) > 0 {
-					symptomRes = verifyWorkerLandSymptomSelected(dir, "HEAD", splitTagList(symptomTags), selectedSymptomTests, symptomTimeout)
+					symptomRes = verifyWorkerLandSymptomWith(dir, "HEAD", splitTagList(symptomTags), selectedSymptomTests, existingSymptomPkgs, strings.TrimSpace(baseSHA), symptomTimeout)
 				} else {
 					symptomRes = worktreeWorkerPreparedSymptomVerify(dir, "HEAD", splitTagList(symptomTags), symptomTimeout)
 				}

@@ -31,7 +31,14 @@ func workerLandSymptomUnwitnessed(detail string) workerworktree.Result {
 // refute it as SYMPTOM_NO_TEST anyway, only after the full prepare. An unscoped
 // land (no --paths) is left to the witness, which reads the candidate commit.
 func workerLandSymptomPreflight(paths []string) (workerworktree.Result, bool) {
+	return workerLandSymptomPreflightWith(paths, nil, nil)
+}
+
+func workerLandSymptomPreflightWith(paths, existingPkgs, selectors []string) (workerworktree.Result, bool) {
 	if len(paths) == 0 || len(witness.SymptomTestFiles(paths)) > 0 {
+		return workerworktree.Result{}, false
+	}
+	if len(existingPkgs) > 0 && len(selectors) > 0 {
 		return workerworktree.Result{}, false
 	}
 	res := workerLandSymptomUnwitnessed(symptomRefusalDetail("refuted", "no changed test file in the land paths (preflight, nothing built); "+symptomNoTestCure))
@@ -70,10 +77,14 @@ func verifyWorkerLandSymptom(wtPath, ref string, extraTags []string, timeout tim
 }
 
 func verifyWorkerLandSymptomSelected(wtPath, ref string, extraTags, testSelectors []string, timeout time.Duration) workerworktree.Result {
+	return verifyWorkerLandSymptomWith(wtPath, ref, extraTags, testSelectors, nil, "", timeout)
+}
+
+func verifyWorkerLandSymptomWith(wtPath, ref string, extraTags, testSelectors, existingPkgs []string, baseSHA string, timeout time.Duration) workerworktree.Result {
 	if timeout <= 0 {
 		timeout = defaultWorkerLandSymptomTimeout
 	}
-	resolver := witness.NewWithRunner(nil, wtPath).WithSymptomTags(extraTags).WithSymptomTests(testSelectors)
+	resolver := witness.NewWithRunner(nil, wtPath).WithSymptomTags(extraTags).WithSymptomTests(testSelectors).WithSymptomExistingPackages(existingPkgs).WithSymptomExistingBase(baseSHA)
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	var snapshots []workerworktree.WitnessSnapshotEvent
@@ -84,12 +95,54 @@ func verifyWorkerLandSymptomSelected(wtPath, ref string, extraTags, testSelector
 	})
 	ctx = witness.WithExecutionMaterializer(ctx, workerworktree.AcquireWitnessSnapshot)
 	outcome, detail := resolver.ResolveSymptomWithDetail(ctx, ref, true)
-	res := workerLandSymptomVerdict(outcome, detail, timeout)
+	mode := resolver.SymptomWitnessMode()
+	res := workerLandSymptomFinalVerdict(outcome, detail, mode, len(existingPkgs) > 0, timeout)
+	if len(existingPkgs) > 0 && mode != "" {
+		res.SymptomWitness = mode
+	}
 	res.WitnessSnapshots = snapshots
 	if excerpt := resolver.SymptomFailureExcerpt(); !res.OK && excerpt != "" {
 		res.Detail += " | " + excerpt
 	}
 	return res
+}
+
+func workerLandSymptomFinalVerdict(outcome abi.WitnessOutcome, detail, mode string, existing bool, timeout time.Duration) workerworktree.Result {
+	if !existing || mode == witness.SymptomModeChangedTest {
+		return workerLandSymptomVerdict(outcome, detail, timeout)
+	}
+	if mode != witness.SymptomModeExistingTest {
+		outcome = abi.WitnessAbstain
+	}
+	return workerLandSymptomExistingVerdict(outcome, detail)
+}
+
+func workerLandSymptomExistingVerdict(outcome abi.WitnessOutcome, detail string) workerworktree.Result {
+	if outcome == abi.WitnessConfirmed {
+		return workerworktree.Result{OK: true, SymptomVerdict: symptomVerdictConfirmed}
+	}
+	kind := "abstained"
+	if outcome == abi.WitnessRefuted {
+		kind = "refuted"
+	}
+	res := workerLandSymptomUnwitnessed(symptomRefusalDetail(kind, detail))
+	res.SymptomVerdict = symptomSubtype(detail)
+	return res
+}
+
+func workerLandExistingPackageFlagError(raw, normalized, selectors []string) string {
+	if len(raw) > 0 && len(normalized) == 0 {
+		return "--symptom-existing-package requires a non-empty ./relative package path"
+	}
+	for _, pkg := range normalized {
+		if err := witness.ValidateSymptomExistingPackage(pkg); err != nil {
+			return "invalid --symptom-existing-package: " + err.Error()
+		}
+	}
+	if len(normalized) > 0 && len(selectors) == 0 {
+		return "--symptom-existing-package requires at least one --symptom-test"
+	}
+	return ""
 }
 
 // Closed symptom_verdict tokens. Only a refutation refuses the land; an abstention
@@ -160,6 +213,20 @@ func symptomSubtype(detail string) string {
 		return "SYMPTOM_CANDIDATE_BUILD"
 	case strings.Contains(detail, "timed out"):
 		return "SYMPTOM_TIMEOUT"
+	case strings.Contains(detail, "not reproducible at parent"):
+		return "SYMPTOM_NOT_REPRODUCIBLE"
+	case strings.Contains(detail, "expectation files"):
+		return "SYMPTOM_EXPECTATION_CHANGED"
+	case strings.Contains(detail, "is not the land base"):
+		return "SYMPTOM_BASE_MISMATCH"
+	case strings.Contains(detail, "land base not given"):
+		return "SYMPTOM_BASE_UNKNOWN"
+	case strings.Contains(detail, "anchored exact"):
+		return "SYMPTOM_SELECTOR_UNSUPPORTED"
+	case strings.Contains(detail, "subtest selector not supported"):
+		return "SYMPTOM_SELECTOR_UNSUPPORTED"
+	case strings.Contains(detail, "not found in candidate tree"):
+		return "SYMPTOM_PACKAGE_MISSING"
 	case strings.Contains(detail, "matched no"):
 		return "SYMPTOM_NO_MATCH"
 	case strings.Contains(detail, "SYMPTOM_SELECTED_NEEDS_FIX_SYMBOL") || strings.Contains(detail, "names fix-introduced"):
@@ -175,6 +242,8 @@ func symptomSubtype(detail string) string {
 		return "SYMPTOM_CANDIDATE_FAILED"
 	case strings.Contains(detail, "ambiguous"):
 		return "SYMPTOM_SELECTION_AMBIGUOUS"
+	case strings.Contains(detail, "testdata fixtures"):
+		return "SYMPTOM_TESTDATA_TOUCHED"
 	case strings.Contains(detail, "no changed test file"):
 		return "SYMPTOM_NO_TEST"
 	}
@@ -189,6 +258,9 @@ func withSymptomVerdict(res, symptom workerworktree.Result, stderr io.Writer) wo
 	}
 	if res.SymptomVerdict == "" {
 		res.SymptomVerdict = symptom.SymptomVerdict
+	}
+	if symptom.SymptomWitness != "" {
+		res.SymptomWitness = symptom.SymptomWitness
 	}
 	if res.OK && symptom.SymptomAdvisory != "" {
 		res.SymptomAdvisory = symptom.SymptomAdvisory
