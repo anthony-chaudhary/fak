@@ -56,6 +56,10 @@ type ServingSignals struct {
 }
 
 func ServingSignalsFromMetricRows(m *FleetMembership, rows []ServingMetricRow) ServingSignals {
+	return ServingSignalsFromMetricRowsWithSampler(m, rows, nil)
+}
+
+func ServingSignalsFromMetricRowsWithSampler(m *FleetMembership, rows []ServingMetricRow, sampler *LoadTelemetrySampler) ServingSignals {
 	var out ServingSignals
 	if m == nil || len(rows) == 0 {
 		return out
@@ -64,20 +68,62 @@ func ServingSignalsFromMetricRows(m *FleetMembership, rows []ServingMetricRow) S
 	for _, st := range m.Snapshot() {
 		roles[st.Spec.ID] = st.Spec.Role
 	}
+	var snap *LoadWindowSnapshot
+	if sampler != nil {
+		snap = sampler.Snapshot()
+	}
 	for _, row := range rows {
 		workerID := normalizeServingLabels(row.Labels).Worker
 		role := roles[workerID]
 		if role != RolePrefill && role != RoleDecode {
 			continue
 		}
+		goodput := gaugeOrZero(row.Goodput)
+		ttft := meanServingHistogramDuration(row.TTFT)
+		tpot := meanServingHistogramDuration(row.TPOT)
+		if row.Windowed != nil {
+			if row.Windowed.Goodput.Set {
+				goodput = row.Windowed.Goodput.Value
+			}
+			if row.Windowed.TTFTP95 > 0 {
+				ttft = row.Windowed.TTFTP95
+			} else if row.Windowed.TTFT > 0 {
+				ttft = row.Windowed.TTFT
+			}
+			if row.Windowed.TPOTP95 > 0 {
+				tpot = row.Windowed.TPOTP95
+			} else if row.Windowed.TPOT > 0 {
+				tpot = row.Windowed.TPOT
+			}
+		} else if snap != nil {
+			if w, ok := snap.Worker(workerID); ok {
+				if w.HasCompletion && !row.Goodput.Set {
+					goodput = w.CompletionRPS
+				}
+				if w.HasTTFT {
+					if w.TTFTP95 > 0 {
+						ttft = w.TTFTP95
+					} else {
+						ttft = w.TTFTMean
+					}
+				}
+				if w.HasTPOT {
+					if w.TPOTP95 > 0 {
+						tpot = w.TPOTP95
+					} else {
+						tpot = w.TPOTMean
+					}
+				}
+			}
+		}
 		ws := WorkerSignals{
 			WorkerID:      workerID,
 			Role:          role,
-			Goodput:       gaugeOrZero(row.Goodput),
+			Goodput:       goodput,
 			QueueDepth:    int(gaugeOrZero(row.Waiting)),
 			KVUtilization: gaugeOrZero(row.KVUtilization),
-			TTFT:          meanServingHistogramDuration(row.TTFT),
-			TPOT:          meanServingHistogramDuration(row.TPOT),
+			TTFT:          ttft,
+			TPOT:          tpot,
 		}
 		out.Workers = append(out.Workers, ws)
 	}

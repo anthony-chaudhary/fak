@@ -71,12 +71,13 @@ type ServingMetricRow struct {
 	PrefixCacheHitRate ServingGauge
 	PrefixCacheQueries ServingGauge
 	PrefixCacheHits    ServingGauge
+	Windowed           *WindowedServingSignals
 }
 
 func (r ServingMetricRow) present() bool {
 	return r.TTFT.Present() || r.TPOT.Present() || r.ITL.Present() ||
 		r.Goodput.Set || r.Running.Set || r.Waiting.Set ||
-		r.KVUtilization.Set || r.hasPrefixTelemetry()
+		r.KVUtilization.Set || r.hasPrefixTelemetry() || r.Windowed != nil
 }
 
 func (r ServingMetricRow) hasPrefixTelemetry() bool {
@@ -376,6 +377,10 @@ func mergeServingMetricRow(dst *ServingMetricRow, src ServingMetricRow) {
 		dst.PrefixCacheHitRate = src.PrefixCacheHitRate
 		dst.PrefixCacheQueries = src.PrefixCacheQueries
 		dst.PrefixCacheHits = src.PrefixCacheHits
+	}
+	if src.Windowed != nil {
+		cp := *src.Windowed
+		dst.Windowed = &cp
 	}
 }
 
