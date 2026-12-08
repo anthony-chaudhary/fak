@@ -809,6 +809,10 @@ var tier = map[string]int{
 	"kvcache":           1, // KV cache precision, NVFP4 codec, and snapshot primitives; stdlib-only.
 	"launchvisual":      1, // deterministic SVG launch chart renderer and doc-check; stdlib-only, off the hot path.
 
+	// internal/landgate was undeclared on the trunk; its imports hooks(2) and windowgate(2)
+	// set the minimum tier at 2 (foundation-composite). Imported by cmd/fak (integrator).
+	"landgate": 2, // pre-CAS public worker land gate: gofmt, no-window exec, deleted-path refs, reader tests; composes hooks(2)+windowgate(2), off the hot path.
+
 	// new-leaf:tier - `fak new-leaf <name> --tier <tier>` inserts the
 	// declaration for a generated leaf immediately ABOVE this line. Keep the marker last.
 }
