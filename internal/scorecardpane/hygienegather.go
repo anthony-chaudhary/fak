@@ -169,11 +169,13 @@ func pyAssignBody(src, name string, open, close byte) string {
 	return ""
 }
 
+// isGitRepo reports whether root is itself a repository root: it must hold its
+// own .git entry (a directory, or a file for a worktree or submodule). It must
+// not walk up: a temp dir under a repo would otherwise pass as a repo, and the
+// "run from the repo ROOT" refusal would never fire.
 func isGitRepo(root string) bool {
-	if _, err := os.Stat(filepath.Join(root, ".git")); err == nil {
-		return true
-	}
-	return len(gitLines([]string{"rev-parse", "--git-dir"}, root)) > 0
+	_, err := os.Stat(filepath.Join(root, ".git"))
+	return err == nil
 }
 
 func gitLines(args []string, root string) []string {

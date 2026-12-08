@@ -86,6 +86,20 @@ func TestCollectHygieneNonGitDir(t *testing.T) {
 	}
 }
 
+// A subdirectory of a repo is not the repo root. The check must not walk up, or
+// a temp dir that lands under any checkout (TMP inside a worktree) passes as a repo.
+func TestCollectHygieneSubdirOfRepoIsNotRoot(t *testing.T) {
+	root := initFixtureRepo(t)
+	sub := filepath.Join(root, "nested")
+	if err := os.MkdirAll(sub, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p := CollectHygiene(sub)
+	if p.Verdict != "AUDIT_ERROR" {
+		t.Fatalf("a subdirectory of a repo must AUDIT_ERROR (run from the ROOT), got %q", p.Verdict)
+	}
+}
+
 func TestHygieneMarkdownRoundTrip(t *testing.T) {
 	root := initFixtureRepo(t)
 	p := CollectHygiene(root)
