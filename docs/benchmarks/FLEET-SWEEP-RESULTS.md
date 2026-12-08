@@ -60,6 +60,8 @@ cells (medians over 64 seeded trials):
 | 50 | 1  | 50   | 39   | 39   | **0** |
 | 50 | 50 | 2500 | 2344 | 1973 | **+370** |
 
+The `cross_uplift` column is not a re-derivable difference of the displayed integers: 5 of 7 rows differ by 1 (for T=50, A=50, 2344 - 1973 = 371 against the +370 shown). The displayed columns are rounded, and no committed raw for the unrounded values was checked for this table.
+
 Read three things off this table:
 
 1. **`shared_saved` is the total turns the fleet deletes.** At the T=50×A=50

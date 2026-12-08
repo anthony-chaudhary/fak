@@ -64,7 +64,7 @@ long-horizon guard use has cumulative counters:
   blended away (corrected 2026-12-07: the `$0` statement was wrong. In the savings
   ledger `docs/nightrun/cache-savings.jsonl`, 607 non-zero `compaction_shed` rows dated
   2026-07-04 to 2026-07-11 sum to about $3,177.64 at projected list-price equivalent,
-  while provider-side rows give $10,904.22 (rebate net of write premium; the `net_usd` sum is $6,867.69). Dollar rows remain dollar-blind when no
+  while provider-side rows give $10,904.22 (rebate $11,297.51 less write premium $393.29, before the $4,036.52 spend deduction; the `net_usd` sum after spend is $6,867.69; raw: `docs/nightrun/cache-savings.jsonl`). Dollar rows remain dollar-blind when no
   trusted price is present.
 - **Run-rate + projection** (long-horizon lens): the cumulative avoided dollars and saved
   token-equivalent normalized into `$/day`, `$/week`, and a straight-line `30d`/`90d`
@@ -346,7 +346,7 @@ A cache-value card should be read top-down:
   `--context-budget-tokens`, the extension line also shows percent of one session window
   and window-equivalent. Read the provider/fak split before the headline. In the
   2026-07-01 to 2026-07-11 ledger, avoided dollars are provider prompt-cache (about
-  $10,904.22 (rebate net of write premium; `net_usd` sums to $6,867.69 over 922 rows), provider rows dated 2026-07-01 to 2026-07-11) plus fak-authored
+  $10,904.22 (rebate $11,297.51 less write premium $393.29, before spend; `net_usd` sums to $6,867.69 over 922 rows after the $4,036.52 spend deduction), provider rows dated 2026-07-01 to 2026-07-11) plus fak-authored
   compaction (about $3,177.64 at projected list-price equivalent, `compaction_shed`
   rows dated 2026-07-04 to 2026-07-11; `docs/nightrun/cache-savings.jsonl`). The split keeps the two owners separate rather than
   crediting fak for the provider's cache (corrected 2026-12-07: the earlier

@@ -76,7 +76,7 @@ the private control bridge and polled from a host-shared `/tmp` log:
    `--policy <manifest>` for the allow arms
    (manifest built by a private gateway policy helper, not published in this repo).
 3. **Tool-call self-test** on both endpoints before the agent runs (no record for
-   this run is committed; the committed surface smoke from 2026-06-22 03:39Z made
+   this run is committed; the committed surface smoke from 2026-06-22 03:39Z (`experiments/qwen36/gpu-server-r4-20260622/surface-smoke.json`, agent surface, run directly against the SGLang endpoint: tool calls 0 / 0) made
    zero tool calls and does not show `tool_calls` or a gateway verdict).
 4. Per arm: `mini-extra swebench --subset verified --split test
    --filter astropy__astropy-12907` against that arm's `model.model_kwargs.api_base`
@@ -94,7 +94,7 @@ original text omitted three tools and the posture).
 ## Honest fences
 
 - This is **SGLang-serves + fak-fronts**, *not* fak's native CUDA engine (no
-  quantized multi-GPU 27B path yet; f32 27B is 108 GB > 80 GB). Same fence as the
+  quantized multi-GPU 27B path yet; f32 27B is about 108 GB by nominal parameter count; no committed file sources the 80 GB device capacity). Same fence as the
   throughput doc (corrected 2026-12-07: "not yet", not "cannot").
 - A 1-instance selection is a **single sample**. The data do not support a
   500-set score or a general claim that completion is decided by the trust floor.
