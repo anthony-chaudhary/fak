@@ -167,10 +167,41 @@ func releaseDispatchAPIArgs(ref string, decisionOnly, requireCI, force bool) []s
 	}
 }
 
+// releaseDispatchNotFoundBackoff bounds how long an exact-run read keeps
+// retrying a 404: GitHub may not have indexed a brand-new run id yet. The
+// steps sum to 60s.
+var releaseDispatchNotFoundBackoff = []time.Duration{
+	2 * time.Second,
+	4 * time.Second,
+	8 * time.Second,
+	16 * time.Second,
+	30 * time.Second,
+}
+
+// releaseDispatchViewRun reads the exact run, retrying only 404 responses
+// with bounded backoff. Any other error returns immediately.
+func releaseDispatchViewRun(runID int64) (string, error) {
+	args := []string{"run", "view", strconv.FormatInt(runID, 10), "--json", "databaseId,url,status,conclusion"}
+	out, err := releaseDispatchRun("gh", args...)
+	for _, step := range releaseDispatchNotFoundBackoff {
+		if err == nil || !releaseDispatchIsNotFound(out, err) {
+			break
+		}
+		releaseDispatchSleep(step)
+		out, err = releaseDispatchRun("gh", args...)
+	}
+	return out, err
+}
+
+func releaseDispatchIsNotFound(out string, err error) bool {
+	text := out + " " + err.Error()
+	return strings.Contains(text, "HTTP 404") || strings.Contains(text, "Not Found")
+}
+
 func waitReleaseDispatch(result *releaseDispatchResult, timeout time.Duration) error {
 	deadline := releaseDispatchNow().Add(timeout)
 	for {
-		out, err := releaseDispatchRun("gh", "run", "view", strconv.FormatInt(result.RunID, 10), "--json", "databaseId,url,status,conclusion")
+		out, err := releaseDispatchViewRun(result.RunID)
 		if err != nil {
 			result.Verdict = "github_refused"
 			return fmt.Errorf("read exact run %d: %w: %s", result.RunID, err, strings.TrimSpace(out))

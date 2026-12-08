@@ -273,3 +273,114 @@ func TestReleaseDispatchWaitReportsCancellation(t *testing.T) {
 		t.Fatalf("result=%+v", got)
 	}
 }
+
+func TestReleaseDispatchWaitRetriesExactRunNotFoundThenPasses(t *testing.T) {
+	oldRun, oldSleep := releaseDispatchRun, releaseDispatchSleep
+	t.Cleanup(func() { releaseDispatchRun, releaseDispatchSleep = oldRun, oldSleep })
+	var sleeps []time.Duration
+	releaseDispatchSleep = func(d time.Duration) { sleeps = append(sleeps, d) }
+	views := 0
+	releaseDispatchRun = func(_ string, args ...string) (string, error) {
+		switch args[0] {
+		case "api":
+			return `{"workflow_run_id":55,"run_url":"api","html_url":"https://github.test/actions/runs/55"}`, nil
+		case "repo":
+			return "", nil
+		case "run":
+			views++
+			if views <= 2 {
+				return "HTTP 404: Not Found (https://api.github.test/repos/acme/fak/actions/runs/55)", errors.New("exit status 1")
+			}
+			return `{"databaseId":55,"url":"https://github.test/actions/runs/55","status":"completed","conclusion":"success"}`, nil
+		}
+		return "", nil
+	}
+
+	var out, errb bytes.Buffer
+	if code := runReleaseDispatch(&out, &errb, []string{"--execute", "--wait", "--json"}); code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, errb.String())
+	}
+	var got releaseDispatchResult
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if !got.OK || got.RunID != 55 || got.Verdict != "passed" {
+		t.Fatalf("result=%+v", got)
+	}
+	if !reflect.DeepEqual(sleeps, []time.Duration{2 * time.Second, 4 * time.Second}) {
+		t.Fatalf("sleeps=%v want 2s then 4s", sleeps)
+	}
+}
+
+func TestReleaseDispatchWaitGivesUpAfterBoundedNotFoundBackoff(t *testing.T) {
+	oldRun, oldSleep := releaseDispatchRun, releaseDispatchSleep
+	t.Cleanup(func() { releaseDispatchRun, releaseDispatchSleep = oldRun, oldSleep })
+	var total time.Duration
+	releaseDispatchSleep = func(d time.Duration) { total += d }
+	views := 0
+	releaseDispatchRun = func(_ string, args ...string) (string, error) {
+		switch args[0] {
+		case "api":
+			return `{"workflow_run_id":56,"run_url":"api","html_url":"https://github.test/actions/runs/56"}`, nil
+		case "repo":
+			return "", nil
+		case "run":
+			views++
+			return "HTTP 404: Not Found", errors.New("exit status 1")
+		}
+		return "", nil
+	}
+
+	var out, errb bytes.Buffer
+	if code := runReleaseDispatch(&out, &errb, []string{"--execute", "--wait", "--json"}); code != 1 {
+		t.Fatalf("code=%d stderr=%s", code, errb.String())
+	}
+	var got releaseDispatchResult
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.OK || got.Verdict != "github_refused" {
+		t.Fatalf("result=%+v", got)
+	}
+	if total <= 0 || total > 60*time.Second {
+		t.Fatalf("total backoff=%s want >0 and <=60s", total)
+	}
+	if views != 6 {
+		t.Fatalf("exact-run reads=%d want 1 initial + 5 backoff retries", views)
+	}
+}
+
+func TestReleaseDispatchWaitDoesNotRetryNonNotFoundRunErrors(t *testing.T) {
+	oldRun, oldSleep := releaseDispatchRun, releaseDispatchSleep
+	t.Cleanup(func() { releaseDispatchRun, releaseDispatchSleep = oldRun, oldSleep })
+	slept := false
+	releaseDispatchSleep = func(time.Duration) { slept = true }
+	views := 0
+	releaseDispatchRun = func(_ string, args ...string) (string, error) {
+		switch args[0] {
+		case "api":
+			return `{"workflow_run_id":57,"run_url":"api","html_url":"https://github.test/actions/runs/57"}`, nil
+		case "repo":
+			return "", nil
+		case "run":
+			views++
+			return "HTTP 500: Internal Server Error", errors.New("exit status 1")
+		}
+		return "", nil
+	}
+
+	var out, errb bytes.Buffer
+	if code := runReleaseDispatch(&out, &errb, []string{"--execute", "--wait", "--json"}); code != 1 {
+		t.Fatalf("code=%d stderr=%s", code, errb.String())
+	}
+	var got releaseDispatchResult
+	if err := json.Unmarshal(out.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.OK || got.Verdict != "github_refused" {
+		t.Fatalf("result=%+v", got)
+	}
+	if views != 1 || slept {
+		t.Fatalf("views=%d slept=%v want exactly one read and no backoff", views, slept)
+	}
+}
