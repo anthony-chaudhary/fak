@@ -5586,7 +5586,7 @@ New dated notes go under [`docs/notes/`](https://github.com/anthony-chaudhary/fa
 
 
 - [README](https://github.com/anthony-chaudhary/fak/blob/main/README.md) — what fak is and why, in one read.
-- [Canonical Agent UI (`rust/fak-agent-ui`)](rust/fak-agent-ui/README.md) — pure-Rust Swarm-default Web/TUI UI (`http://127.0.0.1:7788`) with automatic live router discovery (`--backend auto` default).
+- [Canonical Agent UI (`rust/fak-agent-ui`)](https://github.com/anthony-chaudhary/fak/blob/main/rust/fak-agent-ui/README.md) — pure-Rust Swarm-default Web/TUI UI (`http://127.0.0.1:7788`) with automatic live router discovery (`--backend auto` default).
 - [START-HERE](https://github.com/anthony-chaudhary/fak/blob/main/START-HERE.md) — the job-to-authority route map: pick the task you have now and get one destination and one next action.
 - [Getting started](https://github.com/anthony-chaudhary/fak/blob/main/GETTING-STARTED.md) — choose install, deterministic proof, or production setup with prerequisites and a first check.
 - [Install fak](https://github.com/anthony-chaudhary/fak/blob/main/INSTALL.md) — external-adopter paths for a verified release binary, manual archive, Docker image, or source build, followed by the first-session tutorial.
@@ -13661,7 +13661,7 @@ services:
 ```
 
 The k8s equivalent is a `Deployment` with the same env + a `PersistentVolumeClaim` mounted
-at `/audit`; reuse the base and probe wiring in [`deploy/k8s/README.md`](../deploy/k8s/README.md)
+at `/audit`; reuse the base and probe wiring in [`deploy/k8s/README.md`](https://github.com/anthony-chaudhary/fak/blob/main/deploy/k8s/README.md)
 (`/healthz` is the readiness probe) and swap the `serve` command for the `guard` entrypoint
 above.
 

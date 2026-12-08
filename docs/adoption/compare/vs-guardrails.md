@@ -85,8 +85,11 @@ not replace it.
 
 ## Where they overlap
 
-There is one honest overlap. NeMo Guardrails has flow-level controls that may constrain which
-actions a flow is allowed to invoke (the flow-control claim is not checked against a specific NeMo docs section; the only NeMo source cited for this audit is the Basis line of the NeMo entry above; corrected 2026-12-07), which sounds like fak's capability gate. And fak ships
+There is one honest overlap. NeMo Guardrails has execution rails that validate and control
+custom actions or tools, including their inputs and outputs (NeMo Guardrails docs, architecture
+overview, "Request Flow" section; corrected 2026-12-07). The page does not say outright that a
+rail blocks a flow from invoking a given action, so reading that as an action constraint is an
+inference from "control", and it sounds like fak's capability gate. And fak ships
 a result detector that classifies tool output, which sounds like a guardrails validator. So
 the surfaces touch at two points: action-constraint and content-classification. The
 difference is which side owns the guarantee. NeMo's action constraint is expressed in a
