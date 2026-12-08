@@ -481,6 +481,34 @@ jobs:
             exit 1
           fi
 
+      - name: Dispatch tag-triggered artifact workflows
+        # A GITHUB_TOKEN push does not start `push: tags` workflows, so the cut tag never
+        # triggers release-artifacts/cuda/vulkan/helm. workflow_dispatch IS allowed from
+        # GITHUB_TOKEN (see the ci-fast dispatch above), so dispatch them explicitly for
+        # the freshly published tag. Skipped on dry runs: this step only runs after a
+        # successful cut, tag, and publish, which a dry run never reaches.
+        id: dispatch_artifacts
+        if: >-
+          steps.cut.outputs.sha != '' &&
+          steps.tag.outcome == 'success' &&
+          steps.publish.outcome == 'success' &&
+          inputs.dry_run != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ steps.cut.outputs.version }}
+        run: |
+          set -euo pipefail
+          tag="v${RELEASE_VERSION}"
+          gh workflow run release-artifacts.yml --ref "$tag" -f tag="$tag"
+          gh workflow run release-cuda.yml --ref "$tag" -f tag="$tag" -f publish=true
+          gh workflow run release-vulkan.yml --ref "$tag" -f tag="$tag" -f publish=true
+          gh workflow run release-helm.yml --ref "$tag" -f tag="$tag"
+          {
+            echo "## Dispatched tag-triggered artifact workflows"
+            echo ""
+            echo "Dispatched release-artifacts, release-cuda, release-vulkan, and release-helm for \`$tag\`."
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Release release lock with auditable receipt
         if: always() && steps.release_lock.outputs.acquired == 'true'
         run: |

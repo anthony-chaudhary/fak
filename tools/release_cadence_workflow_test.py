@@ -131,6 +131,26 @@ class ReleaseCadenceWorkflowTest(unittest.TestCase):
         # The dispatch and tag contracts are owned by release_dispatch_test.go and release_tag.py.
         self.assertIn("gh workflow run ci-fast.yml --ref main -f intent=release", text)
 
+    def test_cadence_dispatches_tag_triggered_artifact_workflows(self) -> None:
+        # A GITHUB_TOKEN tag push starts no `push: tags` workflow, so the cadence must
+        # dispatch the four artifact workflows itself, only after a successful
+        # cut + tag + publish, and never on a dry run.
+        text = WORKFLOW.read_text(encoding="utf-8")
+        dispatch = text.split("      - name: Dispatch tag-triggered artifact workflows\n", 1)[1]
+        dispatch = dispatch.split("      - name: Release release lock", 1)[0]
+        self.assertIn("steps.publish.outcome == 'success'", dispatch)
+        self.assertIn("steps.tag.outcome == 'success'", dispatch)
+        self.assertIn("inputs.dry_run != true", dispatch)
+        self.assertIn("gh workflow run release-artifacts.yml --ref \"$tag\" -f tag=\"$tag\"", dispatch)
+        self.assertIn("gh workflow run release-cuda.yml --ref \"$tag\" -f tag=\"$tag\" -f publish=true", dispatch)
+        self.assertIn("gh workflow run release-vulkan.yml --ref \"$tag\" -f tag=\"$tag\" -f publish=true", dispatch)
+        self.assertIn("gh workflow run release-helm.yml --ref \"$tag\" -f tag=\"$tag\"", dispatch)
+        # Dispatch must follow the publish step, not precede it.
+        self.assertLess(text.index("      - name: GitHub release\n"), text.index("      - name: Dispatch tag-triggered artifact workflows\n"))
+        # Dispatch is a workflow_dispatch from GITHUB_TOKEN, which needs actions: write on the job.
+        cadence = text.split("\njobs:\n", 1)[1]
+        self.assertIn("\n      actions: write\n", cadence)
+
     def test_workflow_does_not_bypass_tag_helper(self) -> None:
         text = WORKFLOW.read_text(encoding="utf-8")
         self.assertNotIn("git push --tags", text)
