@@ -5,7 +5,7 @@ description: "Five model-agnostic fleet benchmarks you can reproduce in minutes 
 
 # The fak Fleet Benchmark Suite — explore it yourself
 
-The fak Fleet Benchmark Suite is five model-agnostic kernel demos — `fanbench`, `fleetbench`, `fak turntax`, `radixbench`, and `ctxdemo` — that you reproduce in minutes with `go run`, with no model weights, no GPU, and no API key. Each drives the real `fak` kernel and reads its own counters, so the headline numbers are deterministic and seeded down to a fixed `(profile, grid, trials, seed)`. They measure an axis orthogonal to raw throughput: how much redundant work a fleet of agents can safely delete through cross-agent cache reuse, turn-tax elimination, and shared-prefix fan-out. Every figure is graded against the best already-shipped baseline and keeps measured kernel events strictly apart from modeled cost economics — any `naive`/`cold` multiple is labeled as such, never as a SOTA win.
+The fak Fleet Benchmark Suite is five model-agnostic kernel demos — `fanbench`, `fleetbench`, `fak turntax`, `radixbench`, and `ctxdemo` — that you reproduce in minutes with `go run`, with no model weights, no GPU, and no API key. Each drives the real `fak` kernel and reads its own counters, so the headline numbers are deterministic and seeded down to a fixed `(profile, grid, trials, seed)`. They measure an axis orthogonal to raw throughput: how much redundant work a fleet of agents can safely delete through cross-agent cache reuse, turn-tax elimination, and shared-prefix fan-out. Figures are tagged by baseline and keep measured kernel events apart from modeled cost economics: `naive` or `cold` multiples are labeled as such, and modeled figures (cache pricing, the 4,149 / 57 critical-path turn ratio) are never presented as measured or as a win over a shipped baseline (corrected 2026-12-07: the 72.8 figure is a modeled turn count, not graded against a shipped baseline).
 
 > **What this page is.** A single place to *run* the five benchmarks that show what
 > `fak` buys a **fleet** of agents — cross-agent cache reuse, turn-tax elimination, and
@@ -34,17 +34,16 @@ you). Both are shown — never just the flattering one.
 
 | Demo | Headline result | The honest baseline (read this) |
 |---|---|---|
-| **`fanbench` fan-out, N=1024** | **1,005** sibling-only tool-result saves · **61.7%** of the multi-agent token tax clawed back · **72.8×** parallel critical-path speedup | The cross-agent dedup is measured *on top of* a warm per-agent prompt cache. The `61.7%` is modeled cache economics (saturates there); the `72.8×` is latency that saturates past N≈256 as the fold dominates. |
-| **`fanrun` LIVE fan-out, N=1024** | **1,024** real agent sessions complete one goal in **364 ms** (no GPU, no model) · **3,069** real cross-agent vDSO dedup hits · **`vdso_fills` flat at 3 for every N** | The MEASURED capstone: real `agent.RunArm` loops, not a synthetic stream. **Serial** (the world-version is process-global), so the number is *not* a parallel rate and it does **not** claim fanbench's 72.8×. The win is prefill elision + real dedup — a *per-agent* cache would fill 3·N; cross-agent fills **3**. |
-| **`fleetbench` 50×50 corner** | deletes **2,344 / 2,500** tool calls · **+370** cross-agent turns over isolated worlds | The `+370` cross-uplift is the real fleet-only win (a measured tier-2 vDSO path-swap); it is **read-fleet only** — even a ~1% write rate flips it negative under the coarse eraser. |
-| **`fak turntax` airline / happy** | **9** turns saved on airline (forced 5 + elision 4) · **0** on the clean control · safety floor: injections **1→0**, destructive **1→0** | The 9 is a *cache-favorable slice* (~64% addressable), **not** the ~0.7% real-world rate; turn-savings are **self-host-only**. The **safety floor** is the moat — engine-agnostic, on a separate axis. |
-| **`radixbench`** | **77–88%** cache hit across workloads · agents: FCFS **62.1% → 86.7%** cache-aware · policy-evict freed 8 tokens, kept the sibling | Hit rate is hardware-/model-independent, so fak-on-CPU vs SGLang-on-GPU is a fair axis; `86.7%` is inside SGLang's published 50–99% band. The token-speedup is vs a *cold* baseline. |
-| **`ctxdemo` fleet-5×50** | **1.26M** cold tokens → **35,495** with fak (**35.5×** vs cold) | The 35.5× is vs the cold no-cache *reference*. Against the honest serving baseline (warm per-agent KV) the win is **1.1×** — both printed side by side. |
+| **`fanbench` fan-out, N=1024** | **1,005** sibling-only tool-result saves (fak shared vs isolated, synthetic research-goal profile, 16 trials; corrected 2026-12-07: the magnitude depends on profile parameters) · **61.7%** of the multi-agent token tax clawed back · **72.8** modeled critical-path turn ratio (4,149 total turns over 57 critical-path turns, `experiments/fanout/fanbench-research.csv` N=1024 row; synthetic model, not wall-clock) | The cross-agent dedup is measured *on top of* a warm per-agent prompt cache. The `61.7%` is modeled cache economics (saturates there); the `72.8` is a modeled turn count, not latency (corrected 2026-12-07), and it saturates past N≈256 as the fold dominates. |
+| **`fanrun` fan-out, N=1024 (single trial)** | **1,024** agent sessions complete one goal in **364 ms** serial wall-clock (one trial, deterministic offline planner, no GPU, no model) · **3,069** real cross-agent vDSO dedup hits · **`vdso_fills` flat at 3 for every N** | Real `agent.RunArm` loops, one trial (corrected 2026-12-07: 'LIVE' and 'MEASURED capstone' overstated a single offline-planner run). **Serial** (the world-version is process-global), so the number is *not* a parallel rate and it does **not** claim the fanbench 72.8 ratio. The win is prefill elision + real dedup — a *per-agent* cache would fill 3·N (3,072 at N=1024, derived, not a measured arm); cross-agent fills **3**. |
+| **`fleetbench` 50×50 corner** | deletes **2,344 / 2,500** tool calls · **+370** cross-agent tool round-trips (not reasoning turns) over isolated worlds | The `+370` cross-uplift is a fak shared-vs-isolated ablation in a read-only synthetic fleet (corrected 2026-12-07: from the 64-trial table, 2,344 shared vs 1,973 isolated saved calls; the printed 1,974 block is from a 24-trial run and its raw per-cell JSON is not checked in); it is **read-fleet only** — even a ~1% write rate flips it negative under the coarse eraser. |
+| **`fak turntax` airline / happy** | **9** turns saved on airline (forced 5 + elision 4) · **0** on the clean control · safety floor (scripted 14-call trace; counterfactual replay, not a live engine run; corrected 2026-12-07): injections **1→0**, destructive **1→0** | The 9 is a *cache-favorable slice* (~64% addressable), **not** the ~0.7% real-world rate; turn-savings are **self-host-only**. The **safety floor** is the moat — engine-agnostic, on a separate axis. |
+| **`radixbench`** | **77–88%** cache hit across workloads · agents: FCFS **62.1% → 86.7%** cache-aware · policy-evict freed 8 tokens, kept the sibling | Hit rate on the agents workload is 86.7% (fak, CPU, synthetic shapes), inside the 50–99% band SGLang's published results report; SGLang was not run on these workloads, so this is a hit-rate match, not a throughput or wall-clock comparison (corrected 2026-12-07). The token-speedup is vs a *cold* baseline. |
+| **`ctxdemo` fleet-5×50** | **1.26M** cold tokens → **35,495** with fak (**35.5** = 1.26M ÷ 35,495 vs cold) | The 35.5 figure (1,259,857 → 35,495 tokens) is vs the cold no-cache *reference* (analytic token accounting). Against an in-house warm per-agent-KV accounting arm (39,591 → 35,495 tokens) the ratio is 1.1; both arms are computed by `prefillTokens()`, not a tuned-engine run (corrected 2026-12-07). |
 
 > **One framing law for the whole suite.** Compare against the **best already-shipped
 > baseline**, state the absolute number, and mark every `naive`/`cold` multiple so it can
-> never read as a SOTA win. `fak` does **not** beat vLLM / SGLang / llama.cpp on raw
-> tokens-per-second and never claims to — see
+> never read as a SOTA win. `fak` does **not** claim a raw tokens-per-second win over vLLM or SGLang (neither was run same-host here). The 2026-12-07 Inkling-2-Mini llama.cpp comparison has no committed raw and is not cited here, so no llama.cpp prefill or decode ordering is claimed (corrected 2026-12-07) — see
 > [one binary is the whole surface](one-binary-one-surface.md). What these benchmarks
 > measure is the orthogonal axis: *how much redundant work a fleet's kernel can delete,
 > exactly and safely.*
@@ -106,9 +105,9 @@ go run ./cmd/fanbench -agent-max 1024 -grid log
 
 | N | calls | shared | isolated (warm) | **cross** | tax clawed back | parallel speedup |
 |---:|---:|---:|---:|---:|---:|---:|
-| 256 | 1,028 | 785 | 536 | 255 | 61.7% | 57.7× |
-| 512 | 2,052 | 1,569 | 1,069 | 483 | 61.7% | 66.9× |
-| **1024** | **4,100** | **3,155** | **2,152** | **1,005** | **61.7%** | **72.8×** |
+| 256 | 1,028 | 785 | 536 | 251 | 61.7% | 57.7 (1,038 ÷ 18 turns) |
+| 512 | 2,052 | 1,572 | 1,069 | 503 | 61.7% | 66.9 (2,075 ÷ 31 turns) |
+| **1024** | **4,100** | **3,155** | **2,152** | **1,005** | **61.7%** | **72.8** (4,149 ÷ 57 turns) |
 
 At N=1024 the interleaved fan-out deletes **3,155 of 4,100 calls (77%)**, of which **+1,005
 is the cross-agent bonus** the same sub-agents run solo could not get.
@@ -148,7 +147,7 @@ go run ./cmd/fleetbench -agents 50 -turns 50 -trials 24 -profile read-heavy -gra
 ```
 
 ```
-T=50 A=50  calls=2500  shared=2344  isolated=1974(warm)  cross=370
+T=50 A=50  calls=2500  shared=2344  isolated=1974(warm)  cross=370  # 24-trial run; the 64-trial table reports isolated=1,973 (corrected 2026-12-07)
 tokens_saved_shared=3,094,080   $12.66 saved (shared)
 ```
 
@@ -164,7 +163,7 @@ over isolated (warm per-agent KV) worlds. Run it without `-agents/-turns` to swe
   *not* 370 saved model *reasoning* turns.
 - **Read-fleet only.** Under the coarse v0.1 (`global`) eraser a **~1% write rate flips
   sharing from a big win to a net loss**, because one write bumps the whole world version.
-  The finer **`resource`** eraser keeps 97% of the no-write uplift even at a 1% write rate —
+  The finer **`resource`** eraser keeps 97% of the no-write uplift even at a 1% write rate (A=50, T=30 sweep: 313 of 323 calls; corrected 2026-12-07: A/T scope stated) —
   hence `-granularity resource` above. Sweep `-granularity global|namespace|resource` to see
   the crossover move.
 - Unlike the in-tensor KV story, this is **harness-level result caching**, so it is
@@ -212,7 +211,7 @@ the win to grammar-only 2), and it equals the live `Counters.VDSOHits` — not a
 - The efficiency win is **self-host / provider-ships regime only**; an **API consumer gets
   the safety floor and none of the turn-savings.** No single lever is novel (grammar repair,
   TVCache-style dedup, prompt caching are all established) — the only novelty is the
-  in-syscall assembly. The right serving baseline is **~2–2.5× vs tuned SGLang**, not 5–15×.
+  in-syscall assembly. The serving-win vs a tuned SGLang + harness baseline is an unmeasured estimate (about 2 to 2.5 in an archived 2026-06-16 brainstorm marked [estimate]; no tuned-SGLang run in this repo backs it; corrected 2026-12-07).
 - The safety floor is reported on a **deliberately separate axis** and never folded into the
   turn count. (Add `--breakeven` to price the ~0.7% real rate: 0.33 turns/session.)
 
@@ -238,7 +237,7 @@ thrashes away — exactly the fleet-scheduling lever that turns shared prefixes 
 go run ./cmd/radixbench -scale 1
 ```
 
-| Workload | reqs | cache hit | cross-subtree reuse | bounded sched (FCFS → cache-aware) |
+| Workload | reqs | cache hit | cross-subtree reuse vs fak's own declared-prefix path (corrected 2026-12-07) | bounded sched (FCFS → cache-aware) |
 |---|---:|---:|---:|---|
 | few-shot | 16 | 88.2% | 1.00× | 88.2% → 88.2% (100% of optimal) |
 | multi-turn-chat | 8 | 79.5% | 2.50× | 79.5% → 79.5% |
@@ -324,13 +323,11 @@ Every number on this page obeys the same rules, enforced in CI and in the per-de
 
 - **The baseline is a warm cache, not a straw man.** The fak-only win is the *cross-agent*
   reuse on top of an already-warm per-agent KV cache (what a tuned vLLM / SGLang / provider
-  stack gives you). The big multiples (`35.5×`, `72.8×`, the cold-baseline token speedups)
-  are vs a *naive / cold* reference and are always labeled as such.
+  stack gives you). The large figures are each labeled by baseline: `35.5` (1,259,857 ÷ 35,495 tokens) is against a cold no-cache reference, and the 72.8 figure is a modeled critical-path turn ratio, not a comparison to a cold or serving baseline (corrected 2026-12-07).
 - **Measured vs modeled is never blended.** Kernel events (dedup, hit rate, turn levers,
   the safety floor) are measured path-swaps with zero-valued anti-inflation controls; only
   the per-turn *price* and the prompt-cache *economics* are modeled, with every knob a flag.
-- **`fak` does not race tokens-per-second.** vLLM / SGLang / llama.cpp win raw throughput
-  and front-of-prompt prefix reuse; `fak` owns the governance + reuse-exactness band. See
+- **`fak` does not race tokens-per-second on every workload.** Raw throughput is regime-dependent: no llama.cpp throughput ordering is claimed (the 2026-12-07 Inkling-2-Mini comparison has no committed raw); vLLM and SGLang throughput were not measured same-host here. `fak` owns the governance + reuse-exactness band. See
   [one binary is the whole surface](one-binary-one-surface.md).
 - **The safety floor is engine-agnostic and on its own axis** — it never inflates an
   efficiency number, and it holds on a frontier API you do not own.

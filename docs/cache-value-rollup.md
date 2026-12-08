@@ -60,8 +60,11 @@ long-horizon guard use has cumulative counters:
   **split by owner** — `avoided=$X (provider $P + fak $F)`. Provider = read rebate net of
   the cache-write premium (OBSERVED/provider-relayed); fak = the compaction saving fak
   authored (WITNESSED shed, dollar value projected). The blended total stays their exact
-  sum, so percent reduction is unchanged. Today fak's slice is $0 — that is the honest
-  state, shown explicitly rather than blended away. Dollar rows remain dollar-blind when no
+  sum, so percent reduction is unchanged. The fak slice is shown explicitly rather than
+  blended away (corrected 2026-12-07: the `$0` statement was wrong. In the savings
+  ledger `docs/nightrun/cache-savings.jsonl`, 607 non-zero `compaction_shed` rows dated
+  2026-07-04 to 2026-07-11 sum to about $3,177.64 at projected list-price equivalent,
+  while provider-side rows give $10,904.22 (rebate net of write premium; the `net_usd` sum is $6,867.69). Dollar rows remain dollar-blind when no
   trusted price is present.
 - **Run-rate + projection** (long-horizon lens): the cumulative avoided dollars and saved
   token-equivalent normalized into `$/day`, `$/week`, and a straight-line `30d`/`90d`
@@ -222,15 +225,15 @@ not be re-derived. Run the verb against your own ledger and read the columns it 
 | `reuse-tok%` | the cluster's share of all reused tokens — the column that shows a rare shape carrying most of the reuse |
 | `by session_type` | attribution back to the front door (`guard` / `serve` / `run`), so a shape stays traceable to where it came from |
 
-## MacBook Many-Agent Shared-Prefix Projection (Apple Silicon Metal, `[MODELED]` / `[SIMULATED]`)
+## laptop Many-Agent Shared-Prefix Projection (unified-memory Metal, `[MODELED]` / `[SIMULATED]`)
 
-The cache-value roll-up tracks local hardware where unified memory is the binding constraint as well as datacenter servers. Fulfilling child #4 (issue [#3813](https://github.com/anthony-chaudhary/fak/issues/3813)) and child #6 (issue [#3815](https://github.com/anthony-chaudhary/fak/issues/3815)) of epic [#3809](https://github.com/anthony-chaudhary/fak/issues/3809), this section records **`[MODELED]` / `[SIMULATED]`** shared-prefix KV cache reuse and unified-memory density projections calibrated for Apple Silicon Metal (`node-macos-a`, Apple M3 Pro 36GB, macOS Darwin arm64; `DefaultManyAgentProvenance = "MODELED"`, `IsPhysicalSilicon = false` in `cmd/fak/macbench_manyagent.go`; physical multi-agent silicon campaign pending per [`BENCHMARK-AUTHORITY.md`](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md)).
+The cache-value roll-up tracks local hardware where unified memory is the binding constraint as well as datacenter servers. Fulfilling child #4 (issue [#3813](https://github.com/anthony-chaudhary/fak/issues/3813)) and child #6 (issue [#3815](https://github.com/anthony-chaudhary/fak/issues/3815)) of epic [#3809](https://github.com/anthony-chaudhary/fak/issues/3809), this section records **`[MODELED]` / `[SIMULATED]`** shared-prefix KV cache reuse and unified-memory density projections calibrated for unified-memory Metal (`node-macos-a`, Apple laptop 36GB, macOS Darwin arm64; `DefaultManyAgentProvenance = "MODELED"`, `IsPhysicalSilicon = false` in `cmd/fak/macbench_manyagent.go`; physical multi-agent silicon campaign pending per [`BENCHMARK-AUTHORITY.md`](https://github.com/anthony-chaudhary/fak/blob/main/BENCHMARK-AUTHORITY.md)).
 
 ### Resolved Model Pick: Qwen2.5-7B Q8 (Many-Agent Cache Economics)
 
 For single-stream interactive coding on a laptop, earlier exploratory work used Qwen3.6-27B. For many-agent concurrency where multiple parallel worker loops run simultaneously (investigation, implementation, test execution, and review), the implicit 27B assumption is superseded by **Qwen2.5-7B Q8** (promoted in child #1, [docs/notes/MAC-MANYAGENT-MODEL-SELECTION-2026-07-13.md](notes/MAC-MANYAGENT-MODEL-SELECTION-2026-07-13.md)):
 
-1. **Why Qwen2.5-7B Q8:** A 27B model's fixed weight tax (~17 GB at Q4_K, >28 GB at Q8) consumes the majority of MacBook unified memory before the first agent boots, leaving little headroom for concurrent agent KV contexts. Qwen2.5-7B Q8 requires only ~7.5 GB for weights, features a Grouped-Query Attention (GQA) geometry (28 layers, 4 KV heads, head_dim 128) that keeps KV cache footprint small (~56 KB per token in fp16), and clears the dos-refereed agentic capability floor (#3812 / `internal/conceptbench`, composite 0.87, zero unwitnessed claims).
+1. **Why Qwen2.5-7B Q8:** A 27B model's fixed weight tax (~17 GB at Q4_K, >28 GB at Q8) consumes the majority of laptop unified memory before the first agent boots, leaving little headroom for concurrent agent KV contexts. Qwen2.5-7B Q8 requires only ~7.5 GB for weights, features a Grouped-Query Attention (GQA) geometry (28 layers, 4 KV heads, head_dim 128) that keeps KV cache footprint small (~56 KB per token in fp16), and clears the dos-refereed agentic capability floor (#3812 / `internal/conceptbench`, composite 0.87, zero unwitnessed claims).
 2. **Selection Reason:** The model pick is driven by many-agent cache economics rather than single-stream tokens/sec leaderboard speed.
 3. **Unblended Serving-Speed Fence (#2691 / #2723):** Single-stream serving speed (prefill latency and decode throughput) is tracked under issue [#2691](https://github.com/anthony-chaudhary/fak/issues/2691) (the Mac humility fence) and issue [#2723](https://github.com/anthony-chaudhary/fak/issues/2723) (the head-to-head fak vs llama.cpp vs MLX benchmark comparator). This cache-value track does not claim single-stream speedups or confuse serving throughput with cache economics; it models the Track-1 KV reuse and memory density gains expected from fak's in-kernel shared prefix table under concurrency.
 
@@ -252,10 +255,10 @@ From child #4 ([docs/notes/MAC-MANYAGENT-CACHE-VALUE-2026-09-03.md](notes/MAC-MA
 | K = 16 | Cache OFF | 69,632 | 0 | 69,632 | 0.0% | 1850.0 | 26.67 | 0.6 |
 
 Key modeled outcomes at $K=16$ concurrency (`[MODELED]` / `[SIMULATED]`, not yet executed end-to-end on silicon):
-- **Modeled Reused Tokens:** 61,440 tokens reused out of 69,632 prompt tokens (88.23% modeled reuse ratio, yielding an 88.2% prefill compute reduction).
-- **Modeled Latency Stability:** Projected TTFT p50 stays flat at 180.0 ms across $K=1..16$ under Cache ON, versus 1,850.0 ms under Cache OFF (10.28x projected speedup).
-- **Modeled Memory Density:** 2.1 agents / GB (7.62 GB for 16 agents) under Cache ON versus 0.6 agents / GB (26.67 GB) under Cache OFF, a 3.5x modeled density gain.
-- **Modeled Headroom:** On a 36 GB MacBook Pro (~26 GB budget for serving), the model projects up to 54 concurrent agents under Cache ON versus 15 under Cache OFF.
+- **Modeled Reused Tokens:** [MODELED, assumes perfect prefix sharing, not run on Metal] 61,440 of 69,632 prompt tokens reused (88.23% modeled reuse ratio, leaving 8,192 computed). These are typed table values under that reuse rule, not a measurement (corrected 2026-12-07).
+- **Modeled Latency Stability:** [MODELED, hand-set inputs, not run on Metal] Projected TTFT p50 is 180.0 ms under Cache ON versus 1,850.0 ms under Cache OFF at K=16. Both values are literals in `internal/cachevaluereport/mac_manyagent_test.go`; no run produced these cells (corrected 2026-12-07).
+- **Modeled Memory Density:** [MODELED, typed inputs] 2.1 agents / GB (7.62 GB for 16 agents) under Cache ON versus 0.6 agents / GB (26.67 GB) under Cache OFF. The 7.62 GB figure is a literal in `internal/cachevaluereport/mac_manyagent_test.go` with no committed derivation, so the ratio rests on assumed per-agent memory (corrected 2026-12-07).
+- **Modeled Headroom:** [MODELED] On a 36 GB laptop with an assumed 26 GB agent budget and the typed densities, the projection is about 54 Cache-ON agents versus 15 Cache-OFF. The 26 GB budget is an assumed literal, and swap and OOM were not simulated or measured (corrected 2026-12-07).
 
 ### Long-Horizon Many-Agent Spine Verification (K=4, Horizon H=20, `[MODELED]` / `[SIMULATED]`)
 
@@ -269,10 +272,10 @@ go run ./cmd/fak macbench many-agent -c 4 --json
 | Metric (`[MODELED]`) | Caching ON (`fak`) | Caching OFF (Stateless) | Modeled Impact |
 |---|---|---|---|
 | Prefix Evaluations | 1 | 80 | Prefix prefilled once in the model |
-| Reused Tokens | 469,504 (97.0%) | 0 (0.0%) | >15x modeled compute reduction across turns |
-| Peak Memory | 21.69 GB | 24.69 GB | 3.0 GB modeled saving on unified memory |
-| Agents / GB | 0.18 | 0.16 | Higher modeled agent density per GB |
-| P50 TTFT | 12.6 ms | ~178,000 ms | [MODELED] flat latency vs queue stall (unmeasured on silicon) |
+| Reused Tokens | 469,504 (97.0%) | 0 (0.0%) | Computed prompt tokens: no committed raw for the 483,840 total or the 14,336 remainder (perfect prefix sharing assumed; corrected 2026-12-07: absolute counts replace the earlier multiplier) |
+| Peak Memory | no committed raw | no committed raw | [MODELED, Qwen3.8-27B spec] no committed raw for the K=4 cells; the earlier 21.69 GB vs 24.69 GB sample came from a superseded 64-layer KV formula with no recurrent state (corrected 2026-12-07) |
+| Agents / GB | no committed raw | no committed raw | [MODELED] no committed raw for the K=4 cells (corrected 2026-12-07: the earlier 0.18 vs 0.16 inherited the superseded memory figures) |
+| P50 TTFT | no committed raw | no committed raw | [MODELED, hand-set constants] not measured on silicon (corrected 2026-12-07: neither value has a committed raw) |
 
 ### Reproduce & Verification Seams
 
@@ -285,7 +288,10 @@ go run ./cmd/fak macbench many-agent -c 4 --json
   KV-prefix reuse over multi-turn sessions. It is not the vs-naive re-prefill multiple
   `1/(1-reuse)`. The honest single-session cache value is marginal over a tuned warm-KV
   server, approximately `1.0x`; the larger value can only come from cross-worker shared
-  prefix reuse.
+  prefix reuse. (corrected 2026-12-07: the ~1.0 figure is a fence string in
+  `internal/cachevalueledger`, not a measurement. The nearest measurement is WebVoyager
+  at 1 to 8 workers, about 1.0 to 1.10 against a tuned per-agent KV cache, in
+  `docs/faq/performance.md`. The exclusivity claim about cross-worker reuse is unmeasured.)
 - **WITNESSED vs OBSERVED.** WITNESSED means fak can read back the kernel ledger it wrote.
   OBSERVED means an external bill, provider metric, or operator surface reported the
   outcome. A card must label which one it is showing.
@@ -338,9 +344,13 @@ A cache-value card should be read top-down:
   **split provider vs fak**, a `$/day`+`$/week`+`30d`/`90d` run-rate (also split, marked
   `[PROVISIONAL]` under a three-day span), and context-extension tokens. With
   `--context-budget-tokens`, the extension line also shows percent of one session window
-  and window-equivalent. Read the provider/fak split before the headline: today every
-  avoided dollar is provider prompt-cache and fak's slice is `$0` — the split makes that
-  unmissable rather than crediting fak for the provider's cache.
+  and window-equivalent. Read the provider/fak split before the headline. In the
+  2026-07-01 to 2026-07-11 ledger, avoided dollars are provider prompt-cache (about
+  $10,904.22 (rebate net of write premium; `net_usd` sums to $6,867.69 over 922 rows), provider rows dated 2026-07-01 to 2026-07-11) plus fak-authored
+  compaction (about $3,177.64 at projected list-price equivalent, `compaction_shed`
+  rows dated 2026-07-04 to 2026-07-11; `docs/nightrun/cache-savings.jsonl`). The split keeps the two owners separate rather than
+  crediting fak for the provider's cache (corrected 2026-12-07: the earlier
+  "fak's slice is $0" statement contradicted the ledger rows).
 
 ## Reproduce
 
@@ -444,7 +454,7 @@ python tools/grafana/gen_dashboard.py     # regenerate the dashboard JSON after 
 - [GLM-5.2 fak-kernel cache value packet](benchmarks/GLM52-FAK-KERNEL-CACHE-VALUE-RESULTS.md)
   for the benchmark packet shape.
 - [Mac many-agent shared-prefix cache-value A/B](notes/MAC-MANYAGENT-CACHE-VALUE-2026-09-03.md)
-  for `[MODELED]` / `[SIMULATED]` projections calibrated for Apple Silicon Metal.
+  for `[MODELED]` / `[SIMULATED]` projections calibrated for unified-memory Metal.
 - [Mac many-agent spine quickstart](notes/MAC-MANYAGENT-SPINE-2026-09-03.md)
   for the runnable CLI spine.
 - [Mac many-agent model selection](notes/MAC-MANYAGENT-MODEL-SELECTION-2026-07-13.md)

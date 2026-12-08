@@ -8,9 +8,9 @@ description: "Explains the internal/compute HAL seam that lets fak's in-kernel f
 > **Status:** the seam is shipped and can carry **two real device backends** beside the
 > pure-Go CPU reference. `internal/compute` (the contract) registers `cpu-ref` (Reference),
 > plus `cuda` (Approx, `//go:build cuda`) and `vulkan` (Approx, `//go:build vulkan`) — each
-> proven on actual silicon: CUDA runs the in-kernel Llama decode on this box's RTX 4070
+> proven on actual silicon: CUDA runs the in-kernel Llama decode on this box's consumer CUDA GPU
 > (argmax-exact, logit cosine 1.0 — `../../GPU.md`) and Vulkan runs the full
-> SmolLM2-135M forward pass on a real AMD Radeon RX 7600 (argmax-exact, prefill cosine 1.0 —
+> SmolLM2-135M forward pass on a real AMD 8 GB Vulkan GPU (argmax-exact, prefill cosine 1.0 —
 > `../benchmarks/VULKAN-AMD-RESULTS.md`). The model package routes through the seam via
 > `Model.NewBackendSession(compute.Backend)`, and `TestHALSessionMatchesLegacyCPUReference`
 > proves the `cpu-ref` path is byte-identical to the legacy session path on a deterministic
@@ -210,7 +210,7 @@ design panel: the deferrals are deliberate, not forgotten.
   DeviceMemory}`; `Attention` lowers to FlashAttention; `Argmax` is a device reduction (4
   bytes out). *Lens verdict: **built and witnessed** — `internal/compute/cuda.go`
   (+`cuda_kernels.cu`, `//go:build cuda`) runs a real in-kernel Llama decode on this box's
-  RTX 4070, argmax-exact with logit cosine 1.0 vs cpu-ref (`TestHALDeviceForwardMatchesNative`;
+  consumer CUDA GPU, argmax-exact with logit cosine 1.0 vs cpu-ref (`TestHALDeviceForwardMatchesNative`;
   `../../GPU.md`). The shipped v1 advertises the `DeviceMemory` cap and a device-resident
   KV cache; the remaining `Async`/`FusedAttn`/`UploadDtype` caps above are the still-open
   optimization surface, not a correctness gap.*
@@ -220,9 +220,9 @@ design panel: the deferrals are deliberate, not forgotten.
   `Host`→`(nil,false)`, device-resident weights/KV, `Argmax` as a two-pass block reduction
   (4 bytes out), and a fused decode graph (RMSNorm+Q/K/V, RMSNorm+gate/up, FFN-tail, residual
   matmul-add, op-level Q8_0 GEMM). *Lens verdict: **built and witnessed on real AMD silicon**
-  — the full SmolLM2-135M forward pass on a Radeon RX 7600 is argmax-exact with prefill
+  — the full SmolLM2-135M forward pass on an 8 GB Vulkan GPU is argmax-exact with prefill
   cosine 1.0 across all 30 layers (`../benchmarks/VULKAN-AMD-RESULTS.md`, Rung 1). Throughput is
-  the honest open gap: ~9× behind llama.cpp CPU and climbing with each op-fusion (Rung 2),
+  the honest open gap: 2.5 tok/s against about 145 tok/s for llama.cpp CPU Q8_0 (fak runs f32, so precision confounds the pair), climbing as op-fusion lands (corrected 2026-12-07: the earlier ratio figure matched no raw artifact; the recorded Rung 2 pair is 2.5 vs about 145 tok/s),
   bounded by per-dispatch CPU/driver overhead, not numerics. This is the discrete-GPU lens
   made concrete on a card without CUDA.*
 - **Intel XPU / OneDNN (SYCL)** (Intel Arc discrete GPUs and Data-Center GPU Max XPUs —

@@ -22,7 +22,7 @@ Vulkan is fak's cross-vendor GPU backend, measured on AMD silicon; ROCm is its A
 
 > **Short answer.** Vulkan is a **cross-vendor standard** reached through a driver; ROCm is **one vendor's native stack**. Everything else — abstraction level, kernel language, code you must write, hardware you can tune for — follows from that sentence. In fak today, Vulkan is **shipped and measured on real AMD silicon** and ROCm is **shipped and correctness-witnessed on real AMD silicon once** — but never measured for speed, and not reproducible on a CPU-only host. So the honest comparison here is of *designs and evidence classes*, not of measured throughput.
 
-> **Evidence warning.** Vulkan has been measured on a real AMD Radeon RX 7600 (RDNA3 / gfx1102, 8 GB): full SmolLM2-135M forward pass, argmax-exact greedy decode, prefill-logit cosine = 1.0, and a decode rate ~60× slower than llama.cpp. ROCm has been **run on a real AMD GPU once** — `docs/tickets/native-rocm-backend/TICKET-01.md:64` records 2026-09-10, HIP 7.2, `gfx1151`, required-device tests passing without skips — but that run established **correctness, not speed**, and it is not reproducible on this dev host (no AMD GPU, no `hipcc`). Its device-architecture taxonomy is unit-witnessed on any host. **No ROCm throughput number was run, estimated, or fabricated.** There is therefore **no measured ROCm-vs-Vulkan throughput comparison on this page**, and every ROCm *performance* number below is labeled `declared, unmeasured`.
+> **Evidence warning.** Vulkan has been measured on a real AMD 8 GB Vulkan GPU (8 GB): full SmolLM2-135M forward pass, argmax-exact greedy decode, prefill-logit cosine = 1.0, and a decode rate of 2.54 tok/s (f32, 393.65 ms/token) against llama.cpp CPU Q8_0 at 144.6 tok/s (1 thread), a cross-precision, cross-device comparison that was not run side by side (corrected 2026-12-07: no llama.cpp Vulkan run exists on the card). ROCm has been **run on a real AMD GPU once** — `docs/tickets/native-rocm-backend/TICKET-01.md:64` records 2026-09-10, HIP 7.2, `gfx1151`, required-device tests passing without skips — but that run established **correctness, not speed**, and it is not reproducible on this dev host (no AMD GPU, no `hipcc`). Its device-architecture taxonomy is unit-witnessed on any host. **No ROCm throughput number was run, estimated, or fabricated.** There is therefore **no measured ROCm-vs-Vulkan throughput comparison on this page**, and every ROCm *performance* number below is labeled `declared, unmeasured`.
 
 ---
 
@@ -49,7 +49,7 @@ Each row is an axis; the "why" column is the part that matters, because the *wha
 | **Dispatch model** | Synchronous, one command buffer per op, serialized by `vulkanMu` (`internal/compute/vulkan.go:69`) | A single serialized HIP stream behind `rocmMu` (`internal/compute/rocm_backend.go:22`) | Both are single-stream first cuts — command-buffer model vs kernel-launch model. Neither is multi-stream or multi-queue yet. |
 | **Vendor-specific hardware access** | None: the API cannot expose what not every vendor has | Can expose AMD-specific features | `internal/compute/rocm_arch.go` models **wavefront width** — 64 lanes on GCN/CDNA, 32 on RDNA — and warns that picking the wrong family "silently mistunes occupancy and LDS" (`internal/compute/rocm_arch.go:27`). A cross-vendor API has no such knob. |
 | **Correctness class** | `Approx` (`internal/compute/vulkan.go:587`) | `Approx` (`internal/compute/rocm_backend.go:62`) | Both are graded against the `cpu-ref` `Reference` path: argmax held to EXACT, everything else to cosine plus a small max\|Δ\|. Neither is bit-exact. |
-| **Evidence class today** | **Measured on silicon** | **Correctness-witnessed on silicon once; no speed number** | The honest row. Vulkan has a full forward pass on a real RX 7600, with throughput. ROCm has a unit-tested arch table *and* a 2026-09-10 correctness run on a `gfx1151` part — but nothing that measures how fast it is. |
+| **Evidence class today** | **Measured on silicon** | **Correctness-witnessed on silicon once; no speed number** | The honest row. Vulkan has a full forward pass on a real 8 GB Vulkan GPU, with throughput. ROCm has a unit-tested arch table *and* a 2026-09-10 correctness run on a `gfx1151` part — but nothing that measures how fast it is. |
 
 The last row decides how you should read the other seven. Seven of these axes are *design* claims, and design claims are cheap. One is an *evidence* claim, and evidence is expensive.
 
@@ -59,11 +59,11 @@ The last row decides how you should read the other seven. Seven of these axes ar
 
 Because it is the shared enemy, and it is the reason ROCm exists at all.
 
-Vulkan's fak backend is synchronous: one command buffer per op, serialized by `vulkanMu` (`internal/compute/vulkan.go:69`). Every op pays a CPU → driver → GPU round trip. On the RX 7600 that round trip measures **~2 ms/op**, and it is *fixed per op* — not per byte, not per FLOP. A decode token is still roughly 17 dispatches per layer, so the tax is paid ~17 times per layer, every token.
+Vulkan's fak backend is synchronous: one command buffer per op, serialized by `vulkanMu` (`internal/compute/vulkan.go:69`). Every op pays a CPU → driver → GPU round trip. On the 8 GB Vulkan GPU that round trip is an estimate of **~2 ms/op** (corrected 2026-12-07: no committed per-op measurement; only the aggregate decode median is committed), and it is *fixed per op* — not per byte, not per FLOP. Before fusion a decode token issued roughly 17 dispatches per layer; the 2026-06-20 note counts about 7 per layer on the f32 path (`VULKAN-AMD-RESULTS.md:166`; corrected 2026-12-07: the 17 figure is superseded).
 
-This is why fak's Vulkan backend reaches **numerical parity** (argmax-exact, prefill cosine 1.0) and still runs **~60× slower than llama.cpp**. The numbers are not a numeric defect; they are a scheduling defect. The results doc records the diagnosis by elimination: command-buffer batching (record a whole token into one buffer, submit once) barely moved decode, and a shared-memory matmul shader did not move it either. When both obvious levers fail, the floor is the per-op CPU↔GPU overhead itself.
+This is why fak's Vulkan backend reaches **numerical parity** (argmax-exact, prefill cosine 1.0) and still decodes at 2.54 tok/s versus llama.cpp CPU Q8_0 at 144.6 tok/s (cross-precision, cross-device; corrected 2026-12-07: ratio recomputed from raw, confound stated). The numbers are not a numeric defect; the scheduling cause is the source's diagnosis by elimination, not a proven result. The results doc records the diagnosis by elimination: command-buffer batching (record a whole token into one buffer, submit once) barely moved decode, and a shared-memory matmul shader did not move it either. When both obvious levers fail, the floor is the per-op CPU↔GPU overhead itself.
 
-ROCm's *point* is to remove that tax. A native runtime with a kernel-launch model pays a launch cost, not a command-buffer recording and submission cost per op. The CUDA-on-WSL path on the same class of problem measures a host-launch tax of **~0.07 ms/op** — roughly 28× lower than Vulkan's ~2 ms/op. That is the direction ROCm is expected to move.
+ROCm's *point* is to remove that tax. A native runtime with a kernel-launch model pays a launch cost, not a command-buffer recording and submission cost per op. The CUDA-on-WSL path on the same class of problem measures a host-launch tax of **~0.07 ms/op** (corrected 2026-12-07: the earlier cross-backend ratio is struck, because the CUDA-on-WSL figure is an uncommitted microbench on a different GPU, OS and backend). That is the direction ROCm is expected to move.
 
 **The bar, and the honesty.** The ROCm benchmark gate does not invent a threshold. It reuses the existing `WithinTarget(measured, baseline, factor)` helper (`internal/compute/prefill.go:281`), so the device node would feed `WithinTarget(rocmSeconds, vulkanSeconds, 1.5)`: ROCm is expected to be **within 1.5× of Vulkan**, i.e. to beat it. **This has not been measured.** The 1.5× is a *declared bar*, not a result — a hypothesis with a number attached, and the number is what the silicon run is meant to falsify or confirm.
 
@@ -88,7 +88,7 @@ ROCm's *point* is to remove that tax. A native runtime with a kernel-launch mode
    driver -> GPU                       rocmMu)
         |
         v
-   one round trip PER OP: ~2 ms/op
+   one round trip PER OP: ~2 ms/op (estimate; no committed per-op measurement)
 
    cost: per-dispatch CPU/driver tax   cost: per-launch tax
    benefit: AMD, NVIDIA, Intel         benefit: AMD-specific tuning
@@ -148,16 +148,16 @@ Now the asymmetry that makes this genuinely interesting. Compare the two backend
 
 ## What is the honest scorecard?
 
-![Vulkan versus ROCm in three parts: the portability-versus-tuning trade drawn as an axis, with Vulkan on the portability end presenting the intersection of what every vendor can implement and ROCm on the tuning end presenting the silicon with nothing hidden; the two dispatch paths, which both pay a per-operation tax but in different places, Vulkan roughly 2 milliseconds per operation in the driver per command buffer and ROCm a launch cost in the runtime, with the 0.07 millisecond figure coming from the CUDA-on-WSL comparison rather than a ROCm measurement; and the evidence ladder, which runs from measured on silicon at the top, holding Vulkan's full forward pass on an RX 7600, down through host-witnessed and silicon-witnessed-once to declared but unmeasured at the bottom, holding the ROCm throughput bar that has never been attempted](diagrams/vulkan-vs-rocm.svg)
+![Vulkan versus ROCm in three parts: the portability-versus-tuning trade drawn as an axis, with Vulkan on the portability end presenting the intersection of what every vendor can implement and ROCm on the tuning end presenting the silicon with nothing hidden; the two dispatch paths, which both pay a per-operation tax but in different places, Vulkan roughly 2 milliseconds per operation in the driver per command buffer and ROCm a launch cost in the runtime, with the 0.07 millisecond figure coming from the CUDA-on-WSL comparison rather than a ROCm measurement; and the evidence ladder, which runs from measured on silicon at the top, holding Vulkan's full forward pass on an 8 GB Vulkan GPU, down through host-witnessed and silicon-witnessed-once to declared but unmeasured at the bottom, holding the ROCm throughput bar that has never been attempted](diagrams/vulkan-vs-rocm.svg)
 
 This table is the page's most important artifact. The `Evidence class` column is the one that makes it trustworthy: every ROCm *performance* row reads `declared, unmeasured`, because that is what it is — while the correctness row reads `silicon-witnessed once`, because that is what *it* is.
 
 | Axis | Vulkan | ROCm | Evidence class |
 |---|---|---|---|
-| Runs on AMD silicon | Yes — RX 7600 (gfx1102) | Yes — `gfx1151`, 2026-09-10 | Vulkan `measured on silicon`; ROCm `silicon-witnessed once` |
+| Runs on AMD silicon | Yes — 8 GB Vulkan GPU | Yes — `gfx1151`, 2026-09-10 | Vulkan `measured on silicon`; ROCm `silicon-witnessed once` |
 | Numerical parity vs cpu-ref | argmax-exact, prefill cosine 1.0 | Required-device tests passed, no skips | Vulkan `measured on silicon`; ROCm `silicon-witnessed once` |
 | Reproducible on a CPU-only host | No (needs the card) | No (needs the card **and** `hipcc`) | both `not reproducible here` |
-| Decode throughput | ~2.5 tok/s (SmolLM2-135M f32), ~60× behind llama.cpp | No number exists | Vulkan `measured on silicon`; ROCm `declared, unmeasured` |
+| Decode throughput | 2.54 tok/s (SmolLM2-135M f32, 8 GB Vulkan GPU) vs llama.cpp CPU Q8_0 at 144.6 tok/s (1 thread; different precision and device; corrected 2026-12-07) | No number exists | Vulkan `measured on silicon`; ROCm `declared, unmeasured` |
 | Throughput vs the other backend | Baseline | Expected within 1.5× of Vulkan | Vulkan `measured on silicon`; ROCm `declared, unmeasured` |
 | Device-arch taxonomy | n/a (cross-vendor) | `ROCmFamily` + `rocmArches` + `Datacenter()` | ROCm `host-witnessed` |
 | Offload-target selection | n/a | `ROCmOffloadArch(gfx)` normalization | ROCm `host-witnessed` |
@@ -172,9 +172,9 @@ Read the table by column, not by row. The Vulkan column is almost entirely `meas
    strongest
       |
       |  MEASURED ON SILICON
-      |    - Vulkan: full forward on RX 7600, argmax-exact, cosine 1.0
-      |    - Vulkan: ~2.5 tok/s decode, ~60x behind llama.cpp
-      |    - Vulkan: ~2 ms/op per-dispatch tax, diagnosed by elimination
+      |    - Vulkan: full forward on 8 GB Vulkan GPU, argmax-exact, cosine 1.0
+      |    - Vulkan: 2.54 tok/s decode on 8 GB Vulkan GPU (f32), measured on silicon; llama.cpp CPU Q8_0 at 144.6 tok/s is a different device and precision, not measured on the card (corrected 2026-12-07)
+      |    - Vulkan: per-dispatch tax estimated at ~2 ms/op, diagnosed by elimination (corrected 2026-12-07: no committed per-op measurement)
       |
       |  HOST-WITNESSED  (unit-tested on any host, no GPU)
       |    - ROCm: ROCmFamily / rocmArches / Datacenter() taxonomy
@@ -226,7 +226,7 @@ has).
 
 Being a researcher here means naming the questions that are genuinely unresolved, not the ones with tidy answers.
 
-**How much of the ~60× Vulkan gap is recoverable by batching, versus by moving to a native runtime?** The results doc already tried the batching lever and it barely moved decode: recording a whole token into one command buffer preserved correctness but left throughput roughly flat. That suggests the floor is per-op overhead, not submit count — which would mean batching alone cannot close the gap and a native runtime is *necessary*, not merely nice. But "suggests" is not "proves." The clean experiment — same card, same model, Vulkan-with-maximal-fusion versus ROCm — has not been run.
+**How much of the decode gap (2.54 tok/s on 8 GB Vulkan GPU versus llama.cpp CPU Q8_0 at 144.6 tok/s; cross-precision, cross-device; corrected 2026-12-07) is recoverable by batching, versus by moving to a native runtime?** The results doc already tried the batching lever and it barely moved decode: recording a whole token into one command buffer preserved correctness but left throughput roughly flat. That suggests the floor is per-op overhead, not submit count — which would mean batching alone cannot close the gap and a native runtime is *necessary*, not merely nice. But "suggests" is not "proves." The clean experiment — same card, same model, Vulkan-with-maximal-fusion versus ROCm — has not been run.
 
 **Is hipify's output numerically faithful enough to hold the argmax-exact gate?** The load-bearing correctness question for the whole hipify bet. If hipify's translation of `cuda_kernels.cu` drifts even slightly, the argmax-exact gate catches it — and that gate is unforgiving by design. We will not know until the kernels compile and run on silicon.
 
@@ -241,8 +241,8 @@ Being a researcher here means naming the questions that are genuinely unresolved
 **1. In one sentence, why do Vulkan and ROCm differ on every other axis?**
 Vulkan is a cross-vendor standard and ROCm is one vendor's native stack. Portability forces Vulkan to present the intersection of all vendors' machines; the native stack presents AMD's actual silicon.
 
-**2. Vulkan reaches numerical parity on the RX 7600 and is still ~60× slower than llama.cpp. Is that a correctness bug?**
-No — a scheduling defect. The per-dispatch CPU↔GPU round trip is ~2 ms/op and is fixed per op, so a token with ~17 dispatches per layer pays it ~17 times per layer. The numbers are right; the schedule is wrong.
+**2. Vulkan reaches numerical parity on the 8 GB Vulkan GPU and is still far slower than llama.cpp (about 2.5 vs about 145 tok/s, different precision and device). Is that a correctness bug?**
+No — a scheduling defect. The per-dispatch CPU↔GPU round trip is the source's ~2 ms/op estimate (no committed per-op measurement) and is fixed per op. Pre-fusion, a token issued ~17 dispatches per layer; the f32 path issues about 7 per layer (`VULKAN-AMD-RESULTS.md:166`). The numbers are not a numeric defect; the scheduling diagnosis is inferred by elimination, not proven (corrected 2026-12-07).
 
 **3. Why can't Vulkan expose AMD's 64-lane wavefront?**
 Because a cross-vendor API must be implementable by every vendor, and most vendors do not have a 64-lane wavefront. Exposing it would make the standard unimplementable for them. The standard hides the machine, and hiding the machine costs the ability to tune for it.

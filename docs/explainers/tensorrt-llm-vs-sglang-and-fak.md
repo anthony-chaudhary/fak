@@ -15,7 +15,7 @@ TensorRT-LLM and SGLang are inference serving systems; fak is an agent runtime a
 **TensorRT-LLM and SGLang are inference/serving systems; fak is an agent runtime and
 policy/performance gateway.** TensorRT-LLM is NVIDIA's NVIDIA-GPU-focused stack for
 optimizing and running LLM inference, with an OpenAI-compatible `trtllm-serve` surface.
-SGLang is a broader serving framework for language and multimodal models, with a fast
+SGLang is a broader serving framework for language and multimodal models, with a
 runtime (including RadixAttention prefix caching) and a programming/frontend layer.
 They overlap in scheduling, KV-cache management, quantization, parallelism, speculative
 decoding, and serving APIs. The right choice depends on model, hardware, workload, and a
@@ -60,7 +60,7 @@ an explicit owner and measurements; counting the same saved work twice is not a 
 
 | Question | TensorRT-LLM | SGLang |
 |---|---|---|
-| Primary identity | NVIDIA's library and serving stack for optimized LLM inference on NVIDIA platforms. | A high-performance serving framework and programming system for language and multimodal models. |
+| Primary identity | NVIDIA's library and serving stack for optimized LLM inference on NVIDIA platforms. | A serving framework and programming system for language and multimodal models (corrected 2026-12-07: 'high-performance' asserts speed with no baseline or raw artifact). |
 | Distinctive center of gravity | NVIDIA-specific inference optimization, model compilation/runtime paths, kernels, quantization, and production serving through `trtllm-serve`. | Serving/runtime orchestration plus a frontend; RadixAttention, structured outputs, continuous batching, disaggregation, and broad parallelism are first-class features. |
 | Hardware posture | Choose it when NVIDIA GPU optimization and its supported platform/model matrix are the target. | Supports multiple backend/hardware paths; verify the current support matrix for the exact model and device. |
 | API integration with fak | `trtllm-serve` exposes an OpenAI-compatible API, so it can sit behind fak's OpenAI-compatible upstream adapter. | Its server exposes OpenAI-compatible APIs, so it can sit behind the same fak adapter. |
@@ -144,10 +144,10 @@ witness as described in the [deployment router](../deployment.md).
 
 | Need | Start with | Why |
 |---|---|---|
-| Highest confidence in an NVIDIA-specific optimized path | TensorRT-LLM behind fak | It is NVIDIA's focused inference stack; validate model/platform support and benchmark it. |
+| An NVIDIA-specific optimized path (relative speed not measured here) | TensorRT-LLM behind fak | It is NVIDIA's focused inference stack; validate model/platform support and benchmark it against SGLang on the same box (corrected 2026-12-07: no TensorRT-LLM serve run with numbers exists in either repo, so no ranking is backed). |
 | A serving framework centered on prefix-aware agentic workloads, structured output, or flexible runtime features | SGLang behind fak | These are explicit SGLang runtime concerns; validate the chosen backend and release. |
 | One stable policy/session boundary while engines change | fak in proxy mode | Agents keep the fak-facing API while the upstream remains replaceable. |
-| Minimal single-user process count and a supported small local model | fak's in-process engine | No separately operated model server; narrower compatibility/performance envelope. |
+| Minimal single-user process count and a supported small local model | fak's in-process engine | No separately operated model server; narrower supported model and hardware envelope. Throughput versus TensorRT-LLM or SGLang is not measured (corrected 2026-12-07). |
 | Air-gapped operation | fak plus a local engine, or the in-process engine | Keeps inference local after artifacts are staged; separately prove network isolation. |
 
 ## Frequently asked questions
