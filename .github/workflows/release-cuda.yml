@@ -96,9 +96,14 @@ jobs:
             -ccbin g++ -Xcompiler -fPIC -c cuda_kernels.cu -o cuda_kernels.o
           ar rcs libfakcuda.a cuda_kernels.o
           test -s libfakcuda.a
-          nm -g libfakcuda.a | grep -q 'fcuda_init'
-          cuobjdump --list-elf libfakcuda.a | grep -Fq '${{ matrix.sass_marker }}'
-          cuobjdump --list-ptx libfakcuda.a | grep -Fq '${{ matrix.ptx_marker }}'
+          # Capture producer output before grepping: `grep -q` exits on the first
+          # match, which SIGPIPEs the producer and fails the step under pipefail.
+          nm_out="$(nm -g libfakcuda.a)"
+          grep -q 'fcuda_init' <<<"$nm_out"
+          elf_out="$(cuobjdump --list-elf libfakcuda.a)"
+          grep -Fq '${{ matrix.sass_marker }}' <<<"$elf_out"
+          ptx_out="$(cuobjdump --list-ptx libfakcuda.a)"
+          grep -Fq '${{ matrix.ptx_marker }}' <<<"$ptx_out"
           echo "built libfakcuda.a for ${{ matrix.target }} ($(wc -c < libfakcuda.a) bytes)"
 
       - name: Build and package ${{ matrix.target }} tarball
@@ -188,9 +193,10 @@ jobs:
             echo "::error::unresolved shared libraries in ${ASSET_NAME}: ${unresolved}"
             exit 1
           fi
-          ldd "$RELOCATED/fak" | grep -Fq 'libcudart.so'
-          ldd "$RELOCATED/fak" | grep -Fq 'libcublas.so'
-          ldd "$RELOCATED/fak" | grep -Fq 'libcublasLt.so'
+          ldd_out="$(ldd "$RELOCATED/fak")"
+          grep -Fq 'libcudart.so' <<<"$ldd_out"
+          grep -Fq 'libcublas.so' <<<"$ldd_out"
+          grep -Fq 'libcublasLt.so' <<<"$ldd_out"
 
           version_json="$("$RELOCATED/fak" version --json)"
           echo "$version_json"
