@@ -42,7 +42,7 @@ func TestLoopIndexIssue1155GreenGateBudgetFeedsS0(t *testing.T) {
 
 	root := repoRoot()
 	makefile := readText(t, filepath.Join(root, "Makefile"))
-	for _, want := range []string{"VERIFY_LOOP_BUDGET ?= 30s", "fak affected --budget $(VERIFY_LOOP_BUDGET)"} {
+	for _, want := range []string{"VERIFY_LOOP_BUDGET ?= 30s", "$(FAK) affected --budget $(VERIFY_LOOP_BUDGET)"} {
 		if !strings.Contains(makefile, want) {
 			t.Fatalf("Makefile missing %q; verify-loop latency is not a tracked hard budget", want)
 		}

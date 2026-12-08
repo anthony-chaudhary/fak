@@ -140,6 +140,7 @@ var servewiringData = []wiringRow{
 	{"llamasoftslotpolicy", "--llama-soft-slot-policy", "LlamaSoftSlotPolicy", verdictWired, "internal/agent/llama_soft_slot.go (pick)", "soft slot policy when a conversation's own slot is busy: lru moves it to the least recently used idle slot, wait keeps it pinned to its own slot. Only read with --llama-soft-slot"},
 	{"outcomestore", "--outcome-store", "OutcomeStorePath", verdictOffByDefault, "internal/gateway/gateway.go:279", "durable JSONL path for bounded terminal request outcomes across restarts (#13719): the empty default keeps the outcome ring in memory only, and a non-empty path opens it through requestOutcomes.openDurable at gateway.New; OFF by default"},
 	{"liveintegrity", "--live-integrity", "LiveIntegrityMode", verdictWired, "internal/gateway/live_integrity.go:ParseLiveIntegrityMode", "bounded async execution_integrity observation on the gateway serving path (off|advisory|enforce; default advisory on serve and guard, pass --live-integrity off to disable)"},
+	{"defaultreasoningeffort", "--default-reasoning-effort", "DefaultReasoningEffort", verdictWired, "internal/gateway/gateway.go:294 (applyDefaultReasoningEffort in http_chat_completions.go and responses.go)", "server-wide default reasoning effort for chat and responses requests that set none of their own (env: FAK_DEFAULT_REASONING_EFFORT); an explicit per-request reasoning_effort always wins"},
 }
 
 func runServeWiring(stdout, stderr io.Writer, argv []string) int {
