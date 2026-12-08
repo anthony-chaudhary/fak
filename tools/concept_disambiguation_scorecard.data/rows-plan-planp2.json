@@ -492,11 +492,8 @@
       "family": "plan",
       "kind": "symbol",
       "definition": "The calculated working-set geometry, capacity margins, and RDNA 3.5 cache policies captured by AttentionMALLTiler.Plan() for tiling attention work onto the MALL.",
-      "distinction": "The TILER's geometry/capacity plan for attention tiling; it is not the MALLPartitionPlan partition layout and carries no allocation side effect of its own.",
-      "distinct_from": [
-        "planp2-mallpartitionplan",
-        "x-plan-memoryplan"
-      ],
+      "distinction": "The TILER's geometry/capacity plan for attention tiling; it is not the MALLPartitionPlan partition layout and carries no allocation side effect of its own. Not MALLTilePlan (cds100x-plan-malltileplan), the token and block tiling plan struct for speculative MALL tiling.",
+      "distinct_from": ["planp2-mallpartitionplan", "x-plan-memoryplan", "cds100x-plan-malltileplan"],
       "aliases": [],
       "grounding": "MALLTilerPlan",
       "grounding_kind": "symbol",

@@ -6,12 +6,12 @@
       "family": "context-ctx",
       "kind": "symbol",
       "definition": "The durable content-addressed on-disk byte store backing the RAM-only ctxrestore stash, keyed by a dropped media turn's sha256 digest (#5163).",
-      "distinction": "The restart/eviction-surviving on-disk half of ctxrestore; the stash proper is RAM-only and non-durable.",
+      "distinction": "The restart/eviction-surviving on-disk half of ctxrestore; the stash proper is RAM-only and non-durable. Grounded on persistRestoreCAS, the writer; its sibling ctxrestorecasdirfn names the directory resolver.",
       "distinct_from": [
         "x-context-ctx-requestcontextchange"
       ],
       "aliases": [],
-      "grounding": "ctxrestore_cas",
+      "grounding": "persistRestoreCAS",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/fak/concept-glossary.md",
       "parent": "",

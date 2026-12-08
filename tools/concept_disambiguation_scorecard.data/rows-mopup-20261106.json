@@ -6,12 +6,8 @@
       "family": "cache",
       "kind": "symbol",
       "definition": "The typed residency event in internal/engine/cacheevents.go: CacheEvent carries created/stored/removed/updated residency changes with tier and priority diffs as the engine normalizes live-engine events into the shared cachemeta.Entry stream; CacheEventRoutingReceipt and CacheEventMetrics render the aggregate Prometheus view keyed by (direction, outcome, to_tier).",
-      "distinction": "The event RECORD/stream file, not the recorder type that persists it (x2-cache-cacheeventrecorder), not the sink a caller installs (x-cache-setcacheeventsink), and not the emit call site (x-cache-emitcache).",
-      "distinct_from": [
-        "x-cache-emitcache",
-        "x-cache-setcacheeventsink",
-        "x2-cache-cacheeventrecorder"
-      ],
+      "distinction": "The event RECORD/stream file, not the recorder type that persists it (x2-cache-cacheeventrecorder), not the sink a caller installs (x-cache-setcacheeventsink), and not the emit call site (x-cache-emitcache). Not CacheEvict (cds100x-cache-cacheevict), the LRU-pressure event-kind constant that this stream carries as one of its kinds.",
+      "distinct_from": ["x-cache-emitcache", "x-cache-setcacheeventsink", "x2-cache-cacheeventrecorder", "cds100x-cache-cacheevict"],
       "aliases": [
         "cacheevents"
       ],

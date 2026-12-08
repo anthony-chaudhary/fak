@@ -476,13 +476,14 @@
       "canonical": "plan implementation surface for planbytestotal",
       "family": "plan",
       "kind": "symbol",
-      "definition": "`plan_bytes_total` is the plan symbol declared or used at `internal/gateway/metrics_prometheus.go:22` as `// label-identical \u2014 a consumer joining plan_bytes_total against plan_observations_total`. This row positions that concrete implementation surface, not merely the family label.",
-      "distinction": "Use `plan_bytes_total` for the operation evidenced at `internal/gateway/metrics_prometheus.go:22`. Unlike `x-ci-coverage-plan-blockplan`, it names this exact implementation surface; unlike `plan`, it is not the umbrella domain.",
+      "definition": "The fak_gateway_in_kernel_request_memory_plan_bytes_total counter (cumulative planned bytes for served in-kernel backend requests) is rendered by writeRequestMemoryAggregateMetrics at internal/gateway/metrics_render.go:469.",
+      "distinction": "Use the planned-bytes counter rendered at internal/gateway/metrics_render.go:469; unlike its twin cov-debt250-plan-planobservationstotal, which counts observed plan rows, it sums planned bytes, and unlike `x-ci-coverage-plan-blockplan` it is a gateway metric.",
       "distinct_from": [
-        "x-ci-coverage-plan-blockplan"
+        "x-ci-coverage-plan-blockplan",
+        "cov-debt250-plan-planobservationstotal"
       ],
       "aliases": [],
-      "grounding": "planbytestotal",
+      "grounding": "writeRequestMemoryAggregateMetrics",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/concepts/disambiguation-plan.md",
       "parent": "",
@@ -512,13 +513,14 @@
       "canonical": "plan implementation surface for planobservationstotal",
       "family": "plan",
       "kind": "symbol",
-      "definition": "`plan_observations_total` is the plan symbol declared or used at `internal/gateway/metrics_prometheus.go:22` as `// label-identical \u2014 a consumer joining plan_bytes_total against plan_observations_total`. This row positions that concrete implementation surface, not merely the family label.",
-      "distinction": "Use `plan_observations_total` for the operation evidenced at `internal/gateway/metrics_prometheus.go:22`. Unlike `x-ci-coverage-plan-blockplan`, it names this exact implementation surface; unlike `plan`, it is not the umbrella domain.",
+      "definition": "The fak_gateway_in_kernel_request_memory_plan_observations_total family (observed planned rows by backend, class, scope, and decision) is rendered by writeRequestMemoryAggregateMetrics at internal/gateway/metrics_render.go:467.",
+      "distinction": "Counts observed plan rows, not the planned bytes that its twin cov-debt250-plan-planbytestotal sums; unlike `x-ci-coverage-plan-blockplan` it is a gateway metric, and unlike `plan` it is not the umbrella domain.",
       "distinct_from": [
-        "x-ci-coverage-plan-blockplan"
+        "x-ci-coverage-plan-blockplan",
+        "cov-debt250-plan-planbytestotal"
       ],
       "aliases": [],
-      "grounding": "planobservationstotal",
+      "grounding": "writeRequestMemoryAggregateMetrics",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/concepts/disambiguation-plan.md",
       "parent": "",

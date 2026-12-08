@@ -366,9 +366,10 @@
       "family": "session-runtime",
       "kind": "symbol",
       "definition": "Snapshots a session terminal transcript, sorted effects, and recovery dependency under the client runtime lock.",
-      "distinction": "LoadSessionCheckpoint reads persisted agent checkpoint data; sessionView snapshots gateway client session state.",
+      "distinction": "LoadSessionCheckpoint reads persisted agent checkpoint data; sessionView snapshots gateway client session state. It is not sessionViews (cds100x-session-runtime-sessionviews), the server-side registry field on gateway server state.",
       "distinct_from": [
-        "runtime-burndown-loadsessioncheckpoint"
+        "runtime-burndown-loadsessioncheckpoint",
+        "cds100x-session-runtime-sessionviews"
       ],
       "aliases": [],
       "grounding": "sessionview",

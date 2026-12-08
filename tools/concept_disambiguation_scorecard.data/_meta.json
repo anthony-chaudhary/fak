@@ -1692,6 +1692,21 @@
           "category": "incidental",
           "reason": "Pure resolver mapping HiCacheTierOptions into effective single-node tier behavior in internal/ctxmmu; helper function, not a cache subsystem.",
           "token": "ResolveHiCacheTier"
+        },
+        {
+          "category": "incidental",
+          "reason": "Two function-local struct types named cacheFile: internal/devcmd/blast_dirgraph.go:530 and internal/workerworktree/disambiguation.go:854. Local type names, not a concept of the cache family.",
+          "token": "cachefile"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable modcache holding GOMODCACHE at internal/engineinit/offline_go.go:246 (also internal/harnessinit/offline_go.go:376); a pure binding of the Go module cache path, not a separate concept.",
+          "token": "modcache"
+        },
+        {
+          "category": "incidental",
+          "reason": "Only a test-spec struct field requireCacheBust at cmd/fak/bench_conformance_test.go:29 (used at :254 and :336); no non-test declaration exists in internal or cmd.",
+          "token": "requirecachebust"
         }
       ],
       "exclude": [
@@ -1760,8 +1775,6 @@
         "HiCacheTierOptions",
         "HiCacheWriteBack",
         "HiCacheWriteThroughSelective",
-        "inKernelCachePopulateFromContext",
-        "inKernelCachePopulateKey",
         "INVALID_CACHE_EVIDENCE",
         "InitialCacheTokens",
         "InputCached",
@@ -1788,7 +1801,6 @@
         "OrgPolicyCachePathEnv",
         "PrefixCacheIdentity",
         "PrimeCacheState",
-        "primeCacheStateSerialized",
         "ProviderCacheWriteTokens",
         "ProviderCalibration",
         "QueuedKVCacheBytes",
@@ -1797,13 +1809,10 @@
         "Qwen38ModeReport",
         "Qwen38Report",
         "Qwen38Workload",
-        "radix_kv_cache",
-        "radix_kv_cache_active",
-        "radix_kv_cache_reason",
         "ReasonCacheState",
         "RecoverTieredPromptCacheFromDisk",
-        "ResolvedHiCacheTier",
         "ResolveHiCacheTier",
+        "ResolvedHiCacheTier",
         "RestartCacheHits",
         "RunCacheSourceSelfTest",
         "SharedPrefixProviderCache",
@@ -1812,7 +1821,6 @@
         "TestJSONValueMaskLongValuesKeepCacheFinite",
         "TestMicroCacheWitnessCapturesOnOffProviderCounters",
         "TestMicroCacheWitnessRefusesSingleEndpoint",
-        "tieredCacheManifest",
         "TieredCacheSpillStats",
         "TokenCacheDir",
         "TotalCachedTokens",
@@ -1908,6 +1916,7 @@
         "cachedtok",
         "cacheentry",
         "cacheevent",
+        "cachefile",
         "cachehitfrac",
         "cachelen",
         "cacheless",
@@ -1981,6 +1990,8 @@
         "fused_qknorm_rope_cache_kernel",
         "geminicache",
         "identityCacheLever",
+        "inKernelCachePopulateFromContext",
+        "inKernelCachePopulateKey",
         "in_process_fak_workflow_cache",
         "inducedCacheCreation",
         "inferCacheCreationTokensHeadOnly",
@@ -2009,6 +2020,7 @@
         "microCacheWitnessSchema",
         "minCacheRun",
         "missing_prefix_cache_accounting",
+        "modcache",
         "ncache",
         "newCache",
         "newDeadlineCacheTicket",
@@ -2031,6 +2043,7 @@
         "prefix_reused_os_cache_unknown",
         "prefixcachehits",
         "prefixcachequeries",
+        "primeCacheStateSerialized",
         "promptcachehittokens",
         "promptcachemisstokens",
         "provider_cache_evidence",
@@ -2043,11 +2056,15 @@
         "qwen38_cache_report",
         "qwenhybridkvcachefromhost",
         "qwenhybridkvcachetohost",
+        "radix_kv_cache",
+        "radix_kv_cache_active",
+        "radix_kv_cache_reason",
         "readExpertPageCacheOwned",
         "reasonbuildcachecleanrace",
         "registerCacheLevers",
         "renderinkernelchatmlrequest",
         "replaceMicroCacheWitness",
+        "requirecachebust",
         "requireexplicitcache",
         "resetClaudeKeychainCache",
         "retireBranchCache",
@@ -2076,6 +2093,7 @@
         "shared_prefix_provider_cache_only",
         "strongMatrixCache",
         "summarizeTurnCache",
+        "tieredCacheManifest",
         "tokencache",
         "turnCacheHistory",
         "turnCacheSample",
@@ -2659,6 +2677,11 @@
           "category": "incidental",
           "reason": "Internal compute enumeration naming the dispatched CUDA attention kernel variant in internal/compute/cuda_attention_select.go; selector enum, not a separate attention abstraction.",
           "token": "CUDAAttentionKernel"
+        },
+        {
+          "category": "incidental",
+          "reason": "No identifier named FlashAttnDequant exists; the token is only a root substring of the type FlashAttnDequantScratchpad at internal/compute/radv_attention.go:925, which is positioned as its own row.",
+          "token": "flashattndequant"
         }
       ],
       "exclude": [
@@ -2670,10 +2693,7 @@
         "AttentionBackend",
         "AttentionPanelDevice",
         "AttentionSelection",
-        "attnBackend",
-        "attnSel",
         "BuildTreeAttentionMask",
-        "cuda_attn_kernel",
         "CUDAAttentionFlashDecode",
         "CUDAAttentionFlashPrefillPanel",
         "CUDAAttentionKernel",
@@ -2690,14 +2710,11 @@
         "ExecutionPrefillAttention",
         "FAK_CUDA_QWEN35_ATTN_POSTPROCESS",
         "FAK_QATTN_Q8_PACKED",
-        "fcuda_causal_attention_panel_f32",
-        "fcuda_flash_attention_f32",
         "FCUDA_KV_FP8_PHASE_ATTENTION",
         "MetalFallbackPrefillAttentionCPU",
         "PrefillAttentionSupported",
         "PrefillAttentionTiming",
         "PromptPanelAttention",
-        "promptPanelAttentionDirect",
         "ResolveCUDAAttentionSelection",
         "SelectCUDAAttentionKernel",
         "TreeAttentionMask",
@@ -2712,6 +2729,8 @@
         "attention_conv",
         "attentions",
         "attentive",
+        "attnBackend",
+        "attnSel",
         "attn_core",
         "attn_gate_sigmoid",
         "attn_gated",
@@ -2730,6 +2749,7 @@
         "cudaV41SharedAttentionFlags",
         "cudaV41SharedAttentionKey",
         "cudaV41SharedAttentionTags",
+        "cuda_attn_kernel",
         "cuda_kv_fp8_attention_owner",
         "cuda_v41_shared_attention",
         "errKVFP8Attention",
@@ -2737,7 +2757,10 @@
         "executevulkanattentionwithdequantonce",
         "fak_qattn_q8_packed_qualification",
         "fak_qwen35_attention_postprocess_launch_count",
+        "fcuda_causal_attention_panel_f32",
+        "fcuda_flash_attention_f32",
         "flashAttentionWindowTileStart",
+        "flashattndequant",
         "fvk_have_qwen35_attention_postprocess",
         "fvk_have_qwen35_attention_qg",
         "glmDsaAppendAttentionKV",
@@ -2753,6 +2776,7 @@
         "prefillAttnMu",
         "prepareCUDAV41SharedAttention",
         "prepareV41PlainAttention",
+        "promptPanelAttentionDirect",
         "qwenfullattentionlayers",
         "seenAttention",
         "setSharedAttention",
@@ -5293,6 +5317,11 @@
           "category": "incidental",
           "reason": "Server method installing the per-server request-rate gate (#14453); setter plumbing in the style of SetDirectorEngine, not a distinct guard/gate concept.",
           "token": "SetRequestRateGate"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable gateRow holding a counts lookup at cmd/fak/dispatch_trajectory_audit.go:220; a function-scoped binding.",
+          "token": "gaterow"
         }
       ],
       "exclude": [
@@ -5377,6 +5406,7 @@
         "GuardJoined",
         "GuardTrimBytes",
         "GuardedProcessTrees",
+        "InflightGate",
         "IsAggregate",
         "LifecycleGate",
         "MinimumPrefixGate",
@@ -5391,12 +5421,15 @@
         "RemoteCredentialGate",
         "RemoteGate",
         "ReportedGates",
+        "RequestRateGate",
         "RoleGate",
         "RunPonytailGates",
         "RuntimeIdentity",
         "SOAK_GATE",
         "SafetyGate",
         "SessionAffinityGateway",
+        "SetInflightGate",
+        "SetRequestRateGate",
         "TestGuardSelfTightenOverlayPathIsAgentWritable",
         "TorchAODelegate",
         "VocabularyGateClass",
@@ -5500,6 +5533,7 @@
         "gatedReq",
         "gatedly",
         "gateresult",
+        "gaterow",
         "gates",
         "gatew",
         "gatewayLink",
@@ -5832,11 +5866,7 @@
         "wgate",
         "withGuardRegistrationEnv",
         "worker_guard",
-        "writeGuardCodexSessionBinding",
-        "InflightGate",
-        "RequestRateGate",
-        "SetInflightGate",
-        "SetRequestRateGate"
+        "writeGuardCodexSessionBinding"
       ],
       "known_tokens": [],
       "min_files": 3,
@@ -8159,6 +8189,26 @@
           "category": "incidental",
           "reason": "Method marking a failed session turn quarantined so poisoned KV is excluded (internal/agent/inkernel_planner_config.go); lifecycle guard method, not a runtime.",
           "token": "QuarantineSessionTurn"
+        },
+        {
+          "category": "incidental",
+          "reason": "Named return value and local of HashKRouter.RouteToken (internal/model/hashk_ple.go:96); the string literal slot0 at internal/model/dfly2_reference.go:230 is a mode value, not a declared identifier.",
+          "token": "slot0"
+        },
+        {
+          "category": "incidental",
+          "reason": "Named return value and local of HashKRouter.RouteToken (internal/model/hashk_ple.go:96); the string literal slot1 at internal/model/dfly2_reference.go:234 is a mode value, not a declared identifier.",
+          "token": "slot1"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable slotsPerLayer in internal/ggufload/inkling2loop_vmm_slab.go:834 (also a parameter at :864); a per-call budget value, not a distinct concept.",
+          "token": "slotsperlayer"
+        },
+        {
+          "category": "incidental",
+          "reason": "Only a local variable sessionBytes bound from hostRequestDemand at internal/agent/inkernel_beam.go:199 and in internal/modelloadplan/modelloadplan.go:331 and :721; no declared identifier of this exact name, the named concepts are FixedSessionBytes and inkling2ResidentSessionBytes.",
+          "token": "sessionbytes"
         }
       ],
       "exclude": [
@@ -8220,10 +8270,10 @@
         "OpenRadixSession",
         "OutcomeEvidence",
         "OutcomeSession",
+        "PROVIDER_SESSION_CLEAR",
         "PrefillingSlots",
         "PrimeRadixSession",
         "PrimeRadixSessionMessages",
-        "PROVIDER_SESSION_CLEAR",
         "ProviderSessionBoundarySchema",
         "ProviderSessionID",
         "PublishSessionDiscovery",
@@ -8235,9 +8285,8 @@
         "ReasonProviderSessionClear",
         "ReasonSessionLive",
         "RecordSessionTerminalOutput",
-        "registerActiveSessionLeafForContext",
-        "RegisteredObserved",
         "RegisterRadixSessionLeaf",
+        "RegisteredObserved",
         "ReleaseRadixSession",
         "ResolveSessionEffect",
         "RestoreSessionClientState",
@@ -8298,7 +8347,6 @@
         "SessionMoveRestored",
         "SessionMoveSafePointRequested",
         "SessionMoveTransition",
-        "sessionNamespaceLocked",
         "SessionObjective",
         "SessionOpen",
         "SessionOutcome",
@@ -8330,6 +8378,7 @@
         "WithAffinity",
         "WorkSessionOpened",
         "WorkSessionView",
+        "YieldedSlots",
         "abortSpeculativeRoundSlot",
         "adaptive-selective-hedge",
         "ambiguous_count",
@@ -8468,6 +8517,7 @@
         "recoveryInventory",
         "recoverySessionDiag",
         "refusalSafeSessionID",
+        "registerActiveSessionLeafForContext",
         "renderSessionJournalAudit",
         "renderSessionJournalRefusals",
         "renderSessionOpen",
@@ -8563,6 +8613,7 @@
         "sessionMoveState",
         "sessionMoveUsage",
         "sessionNameForBatch",
+        "sessionNamespaceLocked",
         "sessionNewDispatch",
         "sessionOpenClient",
         "sessionOpenRestartResult",
@@ -8580,6 +8631,7 @@
         "session_registration",
         "session_registry_recovery",
         "session_total",
+        "sessionbytes",
         "sessionids",
         "sessionintentdemo",
         "sessionmine",
@@ -8591,7 +8643,10 @@
         "simulateScheduler",
         "sloTPOTMS",
         "sloTTFTMS",
+        "slot0",
+        "slot1",
         "slots",
+        "slotsperlayer",
         "slotting",
         "spawnSession",
         "splitSessionMoveCSV",
@@ -8621,8 +8676,7 @@
         "wipPeerCheckpointSessions",
         "witnessed_sufficiency_slot_released",
         "writeGuardCodexSessionBinding",
-        "writeSessionMoveJSON",
-        "YieldedSlots"
+        "writeSessionMoveJSON"
       ],
       "incidental_tokens": [],
       "known_tokens": [],
@@ -9761,6 +9815,16 @@
           "category": "incidental",
           "reason": "Flag --witness-output in cmd/fak/reap.go is an output path flag, not a witness concept.",
           "token": "witnessoutput"
+        },
+        {
+          "category": "incidental",
+          "reason": "Only a test file name fragment: internal/compute/proofs_witness_test.go:8 is a _test.go file; no non-test Go identifier matches the token, so no concept row is written.",
+          "token": "proofswitnesstest"
+        },
+        {
+          "category": "incidental",
+          "reason": "Function-local type name witnessFile declared inside a function at internal/committedbuildwitness/committedbuildwitness.go:60; a local binding, not a package-level concept.",
+          "token": "witnessfile"
         }
       ],
       "id": "witness-proof",
@@ -9926,6 +9990,7 @@
         "observeProxyFillWitness",
         "ownershipWitness",
         "persistMicroCacheWitness",
+        "proofswitnesstest",
         "proxyFillDeclaredWitness",
         "proxyFillWitnessFor",
         "proxyFillWitnessPrefix",
@@ -9989,6 +10054,7 @@
         "witnessed_sufficiency",
         "witnessed_sufficiency_slot_released",
         "witnesses",
+        "witnessfile",
         "witnessing",
         "witnessout",
         "witnessoutput",
@@ -10960,6 +11026,21 @@
           "category": "incidental",
           "reason": "perfrsiscore evidence JSON field kernel_version (hardware provenance) in the perfrsidemo fixture; a schema key, not a gateway or engine concept",
           "token": "kernelversion"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local binding kby (internal/gateway/adjudicate_proposed.go:320) of the wire detail key kernel_by; a pure binding of WireVerdict.By, not a concept of its own.",
+          "token": "kernelby"
+        },
+        {
+          "category": "incidental",
+          "reason": "No Go identifier spells this token. It comes from file-name and label strings: serve_gateway.go in cmd/fak/loopindex.go:100 and the com.fak.serve-gateway label in cmd/fak/node.go:134. Flagged for coordinator review.",
+          "token": "servegateway"
+        },
+        {
+          "category": "incidental",
+          "reason": "No tracked identifier in internal/, cmd/ or pkg/ matches (git grep -i for vllm.?engine.?ready.?timeouts? and readytimeouts is empty). The scanner row is not backed by a current declaration, so it may be a stale baseline token. Flagged for coordinator review.",
+          "token": "vllmenginereadytimeouts"
         }
       ],
       "exclude": [
@@ -11119,6 +11200,7 @@
         "kernel_100ns",
         "kernel_completion_timing",
         "kernel_projection",
+        "kernelby",
         "kernelfiles",
         "kernelinventory",
         "kernelinventoryrequired",
@@ -11158,11 +11240,13 @@
         "revokeVDSOWitness",
         "routeEngineWithContext",
         "selectorGateway",
+        "servegateway",
         "serviceOpsEngine",
         "shrinkWireInKernel",
         "skippedkernelfiles",
         "skippedkernelscantruncated",
         "unknown_engine_start_sequence",
+        "vllmenginereadytimeouts",
         "vulkankernelphase",
         "vulkankerneltiming",
         "vulkankerneltimingfrom",
@@ -13924,6 +14008,56 @@
           "category": "incidental",
           "reason": "Restart-recovery constructor reloading persisted virtual context pages from blobfs in internal/ctxmmu/demand_page.go; loader helper, not a new context abstraction.",
           "token": "RecoverVirtualContextFromDisk"
+        },
+        {
+          "category": "incidental",
+          "reason": "No non-test Go identifier lowercases to contextcanceled; it comes from the wire literal context_canceled (internal/gateway/backoff.go:52 FaultReasonContextCanceled value, internal/observer/screen.go:192).",
+          "token": "contextcanceled"
+        },
+        {
+          "category": "incidental",
+          "reason": "Numeric size literal only (minCtx: 16384 at internal/ggufload/serve_intent_solver.go:105); no identifier spells ctx16384.",
+          "token": "ctx16384"
+        },
+        {
+          "category": "incidental",
+          "reason": "Numeric literal inside comment text (ctx=2048 at internal/debtlane/debtlane.go:26); no identifier spells ctx2048.",
+          "token": "ctx2048"
+        },
+        {
+          "category": "incidental",
+          "reason": "Numeric literal only (defaultL2MaxCtx = 32768 at internal/kvbudget/tiers.go:108); no identifier spells ctx32768.",
+          "token": "ctx32768"
+        },
+        {
+          "category": "incidental",
+          "reason": "Numeric literal inside a comment (n_ctx=4096 at cmd/fak-dev/bench_subagent_fanout.go:1126); not an identifier.",
+          "token": "ctx4096"
+        },
+        {
+          "category": "incidental",
+          "reason": "Numeric size literal; rg found no non-test occurrence spelling ctx8192, so this is weak evidence and is flagged for the lead to double-check.",
+          "token": "ctx8192"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable streamCtx from context.WithCancel at internal/agent/inkling2_loop_planner.go:384; a function-scoped binding, not a concept.",
+          "token": "streamctx"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable tCtx from nextTrialCtx at internal/computetune/tune.go:741; a function-scoped binding.",
+          "token": "tctx"
+        },
+        {
+          "category": "incidental",
+          "reason": "Closure parameter trialCtx of checkWithExact at internal/computetune/tune.go:695; a parameter name.",
+          "token": "trialctx"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable loopCtx from context.WithCancel in the dev watch loop at cmd/fak/engine_dev.go:85.",
+          "token": "loopctx"
         }
       ],
       "exclude": [
@@ -13953,17 +14087,11 @@
         "ContextTokenSeconds",
         "ContextTokensSaved",
         "ContextualID",
-        "ctxDev",
-        "ctxTok",
         "DefaultCtx",
-        "demandWarmHandoffWithContext",
         "DuplicateContextKeyError",
-        "effCtx",
-        "effectiveContextTokens",
         "EffectiveCtx",
         "EmptyIncrementalContext",
         "EvictPoisonedContext",
-        "evictPoisonedIDsContext",
         "ExecuteModelContext",
         "ExtractCompactionSummary",
         "FAK_COMPACTION_THRASH_STOP",
@@ -13972,11 +14100,8 @@
         "HardMaxCtx",
         "IncrementalContext",
         "IncrementalContextGeneration",
-        "incrementalCtx",
         "InitializeIncrementalContext",
-        "inKernelCachePopulateFromContext",
         "IsCopiedContext",
-        "lastCtx",
         "LockContext",
         "LongCtxC1Cutoff",
         "LookupSnapshotTieredContext",
@@ -13985,7 +14110,6 @@
         "MaxContextTokensForBudget",
         "MechanismStaleContext",
         "MetricFactRecall",
-        "minContextTokens",
         "MinCtx",
         "NativeCompactionObservation",
         "NewContextLayerMemo",
@@ -13995,7 +14119,6 @@
         "ReconcileIncrementalContext",
         "ReconcileIncrementalContextNow",
         "RecoverVirtualContextFromDisk",
-        "registerActiveSessionLeafForContext",
         "RenderIncrementalContext",
         "RenderInvariantPrefix",
         "ReplaceIncrementalContext",
@@ -14011,7 +14134,6 @@
         "SetIncrementalContext",
         "SystemContext",
         "TerminationContextLimit",
-        "tryCtx",
         "V41EPOwnerMaxContextTokens",
         "ValidContextKey",
         "VirtualContextConfig",
@@ -14061,20 +14183,32 @@
         "context_elision",
         "context_reduction",
         "context_shedding_only",
+        "contextcanceled",
         "contexts",
         "conversionContextReader",
         "ctx",
+        "ctx16384",
+        "ctx2048",
+        "ctx32768",
+        "ctx4096",
+        "ctx8192",
         "ctxAdviceNote",
         "ctxAdviceNoteOnce",
+        "ctxDev",
         "ctxLayerMemo",
         "ctxMu",
         "ctxSnapshot",
         "ctxThrashConsecutiveRefills",
+        "ctxTok",
         "ctxsleep",
         "ctxtokens",
+        "demandWarmHandoffWithContext",
         "dflash2ContextKV",
+        "effCtx",
+        "effectiveContextTokens",
         "engramLookAheadContext",
         "envCtx",
+        "evictPoisonedIDsContext",
         "fabric_context",
         "fak_fleet_repo_pulse_context_tokens_saved_total",
         "fak_gateway_compaction_thrash_sessions_total",
@@ -14093,18 +14227,23 @@
         "guardReadPath",
         "guardSourceReadRecovery",
         "guardSourceReadRecoverySchema",
+        "inKernelCachePopulateFromContext",
         "inKernelCoalesceContextKey",
         "inKernelContextPrefillSession",
         "inKernelEngramAttemptContextKey",
+        "incrementalCtx",
         "inspectCodexHookProfileContext",
         "laneCtx",
+        "lastCtx",
         "latestGuardCompactionWitness",
         "liveCtx",
         "logServeExplicitContextClamp",
         "lookupCtx",
         "lookupReceiptContextKey",
         "lookupReceiptFromContext",
+        "loopctx",
         "maybeElideMessagesWithContext",
+        "minContextTokens",
         "nativeCompaction",
         "nativeCompactionHash",
         "nativeCompactionObserver",
@@ -14142,6 +14281,7 @@
         "recordCompactionThrash",
         "recordGuardCompactionWitness",
         "recordNativeCompaction",
+        "registerActiveSessionLeafForContext",
         "repository_context",
         "requestContext",
         "routeEngineWithContext",
@@ -14150,8 +14290,12 @@
         "session_compaction_thrash",
         "setGuardCompactionAnchorMode",
         "shedOldContext",
+        "streamctx",
         "takeCompactionContract",
+        "tctx",
         "traceContext",
+        "trialctx",
+        "tryCtx",
         "v41DSparkContextRow",
         "v41EPHContextDeadline",
         "waiterContexts",
@@ -15994,6 +16138,16 @@
           "category": "incidental",
           "reason": "Boolean capability field surfaced on upAccelerationEnvelope from active compute Caps in cmd/fak/up_auto_accel.go; capability flag, not a maturity tier.",
           "token": "SupportsBatchedPrefill"
+        },
+        {
+          "category": "incidental",
+          "reason": "No Go identifier. The token comes only from the file name tools/cuda_abi_parity.py cited in internal/compute/cuda.go:38.",
+          "token": "abiparity"
+        },
+        {
+          "category": "incidental",
+          "reason": "Test-only: the struct field minimumProfileMetricCoverageRatio of a bench scenario spec (cmd/fak/bench_conformance_test.go:30). No non-test declaration exists.",
+          "token": "minimumprofilemetriccoverageratio"
         }
       ],
       "exclude": [
@@ -16010,6 +16164,7 @@
         "BAD_ACHIEVED_MATURITY",
         "BackendSupportsDeviceWeightDtype",
         "CONFIG_OPINION_UNSUPPORTED",
+        "CUDAAttentionUnsupported",
         "CancellationReceipt",
         "CancellationSupported",
         "CaseSupported",
@@ -16026,7 +16181,6 @@
         "CoveragePartial",
         "CoverageSkipped",
         "CoverageUnavailable",
-        "CUDAAttentionUnsupported",
         "DecodeInterleaveUnsupported",
         "DefaultSetupParityPairs",
         "DefaultSetupParityReport",
@@ -16068,7 +16222,6 @@
         "NativeDecodeTraceSupported",
         "NonCacheParity",
         "OutcomeSupported",
-        "panelSupported",
         "PARTIAL_COVERAGE",
         "PROFILE_UNSUPPORTED_HARNESS",
         "ParityAhead",
@@ -16173,6 +16326,7 @@
         "WatchdogExcludeKind",
         "WitnessDigest",
         "WorkloadCoverage",
+        "abiparity",
         "achievedMaturity",
         "backend_does_not_support_transition",
         "calendar_coverage",
@@ -16234,6 +16388,7 @@
         "maturityBaselineRunWitness",
         "maturityBaselineUsage",
         "mg_prefill_attn_supported",
+        "minimumprofilemetriccoverageratio",
         "nativeFaultDomain",
         "nativeReasonMessageRoleUnsupported",
         "normalizeAchievedMaturity",
@@ -16241,6 +16396,7 @@
         "numareplicapolicyunsupported",
         "observeFaultDomain",
         "panelCoverage",
+        "panelSupported",
         "parityPanelHeader",
         "parity_layers",
         "paritybench",
@@ -19131,6 +19287,21 @@
           "category": "incidental",
           "reason": "Sentinel error errScreenPlanInvalid is an error value, not a distinct plan concept.",
           "token": "errscreenplaninvalid"
+        },
+        {
+          "category": "incidental",
+          "reason": "Only a parameter name: candidateThroughput at internal/modelperfobs/sweep_record.go:273 in betterSweepBest; no package-level identifier of this spelling exists.",
+          "token": "candidatethroughput"
+        },
+        {
+          "category": "incidental",
+          "reason": "Only a local boolean: isCandidate declared at internal/hooks/gate_inventory_admission.go:124 inside the mock-detection loop; no package-level identifier.",
+          "token": "iscandidate"
+        },
+        {
+          "category": "incidental",
+          "reason": "Appears only as the string literal PLANNER_RESPONSE (internal/orchestration/swarm_tailer.go:251 and swarm_wake.go:185) and in test names; no Go identifier in non-test code.",
+          "token": "plannerresponse"
         }
       ],
       "exclude": [
@@ -19311,6 +19482,7 @@
         "candidateenvelope",
         "candidatemean",
         "candidates",
+        "candidatethroughput",
         "captureWarmDiskCandidate",
         "checkCandidatePlausible",
         "cleanupStrixCandidateFn",
@@ -19342,6 +19514,7 @@
         "indexedPlanStep",
         "inspectCodexMarketplaceCandidate",
         "isCargoCultCandidate",
+        "iscandidate",
         "knownFaultPlane",
         "listPlan",
         "measuredPlanner",
@@ -19374,6 +19547,7 @@
         "plannerErr",
         "plannerExtras",
         "plannerForcesResponsesStream",
+        "plannerresponse",
         "planners",
         "planning",
         "plano",
@@ -19956,6 +20130,21 @@
           "category": "incidental",
           "reason": "Unexported pool-cap self-heal helper of the land candidate topology session; local implementation detail, not a separate pool concept.",
           "token": "trimPoolExcessPrefix"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable devicePool := usable - reservedState - activationBytes (internal/servereceipt/servereceipt.go:634), a pure binding before the value is copied into the receipt.",
+          "token": "devicepool"
+        },
+        {
+          "category": "incidental",
+          "reason": "No identifier in internal/, cmd/ or pkg/ lower-cases to devicepoolb. The nearest real identifiers are DevicePoolBytes (servereceipt.go:202) and the local devicePool, so the token names no concept of its own.",
+          "token": "devicepoolb"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable vramPool := s.be.Upload(slotHost, ...) (internal/ggufload/inkling2loop_expert_lru.go:638; same pattern at inkling2loop_vmm_slab.go:911 and :1205), a pure binding of the upload result.",
+          "token": "vrampool"
         }
       ],
       "exclude": [
@@ -19996,6 +20185,8 @@
         "cudaV41CompressorPoolKey",
         "cudaV41CompressorPoolTags",
         "defaultPoolCap",
+        "devicepool",
+        "devicepoolb",
         "fak_cuda_v41_compressor_pool",
         "fak_gateway_device_transient_pool_buffers",
         "fak_gateway_device_transient_pool_bytes",
@@ -20063,6 +20254,7 @@
         "v41compressorpoolmaxratio",
         "validPoolOperands",
         "validPoolState",
+        "vrampool",
         "weightsInPool",
         "withPoolLaneLock",
         "witnessSnapshotPoolPrefix",
@@ -20706,6 +20898,11 @@
           "category": "incidental",
           "reason": "Looped-layer tensor geometry descriptor referenced across internal/engine single-node topology and routing; model geometry carrier, not a loop controller.",
           "token": "LoopedBlockShape"
+        },
+        {
+          "category": "incidental",
+          "reason": "Local variable declared as loopCtx, context.WithCancel(ctx), at cmd/fak/engine_dev.go:85 (same local name also at cmd/fak/serve_fleetbus.go:534 and cmd/fak/serve_gateway.go:604). It is a local name in three unrelated loops, not a distinct concept of the loop family.",
+          "token": "loopctx"
         }
       ],
       "id": "loop",
@@ -20717,11 +20914,11 @@
         "FakMetaSuperloopNight100",
         "FleetScoutLoop",
         "Inkling2LoopControllerWeights",
-        "LoopedBlock",
-        "LoopedBlockShape",
         "LoopView",
         "LoopbackEndpoint",
         "LoopbackOnly",
+        "LoopedBlock",
+        "LoopedBlockShape",
         "OldestLoopID",
         "POLLING_LOOP",
         "TRANSFORM_LOOP",
@@ -20776,6 +20973,7 @@
         "loop_rate",
         "loop_region",
         "loopconsumes",
+        "loopctx",
         "loopdoneunwitnessed",
         "looped",
         "loopid",

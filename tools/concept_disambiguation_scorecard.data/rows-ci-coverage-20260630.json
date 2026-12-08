@@ -748,11 +748,8 @@
       "family": "gateway-engine",
       "kind": "symbol",
       "definition": "kernelkv is the concrete gateway-engine identifier discovered in the tree and positioned here so the scorecard distinguishes it from neighboring gateway-engine concepts.",
-      "distinction": "kernelkv is a specific tree identifier in the gateway-engine namespace, not the broader sibling concept referenced by x2-gateway-engine-enginecallsavoided.",
-      "distinct_from": [
-        "x2-gateway-engine-enginecallsavoided",
-        "kernel"
-      ],
+      "distinction": "kernelkv is a specific tree identifier in the gateway-engine namespace, not the broader sibling concept referenced by x2-gateway-engine-enginecallsavoided. Not KernelIR (cds100x-gateway-engine-kernelir), the frontend IR struct of one Go-authored kernel.",
+      "distinct_from": ["x2-gateway-engine-enginecallsavoided", "kernel", "cds100x-gateway-engine-kernelir"],
       "aliases": [],
       "grounding": "kernelkv",
       "grounding_kind": "symbol",

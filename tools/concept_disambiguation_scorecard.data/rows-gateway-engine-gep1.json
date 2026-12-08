@@ -432,11 +432,8 @@
       "family": "gateway-engine",
       "kind": "symbol",
       "definition": "The closed phase/bucket label ('gpu_kernel') marking raw GPU kernel execution and tensor GEMM time in time-burndown buckets and native-perf trace phases.",
-      "distinction": "An observation-phase label for wall-time accounting; it is not a compute kernel selector (q4Kernel/q8Kernel/backendKernel) nor the kernel coordinator.",
-      "distinct_from": [
-        "x-gateway-engine-q4kernel",
-        "x-gateway-engine-backendkernel"
-      ],
+      "distinction": "An observation-phase label for wall-time accounting; it is not a compute kernel selector (q4Kernel/q8Kernel/backendKernel) nor the kernel coordinator. Not gokernel (cds100x-gateway-engine-gokernel), the compute kernel IR frontend package.",
+      "distinct_from": ["x-gateway-engine-q4kernel", "x-gateway-engine-backendkernel", "cds100x-gateway-engine-gokernel"],
       "aliases": [],
       "grounding": "gpu_kernel",
       "grounding_kind": "symbol",

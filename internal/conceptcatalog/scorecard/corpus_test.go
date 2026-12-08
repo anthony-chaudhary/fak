@@ -85,3 +85,22 @@ func TestLoadTreeIsDeterministicAcrossRepeatedLoads(t *testing.T) {
 		t.Errorf("peer worktree symbol leaked into deterministic tree")
 	}
 }
+
+func TestLoadTreeScansWorkspaceInsideSkippedAncestor(t *testing.T) {
+	root := filepath.Join(t.TempDir(), ".worktrees", "ticket-lane")
+	writeCorpusFile(t, root, "internal/real/real.go", "package real\n\nvar zqxlanereal = 1\n")
+	writeCorpusFile(t, root, "internal/.worktrees/nested/peer.go", "package peer\n\nvar zqxlanepeer = 1\n")
+	writeCorpusFile(t, root, "docs/real.md", "# zqxlanedoc\n")
+
+	tree := LoadTree(root)
+
+	if !tree.InTree("zqxlanereal") {
+		t.Errorf("a workspace under .worktrees lost its own production source")
+	}
+	if !tree.Structural["zqxlanedoc"] {
+		t.Errorf("a workspace under .worktrees lost its own doc headings")
+	}
+	if tree.InTree("zqxlanepeer") {
+		t.Errorf("nested peer worktree leaked into the lane corpus")
+	}
+}

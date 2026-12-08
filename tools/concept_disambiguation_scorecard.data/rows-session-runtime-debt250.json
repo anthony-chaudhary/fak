@@ -153,13 +153,13 @@
       "canonical": "session-runtime implementation surface for gemma4session",
       "family": "session-runtime",
       "kind": "symbol",
-      "definition": "`gemma4_session` is the session-runtime symbol declared or used at `internal/model/arch_support_gemma4.go:17` as `// Step now dispatch a gemma4 checkpoint to the dedicated forward (gemma4_session.go) before`. This row positions that concrete implementation surface, not merely the family label.",
-      "distinction": "Use `gemma4_session` for the operation evidenced at `internal/model/arch_support_gemma4.go:17`. Unlike `x2-session-runtime-sessionobs`, it names this exact implementation surface; unlike `session-runtime`, it is not the umbrella domain.",
+      "definition": "requireGemma4Session (internal/model/gemma4_session.go:15) is the Session method guarding the dedicated Gemma4 session forward; gemma4SessionModeWired (line 11) reports whether that mode is wired.",
+      "distinction": "The Gemma4 dedicated-forward guard in internal/model/gemma4_session.go; unlike `x2-session-runtime-sessionobs` it guards a model forward path rather than observing session state, and unlike `session-runtime` it is not the umbrella domain.",
       "distinct_from": [
         "x2-session-runtime-sessionobs"
       ],
       "aliases": [],
-      "grounding": "gemma4session",
+      "grounding": "requireGemma4Session",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/concepts/disambiguation-session-runtime.md",
       "parent": "",
@@ -557,13 +557,13 @@
       "canonical": "session-runtime implementation surface for sessionsubscribe",
       "family": "session-runtime",
       "kind": "symbol",
-      "definition": "`session_subscribe` is the session-runtime symbol declared or used at `internal/gateway/http.go:1229` as `// re-attach drain of the drive-state revision feed (session_subscribe.go).`. This row positions that concrete implementation surface, not merely the family label.",
-      "distinction": "Use `session_subscribe` for the operation evidenced at `internal/gateway/http.go:1229`. Unlike `x2-session-runtime-sessionobs`, it names this exact implementation surface; unlike `session-runtime`, it is not the umbrella domain.",
+      "definition": "handleFakSessionSubscribe (internal/gateway/session_subscribe.go:57) serves the session subscribe feed, returning drive-state change events after a cursor and holding the connection for the wait window through holdSessionSubscribe.",
+      "distinction": "The HTTP subscribe handler in internal/gateway/session_subscribe.go; unlike `x2-session-runtime-sessionobs` it streams change events to a subscriber, and unlike `session-runtime` it is not the umbrella domain.",
       "distinct_from": [
         "x2-session-runtime-sessionobs"
       ],
       "aliases": [],
-      "grounding": "sessionsubscribe",
+      "grounding": "handleFakSessionSubscribe",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/concepts/disambiguation-session-runtime.md",
       "parent": "",

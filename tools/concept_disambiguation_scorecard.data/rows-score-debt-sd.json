@@ -105,10 +105,11 @@
       "family": "score-debt",
       "kind": "metric",
       "definition": "The industry-parity card's defect integer: LLM-serving feature gaps against production engines (vLLM, SGLang, TensorRT-LLM, llama.cpp).",
-      "distinction": "External FEATURE PARITY vs SOTA runtimes - NOT persona_fit_debt (whether named developer/enterprise personas are served) and NOT agent-readiness adoption lenses.",
+      "distinction": "External FEATURE PARITY vs SOTA runtimes - NOT persona_fit_debt (whether named developer/enterprise personas are served) and NOT agent-readiness adoption lenses. It is also not ClarityDebt (cds100x-score-debt-claritydebt), the concept scorecard's clarity-defect count.",
       "distinct_from": [
         "control-pane",
-        "sd-persona-fit-debt"
+        "sd-persona-fit-debt",
+        "cds100x-score-debt-claritydebt"
       ],
       "aliases": [],
       "grounding": "parity_debt",

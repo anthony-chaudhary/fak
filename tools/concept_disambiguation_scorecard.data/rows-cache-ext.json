@@ -606,11 +606,8 @@
       "family": "cache",
       "kind": "metric",
       "definition": "fak_cache_* is the Prometheus metric family folding cachemeta.Entry events across ALL cache planes (the unified cross-plane events/bytes/breakdown counters rendered by the gateway's StreamMetrics).",
-      "distinction": "It is the cross-plane unified fold, not fak_engine_cache_* which counts only the live serving-engine's KV cache events.",
-      "distinct_from": [
-        "cachemeta",
-        "fak_engine_cache_* (engine metrics)"
-      ],
+      "distinction": "It is the cross-plane unified fold, not fak_engine_cache_* which counts only the live serving-engine's KV cache events. Not MaskCache (cds100x-cache-maskcache), the first-byte vocabulary mask index in toolgrammar, which is not a metric family.",
+      "distinct_from": ["cachemeta", "fak_engine_cache_* (engine metrics)", "cds100x-cache-maskcache"],
       "aliases": [],
       "grounding": "fakcache",
       "grounding_kind": "metric",

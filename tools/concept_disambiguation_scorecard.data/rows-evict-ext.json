@@ -109,12 +109,8 @@
       "family": "evict",
       "kind": "metric",
       "definition": "Evictions (internal/radixkv/radixkv.go Stats, surfaced via the agent KVMemoryStats) counts the LRU leaf evictions the radix prefix cache performed under its token budget \u2014 opportunistic drops of the least-recently-used cached prefix when LRUTokens exceeds the configured MaxTokens.",
-      "distinction": "It is the LRU/memory-pressure eviction counter, reported SEPARATELY from PolicyEvictions; a poison/quarantine purge increments PolicyEvictions (EvictNode), not this opportunistic counter.",
-      "distinct_from": [
-        "EvictNode (radixkv policy)",
-        "evict-kvcache",
-        "evict-one"
-      ],
+      "distinction": "It is the LRU/memory-pressure eviction counter, reported SEPARATELY from PolicyEvictions; a poison/quarantine purge increments PolicyEvictions (EvictNode), not this opportunistic counter. Not evictRows (cds100x-evict-evictrows), the generic function that removes a contiguous row range from a KV slice.",
+      "distinct_from": ["EvictNode (radixkv policy)", "evict-kvcache", "evict-one", "cds100x-evict-evictrows"],
       "aliases": [],
       "grounding": "evictions",
       "grounding_kind": "metric",

@@ -51,11 +51,9 @@
       "distinct_from": [
         "mopup6b-tpvocabplan"
       ],
-      "aliases": [
-        "tensor_parallel_attn"
-      ],
-      "grounding": "tensor_parallel_attn",
-      "grounding_kind": "path",
+      "aliases": [],
+      "grounding": "TensorParallelAttention",
+      "grounding_kind": "symbol",
       "glossary_anchor": "",
       "parent": "",
       "verdict": "defined",

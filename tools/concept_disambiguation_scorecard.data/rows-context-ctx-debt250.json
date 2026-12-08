@@ -78,13 +78,13 @@
       "canonical": "context-ctx implementation surface for ctxadvice",
       "family": "context-ctx",
       "kind": "symbol",
-      "definition": "`ctxadvice` is the context-ctx symbol declared or used at `internal/gateway/ctxadvice.go:3` as `// ctxadvice.go \u2014 the CONSUMER arm of the managed-context value API (#2424). ctxvalue.go`. This row positions that concrete implementation surface, not merely the family label.",
-      "distinction": "Use `ctxadvice` for the operation evidenced at `internal/gateway/ctxadvice.go:3`. Unlike `x2-context-ctx-commandcontext`, it names this exact implementation surface; unlike `context-ctx`, it is not the umbrella domain.",
+      "definition": "`ctxAdviceNote` (internal/gateway/ctxadvice.go:18) renders the one-line context-advice note from a CtxStepAdvice value; Server.ctxAdviceNoteOnce emits that note at most once per trace.",
+      "distinction": "Renders the note text for one advice value at internal/gateway/ctxadvice.go:18; unlike `x2-context-ctx-commandcontext` it is a gateway function, and unlike `context-ctx` it is not the umbrella domain.",
       "distinct_from": [
         "x2-context-ctx-commandcontext"
       ],
       "aliases": [],
-      "grounding": "ctxadvice",
+      "grounding": "ctxAdviceNote",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/concepts/disambiguation-context-ctx.md",
       "parent": "",

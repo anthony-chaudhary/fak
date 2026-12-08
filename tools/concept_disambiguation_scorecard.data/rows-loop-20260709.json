@@ -216,7 +216,7 @@
       "definition": "The super-loop registry is the curated, data-only set of named super loops (internal/superloop's unexported var registry, exposed by func Registry()) - the full collection an operator intent name (e.g. 'tend', 'improve-quality') resolves against, in declaration order.",
       "distinction": "Not a single super loop instance/kind (the existing 'super loop' / KindSuperloop concept) - the registry is the whole named COLLECTION those instances are drawn from, and what Lookup/Names/Registry iterate over.",
       "distinct_from": ["superloop"],
-      "aliases": ["superloops", "super loops", "superloop.Registry"],
+      "aliases": ["superloop.Registry"],
       "grounding": "Registry",
       "grounding_kind": "symbol",
       "glossary_anchor": "",

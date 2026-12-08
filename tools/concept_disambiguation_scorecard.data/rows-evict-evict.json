@@ -336,12 +336,8 @@
       "family": "evict",
       "kind": "symbol",
       "definition": "Gateway interface that executes physical eviction or pruning on the KV tier (with KVEvictorFunc adapter), wired into gateway server state and the direct-I/O loopback path.",
-      "distinction": "The gateway-side EXECUTION PORT for KV eviction - NOT the informal prose role term Evictor, not the kv_evict trace label, and not the cachemeta KVEvictionScope invalidation vocabulary.",
-      "distinct_from": [
-        "evict-evictor",
-        "evict-kv-evict-label",
-        "evict-kvevictlru"
-      ],
+      "distinction": "The gateway-side EXECUTION PORT for KV eviction - NOT the informal prose role term Evictor, not the kv_evict trace label, and not the cachemeta KVEvictionScope invalidation vocabulary. Not kvEvictorMu (cds100x-evict-kvevictormu), the read-write lock that guards the gateway evictor pointer.",
+      "distinct_from": ["evict-evictor", "evict-kv-evict-label", "evict-kvevictlru", "cds100x-evict-kvevictormu"],
       "aliases": [],
       "grounding": "KVEvictor",
       "grounding_kind": "symbol",

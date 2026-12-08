@@ -294,11 +294,8 @@
       "family": "render-materialize",
       "kind": "symbol",
       "definition": "The RenderMarkdown family (benchscore, swebench, terminalbench, webbench, agenticbench, the browseraction action-mediation report, ...) renders a completed Report/Comparison struct of measured results into a Markdown document.",
-      "distinction": "Not the *ContractMarkdown renderers (which emit a pre-run promise before any number exists); RenderMarkdown emits measured results after a run.",
-      "distinct_from": [
-        "rendered-ctxplan",
-        "render-materialize-render-adapter-report"
-      ],
+      "distinction": "Not the *ContractMarkdown renderers (which emit a pre-run promise before any number exists); RenderMarkdown emits measured results after a run. Not NoRenderMarkdown (cds100x-render-materialize-norendermarkdown), a tombstone options toggle that suppresses a markdown file.",
+      "distinct_from": ["rendered-ctxplan", "render-materialize-render-adapter-report", "cds100x-render-materialize-norendermarkdown"],
       "aliases": [
         "renderactionmediationmarkdown"
       ],
@@ -424,14 +421,8 @@
       "family": "render-materialize",
       "kind": "concept",
       "definition": "render is the repo-wide convention for a pure projection function that turns a typed value into a human/Markdown/wire/terminal text surface (e.g. the bare `func render` in loophealth and dispatchworker), without mutating its input.",
-      "distinction": "Not materialize (which pages real bytes/spans/tensors into a live store or context); render only formats an already-decided value into text.",
-      "distinct_from": [
-        "renderplan-context",
-        "rendered-ctxplan",
-        "x-render-materialize-oprender",
-        "x2-render-materialize-renderer",
-        "rm-renderd"
-      ],
+      "distinction": "Not materialize (which pages real bytes/spans/tensors into a live store or context); render only formats an already-decided value into text. Not RenderMD (cds100x-render-materialize-rendermd), which renders one serve receipt, not the generic projection convention.",
+      "distinct_from": ["renderplan-context", "rendered-ctxplan", "x-render-materialize-oprender", "x2-render-materialize-renderer", "rm-renderd", "cds100x-render-materialize-rendermd"],
       "aliases": [],
       "grounding": "render",
       "grounding_kind": "verb",

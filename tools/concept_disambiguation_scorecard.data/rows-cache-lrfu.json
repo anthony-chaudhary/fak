@@ -6,11 +6,12 @@
       "family": "cache",
       "kind": "symbol",
       "definition": "Unexported bucketing function mapping a post-use CRF to a frequency class: log2 of the CRF is computed as float32 before integer truncation, preserving the donor std::log2(float) rounding near powers of two, and the result is capped at the last of eight classes.",
-      "distinction": "Computes the frequency bucket for a CRF value - not the victim age score (which divides age by 2^class in victim) and not the stored per-slot class observed by Inspect.",
+      "distinction": "Names the bucketing function body (log2 of CRF as float32, capped at eight classes); its twin expertcachelrfuclass names the same symbol only for the class-range contract it returns. Not the victim age score (which divides age by 2^class in victim) and not the stored per-slot class observed by Inspect.",
       "distinct_from": [
         "expertcachelrfuclasses",
         "expertcachelrfuentry",
-        "expertcachelrfu"
+        "expertcachelrfu",
+        "expertcachelrfuclass"
       ],
       "aliases": [],
       "grounding": "expertCacheLRFUClass",

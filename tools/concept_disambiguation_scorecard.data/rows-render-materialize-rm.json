@@ -273,15 +273,8 @@
       "family": "render-materialize",
       "kind": "doc-term",
       "definition": "The Linux DRM render-node device-path prefix /dev/dri/renderD checked by the llamacppinterop comparator authority and formatted as renderD<minor> in host-environment DRM verification.",
-      "distinction": "A device-path fragment naming a card's render node; it is not the full default path constant (DefaultDRMRenderPath), not the concrete card-0 node name (renderD128), and not the generic render verb.",
-      "distinct_from": [
-        "rm-rendererr",
-        "x-render-materialize-render",
-        "rendered-ctxplan",
-        "x2-render-materialize-renderer",
-        "rm-defaultdrmrenderpath",
-        "rm-renderd128"
-      ],
+      "distinction": "A device-path fragment naming a card's render node; it is not the full default path constant (DefaultDRMRenderPath), not the concrete card-0 node name (renderD128), and not the generic render verb. Not RenderMD (cds100x-render-materialize-rendermd), the serve receipt markdown renderer; renderD is only a DRM device-path fragment.",
+      "distinct_from": ["rm-rendererr", "x-render-materialize-render", "rendered-ctxplan", "x2-render-materialize-renderer", "rm-defaultdrmrenderpath", "rm-renderd128", "cds100x-render-materialize-rendermd"],
       "aliases": [],
       "grounding": "renderD",
       "grounding_kind": "doc",

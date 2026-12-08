@@ -69,7 +69,7 @@
         "loopmgr"
       ],
       "aliases": [],
-      "grounding": "fak_bgloop",
+      "grounding": "writeBgloopMetrics",
       "grounding_kind": "metric",
       "glossary_anchor": "",
       "parent": "",

@@ -5,17 +5,15 @@
       "canonical": "agent-readiness scorecard",
       "family": "score-debt",
       "kind": "subsystem",
-      "definition": "The scorecard that measures how easy fak is for an AI agent (Claude Code, Codex, Cursor, an MCP client) to discover, adopt, and build on - missing entry points, harness configs, copy-pasteable first commands, per-agent recipes (tools/agent_readiness_scorecard.py).",
+      "definition": "The scorecard that measures how easy fak is for an AI agent (Claude Code, Codex, Cursor, an MCP client) to discover, adopt, and build on - missing entry points, harness configs, copy-pasteable first commands, per-agent recipes (internal/agentreadinessscore, run by runAgentReadinessScore in cmd/fak/agentreadinessscore.go).",
       "distinction": "The INWARD agent-experience surface - NOT persona-readiness (the go-to-market human personas) and NOT the control pane that folds every scorecard.",
       "distinct_from": [
         "persona-readiness scorecard",
         "scorecard",
         "control-pane"
       ],
-      "aliases": [
-        "agentreadinessscorecard"
-      ],
-      "grounding": "agentreadinessscorecard",
+      "aliases": [],
+      "grounding": "runAgentReadinessScore",
       "grounding_kind": "symbol",
       "glossary_anchor": "",
       "parent": "scorecard",
@@ -159,17 +157,15 @@
       "canonical": "seo/aeo scorecard",
       "family": "score-debt",
       "kind": "subsystem",
-      "definition": "The scorecard that measures search-engine and answer-engine optimization debt: structured-data sync, FAQ coverage, and the discoverability content checks over the public surfaces (tools/seo_aeo_scorecard.py).",
+      "definition": "The scorecard that measures search-engine and answer-engine optimization debt: structured-data sync, FAQ coverage, and the discoverability content checks over the public surfaces (validated by validateSEO in cmd/pagescheck/main.go, over the internal/seoaeoscore corpus).",
       "distinction": "Measures DISCOVERABILITY by search/answer engines - NOT industry-parity (the competitive field position) and NOT the control pane.",
       "distinct_from": [
         "scorecard",
         "control-pane",
         "total-debt"
       ],
-      "aliases": [
-        "seoaeoscorecard"
-      ],
-      "grounding": "seoaeoscorecard",
+      "aliases": [],
+      "grounding": "validateSEO",
       "grounding_kind": "symbol",
       "glossary_anchor": "",
       "parent": "scorecard",

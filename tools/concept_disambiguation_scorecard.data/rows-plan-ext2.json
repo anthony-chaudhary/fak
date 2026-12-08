@@ -366,10 +366,8 @@
       "family": "plan",
       "kind": "symbol",
       "definition": "loopindex.StagePlan is the named loop-index stage whose signal is collision-priced fan-out coverage with a fitness floor, used in cmd/fak/loopindex.go.",
-      "distinction": "It names a maturity/loop-index STAGE, NOT a ctxplan resident view nor an issue-sync PlanRow.",
-      "distinct_from": [
-        "PlanReport (nightrun)"
-      ],
+      "distinction": "It names a maturity/loop-index STAGE, NOT a ctxplan resident view nor an issue-sync PlanRow. Not StoragePlan (cds100x-plan-storageplan), the optional storage-plan field on the preflight input.",
+      "distinct_from": ["PlanReport (nightrun)", "cds100x-plan-storageplan"],
       "aliases": [],
       "grounding": "stageplan",
       "grounding_kind": "symbol",

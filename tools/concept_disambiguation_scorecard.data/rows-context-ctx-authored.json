@@ -153,12 +153,8 @@
       "family": "context-ctx",
       "kind": "symbol",
       "definition": "Inkling2ResidentCtxMax(backend) is the largest global-slot KV context a resident Inkling-2 device session takes on the named backend: 32768 on Metal, 24576 on every other backend (the CUDA bound).",
-      "distinction": "The backend's hard ceiling that FAK_INKLING2_CTX is clamped to and fak serve refuses past - not Inkling2ResidentCtxEnv (the requested capacity knob), not context-window (the model's trained limit), and not FixedContextTokens (macfit's planning constant).",
-      "distinct_from": [
-        "context-ctx-inkling2residentctxenv",
-        "context-window",
-        "context-ctx-fixedcontexttokens"
-      ],
+      "distinction": "The backend's hard ceiling that FAK_INKLING2_CTX is clamped to and fak serve refuses past - not Inkling2ResidentCtxEnv (the requested capacity knob), not context-window (the model's trained limit), and not FixedContextTokens (macfit's planning constant). Not Inkling2ResidentCtxMin (cds100x-context-ctx-inkling2residentctxmin), the lower floor of the resident context rather than this upper ceiling.",
+      "distinct_from": ["context-ctx-inkling2residentctxenv", "context-window", "context-ctx-fixedcontexttokens", "cds100x-context-ctx-inkling2residentctxmin"],
       "aliases": [],
       "grounding": "Inkling2ResidentCtxMax",
       "grounding_kind": "symbol",
@@ -195,12 +191,8 @@
       "family": "context-ctx",
       "kind": "symbol",
       "definition": "Inkling2ResidentCtxPin fixes the global KV cache context of the next resident Inkling-2 session to a caller-admitted token count instead of re-deriving it from free memory.",
-      "distinction": "The process-level context pin set by fak serve for already-admitted sessions - not Inkling2ResidentCtxEnv (the FAK_INKLING2_CTX env var) and not Inkling2AutoCtxCeiling (the default auto-fit ceiling).",
-      "distinct_from": [
-        "context-ctx-inkling2residentctxenv",
-        "context-ctx-inkling2autoctxceiling",
-        "context-ctx-inkling2residentctxmax"
-      ],
+      "distinction": "The process-level context pin set by fak serve for already-admitted sessions - not Inkling2ResidentCtxEnv (the FAK_INKLING2_CTX env var) and not Inkling2AutoCtxCeiling (the default auto-fit ceiling). Not Inkling2ResidentCtxMin (cds100x-context-ctx-inkling2residentctxmin), the resident context size floor const.",
+      "distinct_from": ["context-ctx-inkling2residentctxenv", "context-ctx-inkling2autoctxceiling", "context-ctx-inkling2residentctxmax", "cds100x-context-ctx-inkling2residentctxmin"],
       "aliases": [],
       "grounding": "Inkling2ResidentCtxPin",
       "grounding_kind": "symbol",

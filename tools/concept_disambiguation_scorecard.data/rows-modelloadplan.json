@@ -277,9 +277,10 @@
       "family": "cache",
       "kind": "symbol",
       "definition": "Internal bucket calculation that converts log2 of post-use CRF to float32 before integer truncation and caps the result at the last of eight classes.",
-      "distinction": "This computes frequency class, not victim age score or live class recomputation during Inspect; float32 rounding follows donor bucket boundaries.",
+      "distinction": "The class-range contract of the expertCacheLRFUClass symbol: it returns an index 0-7 and is not the victim age score or live class recomputation during Inspect; float32 rounding follows donor bucket boundaries. Its twin cachelrfu-class-fn names the bucketing body of the same symbol.",
       "distinct_from": [
-        "expertcachelrfuclasses"
+        "expertcachelrfuclasses",
+        "cachelrfu-class-fn"
       ],
       "aliases": [],
       "grounding": "expertCacheLRFUClass",
@@ -313,9 +314,10 @@
       "family": "session-runtime",
       "kind": "symbol",
       "definition": "NewExpertCacheLRFU constructor parameter fixing the number of logical resident expert slots across the policy layers; it must be positive and no greater than layers times experts.",
-      "distinction": "This is simulated expert-residency capacity, not scheduler running-session slots, a byte budget, or device allocation; Plan rejects selections whose distinct experts exceed it.",
+      "distinction": "This is simulated expert-residency capacity, not scheduler running-session slots, a byte budget, or device allocation; Plan rejects selections whose distinct experts exceed it. Its twin sessrt-residentslots names the same constructor parameter from the session-runtime family.",
       "distinct_from": [
-        "expertcachelrfu"
+        "expertcachelrfu",
+        "sessrt-residentslots"
       ],
       "aliases": [],
       "grounding": "residentSlots",

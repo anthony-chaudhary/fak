@@ -308,10 +308,8 @@
       "family": "context-ctx",
       "kind": "doc-term",
       "definition": "ContextCite is an external 2024 research method (Cohen-Wang et al., \"ContextCite: Attributing Model Generation to Context\") cited in fak's span-credit research notes as prior art for attributing generation to context spans.",
-      "distinction": "Not a fak subsystem; ContextCite is a cited third-party attribution method, distinct from fak's own recall/context machinery.",
-      "distinct_from": [
-        "recall (session core dump)"
-      ],
+      "distinction": "Not a fak subsystem; ContextCite is a cited third-party attribution method, distinct from fak's own recall/context machinery. Not ContextSize (cds100x-context-ctx-contextsize), the llama.cpp --ctx-size launch field.",
+      "distinct_from": ["recall (session core dump)", "cds100x-context-ctx-contextsize"],
       "aliases": [],
       "grounding": "contextcite",
       "grounding_kind": "doc",
@@ -364,18 +362,8 @@
       "family": "render-materialize",
       "kind": "doc-term",
       "definition": "renderer is the pkg/scorecard term for the Jekyll-front-matter markdown projector half of a scorecard's shape (raw shape, control-pane JSON fold, markdown renderer, and the CLI), turning a scored corpus into a published doc.",
-      "distinction": "Not a model-context renderer (RenderPlan, Rendered); this renderer projects a scorecard corpus into Jekyll markdown for publishing.",
-      "distinct_from": [
-        "RenderPlan",
-        "render (verb)",
-        "rendered-ctxplan",
-        "render-materialize-renderer-id-native-prompt",
-        "x-ci-coverage-render-materialize-renderers",
-        "x2-render-materialize-gitdailyrenderhealth",
-        "issue10230-performance-rsi-debt",
-        "rm-renderd",
-        "rm-rendererr"
-      ],
+      "distinction": "Not a model-context renderer (RenderPlan, Rendered); this renderer projects a scorecard corpus into Jekyll markdown for publishing. Not RenderMD (cds100x-render-materialize-rendermd), which renders a serve receipt rather than a scorecard corpus.",
+      "distinct_from": ["RenderPlan", "render (verb)", "rendered-ctxplan", "render-materialize-renderer-id-native-prompt", "x-ci-coverage-render-materialize-renderers", "x2-render-materialize-gitdailyrenderhealth", "issue10230-performance-rsi-debt", "rm-renderd", "rm-rendererr", "cds100x-render-materialize-rendermd"],
       "aliases": [],
       "grounding": "renderer",
       "grounding_kind": "doc",

@@ -387,13 +387,8 @@
       "family": "guard-gate",
       "kind": "subsystem",
       "definition": "First-class `fak guard -- pi` child wiring (cmd/fak/guard_pi.go) that prepends a session-scoped extension registering the anthropic provider at the gateway for Pi children only.",
-      "distinction": "The Pi-specific child launch extension, not the installGuardPiExtension install record nor the guard kernel generally.",
-      "distinct_from": [
-        "covg-guard-gate-installpiextension",
-        "guard-kernel",
-        "x-ci-coverage-guard-gate-guardgo",
-        "x2-guard-gate-guardrsi"
-      ],
+      "distinction": "The Pi-specific child launch extension, not the installGuardPiExtension install record nor the guard kernel generally. Not GuardPID (cds100x-guard-gate-guardpid), the guard process pid field on the agent status record.",
+      "distinct_from": ["covg-guard-gate-installpiextension", "guard-kernel", "x-ci-coverage-guard-gate-guardgo", "x2-guard-gate-guardrsi", "cds100x-guard-gate-guardpid"],
       "aliases": [],
       "grounding": "guard_pi",
       "grounding_kind": "symbol",
@@ -604,7 +599,7 @@
         "x2-guard-gate-newliftguard"
       ],
       "aliases": [],
-      "grounding": "stream_lift_guard",
+      "grounding": "LiftTextToolCalls",
       "grounding_kind": "symbol",
       "glossary_anchor": "",
       "parent": "",

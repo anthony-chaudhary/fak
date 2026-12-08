@@ -650,10 +650,8 @@
       "family": "plan",
       "kind": "symbol",
       "definition": "internal/turnbench's SearchCandidate is one searched policy genome plus its measured fitness in the policy search.",
-      "distinction": "It is a POLICY-search genome, NOT the topology-search TopologyCandidate.",
-      "distinct_from": [
-        "TopologyCandidate (turnbench)"
-      ],
+      "distinction": "It is a POLICY-search genome, NOT the topology-search TopologyCandidate. Not SearchCandidates (cds100x-plan-searchcandidates), the progressive tool-universe enumerator method.",
+      "distinct_from": ["TopologyCandidate (turnbench)", "cds100x-plan-searchcandidates"],
       "aliases": [],
       "grounding": "searchcandidate",
       "grounding_kind": "symbol",

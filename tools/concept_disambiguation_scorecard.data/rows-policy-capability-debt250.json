@@ -59,14 +59,14 @@
       "canonical": "policy-capability implementation surface for expertringpolicy",
       "family": "policy-capability",
       "kind": "symbol",
-      "definition": "`expert_ring_policy` is the policy-capability symbol declared or used at `internal/model/expert_residency_lfu.go:128` as `// expert_ring_policy.go) can adopt the ranking but not yet the hysteresis \u2014 a bypassed weight still`. This row positions that concrete implementation surface, not merely the family label.",
-      "distinction": "Use `expert_ring_policy` for the operation evidenced at `internal/model/expert_residency_lfu.go:128`. Unlike `egressposture`, it names this exact implementation surface; unlike `policy-capability`, it is not the umbrella domain.",
+      "definition": "simulateHeatResidency (internal/model/expert_residency_lfu.go:81) replays an expert access trace through a heat-ranked residency ring, with optional hysteresis that bypasses a newcomer not decisively hotter than the coldest victim.",
+      "distinction": "The expert-residency ring replay with hysteresis at internal/model/expert_residency_lfu.go:81; unlike `egressposture` it governs expert residency, not network egress, and unlike `policy-capability` it is not the umbrella domain.",
       "distinct_from": [
         "egressposture",
         "expert-tier-policy"
       ],
       "aliases": [],
-      "grounding": "expertringpolicy",
+      "grounding": "simulateHeatResidency",
       "grounding_kind": "symbol",
       "glossary_anchor": "docs/concepts/disambiguation-policy-capability.md",
       "parent": "",

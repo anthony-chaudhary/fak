@@ -6,10 +6,11 @@
       "family": "attention",
       "kind": "symbol",
       "definition": "Vulkan compute entrypoint consuming resident Q and caller-preappended K/V pointers over a caller-owned prefix, computing one causal panel.",
-      "distinction": "Low-level kernel versus qwen35FullAttentionHAL model orchestration/KV lifecycle and Metal FullAttentionDevice.",
+      "distinction": "Low-level kernel versus qwen35FullAttentionHAL model orchestration/KV lifecycle and Metal FullAttentionDevice. The CUDA twin fak_qwen35_causal_attention_panel_f32 (cds100x-attention-fakqwen35causalattentionpanelf32) is a different backend's cgo panel, so the Vulkan and CUDA names are not interchangeable.",
       "distinct_from": [
         "halo-mtp-attention-qwen35fullattentionhal",
-        "attention-fullattentiondevice"
+        "attention-fullattentiondevice",
+        "cds100x-attention-fakqwen35causalattentionpanelf32"
       ],
       "aliases": [],
       "grounding": "fvk_qwen35_causal_attention_panel_f32",

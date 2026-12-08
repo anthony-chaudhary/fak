@@ -151,14 +151,13 @@ func LoadTree(root string) *Tree {
 	root = filepath.Clean(root)
 	structural := map[string]bool{}
 	var goFiles []string
-	rootSkipped := pathHasSkipPart(root)
 	for _, base := range []string{"internal", "cmd"} {
 		bdir := filepath.Join(root, base)
 		if !isDir(bdir) {
 			continue
 		}
 		walkTree(bdir, func(p string, dir bool) {
-			if rootSkipped || pathHasSkipPart(p[len(root):]) {
+			if pathHasSkipPart(p[len(root):]) {
 				return
 			}
 			name := filepath.Base(p)
@@ -222,7 +221,7 @@ func LoadTree(root string) *Tree {
 	var docFiles []string
 	if ddir := filepath.Join(root, "docs"); isDir(ddir) {
 		walkTree(ddir, func(p string, dir bool) {
-			if dir || rootSkipped || pathHasSkipPart(p[len(root):]) {
+			if dir || pathHasSkipPart(p[len(root):]) {
 				return
 			}
 			if hasSuffixGlob(filepath.Base(p), ".md") {

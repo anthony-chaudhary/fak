@@ -278,10 +278,12 @@
       "family": "policy-capability",
       "kind": "symbol",
       "definition": "cmd/fak policyReloader returns the gateway PolicyReloadFunc that re-loads the capability-floor manifest in-place on a running gateway (re-SetPolicy + runtime apply) and reports a reload summary.",
-      "distinction": "It hot-reloads the floor on a live process, not the startup install \u2014 unlike applyPolicy, the one-shot load at boot.",
+      "distinction": "It hot-reloads the floor on a live process, not the startup install \u2014 unlike applyPolicy, the one-shot load at boot. It is not the policyReloadMu lock (cds100x-policy-capability-policyreloadmu) that serializes the swap, nor the policyReloads counter (cds100x-policy-capability-policyreloads) that tallies it.",
       "distinct_from": [
         "applyPolicy (cmd)",
-        "SetPolicy (adjudicator)"
+        "SetPolicy (adjudicator)",
+        "cds100x-policy-capability-policyreloadmu",
+        "cds100x-policy-capability-policyreloads"
       ],
       "aliases": [
         "policyreloader"

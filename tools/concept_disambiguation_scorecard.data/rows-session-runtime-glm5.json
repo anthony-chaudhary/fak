@@ -6,12 +6,13 @@
       "family": "session-runtime",
       "kind": "symbol",
       "definition": "Gateway Config field (internal/gateway/config.go) holding the LAUNCH-TIME lane designation the host (fak guard) resolves from the --lane flag, then FAK_LANE, then DISPATCH_LANE, and stamps as trusted Meta[\"lane\"] on every served tool call; Server.sessionLane mirrors it and buildCall injects meta[\"lane\"] only when non-empty. It is the coordinator's spawn-time lane label - same trust level as the dispatcher env for fleet workers, never wire input - so lane-aware floors (test immunity) resolve the acting lane from it. Empty keeps the historical no-lane-attribution behavior byte-for-byte.",
-      "distinction": "Unlike modelengine schedLane objects inside NativeScheduler's continuous-batching loop, SessionLane is a per-server string on the gateway serving path, not scheduler state; unlike servedSessionTurn, which records one admitted turn, it is set once at New() and constant for the server's life.",
+      "distinction": "Unlike modelengine schedLane objects inside NativeScheduler's continuous-batching loop, SessionLane is a per-server string on the gateway serving path, not scheduler state; unlike servedSessionTurn, which records one admitted turn, it is set once at New() and constant for the server's life. It is also not SessionPlan (cds100x-session-runtime-sessionplan), the screen launch description.",
       "distinct_from": [
         "cov5303-session-live",
         "x-session-runtime-sessionpace",
         "x-session-runtime-nativescheduler",
-        "x-session-runtime-servedsessionturn"
+        "x-session-runtime-servedsessionturn",
+        "cds100x-session-runtime-sessionplan"
       ],
       "aliases": [],
       "grounding": "SessionLane",
