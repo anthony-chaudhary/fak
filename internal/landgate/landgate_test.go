@@ -225,3 +225,40 @@ func TestReaderRedAlreadyOnBaseIsAdvisory(t *testing.T) {
 		t.Fatalf("want advisory already-on-base finding, got %s", Format(rs))
 	}
 }
+
+// A new reader red names its package and test, so the lander sees the failure
+// without rerunning the suite. Base is green here, so the red is new.
+func TestReaderRedNamesPackageAndTest(t *testing.T) {
+	notesTest := `package notes
+
+import (
+	"os"
+	"testing"
+)
+
+func TestNotesUnchanged(t *testing.T) {
+	b, err := os.ReadFile("../../docs/notes.md")
+	if err != nil || string(b) != "# notes\n" {
+		t.Fatal("notes changed")
+	}
+}
+`
+	base := map[string]string{
+		"docs/notes.md":           "# notes\n",
+		"pkg/notes/notes.go":      "package notes\n",
+		"pkg/notes/notes_test.go": notesTest,
+		"go.mod":                  "module example.com/fx\n\ngo 1.22\n",
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"docs/notes.md": ptr("# notes\n\nchanged\n")})
+	rs := Check(f.dir, realGoTest)
+	blocking := Blocking(rs)
+	if len(blocking) != 1 {
+		t.Fatalf("want one blocking reader refusal, got %s", Format(rs))
+	}
+	for _, want := range []string{"newly red vs base", "pkg/notes", "TestNotesUnchanged"} {
+		if !strings.Contains(blocking[0].Detail, want) {
+			t.Fatalf("refusal %q must name %q", blocking[0].Detail, want)
+		}
+	}
+}

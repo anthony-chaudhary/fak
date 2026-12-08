@@ -7,34 +7,11 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"sort"
 	"strings"
 )
 
 // maxOutputDetail bounds a go test transcript carried in a refusal or advisory.
 const maxOutputDetail = 1200
-
-// FailedPackages returns the import paths named by "FAIL\t<pkg>" lines in a go
-// test transcript. A package that fails to build is named the same way.
-func FailedPackages(output string) []string {
-	seen := map[string]bool{}
-	var out []string
-	for _, line := range strings.Split(output, "\n") {
-		if !strings.HasPrefix(line, "FAIL\t") {
-			continue
-		}
-		fields := strings.Fields(line)
-		if len(fields) < 2 {
-			continue
-		}
-		if !seen[fields[1]] {
-			seen[fields[1]] = true
-			out = append(out, fields[1])
-		}
-	}
-	sort.Strings(out)
-	return out
-}
 
 // Bounded trims a transcript to its head and tail for a refusal detail.
 func Bounded(output string) string {
@@ -116,44 +93,123 @@ func extractTar(r io.Reader, dst string) error {
 	}
 }
 
+// pkgFailure is one failing package from a go test transcript, with the test
+// names printed as "--- FAIL: <name>" before its "FAIL\t<pkg>" line. A build
+// failure or a package with no named test has an empty Tests list.
+type pkgFailure struct {
+	Pkg   string
+	Tests []string
+}
+
+// parseFailures attributes each "--- FAIL: <name>" line to the next "FAIL\t<pkg>"
+// line, which is how go test prints a package's failures.
+func parseFailures(output string) []pkgFailure {
+	var out []pkgFailure
+	var pending []string
+	for _, line := range strings.Split(output, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(trimmed, "--- FAIL: ") {
+			if fields := strings.Fields(trimmed); len(fields) >= 3 {
+				pending = append(pending, fields[2])
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "FAIL\t") {
+			fields := strings.Fields(line)
+			if len(fields) < 2 {
+				continue
+			}
+			out = append(out, pkgFailure{Pkg: fields[1], Tests: uniqueStrings(pending)})
+			pending = nil
+		}
+	}
+	return out
+}
+
+func uniqueStrings(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	return out
+}
+
 // classifyReaderRed splits a candidate's failing reader packages into reds new
-// relative to base (blocking) and reds already present on base (advisory). Any
-// base run that cannot be classified fails closed: every candidate red blocks.
+// relative to base (blocking) and reds already failing on base (advisory). Each
+// finding names its package and tests. Anything that cannot be classified fails
+// closed: it blocks.
 func classifyReaderRed(dir string, pkgs []string, candOutput string, goTest GoTestFunc) []Refusal {
-	candFailed := FailedPackages(candOutput)
+	candFailed := parseFailures(candOutput)
 	if len(candFailed) == 0 {
-		return []Refusal{{Gate: GateReaderTests, Detail: "go test failed for reader packages " + strings.Join(pkgs, " ") + ": " + Bounded(candOutput)}}
+		return []Refusal{{Gate: GateReaderTests, Detail: "go test failed for reader packages " + strings.Join(pkgs, " ") + " with no attributable FAIL line (fail closed): " + Bounded(candOutput)}}
 	}
 	base, err := exportBase(dir)
 	if err != nil {
-		return []Refusal{{Gate: GateReaderTests, Detail: "cannot export base to classify reader reds (fail closed): " + err.Error() + "; red: " + strings.Join(candFailed, " ")}}
+		return []Refusal{{Gate: GateReaderTests, Detail: "cannot export base to classify reader reds (fail closed): " + err.Error() + "; red: " + describeFailures(candFailed)}}
 	}
 	defer os.RemoveAll(base)
 	baseOK, baseOutput := goTest(base, pkgs)
-	baseFailed := map[string]bool{}
+	baseTests := map[string]map[string]bool{}
 	if !baseOK {
-		baseList := FailedPackages(baseOutput)
-		if len(baseList) == 0 {
-			return []Refusal{{Gate: GateReaderTests, Detail: "base reader run red without a classifiable package (fail closed): " + Bounded(baseOutput)}}
+		baseFailed := parseFailures(baseOutput)
+		if len(baseFailed) == 0 {
+			return []Refusal{{Gate: GateReaderTests, Detail: "base reader run red without an attributable FAIL line (fail closed): " + Bounded(baseOutput)}}
 		}
-		for _, p := range baseList {
-			baseFailed[p] = true
+		for _, bf := range baseFailed {
+			set := map[string]bool{}
+			for _, t := range bf.Tests {
+				set[t] = true
+			}
+			baseTests[bf.Pkg] = set
 		}
 	}
-	var newRed, preexisting []string
-	for _, p := range candFailed {
-		if baseFailed[p] {
-			preexisting = append(preexisting, p)
+	var newRed, preexisting []pkgFailure
+	for _, cf := range candFailed {
+		bset, failsOnBase := baseTests[cf.Pkg]
+		if !failsOnBase {
+			newRed = append(newRed, cf)
+			continue
+		}
+		if len(cf.Tests) == 0 {
+			preexisting = append(preexisting, cf)
+			continue
+		}
+		var fresh []string
+		for _, t := range cf.Tests {
+			if !bset[t] {
+				fresh = append(fresh, t)
+			}
+		}
+		if len(fresh) > 0 {
+			newRed = append(newRed, pkgFailure{Pkg: cf.Pkg, Tests: fresh})
 		} else {
-			newRed = append(newRed, p)
+			preexisting = append(preexisting, cf)
 		}
 	}
 	var out []Refusal
 	if len(newRed) > 0 {
-		out = append(out, Refusal{Gate: GateReaderTests, Detail: "reader packages newly red vs base " + strings.Join(newRed, " ") + ": " + Bounded(candOutput)})
+		out = append(out, Refusal{Gate: GateReaderTests, Detail: "newly red vs base: " + describeFailures(newRed) + "; output: " + Bounded(candOutput)})
 	}
 	if len(preexisting) > 0 {
-		out = append(out, Refusal{Gate: GateReaderPreexisting, Detail: "already present on base, does not block: " + strings.Join(preexisting, " "), Advisory: true})
+		out = append(out, Refusal{Gate: GateReaderPreexisting, Detail: "already present on base, does not block: " + describeFailures(preexisting), Advisory: true})
 	}
 	return out
+}
+
+// describeFailures names each failing package and its tests, e.g.
+// "pkg/a (TestX, TestY); pkg/b (build failed or no named test)".
+func describeFailures(fs []pkgFailure) string {
+	parts := make([]string, 0, len(fs))
+	for _, f := range fs {
+		if len(f.Tests) == 0 {
+			parts = append(parts, f.Pkg+" (no named test: build or setup failure)")
+			continue
+		}
+		parts = append(parts, f.Pkg+" ("+strings.Join(f.Tests, ", ")+")")
+	}
+	return strings.Join(parts, "; ")
 }
