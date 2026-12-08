@@ -411,6 +411,11 @@ func applyGGUFArchExtensions(f *File, arch, p, canonArch string, cfg *model.Conf
 	if arch == "qwen3moe" {
 		applyQwen3MoEConfig(f, p, cfg)
 	}
+	if archIsErgo(canonArch) {
+		if err := applyErgoConfig(f, p, cfg); err != nil {
+			return err
+		}
+	}
 	if canonArch == "qwen35moe" {
 		applyQwen35MoEConfig(f, p, cfg)
 	}

@@ -208,7 +208,7 @@ func (c *Config) deriveBlockTopologyAxis(h configJSONHints, family string) error
 		return nil
 	}
 	switch {
-	case strings.Contains(family, "gemma2") || strings.Contains(family, "gemma3"):
+	case strings.Contains(family, "gemma2") || strings.Contains(family, "gemma3") || strings.Contains(family, "ergo"):
 		c.BlockTopology = SandwichNorm
 	case strings.Contains(family, "olmo2"):
 		c.BlockTopology = PostNorm
@@ -387,6 +387,12 @@ func (c *Config) deriveLayerAttentionAxes(family string, slidingWindow *int, use
 				c.RopeDimPerLayer[l] = c.HeadDim
 			}
 		}
+	}
+	if c.IsErgo() && len(c.LayerTypes) > 0 && len(c.NoPELayers) == 0 {
+		c.NoPELayers = ErgoNoPELayers(c.LayerTypes)
+	}
+	if c.IsErgo() {
+		c.QKNorm = true
 	}
 	if len(c.RopeThetaPerLayer) == 0 {
 		c.deriveRopeThetaPerLayer(family)

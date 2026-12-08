@@ -70,6 +70,10 @@ func (s *Session) prefillOwnedContext(ctx context.Context, ids []int) []float32 
 	if rel := s.epAnnounce(epOpPrefill, ids); rel != nil {
 		defer rel()
 	}
+	if s.M.Cfg.IsErgo() {
+		s.requireErgoSession()
+		return s.ergoHead(s.tokenLoopHidden(s.tokenHiddenErgo, ids))
+	}
 	if s.M.Cfg.usesMLAMoELayout() {
 		s.requireGLMDsaSession()
 		return s.glmDsaHead(s.tokenLoopHidden(s.tokenHiddenGLMDsa, ids))

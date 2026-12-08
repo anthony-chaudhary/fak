@@ -8,6 +8,9 @@ import (
 func invFreq(cfg Config, layer int) []float64 {
 	rotaryDim := cfg.rotaryDim()
 	half := rotaryDim / 2
+	if cfg.layerIsNoPE(layer) {
+		return make([]float64, half)
+	}
 	factor := ropeLongFactor(cfg) // nil unless longrope
 	theta := cfg.ropeThetaForLayer(layer)
 	denom := cfg.invFreqDenom()
@@ -63,6 +66,7 @@ type ropeInvKey struct {
 	truncate                      bool
 	truncateSet                   bool
 	longropeFactorHash            uint64
+	nope                          bool
 }
 
 var ropeInvCache sync.Map // map[ropeInvKey][]float64
@@ -92,6 +96,7 @@ func cachedInvFreq(cfg Config, layer int) []float64 {
 		truncate:            truncate,
 		truncateSet:         truncateSet,
 		longropeFactorHash:  ropeFactorHash(cfg),
+		nope:                cfg.layerIsNoPE(layer),
 	}
 	if inv, ok := ropeInvCache.Load(key); ok {
 		return inv.([]float64)

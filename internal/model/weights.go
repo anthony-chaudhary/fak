@@ -138,7 +138,7 @@ func (m *Model) attentionNorms(layer int) normWeights {
 	if pre == nil {
 		pre = m.tensor(preName)
 	}
-	return normWeights{pre: pre, preBias: preBias, post: post, postBias: postBias}
+	return normWeights{pre: pre, preBias: preBias, post: post, postBias: postBias, residScale: m.ergoResidScale(layer, ergoAttnResidScale)}
 }
 
 func (m *Model) mlpNorms(layer int) normWeights {
@@ -156,7 +156,7 @@ func (m *Model) mlpNorms(layer int) normWeights {
 		post = m.tensor(name)
 		postBias = m.tensorOptional(layerName(layer, "post_feedforward_layernorm.bias"))
 	}
-	return normWeights{pre: pre, preBias: preBias, post: post, postBias: postBias}
+	return normWeights{pre: pre, preBias: preBias, post: post, postBias: postBias, residScale: m.ergoResidScale(layer, ergoFFNResidScale)}
 }
 
 func (m *Model) parallelMLPNorms(layer int, shared normWeights) normWeights {

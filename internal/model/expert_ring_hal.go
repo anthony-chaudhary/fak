@@ -168,6 +168,8 @@ type ExpertRingStats struct {
 	AsyncWaited      int                   `json:"async_waited"`
 	StableCapBytes   int64                 `json:"stable_cap_bytes,omitempty"`
 	StableBytes      int64                 `json:"stable_bytes,omitempty"`
+	// ErgoLRU carries the Ergo bulk-DMA expert LRU's per-token miss-byte counters when attached.
+	ErgoLRU *ErgoExpertLRUStats `json:"ergo_expert_lru,omitempty"`
 }
 
 func (s ExpertRingStats) AsyncOverlapFraction() float64 {
@@ -179,13 +181,19 @@ func (s ExpertRingStats) AsyncOverlapFraction() float64 {
 }
 
 func (s *Session) ExpertRing() ExpertRingStats {
+	var lru *ErgoExpertLRUStats
+	if st, ok := s.ErgoExpertLRU(); ok {
+		lru = &st
+	}
 	if s == nil || s.expertRing == nil {
-		return ExpertRingStats{}
+		return ExpertRingStats{ErgoLRU: lru}
 	}
 	r := s.expertRing
 	done := s.ringEnter(r)
 	defer done()
-	return r.stats()
+	st := r.stats()
+	st.ErgoLRU = lru
+	return st
 }
 
 func (r *pagedRing) stats() ExpertRingStats {

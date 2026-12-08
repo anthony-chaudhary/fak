@@ -44,6 +44,8 @@ func (s *Session) deviceOnlyForward() ForwardPathKind {
 	}
 	cfg := s.M.Cfg
 	switch {
+	case cfg.IsErgo():
+		return ForwardErgo
 	case cfg.IsDeepSeekV41():
 		return ForwardPathKind("deepseek41")
 	case cfg.usesMLAMoELayout():
@@ -107,7 +109,7 @@ func (s *Session) validateDeviceOnlyExecution(stage string) {
 			s.refuseHostFallbackCause(stage+": architecture uses host model compute", cause)
 		}
 	}
-	if cfg.isMiniMaxSparseAttn() || cfg.isGemma4() {
+	if cfg.isMiniMaxSparseAttn() || cfg.isGemma4() || cfg.IsErgo() {
 		s.refuseHostFallback(stage + ": architecture uses host model compute")
 	}
 	if cfg.IsQwen35Hybrid() {

@@ -24,6 +24,9 @@ func ffnFor(cfg Config) ffnKind {
 }
 
 func (m *Model) ffnForLayer(layer int) ffnKind {
+	if m.Cfg.IsErgo() {
+		return m.ergoFFNForLayer(layer)
+	}
 	if !m.Cfg.IsMoE() {
 		return ffnFor(m.Cfg)
 	}

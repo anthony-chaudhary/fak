@@ -267,6 +267,10 @@ func normalizeCanonicalMayCopy(canon string, cfg model.Config) bool {
 	if cfg.IsQwen35Hybrid() {
 		return true
 	}
+	if cfg.IsErgo() && (strings.HasSuffix(canon, ".self_attn.qkv_proj.weight") ||
+		strings.HasSuffix(canon, ".self_attn.q_norm.weight") || strings.HasSuffix(canon, ".self_attn.k_norm.weight")) {
+		return true
+	}
 	return strings.HasSuffix(canon, ".self_attn.q_proj.weight") || strings.HasSuffix(canon, ".self_attn.k_proj.weight")
 }
 

@@ -54,6 +54,8 @@ type Session struct {
 	ExpertTier               ExpertTierPolicy
 	expertTier               *expertTierState
 	expertRing               *pagedRing
+	ergoLRU                  *ergoExpertLRU
+	ergoLRUEnvChecked        bool
 	sharedRing               *SharedExpertRing
 	ringAgent                string
 	ringDepth                int

@@ -117,7 +117,7 @@ func TestErgoConfigParseAndHybridCadence(t *testing.T) {
 }
 
 // fak-test:runtime fast est=1ms
-func TestErgoClassifyForwardPathFailsClosed(t *testing.T) {
+func TestErgoClassifyForwardPathRoutesNative(t *testing.T) {
 	var cfg Config
 	if err := json.Unmarshal([]byte(ergoSampleConfigJSON), &cfg); err != nil {
 		t.Fatalf("json.Unmarshal(ergoSampleConfigJSON): %v", err)
@@ -133,20 +133,24 @@ func TestErgoClassifyForwardPathFailsClosed(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			kind, err := ClassifyForwardPath(tc.cfg, nil)
-			if err == nil {
-				t.Fatalf("ClassifyForwardPath = (%q, nil), want typed *UnsupportedErgoExecutionError", kind)
+			if err != nil || kind != ForwardErgo {
+				t.Fatalf("ClassifyForwardPath = (%q, %v), want (%q, nil)", kind, err, ForwardErgo)
 			}
-			var unsupported *UnsupportedErgoExecutionError
-			if !errors.As(err, &unsupported) {
-				t.Fatalf("ClassifyForwardPath error = %T (%v), want *UnsupportedErgoExecutionError", err, err)
-			}
-			if !strings.Contains(err.Error(), "ReLU^2") || !strings.Contains(err.Error(), "sigmoid_topk") {
-				t.Fatalf("error message %q missing ReLU^2 / sigmoid_topk detail", err.Error())
-			}
-			if err := refuseUnsupportedHybridArch(tc.cfg, nil); !errors.As(err, &unsupported) {
-				t.Fatalf("refuseUnsupportedHybridArch error = %T (%v), want *UnsupportedErgoExecutionError", err, err)
+			if err := refuseUnsupportedHybridArch(tc.cfg, nil); err != nil {
+				t.Fatalf("refuseUnsupportedHybridArch = %v, want nil", err)
 			}
 		})
+	}
+
+	bad := cfg
+	bad.MoERoutingMethod = "softmax_topk"
+	_, err := ClassifyForwardPath(bad, nil)
+	var unsupported *UnsupportedErgoExecutionError
+	if !errors.As(err, &unsupported) {
+		t.Fatalf("ClassifyForwardPath(softmax ergo) error = %T (%v), want *UnsupportedErgoExecutionError", err, err)
+	}
+	if !strings.Contains(err.Error(), "softmax_topk") || !strings.Contains(err.Error(), "SwiGLU") {
+		t.Fatalf("error message %q missing routing-method detail", err.Error())
 	}
 
 	if _, err := ClassifyForwardPath(Config{ModelType: "llama", NumLayers: 1}, nil); err != nil {

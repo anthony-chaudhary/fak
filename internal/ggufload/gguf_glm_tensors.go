@@ -136,7 +136,7 @@ const (
 
 func archUsesGGUFBatchedMoEExperts(arch string) bool {
 	switch arch {
-	case "glm_moe_dsa", "qwen3moe", "deepseek2", "deepseek41", "kimik31":
+	case "glm_moe_dsa", "qwen3moe", "deepseek2", "deepseek41", "kimik31", ergoArch:
 		// kimi-k31 (Kimi K3.1) ships its routed band as the same three batched
 		// slabs per MoE layer (ffn_gate_exps / ffn_down_exps / ffn_up_exps), so
 		// it rides the shared 1->E splitter; its per-expert canonical leaves are

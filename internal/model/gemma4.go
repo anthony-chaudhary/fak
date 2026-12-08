@@ -28,6 +28,9 @@ func (c Config) numKVHeadsForLayer(l int) int {
 }
 
 func (c Config) ropeDimForLayer(l int) int {
+	if c.layerIsNoPE(l) {
+		return 0
+	}
 	if l >= 0 && l < len(c.RopeDimPerLayer) && c.RopeDimPerLayer[l] > 0 {
 		return c.RopeDimPerLayer[l]
 	}

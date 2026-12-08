@@ -104,9 +104,10 @@ type Config struct {
 	RopeParameters    RopeParameters `json:"rope_parameters,omitempty"`
 	RopeLocalBaseFreq float64        `json:"rope_local_base_freq,omitempty"`
 
-	HeadDimPerLayer    []int `json:"head_dim_per_layer,omitempty"`
-	NumKVHeadsPerLayer []int `json:"num_kv_heads_per_layer,omitempty"`
-	RopeDimPerLayer    []int `json:"rope_dim_per_layer,omitempty"`
+	HeadDimPerLayer    []int  `json:"head_dim_per_layer,omitempty"`
+	NumKVHeadsPerLayer []int  `json:"num_kv_heads_per_layer,omitempty"`
+	RopeDimPerLayer    []int  `json:"rope_dim_per_layer,omitempty"`
+	NoPELayers         []bool `json:"nope_layers,omitempty"`
 
 	SuppressTokens []int `json:"suppress_tokens,omitempty"`
 

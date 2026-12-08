@@ -147,6 +147,36 @@ func llamaRotaryProbes() map[string]int {
 	}
 }
 
+func ergoRotaryProbeConfig() model.Config {
+	cfg := llamaRotaryProbeConfig()
+	cfg.ModelType = "ergo"
+	return cfg
+}
+
+func ergoRotaryProbes() map[string]int {
+	const (
+		h     = 8
+		heads = 2
+		hd    = 4
+		kv    = 1
+	)
+	return map[string]int{
+		"output_norm.weight":             h,
+		"blk.0.attn_norm.weight":         h,
+		"blk.0.ffn_norm.weight":          h,
+		"blk.0.attn_q_norm.weight":       hd,
+		"blk.0.attn_k_norm.weight":       hd,
+		"blk.0.attn_q.weight":            heads * hd * h,
+		"blk.0.attn_k.weight":            kv * hd * h,
+		"blk.0.attn_qkv.weight":          (heads + 2*kv) * hd * h,
+		"blk.0.attn_output.weight":       h * heads * hd,
+		"blk.0.ffn_up.weight":            h * h,
+		"blk.0.ffn_down.weight":          h * h,
+		"blk.0.attn_resid_scale.weight":  h,
+		"blk.0.ffn_post_exp_norm.weight": 2 * h,
+	}
+}
+
 // TestNonIdentityMappingsDeclareTransformContracts is the contract lint, run
 // over every architecture family the loader transforms: a mapping the loader
 // transforms without a declared semantic contract fails, and so does a stale
@@ -160,6 +190,7 @@ func TestNonIdentityMappingsDeclareTransformContracts(t *testing.T) {
 	}{
 		{"qwen35", transformContractProbeConfig(), qwen35TransformProbes()},
 		{"llama", llamaRotaryProbeConfig(), llamaRotaryProbes()},
+		{"ergo", ergoRotaryProbeConfig(), ergoRotaryProbes()},
 	} {
 		t.Run(fam.arch, func(t *testing.T) {
 			assertContractsCoverLoader(t, fam.arch, fam.cfg, fam.probes)

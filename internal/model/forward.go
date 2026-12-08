@@ -748,9 +748,7 @@ func composeSeqSublayer(t BlockTopology, x [][]float32, n normWeights, eps float
 func addPostNormed(x, out [][]float32, n normWeights, eps float32, cfg Config, H int) {
 	for tt := range x {
 		nout := normCfg(out[tt], n.post, n.postBias, eps, cfg)
-		for i := 0; i < H; i++ {
-			x[tt][i] += nout[i]
-		}
+		addResidual(x[tt][:H], nout, n.residScale)
 	}
 }
 

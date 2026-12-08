@@ -548,10 +548,11 @@ func (t BlockTopology) IsParallel() bool { return t == ParallelResidual }
 type sublayer func(normedIn []float32) []float32
 
 type normWeights struct {
-	pre      []float32
-	preBias  []float32
-	post     []float32
-	postBias []float32
+	pre        []float32
+	preBias    []float32
+	post       []float32
+	postBias   []float32
+	residScale []float32
 }
 
 func composeBlockAtLayer(layer int, t BlockTopology, x []float32, attnNorm, mlpNorm normWeights, eps float32, cfg Config, attn, mlp sublayer) {
@@ -585,9 +586,7 @@ func composeSublayer(t BlockTopology, x []float32, n normWeights, eps float32, c
 		xn := normCfg(x, n.pre, n.preBias, eps, cfg) // pre-norm
 		out := body(xn)
 		nout := normCfg(out, n.post, n.postBias, eps, cfg) // post-norm (around the body)
-		for i := range x {
-			x[i] += nout[i]
-		}
+		addResidual(x, nout, n.residScale)
 	default: // PreNorm — the verbatim Llama path
 		xn := normCfg(x, n.pre, n.preBias, eps, cfg)
 		out := body(xn)

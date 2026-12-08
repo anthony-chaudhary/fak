@@ -75,11 +75,15 @@ const (
 	ForwardMiniMaxM4 ForwardPathKind = "minimax-m4-msa2"
 	ForwardQwen35GDN ForwardPathKind = "qwen35-gdn"
 	ForwardKimiK31   ForwardPathKind = "kimi-k31"
+	ForwardErgo      ForwardPathKind = "ergo"
 )
 
 func ClassifyForwardPath(cfg Config, man map[string]tensorMeta) (ForwardPathKind, error) {
 	if err := refuseErgoNative(cfg); err != nil {
 		return "", err
+	}
+	if cfg.IsErgo() {
+		return ForwardErgo, nil
 	}
 	if err := refuseDeepSeekV41Native(cfg); err != nil {
 		return "", err
@@ -141,6 +145,7 @@ type UnsupportedErgoExecutionError struct {
 	Architecture     string
 	MoERoutingMethod string
 	ExpertRMSNorm    bool
+	Reason           string
 }
 
 func (e *UnsupportedErgoExecutionError) Error() string {
@@ -151,13 +156,21 @@ func (e *UnsupportedErgoExecutionError) Error() string {
 	if arch == "" {
 		arch = "ergo"
 	}
+	reason := e.Reason
+	if reason == "" {
+		reason = "unsupported ReLU^2 + per-expert RMSNorm + sigmoid_topk MoE variant"
+	}
 	return "model: unsupported architecture " + arch +
-		" (ErgoForCausalLM): ReLU^2 + per-expert RMSNorm + sigmoid_topk MoE forward is not yet implemented" +
+		" (ErgoForCausalLM): " + reason +
 		"; refusing to fall back to SwiGLU or softmax routing."
 }
 
 func refuseErgoNative(cfg Config) error {
 	if !cfg.IsErgo() {
+		return nil
+	}
+	method := strings.ToLower(strings.TrimSpace(cfg.MoERoutingMethod))
+	if method == "" || method == "sigmoid_topk" || method == "sigmoid" {
 		return nil
 	}
 	arch := ""
@@ -169,5 +182,6 @@ func refuseErgoNative(cfg Config) error {
 		Architecture:     arch,
 		MoERoutingMethod: cfg.MoERoutingMethod,
 		ExpertRMSNorm:    cfg.MoEExpertOutputRMSNorm,
+		Reason:           "moe_routing_method " + cfg.MoERoutingMethod + " is not sigmoid_topk",
 	}
 }

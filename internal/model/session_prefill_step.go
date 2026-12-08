@@ -69,6 +69,13 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 		s.retireRequestResources()
 		return
 	}
+	if s.M.Cfg.IsErgo() {
+		s.requireErgoSession()
+		for _, id := range ids {
+			s.tokenHiddenErgo(id, s.Cache.Len())
+		}
+		return
+	}
 	if s.M.Cfg.usesMLAMoELayout() {
 		s.requireGLMDsaSession()
 		for _, id := range ids {
@@ -279,6 +286,10 @@ func (s *Session) stepOwnedOutput(id int, greedy bool, output func(int, int) ([]
 	s.validateDenseGPULayers()
 	if rel := s.epAnnounce(epOpStep, []int{id}); rel != nil {
 		defer rel()
+	}
+	if s.M.Cfg.IsErgo() {
+		s.requireErgoSession()
+		return s.ergoHead(s.tokenHiddenErgo(id, s.Cache.Len())), 0
 	}
 	if s.M.Cfg.usesMLAMoELayout() {
 		s.requireGLMDsaSession()

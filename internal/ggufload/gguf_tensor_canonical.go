@@ -18,6 +18,11 @@ func normalizeCanonicalTensorData(name string, data []float32, cfg model.Config)
 			return out, err
 		}
 	}
+	if cfg.IsErgo() {
+		if out, handled, err := normalizeErgoRotaryTensor(name, data, cfg); handled || err != nil {
+			return out, err
+		}
+	}
 	switch {
 	case strings.HasSuffix(name, ".self_attn.q_proj.weight"):
 		if cfg.IsQwen35Hybrid() && cfg.AttnOutputGate {
@@ -427,6 +432,11 @@ func CanonicalTensorNameArch(name, arch string) (string, bool) {
 	}
 	if archIsQwen4Exp(arch) {
 		if mapped, ok := qwen4ExpCanonicalSuffix(suffix); ok {
+			return "model.layers." + layer + "." + mapped, true
+		}
+	}
+	if archIsErgo(arch) {
+		if mapped, ok := ergoCanonicalSuffix(suffix); ok {
 			return "model.layers." + layer + "." + mapped, true
 		}
 	}

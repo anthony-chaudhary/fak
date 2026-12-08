@@ -289,6 +289,38 @@ func LlamaRotaryTransformContracts() []TensorTransformContract {
 	}
 }
 
+const TransformQKVRotaryUnpermute = "qkv-rotary-unpermute"
+
+// ErgoTransformContracts declares the Ergo q/k rotary un-permute mappings (normalizeErgoRotaryTensor).
+func ErgoTransformContracts() []TensorTransformContract {
+	const provenance = "llama.cpp runs arch ergo with LLAMA_ROPE_TYPE_NORM (rotary pairs 2j,2j+1) and " +
+		"conversion/ergo.py writes q/k unpermuted; fak's forward applies the HF rotate_half convention, " +
+		"so the loader permutes q/k rows (and the q/k RMSNorm gains, which commute with the permutation)"
+	vec := func(external, canonical string) TensorTransformContract {
+		return TensorTransformContract{
+			External: external, Canonical: canonical,
+			Transform:       TransformRotaryUnpermute,
+			SourceDomain:    "per-head-dim RMSNorm gain in GGML interleaved rotary-pair order (index j*2+p)",
+			CanonicalDomain: "per-head-dim RMSNorm gain in HF rotate_half order (index p*half+j)",
+			Provenance:      provenance,
+			Lossless:        true, Invertible: true,
+		}
+	}
+	out := append([]TensorTransformContract(nil), LlamaRotaryTransformContracts()...)
+	return append(out,
+		TensorTransformContract{
+			External: "attn_qkv.weight", Canonical: "self_attn.qkv_proj.weight",
+			Transform:       TransformQKVRotaryUnpermute,
+			SourceDomain:    "fused [q;k;v] rows with q and k rows in GGML interleaved rotary-pair order (row j*2+p)",
+			CanonicalDomain: "fused [q;k;v] rows with q and k rows in HF rotate_half order (row p*half+j), v rows unchanged",
+			Provenance:      provenance,
+			Lossless:        true, Invertible: true,
+		},
+		vec("attn_q_norm.weight", "self_attn.q_norm.weight"),
+		vec("attn_k_norm.weight", "self_attn.k_norm.weight"),
+	)
+}
+
 // TensorTransformContractsForArch returns the semantic transform contracts that
 // apply to a GGUF of architecture arch. arch is the header's
 // general.architecture value (canonicalized), so this stays payload-free.
@@ -300,6 +332,8 @@ func TensorTransformContractsForArch(arch string) []TensorTransformContract {
 	switch canonicalGGUFArch(arch) {
 	case "qwen35", "qwen35moe":
 		return Qwen35TransformContracts()
+	case ergoArch:
+		return ErgoTransformContracts()
 	}
 	if ggufArchStoresHFRotaryLayout(canonicalGGUFArch(arch)) {
 		return nil

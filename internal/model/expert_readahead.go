@@ -121,25 +121,25 @@ func predictNextLayerExperts(m *Model, layer int, xn any, mat matKernel) []route
 }
 
 func (s *Session) prefetchNextLayerGateExperts(layer int, predicted []routePick) {
-	if s == nil || len(predicted) == 0 || s.ExpertRingBytes <= 0 || s.ExpertPrefetch == ExpertPrefetchOnDemand {
+	if s == nil || s.M == nil || len(predicted) == 0 || s.ExpertRingBytes <= 0 || s.ExpertPrefetch == ExpertPrefetchOnDemand {
 		return
 	}
 	target := layer + 1
-	r := s.routedExpertRing(expertName(target, predicted[0].expert, "gate_proj.weight"))
+	r := s.routedExpertRing(expertRingProbeName(s.M.Cfg, target, predicted[0].expert))
 	if r == nil {
 		return
 	}
 
 	plans := make([]activatedExpertPlan, 0, len(predicted))
 	for _, pk := range predicted {
-		if s.expertSpilledTransient(expertName(target, pk.expert, "gate_proj.weight")) {
+		if s.expertSpilledTransient(expertRingProbeName(s.M.Cfg, target, pk.expert)) {
 			continue // a graded spilled layer never enters the device ring, not even as a hint (#ds41 ncpumoe)
 		}
 		ws, ok := s.activatedExpertWeights(target, pk.expert)
 		if !ok {
 			continue
 		}
-		p := activatedExpertPlan{expert: pk.expert}
+		p := activatedExpertPlan{expert: pk.expert, stage: make([]activatedExpertStage, len(ws))}
 		for i, w := range ws {
 			key, mk, dt, b, ok := w.ringStaging()
 			if !ok || b <= 0 {

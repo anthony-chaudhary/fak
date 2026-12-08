@@ -18,10 +18,14 @@ const (
 	MoEFamilyGLM      MoEFamily = "glm-moe"
 	MoEFamilyMixtral  MoEFamily = "mixtral"
 	MoEFamilyInkling2 MoEFamily = "inkling2"
+	MoEFamilyErgo     MoEFamily = "ergo"
 )
 
 // DetectMoEFamily infers the MoE family from Config metadata.
 func DetectMoEFamily(cfg Config) MoEFamily {
+	if cfg.IsErgo() {
+		return MoEFamilyErgo
+	}
 	if cfg.GLM5Next {
 		return MoEFamilyGLM
 	}
