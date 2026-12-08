@@ -47,6 +47,7 @@ declare -a FAM_LABEL=(
   "GLM-DSA (cudaDsaSparseAttnCosineMin + cudaDsaIndexSelectionExact)"
   "AWQ 4-bit (#926, cudaAWQCosineMin)"
   "NVFP4 W4A4 native (sm_100/103/120, cuBLASLt>=12.8.4)"
+  "e2e coherence + no-fallback (#13936, greedy tokens vs CPU)"
 )
 declare -a FAM_CMD=(
   "tools/run_479_acceptance_on_gpu.sh"
@@ -58,6 +59,7 @@ declare -a FAM_CMD=(
   "tools/dgx_glm_gpu_witness.sh"
   "tools/run_926_acceptance_on_gpu.sh"
   "run_nvfp4_w4a4_family"
+  "run_e2e_coherence_family"
 )
 
 # ---- NVFP4 W4A4 native witness (in-script family) ----------------------------------
@@ -190,9 +192,126 @@ run_nvfp4_w4a4_family() {
   return 0
 }
 
+# ---- End-to-end output coherence + no-fallback (#13936) ------------------------------
+# A served CUDA decode must emit the same greedy tokens as fak's CPU backend on the same
+# small weights, and must report engine identity cuda with no CPU fallback. The device run
+# is `cmd/gpucheck` (greedy CUDA decode vs the CPU reference, one JSON receipt); the
+# comparator and the engine check are pure shell so --selftest-e2e runs on any host.
+# Tolerance: at most FAK_E2E_TOLERANCE_TOKENS (default 0) differing token ids over
+# FAK_E2E_TOKENS (default 16) greedy tokens; the two streams must be the same length.
+e2e_json_scalar() { # $1 receipt (whitespace-free), $2 key -> bare value
+  printf '%s' "$1" | grep -o "\"$2\":[^,}]*" | head -n1 | sed 's/^[^:]*://; s/^"//; s/"$//'
+}
+e2e_json_tokens() { # $1 receipt (whitespace-free), $2 key -> space-separated ids
+  printf '%s' "$1" | grep -o "\"$2\":\[[^]]*\]" | head -n1 | sed 's/^[^[]*\[//; s/\]$//; s/,/ /g'
+}
+# e2e_compare_tokens REF DEV TOL -> rc 0 iff same non-empty length and mismatches <= TOL
+e2e_compare_tokens() {
+  local -a a b
+  local i mism=0
+  read -r -a a <<<"$1"
+  read -r -a b <<<"$2"
+  if [ "${#a[@]}" -eq 0 ] || [ "${#a[@]}" -ne "${#b[@]}" ]; then
+    echo "[e2e] comparator: length mismatch or empty (ref=${#a[@]} device=${#b[@]})"
+    return 1
+  fi
+  for i in "${!a[@]}"; do
+    [ "${a[$i]}" = "${b[$i]}" ] || mism=$((mism + 1))
+  done
+  echo "[e2e] comparator: compared=${#a[@]} mismatches=$mism tolerance=$3"
+  [ "$mism" -le "$3" ]
+}
+# e2e_engine_ok RECEIPT -> rc 0 iff the engine observed cuda and never fell back to CPU
+e2e_engine_ok() {
+  local backend fallback
+  backend="$(e2e_json_scalar "$1" observed_backend)"
+  fallback="$(e2e_json_scalar "$1" fallback_active)"
+  if [ "$backend" != "cuda" ] || [ "$fallback" != "false" ]; then
+    echo "[e2e] engine: observed_backend='$backend' fallback_active='$fallback' (need cuda, no fallback)"
+    return 1
+  fi
+  echo "[e2e] engine: observed_backend=cuda fallback_active=false"
+}
+# e2e_check_receipt RECEIPT TOL -> rc 0 iff engine identity and greedy tokens both pass
+e2e_check_receipt() {
+  local rec
+  rec="$(printf '%s' "$1" | tr -d ' \t\r\n')"
+  e2e_engine_ok "$rec" || return 1
+  e2e_compare_tokens "$(e2e_json_tokens "$rec" reference_tokens)" \
+    "$(e2e_json_tokens "$rec" device_tokens)" "$2"
+}
+# Dry-run witness for the comparator and the no-fallback check: no GPU, no model.
+e2e_selftest() {
+  local ok=0 total=0
+  local good='{"observed_backend":"cuda","fallback_active":false,"reference_tokens":[1,2,3,4],"device_tokens":[1,2,3,4]}'
+  local diverged='{"observed_backend":"cuda","fallback_active":false,"reference_tokens":[1,2,3,4],"device_tokens":[1,9,3,4]}'
+  local garbage='{"observed_backend":"cuda","fallback_active":false,"reference_tokens":[1,2,3,4],"device_tokens":[0,0,0,0]}'
+  local cpu_fallback='{"observed_backend":"cpu","fallback_active":true,"reference_tokens":[1,2,3,4],"device_tokens":[1,2,3,4]}'
+  e2e_expect() { # $1 label, $2 want rc, $3 receipt, $4 tolerance
+    local got=0
+    total=$((total + 1))
+    e2e_check_receipt "$3" "$4" >/dev/null 2>&1 || got=1
+    if [ "$got" -eq "$2" ]; then
+      ok=$((ok + 1))
+      echo "  ok: $1"
+    else
+      echo "  BAD: $1 (want rc=$2, got rc=$got)"
+    fi
+  }
+  e2e_expect "matching CUDA tokens PASS" 0 "$good" 0
+  e2e_expect "one-token divergence FAILs at tolerance 0" 1 "$diverged" 0
+  e2e_expect "one-token divergence PASSes at tolerance 1" 0 "$diverged" 1
+  e2e_expect "garbage output FAILs" 1 "$garbage" 0
+  e2e_expect "CPU-fallback engine FAILs" 1 "$cpu_fallback" 0
+  if [ "$ok" -eq "$total" ]; then
+    echo "selftest-e2e: PASS ($ok/$total expectations)"
+    return 0
+  fi
+  echo "selftest-e2e: FAIL ($ok/$total expectations)"
+  return 1
+}
+# Device family: greedy CUDA decode vs the CPU reference on one small model. SKIP without a
+# model or a reachable CUDA device; a receipt that fails the engine or token check is FAIL.
+run_e2e_coherence_family() {
+  local hf="${FAK_E2E_HF:-}" tokens="${FAK_E2E_TOKENS:-16}" tol="${FAK_E2E_TOLERANCE_TOKENS:-0}"
+  if [ -z "$hf" ] || [ ! -f "$hf/config.json" ] || [ ! -f "$hf/model.safetensors" ]; then
+    echo "[e2e] SKIP: set FAK_E2E_HF to a small HF snapshot (config.json + model.safetensors) — NOT a pass"
+    return 4
+  fi
+  local cap
+  cap="$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader 2>/dev/null | head -n1)"
+  if [ -z "$cap" ]; then
+    echo "[e2e] SKIP: no reachable CUDA device on this node — NOT a pass"
+    return 4
+  fi
+  local rec errlog rc
+  errlog="$(mktemp -t fake2e.XXXXXX.err)"
+  rec="$( cd "$MOD_DIR" && go run -tags cuda ./cmd/gpucheck -hf "$hf" -backend cuda \
+    -n "$tokens" -json 2>"$errlog" | tr -d '\r' )"
+  rc=$?
+  if [ "$rc" -ne 0 ] || [ -z "$rec" ]; then
+    echo "[e2e] FAIL: gpucheck produced no receipt (rc=$rc)"
+    tail -4 "$errlog" | sed 's/^/    | /'
+    rm -f "$errlog"
+    return 1
+  fi
+  rm -f "$errlog"
+  if e2e_check_receipt "$rec" "$tol"; then
+    echo "[e2e] PASS: CUDA greedy tokens match the CPU reference within tolerance $tol, no CPU fallback."
+    return 0
+  fi
+  echo "[e2e] FAIL: CUDA output diverges from the CPU reference beyond tolerance $tol, or CUDA fell back to CPU."
+  return 1
+}
+
+if [ "${1:-}" = "--selftest-e2e" ]; then
+  e2e_selftest
+  exit $?
+fi
+
 echo "== CUDA acceptance — every GPU witness, one verdict (SKIP is NOT pass) =="
 echo "[accept] repo root : $MOD_DIR"
-echo "[accept] families  : ${#FAM_LABEL[@]} (run_479/482/483/484/485/486/926 + GLM-DSA + NVFP4 W4A4 native)"
+echo "[accept] families  : ${#FAM_LABEL[@]} (run_479/482/483/484/485/486/926 + GLM-DSA + NVFP4 W4A4 native + e2e coherence)"
 echo
 
 declare -a STATE
