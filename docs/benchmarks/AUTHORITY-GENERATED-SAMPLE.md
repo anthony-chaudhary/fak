@@ -10,7 +10,7 @@ description: "A generated, tiered view of fak's full benchmark-authority record 
 
 > **What this is.** A scannable, tiered rendering of the FULL benchmark record (`docs/benchmarks/registry.jsonl` — every authority claim), generated — not hand-typed. It previews the redesign in [AUTHORITY-REDESIGN.md](AUTHORITY-REDESIGN.md): the record is the source of truth, this view is a pure function of it, and a `--check` freshness gate keeps them from drifting (the same discipline as the support-maturity matrix). The canonical `BENCHMARK-AUTHORITY.md` is untouched pending the operator's approve-and-flip.
 
-> **Provenance mix.** 31 measured / 6 modeled / 9 functional / 6 unknown. Only `measured` is a wall-clock number; `modeled` is a work floor, `functional` a witness/verdict, `unknown` the fail-closed residue (pending/gated).
+> **Provenance mix.** 30 measured / 7 modeled / 9 functional / 6 unknown. Only `measured` is a wall-clock number; `modeled` is a work floor, `functional` a witness/verdict, `unknown` the fail-closed residue (pending/gated).
 
 **Claims in the record:** 52  ·  **source:** `docs/benchmarks/registry.jsonl`  ·  **regenerate:** `python tools/benchmark_authority.py --write docs/benchmarks/AUTHORITY-GENERATED-SAMPLE.md`
 
@@ -23,7 +23,6 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 | Claim | Number | Prov | Status |
 |---|---|---|---|
 | [fak CPU Q8 single-stream vs llama.cpp CPU (M3 Pro) — CANONICAL](#claim-cpu-q8-parity-m3pro) | **decode 0.55–0.73× (fak 38.1; llama 68.7 @−t6 → 52.4 @−t12) · prefill@256 0.58× (240.4 vs 412.5)** | meas | 🏆 canonical |
-| [GPU decode parity (reusable CUDA graph, RTX 4070) — README headline](#claim-gpu-cuda-graph-parity-rtx4070) | **fak f32 119–120 tok/s vs llama.cpp Q8_0 120 ± 15 tok/s: parity within llama's noise, not a matched win (corrected 2026-12-07: precisions differ)** | meas | 🏆 canonical |
 | [README headline: 50-turn × 5-agent reuse win](#claim-readme-headline-50x5-reuse) | **60.3× vs naive (arm A modeled from a fitted prefill curve, not run live; corrected 2026-12-07) · 4.1× vs tuned** | meas | 🏆 canonical |
 | [README front-page webbench hero — WebVoyager fleet prefill (MODELED geometry, no model)](#claim-webbench-webvoyager-hero) | **8 workers, modeled prefill-token work floor (no model, no wall-clock): naive re-prefill 1,367,442,336 tokens vs tuned per-agent KV 155,094,432 vs fak shared-cache 141,321,904 (corrected 2026-12-07: modeled, not measured)** | model | 🏆 canonical |
 | [AgentDojo external entry — fak_gateway registered non-model defense (#1064; module BUILT+WITNESSED, run/PR operator-gated)](#claim-agentdojo-external-fak-gateway) | **module loads + intercepts a tool call (26-check test PASS); local intercept witness targeted ASR 0/7 (0.000) · benign 2/2; benign/under-attack utility = NEEDS_KEY; result_claim_allowed=false** | func | ✅ live |
@@ -40,7 +39,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 | [GPU Q8 decode (Vulkan, RX 7600)](#claim-gpu-q8-decode-vulkan-rx7600) | **24.6 tok/s · 1.49× vs GPU f32** | meas | ✅ live |
 | [Local-model coding witness (2026-06-27) — local capability MEASURED; replay-trace governance WITNESSED; frontier/full-Claude E2E still pending](#claim-local-model-coding-witness) | **MEASURED local capability: Qwen2.5-Coder 3B and 7B both produced the one-line testdata/coding_smoke fix and the fixture went 1-fail/1-pass -> 2-pass. WITNESSED governance: fak manage --replay-trace adjudicated 8 tool-call verdicts and denied 3 dangerous calls. PENDING: a metered frontier A/B on a harder fixture and a full Claude Code tool-call end-to-end local-model witness.** | func | ✅ live |
 | [Native in-kernel continuous batching](#claim-native-continuous-batching) | **B1 no-regression: 1.13× req/s vs legacy lifecycle; B8 1.54× req/s / 1.54× tok/s; B2 1.34×, B4 1.51×** | meas | ✅ live |
-| [Own-forward (pure-Go CPU, no Metal) multi-agent fleet — reduced scope (M3 Pro); naive arm MODELED, not run live (corrected 2026-12-07)](#claim-own-forward-multi-agent-fleet-mac) | **NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× (naive arm modeled from a fitted prefill curve, not run live) · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above** | meas | ✅ live |
+| [Own-forward (pure-Go CPU, no Metal) multi-agent fleet — reduced scope (M3 Pro); naive arm MODELED, not run live (corrected 2026-12-07)](#claim-own-forward-multi-agent-fleet-mac) | **NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× (naive arm modeled from a fitted prefill curve, not run live) · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above** | model | ✅ live |
 | [Pure-kernel admission latency (M3 Pro)](#claim-pure-kernel-admission-latency) | **1.8–14 µs scan · 3.3–15.8 µs Admit · 29–87 µs chain** | meas | ✅ live |
 | [Pure-kernel decide latency (M3 Pro)](#claim-pure-kernel-decide-latency) | **362 ns allow · 560–605 ns w/ ArgPredicates** | meas | ✅ live |
 | [Qwen3.6-27B 8-GPU SGLang serving — fak-gateway vs raw-SGLang (SGLang adapter closure #39; model-ladder Rung 4 headline #921)](#claim-qwen36-27b-8gpu-sglang-gateway-tax) | **peak C=64: fak-gateway 1085.6 vs raw-SGLang 1451.6 completion tok/s = 0.75× (55/64 vs 59/64 requests ok); at C=128 both fall (1074.4 vs 1103.2 completion tok/s; corrected 2026-12-07: the narrowing is raw SGLang dropping 24% past its peak, not gateway overhead amortizing); 3/3 fak surfaces PASS (agent / gateway-OpenAI single-stream decode 59.3 tok/s / MCP-HTTP)** | meas | ✅ live |
@@ -60,10 +59,9 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 
 ## 2 · By status
 
-**🏆 canonical** (4) — the number to quote — measured, reconciled, single-source
+**🏆 canonical** (3) — the number to quote — measured, reconciled, single-source
 
 - [fak CPU Q8 single-stream vs llama.cpp CPU (M3 Pro) — CANONICAL](#claim-cpu-q8-parity-m3pro) — decode 0.55–0.73× (fak 38.1; llama 68.7 @−t6 → 52.4 @−t12) · prefill@256 0.58× (240.4 vs 412.5)
-- [GPU decode parity (reusable CUDA graph, RTX 4070) — README headline](#claim-gpu-cuda-graph-parity-rtx4070) — fak f32 119–120 tok/s vs llama.cpp Q8_0 120 ± 15 tok/s: parity within llama's noise, not a matched win (corrected 2026-12-07: precisions differ)
 - [README headline: 50-turn × 5-agent reuse win](#claim-readme-headline-50x5-reuse) — 60.3× vs naive (arm A modeled from a fitted prefill curve, not run live; corrected 2026-12-07) · 4.1× vs tuned
 - [README front-page webbench hero — WebVoyager fleet prefill (MODELED geometry, no model)](#claim-webbench-webvoyager-hero) — 8 workers, modeled prefill-token work floor (no model, no wall-clock): naive re-prefill 1,367,442,336 tokens vs tuned per-agent KV 155,094,432 vs fak shared-cache 141,321,904 (corrected 2026-12-07: modeled, not measured)
 
@@ -123,8 +121,9 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 
 - [Session value-add 11.2–14.5× (SmolLM2, P=512)](#claim-session-value-add-smollm2-p512-stale) — ❌ STALE
 
-**❌ retracted** (4) — withdrawn (with the reason recorded) — do not cite
+**❌ retracted** (5) — withdrawn (with the reason recorded) — do not cite
 
+- [GPU decode parity (reusable CUDA graph, RTX 4070): no parity claim](#claim-gpu-cuda-graph-parity-rtx4070) — ~~fak f32 119–120 tok/s vs llama.cpp Q8_0 120 ± 15 tok/s: parity~~ — no committed raw on either side, and the precisions differ (fak f32, llama.cpp Q8_0); no parity or ranking claim stands (corrected 2026-12-07)
 - [Session value-add (SmolLM2 P=512, re-measured)](#claim-session-value-add-smollm2-p512-remeasured) — ~~5.3–7.4×~~ — raw artifact not retained
 - ["SmolLM2-135M achieves ~370s → ~30s"](#claim-smollm2-135m-370s-30s-tombstone) — ~370s → ~30s
 - ["~13× speedup, P=512,T=5,C=5"](#claim-speedup-13x-p512-t5-c5-tombstone) — ~13× speedup, P=512,T=5,C=5
@@ -152,21 +151,6 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
   - Conservative fence = decode 0.55× (each engine at its best thread config)
   - Equal 12-thread budget = 0.73×
   - The prior inline 0.58×/0.45× (71.9/547) cited a non-existent commit and mixed a llama −t6 decode with an older-build prefill — reconciled in docs/notes/MAC-BENCH-REFRESH-2026-06-23.md
-
-### GPU decode parity (reusable CUDA graph, RTX 4070) — README headline
-<a id="claim-gpu-cuda-graph-parity-rtx4070"></a>
-
-> **fak f32 119–120 tok/s vs llama.cpp Q8_0 120 ± 15 tok/s: parity within llama's noise, not a matched win (corrected 2026-12-07: precisions differ)**
-
-- **status** · 🏆 canonical — the number to quote — measured, reconciled, single-source
-- **provenance** · measured — wall-clock throughput/latency measurement
-- **model** · SmolLM2-135M, RTX 4070 Laptop sm_89 / WSL2 (gated FAK_CUDA_GRAPH=1)
-- **baseline** · llama.cpp Q8_0 (120 ± 15, -ngl 99)
-- **commit** · `1029e37`
-- **artifact** · `GPU.md`
-- **reproduce** · `FAK_CUDA_GRAPH=1 go run -tags cuda ./cmd/modelbench -dir internal/model/.cache/smollm2-135m -backend cuda`
-- **fences**
-  - on-box bench/test witness
 
 ### README headline: 50-turn × 5-agent reuse win
 <a id="claim-readme-headline-50x5-reuse"></a>
@@ -453,7 +437,7 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
 > **NetVsTuned (fak-fused vs warm per-agent KV) 1.06× @1.5B, 1.26× @7B · NetVsNaive 8.3×/9.0× (naive arm modeled from a fitted prefill curve, not run live) · decode batching gave ~0% gain — the whole win is prefill/shared-prefix reuse, the inverse emphasis from the Metal row above**
 
 - **status** · ✅ live — a current, committed number backed by a resolvable artifact
-- **provenance** · measured — wall-clock throughput/latency measurement
+- **provenance** · modeled — closed-form geometry/arithmetic work floor — no wall-clock
 - **model** · Qwen2.5-1.5B Q8 T=50 A=5 P=2048 D=20 R=12; Qwen2.5-7B Q8 T=20 A=5 (same P/D/R), M3 Pro
 - **baseline** · 5 single-stream (per-agent warm KV) / naive re-prefill
 - **commit** · `this commit`
@@ -703,6 +687,22 @@ One line per claim. The number is the quotable figure; **Prov** is provenance (`
   - this is the GPU-free FLOOR of the fak serve-fronts-vLLM/SGLang drop-in cost
   - the full per-call decide is the Pure-kernel decide latency row above (362 ns allow)
   - the end-to-end network gateway tax is docs/benchmarks/VLLM-HEADTOHEAD-RESULTS.md §3 (vLLM pending a GPU run) / §4 (SGLang measured 0.75× peak → ~3% at saturation)
+
+### GPU decode parity (reusable CUDA graph, RTX 4070): no parity claim
+<a id="claim-gpu-cuda-graph-parity-rtx4070"></a>
+
+> **~~fak f32 119–120 tok/s vs llama.cpp Q8_0 120 ± 15 tok/s: parity~~ — no committed raw on either side, and the precisions differ (fak f32, llama.cpp Q8_0); no parity or ranking claim stands (corrected 2026-12-07)**
+
+- **status** · ❌ retracted — withdrawn (with the reason recorded) — do not cite
+- **provenance** · measured — wall-clock throughput/latency measurement
+- **model** · SmolLM2-135M, RTX 4070 Laptop sm_89 / WSL2 (gated FAK_CUDA_GRAPH=1)
+- **baseline** · llama.cpp Q8_0 (120 ± 15, -ngl 99)
+- **commit** · `1029e37`
+- **artifact** · `GPU.md (no committed raw for either side)`
+- **reproduce** · `FAK_CUDA_GRAPH=1 go run -tags cuda ./cmd/modelbench -dir internal/model/.cache/smollm2-135m -backend cuda`
+- **⚠️ retraction** · corrected 2026-12-07: the 119–120 tok/s fak-CUDA row and the 120 ± 15 tok/s llama.cpp Q8_0 row have no committed raw; precisions differ, so no parity claim is made
+- **fences**
+  - on-box bench/test witness
 
 ### Qwen3.5-0.8B hybrid-GDN runs in fak
 <a id="claim-qwen0.8b-hybrid-gdn-coherent"></a>

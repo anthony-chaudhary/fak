@@ -125,7 +125,7 @@ The box almost every published `fak` number is measured on.
   rate (100% of optimal), climbing to the deterministic 7.50× token ceiling
   (hardware-independent token-count upper bound).
 - **The pure-kernel latency stack** — canonical Decide **362 ns** (p50 361.9 ns, 8 trials; `experiments/mac-m3pro-kernel-20260620/kernel-latency-mac-m3pro-20260620.json`), full Admit gate
-  3.3–15.8 µs, and the in-process vs spawned-hook boundary-tax ratio is struck (no committed raw; corrected 2026-12-07).
+  3.3–15.8 µs, and the syscall-subsystem A/B in the same raw file reports in-process p50 2,427 ns vs spawned-hook p50 6,913,458 ns over 100 spawned samples (`experiments/mac-m3pro-kernel-20260620/kernel-latency-mac-m3pro-20260620.json:43-46`; a regression sentinel on a mock engine, not a production headline; corrected 2026-12-07).
 - **Qwen3.6-27B in fak's *own* in-kernel engine** — the 753-tensor `qwen35`
   Gated-DeltaNet path loads and generates end-to-end (GGUF→Q8, ~25.8 GB RSS), first two
   greedy tokens matching the llama.cpp oracle.
@@ -183,7 +183,7 @@ determinism check that proves the deterministic metrics are not arm64-specific.
 
 **What's been profiled here:**
 
-- **SmolLM2-135M f32 decode: no parity claim** — the committed f32 raw (`experiments/gpu/q8gpu-smollm2-135m-gpu-f32-20260619.json`) measures **16.5 tok/s** decode on a discrete desktop GPU through the Vulkan backend, not CUDA. The earlier **119–120 tok/s** fak-CUDA figure against llama.cpp Q8_0 at **120 ± 15 tok/s** has no committed raw on either side (corrected 2026-12-07). Qwen-class Q8_0 decode is **not** claimed at parity: the committed `GPU-QWEN-RESULTS.md` section 3 has fak-CUDA Qwen2.5-1.5B Q8_0 at **15.8 tok/s** with no committed CUDA raw and no committed llama.cpp CUDA Q8_0 figure, so no gap is stated (corrected 2026-12-07). Opt-in CUDA graph. → README "How far do you want to take it?"
+- **SmolLM2-135M f32 decode: no parity claim** — the committed f32 raw (`experiments/gpu/q8gpu-smollm2-135m-gpu-f32-20260619.json`) measures **16.5 tok/s** decode on a discrete desktop GPU through the Vulkan backend, not CUDA. The earlier **119–120 tok/s** fak-CUDA figure against llama.cpp Q8_0 at **120 ± 15 tok/s** has no committed raw on either side (corrected 2026-12-07). Qwen-class Q8_0 decode is **not** claimed at parity: the fak-CUDA Qwen2.5-1.5B Q8_0 figure of **15.8 tok/s** (in `GPU-QWEN-RESULTS.md` section 4; the section 3 row is struck) has no committed CUDA raw and no committed llama.cpp CUDA Q8_0 figure, so no gap is stated (corrected 2026-12-07). Opt-in CUDA graph. → README "How far do you want to take it?"
 - **F16 decode, no parity or ranking claim** — Qwen2.5-1.5B-Instruct f16 **~36.6 tok/s** (fak-CUDA) vs llama.cpp F16 **34.3 tok/s**, neither side with a committed raw, and the two sides used different harnesses, so no parity or ranking claim stands (corrected 2026-12-07: the raw comparison.json is not committed to the public tree, and the two sides used different harnesses); SmolLM2-135M CUDA Graph decode: the earlier **~100–120 tok/s** figure has no committed raw, so none is claimed (corrected 2026-12-07).
 - **Batched multi-user decode curve** — SmolLM2-135M Q8 peaks at **862 agg tok/s** at
   batch 512, **44.92×** over the unbatched f32-serial baseline.

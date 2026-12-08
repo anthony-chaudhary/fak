@@ -161,7 +161,7 @@ a follow-up once the datacenter GPU 7B batched-bench completes.)
 
 **Measured on an M3 Pro:** the per-token rates (392 prefill, 44–47 batched decode t/s) are measured, and the 17.4 single-stream rate has no committed raw; five agents × two hundred turns each on a 7B are **projected** to finish in **~8.2 minutes** (corrected 2026-12-07: wall-clock is arithmetic over measured rates; the live fleet log is truncated) —
 under the ten-minute bar — *because* the five agents' decode is batched into one weight stream
-(measured 44 t/s vs 17.4 single) and the 2,048-token preamble is prefilled once instead of 5,232,000 prefill tokens.
+(measured 44 t/s batched; the 17.4 t/s single-stream comparator has no committed raw) and the 2,048-token preamble is prefilled once instead of 5,232,000 prefill tokens.
 Run it the naive way and it is **≥ 4 hours**. The fak kernel is what delivers that batched-and-shared
-pattern in one binary with per-agent KV ownership and a default-deny safety floor — verify every
-number with the two commands above.
+pattern in one binary with per-agent KV ownership and a default-deny safety floor — the two commands above
+reproduce the per-token rates only; the 8.2-minute projection is not reproducible from this tree (its script is not committed), so check the rates, not the minutes.
