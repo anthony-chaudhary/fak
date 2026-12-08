@@ -47,9 +47,21 @@ type lifecycleFocusRunner struct {
 	failTarget bool
 }
 
+// lifecycleSamePath compares two paths the way the production focus matching does:
+// absolute, cleaned, slash-normalized, and case-insensitive (Windows volumes).
+func lifecycleSamePath(a, b string) bool {
+	norm := func(p string) string {
+		if abs, err := filepath.Abs(p); err == nil {
+			p = abs
+		}
+		return strings.ToLower(filepath.Clean(filepath.FromSlash(p)))
+	}
+	return norm(a) == norm(b)
+}
+
 func (r lifecycleFocusRunner) Run(dir string, args ...string) ([]byte, error) {
 	if len(args) > 0 && args[0] == "status" {
-		if dir == r.target {
+		if lifecycleSamePath(dir, r.target) {
 			if r.failTarget {
 				return nil, errors.New("target status failed")
 			}

@@ -433,7 +433,15 @@ func worktrees(root, workerRoot string, r Runner, rep *Report) ([]Checkout, []St
 		}
 		pending = remaining
 	}
-	live, checkoutErrors := probeCheckouts(pending, rep.ObservedAt, r)
+	var live []Checkout
+	var checkoutErrors []string
+	if rep.Focus != nil && len(pending) > 0 {
+		// Focus-scoped: the target is already proven above; sibling probes run bounded
+		// and non-blocking so one slow sibling cannot starve the focus capture.
+		live, checkoutErrors = probeSiblingsBounded(pending, rep.ObservedAt, r, siblingProbeBudget)
+	} else {
+		live, checkoutErrors = probeCheckouts(pending, rep.ObservedAt, r)
+	}
 	live = append(live, focused...)
 	rep.Errors = append(rep.Errors, checkoutErrors...)
 	entries, readErr := os.ReadDir(workerRoot)
@@ -469,6 +477,34 @@ type checkoutSpec struct {
 type checkoutResult struct {
 	checkout Checkout
 	err      error
+}
+
+// siblingProbeBudget caps how long a focus-scoped capture waits on sibling worktree
+// probes. Siblings are advisory for a focused capture, so exceeding it only drops
+// their detail from this receipt; it never blocks the focus target's proof.
+const siblingProbeBudget = 1500 * time.Millisecond
+
+// probeSiblingsBounded runs probeCheckouts for focus siblings in the background and
+// returns after budget. A probe that is still running is not awaited: its late
+// result is discarded and recorded as an advisory instead.
+func probeSiblingsBounded(specs []checkoutSpec, now time.Time, r Runner, budget time.Duration) ([]Checkout, []string) {
+	type probed struct {
+		live []Checkout
+		errs []string
+	}
+	done := make(chan probed, 1)
+	go func() {
+		l, e := probeCheckouts(specs, now, r)
+		done <- probed{l, e}
+	}()
+	timer := time.NewTimer(budget)
+	defer timer.Stop()
+	select {
+	case p := <-done:
+		return p.live, p.errs
+	case <-timer.C:
+		return nil, []string{fmt.Sprintf("focus-scoped capture: %d sibling worktree probes exceeded %s and were not awaited", len(specs), budget)}
+	}
 }
 
 func probeCheckouts(specs []checkoutSpec, now time.Time, r Runner) ([]Checkout, []string) {
