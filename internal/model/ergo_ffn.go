@@ -114,14 +114,23 @@ func ergoRoute(m *Model, layer int, xn any, mat matKernel) []routePick {
 	return picks
 }
 
-// ergoLRUFor returns the session's bulk-DMA expert LRU when the kernel's activations are plain f32.
 func ergoLRUFor(mat matKernel, xn any) (*ergoExpertLRU, []float32, bool) {
-	x, ok := xn.([]float32)
-	if !ok {
+	if k, split := mat.(splitKernel); split {
+		if s := ergoKernelSession(k.device); s != nil && s.ergoLRU != nil {
+			s.ergoLRU.noteFallback("cpu-offload split expert kernel")
+		}
 		return nil, nil, false
 	}
 	lru := ergoKernelSession(mat).ergoExpertLRU()
-	return lru, x, lru != nil
+	if lru == nil {
+		return nil, nil, false
+	}
+	x, ok := xn.([]float32)
+	if !ok {
+		lru.noteFallback(fmt.Sprintf("%T activations", xn))
+		return nil, nil, false
+	}
+	return lru, x, true
 }
 
 type ergoMoEFFN struct{}

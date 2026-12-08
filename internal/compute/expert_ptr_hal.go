@@ -4,7 +4,32 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unsafe"
 )
+
+// ExpertXShared as xStride makes every routed slot read the same inCols-wide x.
+const ExpertXShared = -1
+
+func NewPackedHostTensor(be Backend, dt Dtype, shape []int, raw []byte) (Tensor, bool) {
+	switch dt {
+	case Q4_K:
+		return NewQ4K(be, shape, raw), true
+	case Q5_K:
+		return NewQ5K(be, shape, raw), true
+	case Q6_K:
+		return NewQ6K(be, shape, raw), true
+	case Q2_K:
+		return NewQ2K(be, shape, raw), true
+	case Q3_K:
+		return NewQ3K(be, shape, raw), true
+	case IQ2_XXS:
+		return NewIQ2XXS(be, shape, raw), true
+	}
+	if _, ok := rawIQFormats[dt]; ok {
+		return NewRawIQ(be, dt, shape, raw), true
+	}
+	return Tensor{}, false
+}
 
 // ExpertPtrBackendKind identifies a compute backend family for indirect
 // expert-pointer table and bulk-DMA slot-pool capabilities.
@@ -297,7 +322,9 @@ func (o *CPUExpertPtrOracle) ExpertMatVecIndirect(
 	if len(y) < k*expertRows {
 		return fmt.Errorf("expert_ptr_hal: y len %d < k*expertRows %d", len(y), k*expertRows)
 	}
-	if xStride <= 0 {
+	if xStride == ExpertXShared {
+		xStride = 0
+	} else if xStride <= 0 {
 		xStride = inCols
 	}
 
@@ -394,6 +421,24 @@ func sliceExpertTensor(be Backend, entry ExpertSlotAddr, expertRows, inCols int,
 		}
 		return NewQ8(be, []int{expertRows, inCols}, codes[off:off+elems], q.Scale[scaleOff:scaleOff+nScales], q.Block), nil
 	default:
-		return Tensor{}, fmt.Errorf("unsupported oracle dtype %v", dtype)
+		codes := hb.I8()
+		rows := 0
+		if len(entry.Backing.Shape) == 2 {
+			rows = entry.Backing.Shape[0]
+		}
+		if rows <= 0 || len(codes)%rows != 0 {
+			return Tensor{}, fmt.Errorf("unsupported oracle dtype %v", dtype)
+		}
+		n := expertRows * (len(codes) / rows)
+		off := entry.OffsetBytes
+		if off < 0 || off+n > len(codes) {
+			return Tensor{}, fmt.Errorf("%v slice [%d:%d] out of bounds (len=%d)", dtype, off, off+n, len(codes))
+		}
+		raw := unsafe.Slice((*byte)(unsafe.Pointer(&codes[off])), n)
+		t, ok := NewPackedHostTensor(be, dtype, []int{expertRows, inCols}, raw)
+		if !ok {
+			return Tensor{}, fmt.Errorf("unsupported oracle dtype %v", dtype)
+		}
+		return t, nil
 	}
 }

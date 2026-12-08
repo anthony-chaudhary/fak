@@ -221,6 +221,9 @@ func (c *cudaBackend) Ink2StreamSync() error {
 }
 
 func (c *cudaBackend) Ink2TensorBasePtr(t Tensor) unsafe.Pointer {
+	if _, device := t.buf.(*cudaBuf); !device {
+		return nil
+	}
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	return c.cudaBufForSubmit(t).ptr
@@ -231,22 +234,29 @@ func (c *cudaBackend) Ink2ExpertMatVecPtrs(stack Tensor, devPtrs unsafe.Pointer,
 	if !ok || len(stack.Shape) != 2 {
 		return false, nil
 	}
+	_, device := stack.buf.(*cudaBuf)
+	if !device && (devPtrs == nil || stack.Dtype == NVFP4) {
+		return false, nil
+	}
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	out, in := stack.Shape[0], stack.Shape[1]
-	b := c.cudaBufForSubmit(stack)
-	var scales unsafe.Pointer
-	if stack.Dtype == NVFP4 {
-		scales = b.scales
-		if scales == nil {
-			scales = unsafe.Add(b.ptr, out*in/2)
+	var base, scales unsafe.Pointer
+	if device {
+		b := c.cudaBufForSubmit(stack)
+		base = b.ptr
+		if stack.Dtype == NVFP4 {
+			scales = b.scales
+			if scales == nil {
+				scales = unsafe.Add(b.ptr, out*in/2)
+			}
 		}
 	}
 	sw, beta, lb := 0, 0.0, 0.0
 	if situ != nil {
 		sw, beta, lb = situ.Width, situ.Beta, situ.LinearBeta
 	}
-	return true, ink2Status("expert gemv ptrs", C.fcuda_ink2_expert_gemv_ptrs(f, (*C.uint8_t)(b.ptr), (**C.uint8_t)(devPtrs), (*C.uint8_t)(scales), c.ink2I(ids),
+	return true, ink2Status("expert gemv ptrs", C.fcuda_ink2_expert_gemv_ptrs(f, (*C.uint8_t)(base), (**C.uint8_t)(devPtrs), (*C.uint8_t)(scales), c.ink2I(ids),
 		c.ink2F(x), C.int(xStride), c.ink2F(y), C.int(k), C.int(expertRows), C.int(in),
 		c.ink2F(scale), C.int(sw), C.double(beta), C.double(lb)))
 }
