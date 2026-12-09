@@ -92,3 +92,59 @@ func TestHotPathGenerationGGUFExplicitEOS(t *testing.T) {
 		t.Fatalf("explicit EOS zero = %d / %v", cfg.EOSTokenID, cfg.EOSTokenIDs)
 	}
 }
+
+// fak-test:runtime fast est=10ms lane=default
+func TestArchIsMoEForDenseFFNDeriveQwen4MoE(t *testing.T) {
+	if !archIsMoEForDenseFFNDerive("qwen4moe") {
+		t.Fatal("archIsMoEForDenseFFNDerive(qwen4moe) = false, want true")
+	}
+	if !archIsMoEForDenseFFNDerive(qwen4ExpArch) {
+		t.Fatalf("archIsMoEForDenseFFNDerive(%s) = false, want true", qwen4ExpArch)
+	}
+	if archIsMoEForDenseFFNDerive("llama") {
+		t.Fatal("archIsMoEForDenseFFNDerive(llama) = true, want false")
+	}
+
+	t.Run("derives from expert_feed_forward_length when dense key absent", func(t *testing.T) {
+		f := &File{Metadata: map[string]Value{
+			"qwen4moe.expert_feed_forward_length": {Type: TypeUint32, Value: uint32(1024)},
+		}}
+		got, err := requiredDenseFFNLen(f, "qwen4moe", "qwen4moe.")
+		if err != nil {
+			t.Fatalf("requiredDenseFFNLen returned error: %v", err)
+		}
+		if got != 1024 {
+			t.Fatalf("requiredDenseFFNLen = %d, want 1024", got)
+		}
+	})
+
+	t.Run("prefers explicit feed_forward_length", func(t *testing.T) {
+		f := &File{Metadata: map[string]Value{
+			"qwen4moe.feed_forward_length":        {Type: TypeUint32, Value: uint32(4096)},
+			"qwen4moe.expert_feed_forward_length": {Type: TypeUint32, Value: uint32(1024)},
+		}}
+		got, err := requiredDenseFFNLen(f, "qwen4moe", "qwen4moe.")
+		if err != nil {
+			t.Fatalf("requiredDenseFFNLen returned error: %v", err)
+		}
+		if got != 4096 {
+			t.Fatalf("requiredDenseFFNLen = %d, want 4096", got)
+		}
+	})
+
+	t.Run("fails when both dense and expert widths absent", func(t *testing.T) {
+		f := &File{Metadata: map[string]Value{}}
+		if _, err := requiredDenseFFNLen(f, "qwen4moe", "qwen4moe."); err == nil {
+			t.Fatal("requiredDenseFFNLen succeeded with both widths absent, want error")
+		}
+	})
+
+	t.Run("dense arch does not derive from expert width", func(t *testing.T) {
+		f := &File{Metadata: map[string]Value{
+			"llama.expert_feed_forward_length": {Type: TypeUint32, Value: uint32(1024)},
+		}}
+		if _, err := requiredDenseFFNLen(f, "llama", "llama."); err == nil {
+			t.Fatal("requiredDenseFFNLen derived dense width for llama, want error")
+		}
+	})
+}

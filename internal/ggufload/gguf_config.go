@@ -532,7 +532,7 @@ func archIsMoEForDenseFFNDerive(arch string) bool {
 		return true
 	}
 	switch arch {
-	case "deepseek41", "kimik31", "qwen3moe", "qwen35moe", "qwen2moe", qwen4ExpArch:
+	case "deepseek41", "kimik31", "qwen3moe", "qwen35moe", "qwen2moe", qwen4ExpArch, "qwen4moe":
 		return true
 	}
 	return false
