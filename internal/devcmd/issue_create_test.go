@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/anthony-chaudhary/fak/internal/categorybaseline"
 )
@@ -481,6 +482,138 @@ func TestIssueCreateAuditDiscoverabilityAllowsDispatchable(t *testing.T) {
 	if code != 0 || !called {
 		t.Fatalf("code=%d called=%v stderr=%s", code, called, errb.String())
 	}
+}
+
+func TestIssueCreateTitleCollapsesWhitespaceAndNewlines(t *testing.T) {
+	var gotArgs []string
+	runner := func(args []string) (string, string, bool) {
+		gotArgs = append([]string(nil), args...)
+		return "https://example.test/issues/21", "", true
+	}
+	var out, errb bytes.Buffer
+	code := runIssueCreateWithCleanScrub(&out, &errb, []string{
+		"--title", "  feat(dev):\r\n  collapse\t\tmultiple   spaces\n\nand lines  ",
+		"--body", "body text",
+		"--raw-body", "--json",
+	}, runner)
+	if code != 0 {
+		t.Fatalf("code=%d stderr=%s", code, errb.String())
+	}
+	want := "feat(dev): collapse multiple spaces and lines"
+	var res issueCreateResult
+	if err := json.Unmarshal(out.Bytes(), &res); err != nil {
+		t.Fatalf("unmarshal json: %v\n%s", err, out.String())
+	}
+	if res.Title != want {
+		t.Fatalf("result.Title = %q, want %q", res.Title, want)
+	}
+	gotTitle := ""
+	for i := 0; i+1 < len(gotArgs); i++ {
+		if gotArgs[i] == "--title" {
+			gotTitle = gotArgs[i+1]
+			break
+		}
+	}
+	if gotTitle != want {
+		t.Fatalf("gh --title = %q, want %q", gotTitle, want)
+	}
+}
+
+func TestIssueCreateTitleCapPreflight(t *testing.T) {
+	t.Run("refuses over 256 runes before scrub and gh", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			title string
+		}{
+			{name: "ascii 257", title: strings.Repeat("a", maxIssueTitleRunes+1)},
+			{name: "multibyte 257", title: strings.Repeat("é", maxIssueTitleRunes+1)},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				scrubCalled := false
+				prev := issueScrubGateHook
+				issueScrubGateHook = func(_, _, _ string) issueScrubGateVerdict {
+					scrubCalled = true
+					return issueScrubGateVerdict{Ran: true, Clean: true}
+				}
+				t.Cleanup(func() { issueScrubGateHook = prev })
+
+				ghCalled := false
+				runner := func([]string) (string, string, bool) {
+					ghCalled = true
+					return "https://example.test/issues/22", "", true
+				}
+				var out, errb bytes.Buffer
+				code := runIssueCreateWith(&out, &errb, []string{
+					"--title", tc.title,
+					"--body", "Process cause: none\n\nbody text",
+					"--raw-body",
+				}, runner)
+				if code != 2 {
+					t.Fatalf("code = %d, want 2 (stderr=%q)", code, errb.String())
+				}
+				if scrubCalled {
+					t.Fatal("scrub gate ran before title length preflight")
+				}
+				if ghCalled {
+					t.Fatal("gh runner called for over-length title")
+				}
+				if !strings.Contains(errb.String(), "257") || !strings.Contains(errb.String(), "256") {
+					t.Fatalf("stderr missing length and limit: %q", errb.String())
+				}
+			})
+		}
+	})
+
+	t.Run("accepts exact 256 runes", func(t *testing.T) {
+		for _, tc := range []struct {
+			name  string
+			title string
+			want  string
+		}{
+			{
+				name:  "ascii 256",
+				title: strings.Repeat("a", maxIssueTitleRunes),
+				want:  strings.Repeat("a", maxIssueTitleRunes),
+			},
+			{
+				name:  "multibyte 256",
+				title: strings.Repeat("é", maxIssueTitleRunes),
+				want:  strings.Repeat("é", maxIssueTitleRunes),
+			},
+			{
+				name:  "collapsed whitespace to 256",
+				title: "  " + strings.Repeat("a", 128) + "\r\n\t   " + strings.Repeat("b", 127) + "  ",
+				want:  strings.Repeat("a", 128) + " " + strings.Repeat("b", 127),
+			},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				var gotArgs []string
+				runner := func(args []string) (string, string, bool) {
+					gotArgs = append([]string(nil), args...)
+					return "https://example.test/issues/23", "", true
+				}
+				var out, errb bytes.Buffer
+				code := runIssueCreateWithCleanScrub(&out, &errb, []string{
+					"--title", tc.title,
+					"--body", "body text",
+					"--raw-body",
+				}, runner)
+				if code != 0 {
+					t.Fatalf("code = %d, want 0 (stderr=%q)", code, errb.String())
+				}
+				gotTitle := ""
+				for i := 0; i+1 < len(gotArgs); i++ {
+					if gotArgs[i] == "--title" {
+						gotTitle = gotArgs[i+1]
+						break
+					}
+				}
+				if gotTitle != tc.want || utf8.RuneCountInString(gotTitle) != maxIssueTitleRunes {
+					t.Fatalf("gh --title len=%d got=%q want=%q", utf8.RuneCountInString(gotTitle), gotTitle, tc.want)
+				}
+			})
+		}
+	})
 }
 
 // These tests exercise issue policy and argv after a clean scrub verdict.

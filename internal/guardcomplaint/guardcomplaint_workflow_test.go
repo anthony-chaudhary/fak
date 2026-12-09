@@ -3,6 +3,7 @@ package guardcomplaint
 import (
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestNormalizeDomainClosedSet pins the domain axis (#5191): guard is the default, workflow
@@ -180,5 +181,51 @@ func TestWorkflowBlockerKindsHaveDistinctStableRoutes(t *testing.T) {
 	guard := Complaint{Kind: guardKind, Summary: summary}
 	if got, want := guard.Key(), "guard-complaint/false-positive/none/any/required-recovery-was-itself-refused"; got != want {
 		t.Fatalf("guard default key = %q, want historical %q", got, want)
+	}
+}
+
+func TestWorkflowTitleTruncationAndFullSummaryInBody(t *testing.T) {
+	prefix := "workflow friction [lane-collision] tool=fak commit — "
+	prefixLen := utf8.RuneCountInString(prefix)
+
+	wf := Complaint{
+		Domain:    "workflow",
+		Kind:      "lane-collision",
+		Tool:      "fak commit",
+		Summary:   "two workers collided while committing\n  across shared files in internal/devcmd and internal/guardcomplaint during a parallel release wave",
+		Rationale: "both workers claimed overlapping commits",
+	}
+	title := wf.Title()
+	if n := utf8.RuneCountInString(title); n > maxComplaintTitleRunes {
+		t.Fatalf("workflow title rune count = %d, want <= %d: %q", n, maxComplaintTitleRunes, title)
+	}
+	if !strings.HasPrefix(title, prefix) {
+		t.Fatalf("workflow title lost prefix %q: %q", prefix, title)
+	}
+	if !strings.HasSuffix(title, "…") {
+		t.Fatalf("workflow title missing trailing ellipsis: %q", title)
+	}
+	trimmed := strings.TrimSuffix(strings.TrimPrefix(title, prefix), "…")
+	if !strings.HasPrefix(oneLine(wf.Summary), trimmed+" ") {
+		t.Fatalf("workflow title split a word: summary=%q truncated=%q", oneLine(wf.Summary), trimmed)
+	}
+
+	body := wf.Body(2)
+	if !strings.Contains(body, "- summary: "+oneLine(wf.Summary)+"\n") {
+		t.Fatalf("workflow body missing full oneLine summary:\n%s", body)
+	}
+	if MarkerKey(body) != wf.Key() || OccurrencesOf(body) != 2 {
+		t.Fatalf("workflow body broke marker/occurrences round-trip:\n%s", body)
+	}
+
+	single := wf
+	single.Summary = strings.Repeat("z", 180)
+	gotSingle := single.Title()
+	wantSingle := prefix + strings.Repeat("z", maxComplaintTitleRunes-1-prefixLen) + "…"
+	if gotSingle != wantSingle || utf8.RuneCountInString(gotSingle) != maxComplaintTitleRunes {
+		t.Fatalf("workflow single-token title = %q (len=%d), want %q", gotSingle, utf8.RuneCountInString(gotSingle), wantSingle)
+	}
+	if !strings.Contains(single.Body(1), "- summary: "+single.Summary+"\n") {
+		t.Fatalf("workflow single-token body missing full summary")
 	}
 }

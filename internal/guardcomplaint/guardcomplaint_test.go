@@ -6,6 +6,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/anthony-chaudhary/fak/internal/dogfoodissues"
 )
@@ -299,4 +300,109 @@ func TestRenderShowsActionAndDryRunHint(t *testing.T) {
 	if !strings.Contains(out, "pass --live") {
 		t.Fatalf("dry-run render must hint --live: %s", out)
 	}
+}
+
+func TestTitleTruncationCapAndFullSummaryInBody(t *testing.T) {
+	prefix := "guard complaint [false-positive] FILE_ADMISSION tool=Bash — "
+	prefixLen := utf8.RuneCountInString(prefix)
+
+	t.Run("short title unchanged", func(t *testing.T) {
+		c := sampleComplaint()
+		got := c.Title()
+		want := prefix + c.Summary
+		if got != want {
+			t.Fatalf("title = %q, want %q", got, want)
+		}
+		if strings.HasSuffix(got, "…") {
+			t.Fatalf("short title must not be truncated: %q", got)
+		}
+	})
+
+	t.Run("exact cap unchanged", func(t *testing.T) {
+		c := sampleComplaint()
+		c.Summary = strings.Repeat("a", maxComplaintTitleRunes-prefixLen)
+		got := c.Title()
+		if got != prefix+c.Summary {
+			t.Fatalf("exact-cap title changed: %q", got)
+		}
+		if utf8.RuneCountInString(got) != maxComplaintTitleRunes {
+			t.Fatalf("rune count = %d, want %d", utf8.RuneCountInString(got), maxComplaintTitleRunes)
+		}
+	})
+
+	t.Run("word boundary truncation preserves prefix and full body summary", func(t *testing.T) {
+		c := sampleComplaint()
+		c.Summary = "firstword secondword thirdword fourthword fifthword sixthword seventhword eighthword ninthword tenthword eleventhword twelfthword"
+		origKey := c.Key()
+		got := c.Title()
+		if n := utf8.RuneCountInString(got); n > maxComplaintTitleRunes {
+			t.Fatalf("title rune count = %d, want <= %d: %q", n, maxComplaintTitleRunes, got)
+		}
+		if !strings.HasPrefix(got, prefix) {
+			t.Fatalf("title lost static prefix %q: %q", prefix, got)
+		}
+		if !strings.HasSuffix(got, "…") {
+			t.Fatalf("truncated title missing trailing ellipsis: %q", got)
+		}
+		trimmed := strings.TrimSuffix(strings.TrimPrefix(got, prefix), "…")
+		if strings.HasSuffix(trimmed, " ") {
+			t.Fatalf("truncated title has trailing space before ellipsis: %q", got)
+		}
+		if !strings.HasPrefix(c.Summary, trimmed+" ") {
+			t.Fatalf("truncation split a word: summary=%q truncated=%q", c.Summary, trimmed)
+		}
+		if c.Key() != origKey {
+			t.Fatalf("key mutated: %q vs %q", c.Key(), origKey)
+		}
+		body := c.Body(1)
+		if !strings.Contains(body, "- summary: "+oneLine(c.Summary)+"\n") {
+			t.Fatalf("body missing full summary:\n%s", body)
+		}
+	})
+
+	t.Run("word boundary exact space at cut", func(t *testing.T) {
+		c := sampleComplaint()
+		avail := maxComplaintTitleRunes - 1 - prefixLen
+		c.Summary = strings.Repeat("w", avail) + " trailing"
+		got := c.Title()
+		want := prefix + strings.Repeat("w", avail) + "…"
+		if got != want {
+			t.Fatalf("title = %q, want %q", got, want)
+		}
+		if utf8.RuneCountInString(got) != maxComplaintTitleRunes {
+			t.Fatalf("rune count = %d, want %d", utf8.RuneCountInString(got), maxComplaintTitleRunes)
+		}
+	})
+
+	t.Run("single token fallback hard cut at 139 runes plus ellipsis", func(t *testing.T) {
+		for _, ch := range []string{"x", "é"} {
+			c := sampleComplaint()
+			c.Summary = strings.Repeat(ch, 200)
+			got := c.Title()
+			if n := utf8.RuneCountInString(got); n != maxComplaintTitleRunes {
+				t.Fatalf("char %q rune count = %d, want %d: %q", ch, n, maxComplaintTitleRunes, got)
+			}
+			if !strings.HasPrefix(got, prefix) {
+				t.Fatalf("char %q lost static prefix: %q", ch, got)
+			}
+			if !strings.HasSuffix(got, "…") {
+				t.Fatalf("char %q missing trailing ellipsis: %q", ch, got)
+			}
+			want := prefix + strings.Repeat(ch, maxComplaintTitleRunes-1-prefixLen) + "…"
+			if got != want {
+				t.Fatalf("char %q title = %q, want %q", ch, got, want)
+			}
+			if body := c.Body(1); !strings.Contains(body, c.Summary) {
+				t.Fatalf("char %q body missing full summary", ch)
+			}
+		}
+	})
+
+	t.Run("empty summary omitted from body", func(t *testing.T) {
+		c := sampleComplaint()
+		c.Summary = "   \n\t "
+		if strings.Contains(c.Body(1), "- summary:") {
+			t.Fatalf("empty summary should not emit summary bullet:\n%s", c.Body(1))
+		}
+	})
 }

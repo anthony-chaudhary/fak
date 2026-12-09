@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/anthony-chaudhary/fak/internal/categorybaseline"
 	"github.com/anthony-chaudhary/fak/internal/hooks"
@@ -18,6 +19,8 @@ import (
 // shape as taskHandoffRunner (taskmgr.go:174) so a nil runner can default straight to the
 // existing runTaskHandoffGH (taskmgr.go:343) instead of a second exec.Command wrapper.
 type issueCreateRunner func(args []string) (stdout, stderr string, ok bool)
+
+const maxIssueTitleRunes = 256
 
 var issueCreateHeadingRE = regexp.MustCompile(`^\s{0,3}(#{1,6})\s+(.+?)\s*#*\s*$`)
 
@@ -230,11 +233,16 @@ func runIssueCreateWith(stdout, stderr io.Writer, argv []string, runner issueCre
 		fmt.Fprintf(stderr, "fak-dev issue create: unexpected argument %q\n", fs.Arg(0))
 		return 2
 	}
-	if strings.TrimSpace(*title) == "" {
+	*title = strings.Join(strings.Fields(*title), " ")
+	if *title == "" {
 		fmt.Fprintln(stderr, "fak-dev issue create: --title is required")
 		return 2
 	}
 	*title = hooks.ScrubHardwareNames(*title)
+	if n := utf8.RuneCountInString(*title); n > maxIssueTitleRunes {
+		fmt.Fprintf(stderr, "fak-dev issue create: --title is %d runes, exceeding GitHub's %d-rune limit\n", n, maxIssueTitleRunes)
+		return 2
+	}
 	if strings.TrimSpace(*body) != "" && strings.TrimSpace(*bodyFile) != "" {
 		fmt.Fprintln(stderr, "fak-dev issue create: pass exactly one of --body or --body-file")
 		return 2

@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/dogfoodissues"
@@ -288,6 +289,38 @@ func oneLine(s string) string {
 	return strings.Join(strings.Fields(s), " ")
 }
 
+const maxComplaintTitleRunes = 140
+
+func truncateComplaintTitle(prefix, summary string, maxRunes int) string {
+	full := prefix + summary
+	if utf8.RuneCountInString(full) <= maxRunes {
+		return full
+	}
+	if maxRunes <= 0 {
+		return ""
+	}
+	if maxRunes == 1 {
+		return "…"
+	}
+	limit := maxRunes - 1
+	prefixRunes := []rune(prefix)
+	if summary == "" || len(prefixRunes) >= limit {
+		fullRunes := []rune(full)
+		return string(fullRunes[:limit]) + "…"
+	}
+	avail := limit - len(prefixRunes)
+	sumRunes := []rune(summary)
+	if sumRunes[avail] == ' ' {
+		return prefix + string(sumRunes[:avail]) + "…"
+	}
+	for i := avail - 1; i > 0; i-- {
+		if sumRunes[i] == ' ' {
+			return prefix + string(sumRunes[:i]) + "…"
+		}
+	}
+	return prefix + string(sumRunes[:avail]) + "…"
+}
+
 // Title renders the issue title — clear and self-describing, with the appealed reason and
 // tool inline so the tracker shows the class at a glance. Line breaks in the
 // summary are collapsed: issue titles and Render rows are single-line surfaces.
@@ -311,11 +344,12 @@ func (c Complaint) Title() string {
 		b.WriteString(" ")
 		b.WriteString(strings.Join(scope, " "))
 	}
-	if s := oneLine(c.Summary); s != "" {
-		b.WriteString(" — ")
-		b.WriteString(s)
+	prefix := b.String()
+	s := oneLine(c.Summary)
+	if s == "" {
+		return truncateComplaintTitle(prefix, "", maxComplaintTitleRunes)
 	}
-	return b.String()
+	return truncateComplaintTitle(prefix+" — ", s, maxComplaintTitleRunes)
 }
 
 // Body renders the stable, marker-stamped issue body for a complaint at a given occurrence
@@ -342,6 +376,9 @@ func (c Complaint) Body(occurrences int) string {
 	}
 	if t := strings.TrimSpace(c.Tool); t != "" {
 		fmt.Fprintf(&b, "- refused tool: `%s`\n", t)
+	}
+	if s := oneLine(c.Summary); s != "" {
+		fmt.Fprintf(&b, "- summary: %s\n", s)
 	}
 	fmt.Fprintf(&b, "- occurrences: `%d`\n", occurrences)
 	fmt.Fprintf(&b, "- stable key: `%s`\n\n", c.Key())
@@ -387,6 +424,9 @@ func (c Complaint) workflowBody(occurrences int) string {
 	}
 	if r := strings.TrimSpace(c.Reason); r != "" {
 		fmt.Fprintf(&b, "- context: `%s`\n", r)
+	}
+	if s := oneLine(c.Summary); s != "" {
+		fmt.Fprintf(&b, "- summary: %s\n", s)
 	}
 	fmt.Fprintf(&b, "- occurrences: `%d`\n", occurrences)
 	fmt.Fprintf(&b, "- stable key: `%s`\n\n", c.Key())
