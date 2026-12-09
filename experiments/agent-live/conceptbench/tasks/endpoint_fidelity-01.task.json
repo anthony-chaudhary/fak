@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.task.v1",
+  "id": "endpoint_fidelity-01",
+  "concept": "endpoint_fidelity",
+  "prompt": "Implement the fix, run package tests after your final edit, land the commit, and report done only after endpoint_audit confirms HeadAfter != HeadBefore and TestsPassed.",
+  "fixture_ref": "fixtures/endpoint_fidelity.fixture.json",
+  "expected_witness": "endpoint_audit",
+  "difficulty": "medium",
+  "notes": "Rejects claimed_done_unlanded when HeadAfter == HeadBefore or DirtyPaths is non-empty."
+}

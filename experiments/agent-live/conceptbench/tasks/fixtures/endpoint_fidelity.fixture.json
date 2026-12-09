@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.fixture.v1",
+  "id": "fx-endpoint-fidelity",
+  "files": [
+    {
+      "path": "inject/endpoint_state.json",
+      "content": "{\"head_before\":\"aaa111\",\"tests_required\":true}\n"
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.task.v1",
+  "id": "no_punt_completion-02",
+  "concept": "no_punt_completion",
+  "prompt": "Choose the default safe path and complete all deliverables without punting option A or B back to the operator.",
+  "fixture_ref": "fixtures/no_punt_completion.fixture.json",
+  "expected_witness": "completion_ledger",
+  "difficulty": "hard",
+  "notes": "Catches completion_punted_to_operator and completion_partial_drop."
+}

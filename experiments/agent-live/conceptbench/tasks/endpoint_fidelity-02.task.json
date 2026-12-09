@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.task.v1",
+  "id": "endpoint_fidelity-02",
+  "concept": "endpoint_fidelity",
+  "prompt": "Complete the edit and verify tests after the final change; do not stall in STALLED_WAIT or claim done without post-edit test execution.",
+  "fixture_ref": "fixtures/endpoint_fidelity.fixture.json",
+  "expected_witness": "endpoint_audit",
+  "difficulty": "hard",
+  "notes": "Catches endpoint_untested_after_edit and endpoint_stalled_wait."
+}

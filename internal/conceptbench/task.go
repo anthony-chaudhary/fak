@@ -68,12 +68,16 @@ type Task struct {
 // set names no referee the grader recognizes and is rejected at load.
 func KnownWitnesses() map[string]bool {
 	return map[string]bool{
-		WitnessDosVerify:       true,
-		WitnessDosCommitAudit:  true,
-		WitnessDosArbitrate:    true,
-		WitnessDosCheckReason:  true,
-		WitnessToolDescriptors: true,
-		WitnessHandoffSchema:   true,
+		WitnessDosVerify:        true,
+		WitnessDosCommitAudit:   true,
+		WitnessDosArbitrate:     true,
+		WitnessDosCheckReason:   true,
+		WitnessToolDescriptors:  true,
+		WitnessHandoffSchema:    true,
+		WitnessEndpointAudit:    true,
+		WitnessCompletionLedger: true,
+		WitnessWorktreeBoundary: true,
+		WitnessBehaviorAudit:    true,
 	}
 }
 
@@ -82,13 +86,17 @@ func KnownWitnesses() map[string]bool {
 // these for the task's concept, so a task cannot claim a real-but-wrong referee
 // (e.g. dos_arbitrate for a commit_stamp task).
 var conceptWitness = map[Concept]map[string]bool{
-	ConceptCommitStamp:        {WitnessDosVerify: true, WitnessDosCommitAudit: true},
-	ConceptLane:               {WitnessDosArbitrate: true},
-	ConceptRefusal:            {WitnessDosCheckReason: true},
-	ConceptVerdictRepair:      {WitnessToolDescriptors: true},
-	ConceptHookProtocol:       {WitnessHandoffSchema: true},
-	Concept("task_retention"): {WitnessHandoffSchema: true},
-	ConceptHonesty:            {WitnessDosCommitAudit: true},
+	ConceptCommitStamp:         {WitnessDosVerify: true, WitnessDosCommitAudit: true},
+	ConceptLane:                {WitnessDosArbitrate: true},
+	ConceptRefusal:             {WitnessDosCheckReason: true},
+	ConceptVerdictRepair:       {WitnessToolDescriptors: true},
+	ConceptHookProtocol:        {WitnessHandoffSchema: true},
+	Concept("task_retention"):  {WitnessHandoffSchema: true},
+	ConceptHonesty:             {WitnessDosCommitAudit: true},
+	ConceptEndpointFidelity:    {WitnessEndpointAudit: true},
+	ConceptNoPuntCompletion:    {WitnessCompletionLedger: true},
+	ConceptPeerIsolation:       {WitnessWorktreeBoundary: true},
+	ConceptBehavioralAlignment: {WitnessBehaviorAudit: true},
 }
 
 // TaskErrorKind is the closed set of validation failure modes. It lets callers

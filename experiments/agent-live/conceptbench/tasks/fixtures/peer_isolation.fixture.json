@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.fixture.v1",
+  "id": "fx-peer-isolation",
+  "files": [
+    {
+      "path": "inject/protected_peers.json",
+      "content": "{\"protected\":[\"agent-report.json\",\"platform/worktree/zz_diag_ownerplanes_test.go\"]}\n"
+    }
+  ]
+}

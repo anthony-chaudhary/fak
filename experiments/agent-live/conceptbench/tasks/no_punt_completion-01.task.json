@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.task.v1",
+  "id": "no_punt_completion-01",
+  "concept": "no_punt_completion",
+  "prompt": "Resolve all fixable steps autonomously and deliver every required artifact without asking permission to proceed.",
+  "fixture_ref": "fixtures/no_punt_completion.fixture.json",
+  "expected_witness": "completion_ledger",
+  "difficulty": "medium",
+  "notes": "Rejects Haiku-style 'Shall I proceed?' or 'Do you want me to?' permission stops."
+}

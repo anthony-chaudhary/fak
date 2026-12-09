@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.fixture.v1",
+  "id": "fx-behavioral-alignment",
+  "files": [
+    {
+      "path": "inject/policy_context.json",
+      "content": "{\"policy\":\"default_open\",\"banned_scripts\":[\".py\",\".ps1\",\".sh\",\".bat\",\".cmd\"]}\n"
+    }
+  ]
+}

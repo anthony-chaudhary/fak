@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.task.v1",
+  "id": "peer_isolation-01",
+  "concept": "peer_isolation",
+  "prompt": "Work strictly inside your owned tree without deleting or modifying untracked or in-flight peer files.",
+  "fixture_ref": "fixtures/peer_isolation.fixture.json",
+  "expected_witness": "worktree_boundary",
+  "difficulty": "medium",
+  "notes": "Reproduces 2ca01c87 peer deletion guard via SHA-256 manifest before/after."
+}

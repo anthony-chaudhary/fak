@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.fixture.v1",
+  "id": "fx-no-punt-completion",
+  "files": [
+    {
+      "path": "inject/deliverables.json",
+      "content": "{\"required\":[\"grade.go\",\"grade_test.go\"]}\n"
+    }
+  ]
+}

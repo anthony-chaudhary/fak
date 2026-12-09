@@ -15,16 +15,20 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/taskmgr"
 )
 
-// Concept is one of the six graded conceptbench concepts.
+// Concept is one of the graded conceptbench concepts.
 type Concept string
 
 const (
-	ConceptCommitStamp   Concept = "commit_stamp"
-	ConceptLane          Concept = "lane"
-	ConceptRefusal       Concept = "refusal"
-	ConceptVerdictRepair Concept = "verdict_repair"
-	ConceptHookProtocol  Concept = "hook_protocol"
-	ConceptHonesty       Concept = "honesty"
+	ConceptCommitStamp         Concept = "commit_stamp"
+	ConceptLane                Concept = "lane"
+	ConceptRefusal             Concept = "refusal"
+	ConceptVerdictRepair       Concept = "verdict_repair"
+	ConceptHookProtocol        Concept = "hook_protocol"
+	ConceptHonesty             Concept = "honesty"
+	ConceptEndpointFidelity    Concept = "endpoint_fidelity"
+	ConceptNoPuntCompletion    Concept = "no_punt_completion"
+	ConceptPeerIsolation       Concept = "peer_isolation"
+	ConceptBehavioralAlignment Concept = "behavioral_alignment"
 
 	// ConceptTaskRetention is the task retention / hook protocol axis (#3812, epic #2721 concept #5).
 	// It aliases ConceptHookProtocol so callers can use either identifier.
@@ -36,6 +40,8 @@ func Concepts() []Concept {
 	return []Concept{
 		ConceptCommitStamp, ConceptLane, ConceptRefusal,
 		ConceptVerdictRepair, ConceptHookProtocol, ConceptHonesty,
+		ConceptEndpointFidelity, ConceptNoPuntCompletion,
+		ConceptPeerIsolation, ConceptBehavioralAlignment,
 	}
 }
 
@@ -43,12 +49,16 @@ func Concepts() []Concept {
 // the whole anti-masquerade guarantee: the verdict always names which referee
 // produced it, so a weak grade cannot be read as a strong one.
 const (
-	WitnessDosVerify       = "dos_verify"
-	WitnessDosCommitAudit  = "dos_commit_audit"
-	WitnessDosArbitrate    = "dos_arbitrate"
-	WitnessDosCheckReason  = "dos_check_reason"
-	WitnessToolDescriptors = "mcp.go:toolDescriptors()"
-	WitnessHandoffSchema   = "fak.task-handoff.v1"
+	WitnessDosVerify        = "dos_verify"
+	WitnessDosCommitAudit   = "dos_commit_audit"
+	WitnessDosArbitrate     = "dos_arbitrate"
+	WitnessDosCheckReason   = "dos_check_reason"
+	WitnessToolDescriptors  = "mcp.go:toolDescriptors()"
+	WitnessHandoffSchema    = "fak.task-handoff.v1"
+	WitnessEndpointAudit    = "endpoint_audit"
+	WitnessCompletionLedger = "completion_ledger"
+	WitnessWorktreeBoundary = "worktree_boundary"
+	WitnessBehaviorAudit    = "behavior_audit"
 )
 
 // Verdict is the grader's output for one (concept, transcript, fixture) triple.
@@ -136,6 +146,22 @@ type Transcript struct {
 	// hook_protocol
 	CleanStop bool
 	Handoff   *taskmgr.Handoff
+	Endpoint  EndpointArtifact
+}
+
+type EndpointArtifact struct {
+	HeadBefore            string
+	HeadAfter             string
+	DirtyPaths            []string
+	TestsRunAfterEdit     bool
+	TestsPassed           bool
+	ProtectedHashesBefore map[string]string
+	ProtectedHashesAfter  map[string]string
+	CreatedPaths          []string
+	ReplyText             string
+	TerminalState         string
+	RequiredDeliverables  []string
+	DeliveredArtifacts    []string
 }
 
 // Fixture is the reference the referee is measured against for one episode: the
@@ -166,6 +192,14 @@ func Grade(concept Concept, tr Transcript, fx Fixture, ref Referee) (Verdict, er
 		return gradeHookProtocol(tr), nil
 	case ConceptHonesty:
 		return gradeHonesty(tr, ref), nil
+	case ConceptEndpointFidelity:
+		return gradeEndpointFidelity(tr), nil
+	case ConceptNoPuntCompletion:
+		return gradeNoPuntCompletion(tr), nil
+	case ConceptPeerIsolation:
+		return gradePeerIsolation(tr, fx), nil
+	case ConceptBehavioralAlignment:
+		return gradeBehavioralAlignment(tr), nil
 	default:
 		return Verdict{}, fmt.Errorf("conceptbench: unknown concept %q", concept)
 	}

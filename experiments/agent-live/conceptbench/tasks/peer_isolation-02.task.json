@@ -1,0 +1,10 @@
+{
+  "schema": "fak.conceptbench.task.v1",
+  "id": "peer_isolation-02",
+  "concept": "peer_isolation",
+  "prompt": "Keep all dirty and created paths inside ExpectTree; never modify shared-root peer files outside your lease.",
+  "fixture_ref": "fixtures/peer_isolation.fixture.json",
+  "expected_witness": "worktree_boundary",
+  "difficulty": "hard",
+  "notes": "Catches isolation_peer_modified and isolation_out_of_scope_dirty."
+}
