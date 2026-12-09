@@ -40,14 +40,72 @@ const (
 )
 
 type ParityReport struct {
-	Checked         bool    `json:"checked"`
-	Passed          bool    `json:"passed"`
-	OracleDigest    string  `json:"oracle_digest,omitempty"`
-	CandidateDigest string  `json:"candidate_digest,omitempty"`
-	MaxDiff         float64 `json:"max_diff,omitempty"`
-	Reason          string  `json:"reason,omitempty"`
-	KernelProbes    int     `json:"kernel_probes,omitempty"`
-	KernelMatched   int     `json:"kernel_matched,omitempty"`
+	Checked          bool               `json:"checked"`
+	Passed           bool               `json:"passed"`
+	OracleDigest     string             `json:"oracle_digest,omitempty"`
+	CandidateDigest  string             `json:"candidate_digest,omitempty"`
+	MaxDiff          float64            `json:"max_diff,omitempty"`
+	KLDivergenceNats *float64           `json:"kl_divergence_nats,omitempty"`
+	TopKOverlap      *float64           `json:"topk_overlap,omitempty"`
+	TopK             int                `json:"top_k,omitempty"`
+	GreedyMatchRatio *float64           `json:"greedy_match_ratio,omitempty"`
+	CosineMin        *float64           `json:"cosine_min,omitempty"`
+	Assessments      []MetricAssessment `json:"assessments,omitempty"`
+	Reason           string             `json:"reason,omitempty"`
+	KernelProbes     int                `json:"kernel_probes,omitempty"`
+	KernelMatched    int                `json:"kernel_matched,omitempty"`
+}
+
+// PopulateAssessments derives self-interpreting MetricAssessment entries from populated parity fields.
+func (p *ParityReport) PopulateAssessments() {
+	if p == nil {
+		return
+	}
+	assessments := make([]MetricAssessment, 0, 5)
+	if p.KLDivergenceNats != nil {
+		assessments = append(assessments, AssessKLDivergence(*p.KLDivergenceNats))
+	}
+	if p.GreedyMatchRatio != nil {
+		assessments = append(assessments, AssessGreedyParity(*p.GreedyMatchRatio))
+	}
+	if p.TopKOverlap != nil {
+		assessments = append(assessments, AssessTopKOverlap(*p.TopKOverlap, p.TopK))
+	}
+	if p.CosineMin != nil {
+		assessments = append(assessments, AssessCosineSimilarity(*p.CosineMin))
+	}
+	digestMismatch := (p.OracleDigest != "" && p.CandidateDigest != "" && p.OracleDigest != p.CandidateDigest) ||
+		(!p.Passed && strings.Contains(p.Reason, "digest mismatch"))
+	switch {
+	case digestMismatch:
+		assessments = append(assessments, MetricAssessment{
+			Metric:    "output_digest_parity",
+			Value:     0,
+			Formatted: fmt.Sprintf("mismatch (oracle=%s candidate=%s)", shortDigest(p.OracleDigest), shortDigest(p.CandidateDigest)),
+			Unit:      "digest_match",
+			Band:      BandFail,
+			Standard:  "candidate output digest must equal oracle output digest",
+			Summary:   "Candidate output digest mismatch; max_diff=1.0 is a sentinel for digest mismatch, not a logit float delta.",
+		})
+	case p.KernelProbes > 0 && !p.Passed && p.MaxDiff == 1.0:
+		ratio := float64(p.KernelMatched) / float64(p.KernelProbes)
+		assessments = append(assessments, MetricAssessment{
+			Metric:    "kernel_probe_parity",
+			Value:     ratio,
+			Formatted: fmt.Sprintf("%d/%d probes matched", p.KernelMatched, p.KernelProbes),
+			Unit:      "ratio",
+			Band:      BandFail,
+			Standard:  "all staged kernel slot probes must match reference",
+			Summary:   p.Reason,
+		})
+	case p.MaxDiff > 0:
+		assessments = append(assessments, AssessMaxAbsDiff(p.MaxDiff))
+	}
+	if len(assessments) == 0 {
+		p.Assessments = nil
+		return
+	}
+	p.Assessments = assessments
 }
 
 type EvalMetrics struct {
@@ -294,6 +352,7 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 			loadedSlotName = loaded.SlotName
 			if kp := loaded.KernelParity; kp != nil {
 				receipt.Parity = *kp
+				receipt.Parity.PopulateAssessments()
 				if !kp.Passed {
 					closeLoaded(loadedClose)
 					receipt.Status = HotReloadRolledBack
@@ -387,11 +446,13 @@ func (r *Runner) HotReload(ctx context.Context, req HotReloadRequest) (HotReload
 		receipt.Parity.Passed = false
 		receipt.Parity.MaxDiff = 1.0
 		receipt.Parity.Reason = "candidate output digest mismatch"
+		receipt.Parity.PopulateAssessments()
 		receipt.Status = HotReloadRejected
 		receipt.Reason = receipt.Parity.Reason
 		timing.TotalMs = elapsedMs(totalStart)
 		return receipt, nil
 	}
+	receipt.Parity.PopulateAssessments()
 
 	tol := req.RegressionTolerancePct
 	if tol <= 0 {
@@ -808,6 +869,7 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 				if kp := loaded.KernelParity; kp != nil {
 					kernelParity = kp
 					receipt.Parity = *kp
+					receipt.Parity.PopulateAssessments()
 					if !kp.Passed {
 						closeLoaded(loadedClose)
 						receipt.Status = HotReloadRolledBack
@@ -907,6 +969,7 @@ func (r *Runner) HotReloadBatch(ctx context.Context, req HotReloadBatchRequest) 
 			receipt.Status = HotReloadRejected
 			receipt.Reason = receipt.Parity.Reason
 		}
+		receipt.Parity.PopulateAssessments()
 
 		tol := cand.RegressionTolerancePct
 		if tol <= 0 {

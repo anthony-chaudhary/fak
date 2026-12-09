@@ -3,6 +3,7 @@ package enginekit_test
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"sync"
 	"testing"
 
@@ -191,5 +192,63 @@ func TestSpecInvariantsJSONRoundTrip(t *testing.T) {
 	}
 	if len(decoded.Invariants) != 1 || decoded.Invariants[0].Name != "vram-cap" {
 		t.Fatalf("unexpected decoded invariants: %+v", decoded.Invariants)
+	}
+}
+
+func TestParityKLAndTopKOverlapGatesFailClosedAndAssess(t *testing.T) {
+	ctx := context.Background()
+	klPass := 8e-5
+	klFail := 2e-3
+	ovPass := 0.99
+	ovFail := 0.92
+	cos := 0.999995
+
+	parityRes := (enginekit.ParityGate{MinGreedyParity: 0.99}).Evaluate(ctx, enginekit.EvalSnapshot{GreedyParity: 0.92})
+	if parityRes.Passed || parityRes.Assessment == nil || parityRes.Assessment.Band != enginekit.BandPoor {
+		t.Fatalf("expected ParityGate fail with poor assessment, got %+v", parityRes)
+	}
+
+	klGate := enginekit.KLDivergenceGate{MaxKLNats: 1e-4}
+	if klGate.Name() != "kl_divergence" {
+		t.Fatalf("KLDivergenceGate.Name() = %q, want kl_divergence", klGate.Name())
+	}
+	klNilRes := klGate.Evaluate(ctx, enginekit.EvalSnapshot{})
+	if klNilRes.Passed || klNilRes.Assessment == nil || klNilRes.Assessment.Band != enginekit.BandFail {
+		t.Fatalf("expected nil KLDivergenceNats to fail closed, got %+v", klNilRes)
+	}
+	klNaN := math.NaN()
+	klNaNRes := klGate.Evaluate(ctx, enginekit.EvalSnapshot{KLDivergenceNats: &klNaN})
+	if klNaNRes.Passed || klNaNRes.Assessment == nil || klNaNRes.Assessment.Band != enginekit.BandFail {
+		t.Fatalf("expected NaN KLDivergenceNats to fail closed, got %+v", klNaNRes)
+	}
+	klHighRes := klGate.Evaluate(ctx, enginekit.EvalSnapshot{KLDivergenceNats: &klFail})
+	if klHighRes.Passed || klHighRes.Assessment == nil || klHighRes.Assessment.Band != enginekit.BandCaution {
+		t.Fatalf("expected high KLDivergenceNats to fail, got %+v", klHighRes)
+	}
+	klPassRes := klGate.Evaluate(ctx, enginekit.EvalSnapshot{KLDivergenceNats: &klPass, CosineMin: &cos})
+	if !klPassRes.Passed || klPassRes.Assessment == nil || klPassRes.Assessment.Band != enginekit.BandPass {
+		t.Fatalf("expected passing KLDivergenceNats, got %+v", klPassRes)
+	}
+
+	ovGate := enginekit.TopKOverlapGate{MinTopKOverlap: 0.97, TopK: 0}
+	if ovGate.Name() != "topk_overlap" {
+		t.Fatalf("TopKOverlapGate.Name() = %q, want topk_overlap", ovGate.Name())
+	}
+	ovNilRes := ovGate.Evaluate(ctx, enginekit.EvalSnapshot{})
+	if ovNilRes.Passed || ovNilRes.Assessment == nil || ovNilRes.Assessment.Band != enginekit.BandFail {
+		t.Fatalf("expected nil TopKOverlap to fail closed, got %+v", ovNilRes)
+	}
+	ovNeg := -0.1
+	ovNegRes := ovGate.Evaluate(ctx, enginekit.EvalSnapshot{TopKOverlap: &ovNeg})
+	if ovNegRes.Passed || ovNegRes.Assessment == nil || ovNegRes.Assessment.Band != enginekit.BandFail {
+		t.Fatalf("expected negative TopKOverlap to fail closed, got %+v", ovNegRes)
+	}
+	ovLowRes := ovGate.Evaluate(ctx, enginekit.EvalSnapshot{TopKOverlap: &ovFail})
+	if ovLowRes.Passed || ovLowRes.Assessment == nil || ovLowRes.Assessment.Band != enginekit.BandPoor {
+		t.Fatalf("expected 0.92 TopKOverlap to fail with poor band, got %+v", ovLowRes)
+	}
+	ovPassRes := ovGate.Evaluate(ctx, enginekit.EvalSnapshot{TopKOverlap: &ovPass})
+	if !ovPassRes.Passed || ovPassRes.Assessment == nil || ovPassRes.Assessment.Band != enginekit.BandPass {
+		t.Fatalf("expected 0.99 TopKOverlap to pass, got %+v", ovPassRes)
 	}
 }

@@ -3,27 +3,32 @@ package enginekit
 import (
 	"context"
 	"fmt"
+	"math"
 )
 
 // EvalSnapshot captures measured engine quality, capacity, and latency metrics.
 type EvalSnapshot struct {
-	GreedyParity    float64        `json:"greedy_parity"`
-	ContextWindow   int            `json:"context_window"`
-	Concurrency     int            `json:"concurrency"`
-	VRAMGB          float64        `json:"vram_gb"`
-	TTFTMs          float64        `json:"ttft_ms"`
-	TPOTMs          float64        `json:"tpot_ms"`
-	DecodeTokPerSec float64        `json:"decode_tok_per_sec"`
-	Metadata        map[string]any `json:"metadata,omitempty"`
+	GreedyParity     float64        `json:"greedy_parity"`
+	KLDivergenceNats *float64       `json:"kl_divergence_nats,omitempty"`
+	TopKOverlap      *float64       `json:"topk_overlap,omitempty"`
+	CosineMin        *float64       `json:"cosine_min,omitempty"`
+	ContextWindow    int            `json:"context_window"`
+	Concurrency      int            `json:"concurrency"`
+	VRAMGB           float64        `json:"vram_gb"`
+	TTFTMs           float64        `json:"ttft_ms"`
+	TPOTMs           float64        `json:"tpot_ms"`
+	DecodeTokPerSec  float64        `json:"decode_tok_per_sec"`
+	Metadata         map[string]any `json:"metadata,omitempty"`
 }
 
 // EvalResult records the outcome of evaluating a single EvalGate.
 type EvalResult struct {
-	Gate      string  `json:"gate"`
-	Passed    bool    `json:"passed"`
-	Reason    string  `json:"reason,omitempty"`
-	Measured  float64 `json:"measured"`
-	Threshold float64 `json:"threshold"`
+	Gate       string            `json:"gate"`
+	Passed     bool              `json:"passed"`
+	Reason     string            `json:"reason,omitempty"`
+	Measured   float64           `json:"measured"`
+	Threshold  float64           `json:"threshold"`
+	Assessment *MetricAssessment `json:"assessment,omitempty"`
 }
 
 // EvalGate evaluates an EvalSnapshot against an engine invariant.
@@ -49,15 +54,117 @@ func (g ParityGate) Name() string {
 }
 
 func (g ParityGate) Evaluate(_ context.Context, snap EvalSnapshot) EvalResult {
-	passed := snap.GreedyParity >= g.MinGreedyParity
+	passed := !math.IsNaN(snap.GreedyParity) && snap.GreedyParity >= g.MinGreedyParity
+	assessment := AssessGreedyParity(snap.GreedyParity)
 	res := EvalResult{
-		Gate:      g.Name(),
-		Passed:    passed,
-		Measured:  snap.GreedyParity,
-		Threshold: g.MinGreedyParity,
+		Gate:       g.Name(),
+		Passed:     passed,
+		Measured:   snap.GreedyParity,
+		Threshold:  g.MinGreedyParity,
+		Assessment: &assessment,
 	}
 	if !passed {
 		res.Reason = fmt.Sprintf("greedy parity %.4f < min %.4f", snap.GreedyParity, g.MinGreedyParity)
+	}
+	return res
+}
+
+// KLDivergenceGate enforces a maximum KL(ref||cand) divergence in nats, failing closed when missing.
+type KLDivergenceGate struct {
+	MaxKLNats float64
+}
+
+func (g KLDivergenceGate) Name() string {
+	return "kl_divergence"
+}
+
+func (g KLDivergenceGate) Evaluate(_ context.Context, snap EvalSnapshot) EvalResult {
+	if snap.KLDivergenceNats == nil {
+		assessment := MetricAssessment{
+			Metric:    "kl_divergence",
+			Formatted: "missing",
+			Unit:      "nats",
+			Band:      BandFail,
+			Standard:  fmt.Sprintf("KL(ref||cand) <= %.2e nats", g.MaxKLNats),
+			Summary:   "KL(ref||cand) measurement is missing (nil); gate fails closed.",
+		}
+		return EvalResult{
+			Gate:       g.Name(),
+			Passed:     false,
+			Reason:     "kl_divergence_nats is missing (nil)",
+			Threshold:  g.MaxKLNats,
+			Assessment: &assessment,
+		}
+	}
+	kl := *snap.KLDivergenceNats
+	assessment := AssessKLDivergence(kl)
+	validThresh := !math.IsNaN(g.MaxKLNats) && !math.IsInf(g.MaxKLNats, 0) && g.MaxKLNats >= 0
+	validKL := !math.IsNaN(kl) && !math.IsInf(kl, 0) && kl >= 0
+	passed := validThresh && validKL && kl <= g.MaxKLNats
+	res := EvalResult{
+		Gate:       g.Name(),
+		Passed:     passed,
+		Measured:   kl,
+		Threshold:  g.MaxKLNats,
+		Assessment: &assessment,
+	}
+	if !passed {
+		if !validKL || !validThresh {
+			res.Reason = assessment.Summary
+		} else {
+			res.Reason = fmt.Sprintf("KL(ref||cand) %.2e nats > max %.2e nats", kl, g.MaxKLNats)
+		}
+	}
+	return res
+}
+
+// TopKOverlapGate enforces a minimum top-k token overlap ratio, failing closed when missing.
+type TopKOverlapGate struct {
+	MinTopKOverlap float64
+	TopK           int
+}
+
+func (g TopKOverlapGate) Name() string {
+	return "topk_overlap"
+}
+
+func (g TopKOverlapGate) Evaluate(_ context.Context, snap EvalSnapshot) EvalResult {
+	k := effectiveTopK(g.TopK)
+	if snap.TopKOverlap == nil {
+		assessment := MetricAssessment{
+			Metric:    "topk_overlap",
+			Formatted: fmt.Sprintf("missing (top-%d)", k),
+			Unit:      "ratio",
+			Band:      BandFail,
+			Standard:  fmt.Sprintf("top-%d overlap >= %.4f", k, g.MinTopKOverlap),
+			Summary:   fmt.Sprintf("Top-%d overlap measurement is missing (nil); gate fails closed.", k),
+		}
+		return EvalResult{
+			Gate:       g.Name(),
+			Passed:     false,
+			Reason:     "topk_overlap is missing (nil)",
+			Threshold:  g.MinTopKOverlap,
+			Assessment: &assessment,
+		}
+	}
+	ov := *snap.TopKOverlap
+	assessment := AssessTopKOverlap(ov, k)
+	validThresh := !math.IsNaN(g.MinTopKOverlap) && !math.IsInf(g.MinTopKOverlap, 0) && g.MinTopKOverlap >= 0 && g.MinTopKOverlap <= 1
+	validOv := !math.IsNaN(ov) && !math.IsInf(ov, 0) && ov >= 0 && ov <= 1
+	passed := validThresh && validOv && ov >= g.MinTopKOverlap
+	res := EvalResult{
+		Gate:       g.Name(),
+		Passed:     passed,
+		Measured:   ov,
+		Threshold:  g.MinTopKOverlap,
+		Assessment: &assessment,
+	}
+	if !passed {
+		if !validOv || !validThresh {
+			res.Reason = assessment.Summary
+		} else {
+			res.Reason = fmt.Sprintf("top-%d overlap %.4f < min %.4f", k, ov, g.MinTopKOverlap)
+		}
 	}
 	return res
 }

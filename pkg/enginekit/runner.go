@@ -78,6 +78,7 @@ type SelfcheckReport struct {
 	ContractVersion string      `json:"contract_version"`
 	EngineID        string      `json:"engine_id"`
 	SpecDigest      string      `json:"spec_digest"`
+	EvidenceClass   string      `json:"evidence_class,omitempty"`
 	Passed          bool        `json:"passed"`
 	Events          int         `json:"events"`
 	Receipt         TurnReceipt `json:"receipt"`
@@ -284,6 +285,7 @@ func (r *Runner) Selfcheck(ctx context.Context, w io.Writer) (SelfcheckReport, e
 		ContractVersion: ContractVersion,
 		EngineID:        spec.ID,
 		SpecDigest:      receipt.SpecDigest,
+		EvidenceClass:   "sw_verified",
 		Passed:          true,
 		Events:          len(events),
 		Receipt:         receipt,

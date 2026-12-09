@@ -99,6 +99,7 @@ func stageKernelSlot(ctx context.Context, comp Component, ptxPath, digest string
 			report.Reason += ": " + p.Mismatches[0]
 		}
 	}
+	report.PopulateAssessments()
 	return LoadedComponent{
 		Component:      comp,
 		ArtifactDigest: digest,
