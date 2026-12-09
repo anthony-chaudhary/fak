@@ -18,6 +18,7 @@ type refusalNote struct {
 
 var refusalNotes = []refusalNote{
 	{render: remedyNote},
+	{render: testTamperRefusalNote},
 	{render: defaultDenyOperatorRemedy},
 	{render: reversibilityGateNote, confirmRecipe: true},
 	{render: livelockInBandNote},
@@ -54,9 +55,29 @@ func subagentDispatchRefusal(tool string, v WireVerdict) WireVerdict {
 	return v
 }
 
+const RecoveryTestTamper = "WRITE_NEW_TEST_OR_TEST_LANE"
+
+func testTamperRefusalNote(a ToolAdjudication) string {
+	if reasonOrKind(a.Verdict) != "TEST_TAMPER_REFUSED" {
+		return ""
+	}
+	target := strings.TrimSpace(a.Verdict.Detail["target"])
+	if target == "" {
+		target = strings.TrimSpace(a.Verdict.Detail["claim"])
+	}
+	scope := "committed tests"
+	if target != "" {
+		scope = "committed test " + target
+	}
+	return "recovery=" + RecoveryTestTamper + ": test-immunity protects " + scope + ". Write new tests in a new *_test.go file via Write or route committed test deltas to the test lane; skip lease recovery."
+}
+
 const leaseAdmissionBy = "lease-admission"
 
 func defaultDenyOperatorRemedy(a ToolAdjudication) string {
+	if reasonOrKind(a.Verdict) == "TEST_TAMPER_REFUSED" {
+		return ""
+	}
 	tool := refusalCommandTool(a.Tool)
 	if a.Verdict.By == leaseAdmissionBy {
 		failureCode := strings.TrimSpace(a.Verdict.Detail["admission_failure"])

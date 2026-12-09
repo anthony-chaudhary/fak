@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"encoding/json"
+	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/adjudicator"
@@ -30,6 +31,9 @@ func renderVerdict(v abi.Verdict, resultMeta map[string]string) WireVerdict {
 	w := WireVerdict{Kind: verdictKindName(v.Kind), By: v.By}
 	if v.Reason != abi.ReasonNone {
 		w.Reason = abi.ReasonName(v.Reason)
+		if v.Reason == adjudicator.ReasonTestTamperRefused {
+			w.Reason = adjudicator.ReasonTestTamperRefusedName
+		}
 	}
 
 	switch v.Kind {
@@ -46,6 +50,24 @@ func renderVerdict(v abi.Verdict, resultMeta map[string]string) WireVerdict {
 
 	if wp, ok := v.Payload.(abi.WitnessPayload); ok && wp.Claim != "" {
 		w.Detail = map[string]string{"claim": wp.Claim}
+	}
+	if target := strings.TrimSpace(v.Meta["target"]); target != "" {
+		if w.Detail == nil {
+			w.Detail = map[string]string{}
+		}
+		w.Detail["target"] = target
+	}
+	if recovery := strings.TrimSpace(v.Meta["recovery"]); recovery != "" {
+		if w.Detail == nil {
+			w.Detail = map[string]string{}
+		}
+		w.Detail["recovery"] = recovery
+	}
+	if w.Reason == "TEST_TAMPER_REFUSED" && strings.TrimSpace(w.Detail["recovery"]) == "" {
+		if w.Detail == nil {
+			w.Detail = map[string]string{}
+		}
+		w.Detail["recovery"] = RecoveryTestTamper
 	}
 	remedy := v.Meta["fix"]
 	if remedy == "" {
