@@ -206,8 +206,9 @@ func (c *cpuBackend) RequireStrixDecodeGEMV() error {
 // MatMul: y[o] = Σ_i W[o,i]·x[i]. F32 reproduces matRows/parMatRows (fdot reduction);
 // Q8_0 reproduces qMatRows (quantize the activation, per-block int8 dot). One method,
 // two dtypes — the duplication the audit ranked hardest, expressed as dispatch.
-// SupportsDeviceWeightDtype reports the exact dtype set cpuBackend.MatMul has a case for,
-// matching that switch: F32, Q8_0, Q4_K, Q5_K, Q6_K, Q2_K, Q3_K, IQ2_XXS, Q2_0, NVFP4 and I3_GS.
+// SupportsDeviceWeightDtype reports the exact dtype set cpuBackend.MatMul supports,
+// including F32, Q8_0, Q4_K, Q5_K, Q6_K, Q2_K, Q3_K, Q2_0, NVFP4, I3_GS, and the full
+// GSQ-RCO IQ set (IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, IQ1_S, IQ1_M).
 // Every other dtype falls to the switch's panic default, so it is reported false here.
 //
 // The CPU reference is a host backend (Caps().DeviceMemory is false), so the device seams
@@ -215,7 +216,7 @@ func (c *cpuBackend) RequireStrixDecodeGEMV() error {
 // caller that probes it directly (including a recording wrapper that embeds this backend).
 func (c *cpuBackend) SupportsDeviceWeightDtype(dt Dtype) bool {
 	switch dt {
-	case F32, Q8_0, Q4_K, Q5_K, Q6_K, Q2_K, Q3_K, IQ2_XXS, Q2_0, NVFP4, I3_GS:
+	case F32, Q8_0, Q4_K, Q5_K, Q6_K, Q2_K, Q3_K, IQ2_XXS, IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, IQ1_S, IQ1_M, Q2_0, NVFP4, I3_GS:
 		return true
 	default:
 		return isRawIQ(dt)
@@ -299,6 +300,13 @@ func (c *cpuBackend) MatMul(w, x Tensor) Tensor {
 		rowBytes := (in / iq2xxsSuper) * iq2xxsSuperBlock
 		for o := 0; o < out; o++ {
 			y[o] = iq2xxsRowDot(raw[o*rowBytes:(o+1)*rowBytes], xf, buf)
+		}
+	case IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, IQ1_S, IQ1_M:
+		f := rawIQFormats[w.Dtype]
+		raw := i8View(w.buf.(HostBuffer).I8())
+		rowBytes := (in / rawIQSuper) * f.blockBytes
+		for o := 0; o < out; o++ {
+			y[o] = rawIQRowDot(f, raw[o*rowBytes:(o+1)*rowBytes], xf, buf)
 		}
 	case Q2_0:
 		blk := w.Quant.Block
@@ -419,6 +427,16 @@ func (c *cpuBackend) BatchedMatMul(w, X Tensor, P int) Tensor {
 			row := raw[o*rowBytes : (o+1)*rowBytes]
 			for t := 0; t < P; t++ {
 				Y[t*out+o] = iq2xxsRowDot(row, Xf[t*in:t*in+in], buf)
+			}
+		}
+	case IQ2_XS, IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, IQ1_S, IQ1_M:
+		f := rawIQFormats[w.Dtype]
+		raw := i8View(w.buf.(HostBuffer).I8())
+		rowBytes := (in / rawIQSuper) * f.blockBytes
+		for o := 0; o < out; o++ {
+			row := raw[o*rowBytes : (o+1)*rowBytes]
+			for t := 0; t < P; t++ {
+				Y[t*out+o] = rawIQRowDot(f, row, Xf[t*in:t*in+in], buf)
 			}
 		}
 	case Q2_0:
