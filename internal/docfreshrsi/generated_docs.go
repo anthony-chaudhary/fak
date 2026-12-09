@@ -35,6 +35,36 @@ type GeneratedDocEntry struct {
 	Refresh     func(root string) (refreshed bool, detail string, err error)
 }
 
+var (
+	docfreshrsiExecutable = os.Executable
+	docfreshrsiLookPath   = exec.LookPath
+	docfreshrsiStat       = os.Stat
+)
+
+func resolveFakDevBin() (string, error) {
+	if exe, err := docfreshrsiExecutable(); err == nil && exe != "" {
+		base := strings.ToLower(filepath.Base(exe))
+		base = strings.TrimSuffix(base, ".exe")
+		if base == "fak-dev" {
+			return exe, nil
+		}
+		dir := filepath.Dir(exe)
+		for _, name := range []string{"fak-dev", "fak-dev.exe"} {
+			p := filepath.Join(dir, name)
+			if info, err := docfreshrsiStat(p); err == nil && !info.IsDir() {
+				return p, nil
+			}
+		}
+	}
+	if bin, err := docfreshrsiLookPath("fak-dev"); err == nil {
+		return bin, nil
+	}
+	if bin, err := docfreshrsiLookPath("fak-dev.exe"); err == nil {
+		return bin, nil
+	}
+	return "", fmt.Errorf("fak-dev not found")
+}
+
 // DefaultGeneratedDocs returns the canonical registry of generated documentation in fak.
 func DefaultGeneratedDocs() []GeneratedDocEntry {
 	return []GeneratedDocEntry{
@@ -183,7 +213,7 @@ func DefaultGeneratedDocs() []GeneratedDocEntry {
 					return false, "workflow-branch-audit block drifted", nil
 				}
 				// If fak-dev or go toolchain is available, run exact check
-				fakDev, err := exec.LookPath("fak-dev")
+				fakDev, err := resolveFakDevBin()
 				if err == nil {
 					cmd := exec.Command(fakDev, "workflow-audit", "--check-doc")
 					cmd.Dir = root
@@ -194,7 +224,7 @@ func DefaultGeneratedDocs() []GeneratedDocEntry {
 				return true, "fresh", nil
 			},
 			Refresh: func(root string) (bool, string, error) {
-				fakDev, err := exec.LookPath("fak-dev")
+				fakDev, err := resolveFakDevBin()
 				if err == nil {
 					cmd := exec.Command(fakDev, "workflow-audit", "--write-doc")
 					cmd.Dir = root
