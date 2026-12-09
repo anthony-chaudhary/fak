@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/cacheobs"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
@@ -553,4 +554,45 @@ func TestInkling2LoopPlannerSamplerDefaultsPenaltiesAndCycleBreaker(t *testing.T
 			t.Fatalf("generated %d tokens, want exact break at %d", comp.Usage.CompletionTokens, period*tokenCycleMinRepeats)
 		}
 	})
+}
+
+type inkling2CachedGen struct {
+	cached int
+}
+
+func (g inkling2CachedGen) Generate(_ context.Context, _ []int, _ int, _ map[int]bool, emit func(int) bool) (Inkling2LoopGeneration, error) {
+	if emit != nil {
+		emit('x')
+	}
+	return Inkling2LoopGeneration{Generated: 1, Stopped: true, CachedPromptTokens: g.cached}, nil
+}
+
+func TestInkling2LoopPlannerRecordsCacheObs(t *testing.T) {
+	orig := cacheobs.Default
+	obs := cacheobs.New()
+	cacheobs.Default = obs
+	t.Cleanup(func() { cacheobs.Default = orig })
+
+	p := inkling2StreamPlanner(t, inkling2CachedGen{cached: 4})
+	msgs := []Message{{Role: RoleUser, Content: "hello world"}}
+	ctx := WithPrefixCacheIdentity(t.Context(), "tenant-a", "")
+	comp, err := p.Complete(ctx, msgs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap := obs.Snapshot()
+	if snap.Turns != 1 || snap.PromptTokens != uint64(comp.Usage.PromptTokens) || snap.ReusedTokens != 4 {
+		t.Fatalf("cacheobs snapshot = %+v, want turns=1 prompt=%d reused=4", snap, comp.Usage.PromptTokens)
+	}
+	src := obs.SourceSnapshot()
+	if src.LocalHitTokens != 4 || src.LocalComputeTokens != uint64(comp.Usage.PromptTokens-4) {
+		t.Fatalf("source snapshot = %+v, want hit=4 compute=%d", src, comp.Usage.PromptTokens-4)
+	}
+
+	if _, err := p.Complete(WithBootProbe(ctx), msgs, nil); err != nil {
+		t.Fatal(err)
+	}
+	if after := obs.Snapshot(); after.Turns != 1 {
+		t.Fatalf("boot probe polluted cacheobs: turns=%d, want 1", after.Turns)
+	}
 }

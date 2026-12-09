@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/anthony-chaudhary/fak/internal/cacheobs"
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/tokenizer"
 	"github.com/anthony-chaudhary/fak/internal/toolgrammar"
@@ -515,6 +516,16 @@ func (p *Inkling2LoopPlanner) complete(ctx context.Context, messages []Message, 
 	populateReasoningTokensUsage(comp, p.tok)
 	if res.CachedPromptTokens > 0 {
 		comp.Usage.PromptTokensDetails = &UsageTokenDetails{CachedTokens: res.CachedPromptTokens}
+	}
+	if !IsBootProbe(ctx) {
+		tenant := ""
+		if owner, scoped := prefixCacheIdentityFromContext(ctx); scoped {
+			tenant = owner.Tenant
+		}
+		cached := min(max(res.CachedPromptTokens, 0), len(ids))
+		cacheobs.Default.ObserveLabeled(cacheobs.Labels{Model: p.modelID, Tenant: tenant}, len(ids), cached, cached, len(ids))
+		cacheobs.Default.ObserveBySource(cacheobs.SourceLocalHit, cached)
+		cacheobs.Default.ObserveBySource(cacheobs.SourceLocalCompute, len(ids)-cached)
 	}
 	return normalizeInKernelToolCalls(comp, offered, sp.ToolChoice, tools, messages), nil
 }
