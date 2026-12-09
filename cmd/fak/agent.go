@@ -763,6 +763,14 @@ func resolveAgentPlanner(af *agentFlags, exp agentExplicitFlags, plannerOverride
 		must(fmt.Errorf("--anthropic-auth %q: want auto, bearer, or x-api-key", *af.anthropicAuth))
 	}
 	p.AnthropicAuthScheme = scheme
+	sessionHeaderID := strings.TrimSpace(*af.session)
+	if sessionHeaderID == "" {
+		sessionHeaderID = generateAgentSessionID()
+	}
+	p.ExtraHeaders = map[string]string{
+		"X-Opencode-Session": sessionHeaderID,
+		"X-Fak-Session-Id":   sessionHeaderID,
+	}
 	return p, effectiveBaseURL
 }
 

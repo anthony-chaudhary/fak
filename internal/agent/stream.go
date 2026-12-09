@@ -1050,6 +1050,7 @@ func (p *HTTPPlanner) completeStreamOnce(ctx context.Context, sink StreamSink, m
 		}
 		if data == "[DONE]" {
 			st.completionProof.done = true
+			_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
 			break
 		}
 		if err := st.consumeSSEData(data, call, sr, sink); err != nil {
