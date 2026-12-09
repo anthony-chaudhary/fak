@@ -5,7 +5,7 @@ description: "A standard for enabling fak defaults only when expected benefit be
 
 # Benefit–harm standard for defaults
 
-**Status:** shipped doctrine; automated default-admission checker is not yet shipped  
+**Status:** shipped doctrine; `fak score default-value` enforces product value-flag review windows  
 **Scope:** any behavior FAK enables without an operator deliberately selecting it, plus any change that broadens such behavior  
 **Related standards:** [net-true value](net-true-value.md), [observer effect](observer-effect.md), [support-maturity honesty fence](support-maturity-honesty-fence.md)
 
@@ -29,6 +29,15 @@ The **agentic default window** is the set of capabilities that current evidence 
 Every opt-in gate therefore needs a reason **and a review date**. “Documented reason” without re-review turns uncertainty at one moment into permanent product inertia. [`fak score default-value`](../DEFAULT-VALUE-SCORECARD.md) monitors this boundary: unreviewed value flags are omission debt, and expired gates return to the work list instead of silently remaining opt-in forever. The review must choose one action: safely default it on, renew the gate with current evidence and a new date, or exclude/retire it.
 
 Great default value is not the fewest defaults. It is the largest evidence-supported set that works without setup while preserving authority, reversibility, and material operator choice.
+
+## Default Update Process (6-Step Lifecycle)
+
+1. **Admit** — Complete the 9-field admission record (indication, comparator, benefit, harms, uncertainty, contraindications, dose/safeguards, control, surveillance/stop) before widening or flipping a default.
+2. **Pin in Registry (`reviewBy <= 90d`)** — Record the decision, rationale, and UTC `reviewBy` date (at most 90 days out) in the reviewed default registry (`offWithReason` / `onWithReason` in `internal/defaultvaluescore`).
+3. **Flip Atomically** — Update CLI flags, MCP surfaces, hooks, and user-facing docs in the same change so no surface retains a stale or contradictory default.
+4. **Pre-Land Scorecard & Non-Mocked FlagSet Gate** — Run `fak score default-value --json` (`default_value_debt == 0`) and real `flag.FlagSet` default tests (no mocked flag tables) before landing.
+5. **24h Post-Land Ratification & Rollback Criteria** — Monitor paired benefit/harm metrics for 24 hours after landing; execute the pre-declared rollback trigger immediately on any boundary violation or unexpected harm tail.
+6. **90-Day Review Renewal** — Re-audit each `reviewBy` entry before expiry against live code and field evidence: default it on, renew with current evidence and a new `<= 90d` date, or retire it.
 
 ## Admission record
 

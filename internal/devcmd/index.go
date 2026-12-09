@@ -72,7 +72,7 @@ func RunIndex(stdout, stderr io.Writer, argv []string) int {
 	verbFlagUsage(fs, "index")
 	root := fs.String("root", "", "repo root (default: search upward for dos.toml)")
 	asJSON := fs.Bool("json", false, "emit the answer as JSON")
-	limit := fs.Int("limit", 0, "cap the number of results (0 = all)")
+	limit := fs.Int("limit", 0, "cap the number of results (default 50 in human mode, 0 = all)")
 	// `fak-dev index agents` selectors (unused by the other subverbs, like --limit is unused
 	// by lane): a section slug, the whole-doc escape hatch, and the resident-TOC writer.
 	agentsSection := fs.String("section", "", "fak-dev index agents: emit one AGENTS.md section by slug")
@@ -89,6 +89,7 @@ func RunIndex(stdout, stderr io.Writer, argv []string) int {
 	// `fak-dev index leaf cache --limit 6` order), not just before it. Go's flag package
 	// stops at the first non-flag arg, so interleave Parse with positional collection.
 	var args []string
+	limitSet := false
 	for rest := restArgs; ; {
 		if err := fs.Parse(rest); err != nil {
 			if errors.Is(err, flag.ErrHelp) {
@@ -96,12 +97,21 @@ func RunIndex(stdout, stderr io.Writer, argv []string) int {
 			}
 			return 2
 		}
+		fs.Visit(func(f *flag.Flag) {
+			if f.Name == "limit" {
+				limitSet = true
+			}
+		})
 		rest = fs.Args()
 		if len(rest) == 0 {
 			break
 		}
 		args = append(args, rest[0])
 		rest = rest[1:]
+	}
+	effectiveLimit := *limit
+	if !limitSet && !*asJSON {
+		effectiveLimit = 50
 	}
 
 	rootDir := *root
@@ -118,23 +128,23 @@ func RunIndex(stdout, stderr io.Writer, argv []string) int {
 	case "lane":
 		return indexLane(stdout, stderr, cat, args, *asJSON)
 	case "leaf", "leaves":
-		return indexLeaf(stdout, stderr, cat, args, *asJSON, *limit)
+		return indexLeaf(stdout, stderr, cat, args, *asJSON, effectiveLimit)
 	case "docs", "doc":
-		return indexDocs(stdout, stderr, cat, args, *asJSON, *limit)
+		return indexDocs(stdout, stderr, cat, args, *asJSON, effectiveLimit)
 	case "benchmark":
 		return indexDiscoveryBenchmark(stdout, stderr, cat, args, *asJSON)
 	case "claims", "claim":
-		return indexClaims(stdout, stderr, cat, args, *asJSON, *limit)
+		return indexClaims(stdout, stderr, cat, args, *asJSON, effectiveLimit)
 	case "reconcile", "recon":
-		return indexReconcile(stdout, stderr, cat, args, *asJSON, *limit)
+		return indexReconcile(stdout, stderr, cat, args, *asJSON, effectiveLimit)
 	case "verbs", "verb":
-		return indexVerbs(stdout, stderr, rootDir, cat, args, *asJSON, *limit, *writeUsage)
+		return indexVerbs(stdout, stderr, rootDir, cat, args, *asJSON, effectiveLimit, *writeUsage)
 	case "generation", "generations", "gen":
-		return indexGeneration(stdout, stderr, cat, args, *asJSON, *limit)
+		return indexGeneration(stdout, stderr, cat, args, *asJSON, effectiveLimit)
 	case "work", "views", "view":
-		return indexWork(stdout, stderr, cat, args, *asJSON, *limit)
+		return indexWork(stdout, stderr, cat, args, *asJSON, effectiveLimit)
 	case "refs", "ref":
-		return indexRefs(stdout, stderr, rootDir, args, *asJSON, *limit)
+		return indexRefs(stdout, stderr, rootDir, args, *asJSON, effectiveLimit)
 	case "ctxplans", "ctxplan":
 		if len(args) != 0 {
 			fmt.Fprintln(stderr, "usage: fak-dev index ctxplans [--json] [--root PATH]")
@@ -146,9 +156,9 @@ func RunIndex(stdout, stderr io.Writer, argv []string) int {
 	case "knobs", "knob":
 		return indexKnobs(stdout, stderr, rootDir, *asJSON)
 	case "freshness", "fresh":
-		return indexFreshness(stdout, stderr, cat, *asJSON, *limit)
+		return indexFreshness(stdout, stderr, cat, *asJSON, effectiveLimit)
 	case "execaudit", "executables", "exec":
-		return indexExecAudit(stdout, stderr, rootDir, *asJSON, *limit)
+		return indexExecAudit(stdout, stderr, rootDir, *asJSON, effectiveLimit)
 	case "agents", "agentsmd", "agent":
 		return indexAgents(stdout, stderr, rootDir, args, *asJSON, *agentsSection, *agentsFull, *agentsWriteResident,
 			*agentsFor, []string(agentsFallbacks), *agentsMaxBytes, *agentsTrust)

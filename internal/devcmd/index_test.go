@@ -451,3 +451,47 @@ func TestIndexReconcileRejectsQuery(t *testing.T) {
 		t.Errorf("reconcile query rejection stderr = %q", errb.String())
 	}
 }
+
+func TestIndexHumanModeDefaultLimit50(t *testing.T) {
+	root := t.TempDir()
+	var indexBuf strings.Builder
+	indexBuf.WriteString("# Index\n\n")
+	for i := 0; i < 60; i++ {
+		fmt.Fprintf(&indexBuf, "- [Doc%02d](docs/doc-%02d.md) — Entry %02d.\n", i, i, i)
+	}
+	for name, body := range map[string]string{
+		"dos.toml":  "[lanes.trees]\n\"internal/gateway\" = \"gateway\"\n",
+		"CLAIMS.md": "# Claims\n",
+		"INDEX.md":  indexBuf.String(),
+	} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(body), 0o644); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+
+	var out, errb bytes.Buffer
+	if rc := RunIndex(&out, &errb, []string{"docs", "--root", root, "Entry"}); rc != 0 {
+		t.Fatalf("human default rc=%d, stderr=%s", rc, errb.String())
+	}
+	if got := strings.Count(out.String(), "docs/doc-"); got != 50 {
+		t.Fatalf("human default docs count = %d, want 50", got)
+	}
+
+	out.Reset()
+	errb.Reset()
+	if rc := RunIndex(&out, &errb, []string{"docs", "--root", root, "--limit", "0", "Entry"}); rc != 0 {
+		t.Fatalf("human --limit 0 rc=%d, stderr=%s", rc, errb.String())
+	}
+	if got := strings.Count(out.String(), "docs/doc-"); got != 60 {
+		t.Fatalf("human --limit 0 docs count = %d, want 60", got)
+	}
+
+	out.Reset()
+	errb.Reset()
+	if rc := RunIndex(&out, &errb, []string{"docs", "--root", root, "--json", "Entry"}); rc != 0 {
+		t.Fatalf("json default rc=%d, stderr=%s", rc, errb.String())
+	}
+	if got := strings.Count(out.String(), "docs/doc-"); got != 60 {
+		t.Fatalf("json default docs count = %d, want 60", got)
+	}
+}
