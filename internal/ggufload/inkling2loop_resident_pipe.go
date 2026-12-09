@@ -111,8 +111,6 @@ func (s *inkling2Resident) pipeSpans(pos int) (state, save []ink2Ref, n []int) {
 	for slot := range s.hist {
 		state, save, n = append(state, s.hist[slot]), append(save, p.histSave[slot]), append(n, hf)
 		if !s.localAt(slot) {
-			// a global row at pos is rewritten by whichever forward next runs there,
-			// before any query reads it
 			continue
 		}
 		row := (pos % s.caps[slot]) * kvDim
@@ -221,6 +219,10 @@ func (s *inkling2Resident) pipeStep(token int) (int, bool, error) {
 	if next < 0 || next >= p.rows {
 		// the device clamps an index past the table; the host would not embed it
 		s.pipeDiscard()
+	}
+	if oerr := s.maybeCheckKVOverflowOnStep(); oerr != nil {
+		s.pipeDiscard()
+		return 0, true, oerr
 	}
 	s.logits = p.logits[slot]
 	return s.finishStep(next), true, nil

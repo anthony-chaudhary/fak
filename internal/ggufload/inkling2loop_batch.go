@@ -283,7 +283,7 @@ func newInkling2BatchChunkLimit(s *inkling2Resident, C, ctx, chunk, limit int) (
 		b.ks, b.vs = make([]ink2Ref, slots), make([]ink2Ref, slots)
 		b.kvOverflow = b.alloc(1)
 	}
-	if cd, ok := be.(compute.Inkling2CascadeDevice); ok && inkling2SwarmCascade(lookup) && s.cascadePrefLen > 0 && kvMode == Inkling2KVF16 && b.prefillT > 0 {
+	if cd, ok := be.(compute.Inkling2CascadeDevice); ok && inkling2SwarmCascade(lookup) && s.cascadePrefLen > 0 && inkling2CascadeSupportedKV(kvMode) && b.prefillT > 0 {
 		b.cascade = cd
 		b.cascadeOn = true
 		b.prefLen = s.cascadePrefLen
@@ -507,7 +507,7 @@ func (s *inkling2Resident) batchShapeChunkLimit(C, ctx, chunk, limit int) (inkli
 		sh.scr += 6*64*(q8Cols/4+q8Cols/16) + 6*64
 	}
 	sh.caps = inkling2BatchCaps(hp, s.baseCaps, ctx, sh.prefillT)
-	if _, ok := be.(compute.Inkling2CascadeDevice); ok && inkling2SwarmCascade(lookup) && s.cascadePrefLen > 0 && sh.kvMode == Inkling2KVF16 && sh.prefillT > 0 {
+	if _, ok := be.(compute.Inkling2CascadeDevice); ok && inkling2SwarmCascade(lookup) && s.cascadePrefLen > 0 && inkling2CascadeSupportedKV(sh.kvMode) && sh.prefillT > 0 {
 		sufCap := max(1, ctx-s.cascadePrefLen)
 		sh.decodeNeed = inkling2BatchBytesCascade(hp, sh.caps, C, sh.keep, sh.scr, sh.kvHalf, s.cascadePrefLen, sufCap)
 	} else {
@@ -520,6 +520,11 @@ func (s *inkling2Resident) batchShapeChunkLimit(C, ctx, chunk, limit int) (inkli
 		sh.need += 4 * (int64(sh.prefillKeep) + int64(sh.prefillScr))
 	}
 	return sh, nil
+}
+
+// inkling2CascadeSupportedKV reports whether fcuda_ink2_attend_cascade_seq supports mode (f16 only; quantized FP8/NVFP4 KV lacks cascade scale kernels).
+func inkling2CascadeSupportedKV(mode Inkling2KVDType) bool {
+	return mode == Inkling2KVF16
 }
 
 // inkling2BatchAdmitOn reports whether a batch is checked against free device memory

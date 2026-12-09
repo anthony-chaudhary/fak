@@ -441,13 +441,8 @@ func (s *inkling2Resident) step(token int) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	if overflow, oerr := s.checkKVOverflow(); oerr != nil {
+	if oerr := s.maybeCheckKVOverflowOnStep(); oerr != nil {
 		return 0, oerr
-	} else if overflow {
-		if s.kvNVFP4 || s.kvAsym {
-			return 0, ErrInkling2NVFP4ScaleOverflow
-		}
-		return 0, ErrInkling2FP8ScaleOverflow
 	}
 	return s.finishStep(int(got[0])), nil
 }
@@ -494,6 +489,11 @@ func inkling2ResidentGreedyUntil(m *Inkling2LoopModel, be compute.Backend, promp
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
 	out, st, err := inkling2GreedyStepsUntil(&inkling2ResidentSession{s: s}, prompt, n, eos)
+	if err == nil {
+		if oerr := s.checkKVOverflowErr(); oerr != nil {
+			err = oerr
+		}
+	}
 	st.PrefillChunk = s.prefillWidest
 	return out, st, err
 }
@@ -539,6 +539,44 @@ func (s *inkling2Resident) kvDType() Inkling2KVDType {
 	}
 }
 
+var inkling2KVOverflowCheckInterval = 64
+
+func inkling2ShouldCheckKVOverflow(pos, ctx, every int) bool {
+	if every <= 0 {
+		return false
+	}
+	nextPos := pos + 1
+	return nextPos%every == 0 || (ctx > 0 && nextPos >= ctx)
+}
+
+func (s *inkling2Resident) kvOverflowActive() bool {
+	return (s.kvFP8 || s.kvNVFP4 || s.kvAsym || s.localKVDtype == Inkling2KVFP8) && s.kvOverflow.T.Buf() != nil
+}
+
+func (s *inkling2Resident) checkKVOverflowErr() error {
+	overflow, err := s.checkKVOverflow()
+	if err != nil {
+		return err
+	}
+	if !overflow {
+		return nil
+	}
+	if s.kvNVFP4 || s.kvAsym {
+		return ErrInkling2NVFP4ScaleOverflow
+	}
+	return ErrInkling2FP8ScaleOverflow
+}
+
+func (s *inkling2Resident) maybeCheckKVOverflowOnStep() error {
+	if !s.kvOverflowActive() {
+		return nil
+	}
+	if !inkling2ShouldCheckKVOverflow(s.pos, s.ctx, inkling2KVOverflowCheckInterval) {
+		return nil
+	}
+	return s.checkKVOverflowErr()
+}
+
 func (s *inkling2Resident) checkFP8Overflow() (bool, error) {
 	if !s.kvFP8 {
 		return false, nil
@@ -547,7 +585,7 @@ func (s *inkling2Resident) checkFP8Overflow() (bool, error) {
 }
 
 func (s *inkling2Resident) checkKVOverflow() (bool, error) {
-	if (!s.kvFP8 && !s.kvNVFP4 && !s.kvAsym && s.localKVDtype != Inkling2KVFP8) || s.kvOverflow.T.Buf() == nil {
+	if !s.kvOverflowActive() {
 		return false, nil
 	}
 	flag, err := s.dev.Ink2ReadInts(s.kvOverflow, 1)

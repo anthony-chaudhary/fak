@@ -508,13 +508,16 @@ static __device__ __forceinline__ float ink2_flash_qdot4(uint32_t qa, uint32_t q
 }
 
 template <class T, bool NVFP4 = false, int GQA = 3, bool SingleSplit = false>
-__global__ void __launch_bounds__(INK2_FLASH_WARPS * 32, (NVFP4 || sizeof(T) == 4) ? 4 : 5)
+__global__ void __launch_bounds__(INK2_FLASH_WARPS * 32,
+                                  (GQA > 4) ? 2 : ((GQA == 4 || NVFP4 || sizeof(T) == 4) ? 4 : 5))
     k_ink2_attend_flash_gqa_split(const float *q, const float *r, const float *sinks, const float *relBias,
                                   const T *kcache, const T *vcache, float *scratch, const float *meta, int heads,
                                   int kvHeads, int headDim, int relLen, int extent, int window, int cap, float scale,
                                   int splits, Ink2Seq sq, const void *kscale = nullptr, const void *vscale = nullptr) {
   ink2_pdl_enter();
-  const int kvh = blockIdx.x, sp = blockIdx.y, seq = blockIdx.z;
+  const int blk = blockIdx.x, sp = blockIdx.y, seq = blockIdx.z;
+  const int h0 = blk * GQA;
+  const int kvh = h0 / (heads / kvHeads);
   q = ink2_row(q, sq.q, seq);
   r = ink2_row(r, sq.r, seq);
   sinks = ink2_row(sinks, sq.sinks, seq);
@@ -541,7 +544,6 @@ __global__ void __launch_bounds__(INK2_FLASH_WARPS * 32, (NVFP4 || sizeof(T) == 
   const int subwarp = threadIdx.x >> 4;
   const uint32_t hwMask = (subwarp & 1) ? 0xffff0000u : 0x0000ffffu;
   constexpr int SUBWARPS = INK2_FLASH_WARPS * 2;
-  const int h0 = kvh * GQA;
   const int d8 = sublane << 3;
   const size_t kBase = (size_t)kvh * headDim + d8;
 
@@ -1016,6 +1018,62 @@ extern "C" int fcuda_ink2_attend_split_select(int mode) {
   return prev;
 }
 
+static inline int ink2_flash_gqa_tile(int gqa) {
+  if (gqa == 1 || gqa == 2 || gqa == 3 || gqa == 4 || gqa == 6 || gqa == 8) return gqa;
+  if ((gqa % 4) == 0) return 4;
+  if ((gqa % 3) == 0) return 3;
+  if ((gqa % 2) == 0) return 2;
+  return 1;
+}
+
+template <class T, bool NVFP4, bool SingleSplit>
+static void ink2_launch_flash_gqa_split(const float *q, const float *r, const float *sinks, const float *relBias,
+                                        const T *kcache, const T *vcache, float *scratch, const float *meta, int heads,
+                                        int kvHeads, int headDim, int relLen, int extent, int window, int cap,
+                                        float scale, int splits, const Ink2Seq &sq, int C, const void *kscale,
+                                        const void *vscale) {
+  const int tile = ink2_flash_gqa_tile(heads / kvHeads);
+  const dim3 gf(heads / tile, splits, C);
+  switch (tile) {
+    case 1:
+      FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
+               (k_ink2_attend_flash_gqa_split<T, NVFP4, 1, SingleSplit><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
+                   q, r, sinks, relBias, kcache, vcache, scratch, meta, heads, kvHeads, headDim, relLen, extent, window,
+                   cap, scale, splits, sq, kscale, vscale)));
+      break;
+    case 2:
+      FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
+               (k_ink2_attend_flash_gqa_split<T, NVFP4, 2, SingleSplit><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
+                   q, r, sinks, relBias, kcache, vcache, scratch, meta, heads, kvHeads, headDim, relLen, extent, window,
+                   cap, scale, splits, sq, kscale, vscale)));
+      break;
+    case 3:
+      FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
+               (k_ink2_attend_flash_gqa_split<T, NVFP4, 3, SingleSplit><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
+                   q, r, sinks, relBias, kcache, vcache, scratch, meta, heads, kvHeads, headDim, relLen, extent, window,
+                   cap, scale, splits, sq, kscale, vscale)));
+      break;
+    case 4:
+      FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
+               (k_ink2_attend_flash_gqa_split<T, NVFP4, 4, SingleSplit><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
+                   q, r, sinks, relBias, kcache, vcache, scratch, meta, heads, kvHeads, headDim, relLen, extent, window,
+                   cap, scale, splits, sq, kscale, vscale)));
+      break;
+    case 6:
+      FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
+               (k_ink2_attend_flash_gqa_split<T, NVFP4, 6, SingleSplit><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
+                   q, r, sinks, relBias, kcache, vcache, scratch, meta, heads, kvHeads, headDim, relLen, extent, window,
+                   cap, scale, splits, sq, kscale, vscale)));
+      break;
+    case 8:
+      FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
+               (k_ink2_attend_flash_gqa_split<T, NVFP4, 8, SingleSplit><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
+                   q, r, sinks, relBias, kcache, vcache, scratch, meta, heads, kvHeads, headDim, relLen, extent, window,
+                   cap, scale, splits, sq, kscale, vscale)));
+      break;
+  }
+}
+
 // Launches the split attend; false (nothing launched) when the shape keeps the
 // reference: the chunk maxes need headDim / 2 >= INK2_ATS_CHUNKS doubles of out and
 // the parked max needs an even relLen >= 2 (8-byte aligned rows). blockIdx.z is the
@@ -1062,16 +1120,14 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
     }
   }
   if (!staged) osmem = 0;
+  const bool gqaFlashOK = kvHeads > 0 && heads >= kvHeads && (heads % kvHeads) == 0;
   if (!Packed && !AsymK8V4 && ink2_ats_flash() && ink2_ats_swa_flash() && headDim == 128 && window > 0 && window <= 256 &&
-      heads == kvHeads * 3) {
-    const dim3 gf(kvHeads, 1, C);
-    FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
-             (k_ink2_attend_flash_gqa_split<T, NVFP4, 3, true><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
-                 q, r, sinks, relBias, kcache, vcache, out, meta, heads, kvHeads, headDim, relLen,
-                 extent, window, cap, scale, 1, sq, kscale, vscale)));
+      gqaFlashOK) {
+    ink2_launch_flash_gqa_split<T, NVFP4, true>(q, r, sinks, relBias, kcache, vcache, out, meta, heads, kvHeads,
+                                                headDim, relLen, extent, window, cap, scale, 1, sq, C, kscale, vscale);
     return true;
   }
-  if (!Packed && !AsymK8V4 && ink2_ats_flash() && headDim == 128 && window == 0 && maxKeys >= 256 && heads == kvHeads * 3) {
+  if (!Packed && !AsymK8V4 && ink2_ats_flash() && headDim == 128 && window == 0 && maxKeys >= 256 && gqaFlashOK) {
     // NVFP4 uses 128 regs/thread (max 4 blocks/SM on 188-SM sm_120 -> 752 blocks = 94 splits);
     // FP8/FP16 use 95-96 regs/thread (5 blocks/SM -> 940 blocks -> 117 splits).
     int splits = maxKeys >= 131072 ? (NVFP4 ? 94 : 117)
@@ -1087,11 +1143,10 @@ static bool ink2_attend_split(const float *q, const float *r, const float *sinks
     const int maxFit = (int)((size_t)cap * 2 / 130);
     if (splits > maxFit) splits = maxFit;
     if (splits >= 4) {
-      const dim3 gf(kvHeads, splits, C), gc(heads, 1, C);
-      FCUDA_TS("k_ink2_attend_flash_gqa_split", gf,
-               (k_ink2_attend_flash_gqa_split<T, NVFP4, 3><<<gf, INK2_FLASH_WARPS * 32, 0, g_stream>>>(
-                   q, r, sinks, relBias, kcache, vcache, (float *)scores, meta, heads, kvHeads, headDim, relLen,
-                   extent, window, cap, scale, splits, sq, kscale, vscale)));
+      const dim3 gc(heads, 1, C);
+      ink2_launch_flash_gqa_split<T, NVFP4, false>(q, r, sinks, relBias, kcache, vcache, (float *)scores, meta, heads,
+                                                   kvHeads, headDim, relLen, extent, window, cap, scale, splits, sq, C,
+                                                   kscale, vscale);
       FCUDA_TS("k_ink2_attend_flash_combine", gc,
                (k_ink2_attend_flash_combine<<<gc, 128, 0, g_stream>>>((const float *)scores, out, heads, headDim, cap,
                                                                       splits, sq)));
