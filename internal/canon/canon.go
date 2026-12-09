@@ -283,11 +283,7 @@ func isInvisible(r rune) bool {
 		return true
 	case r >= 0xE0100 && r <= 0xE01EF: // variation selectors supplement
 		return true
-	case r == 0x202A || r == 0x202B || r == 0x202C || r == 0x202D || r == 0x202E: // bidi
-		return true
-	case r >= 0x2066 && r <= 0x2069: // isolates
-		return true
-	case r == 0x200E || r == 0x200F: // LRM/RLM
+	case isBidiControl(r):
 		return true
 	}
 	return false
@@ -471,12 +467,7 @@ func Scan(body []byte) Findings {
 	// secrets so an obfuscated email/card (base64/homoglyph/bidi) is caught too. A raw-
 	// locatable hit is masked in place by normgate's warn-first default; an obfuscation-only
 	// hit (no raw span) seals, exactly like the secret axis (see canon.RawPIIComplete).
-	for _, v := range []string{norm, dec, rev} {
-		if combinedPII.MatchString(v) {
-			f.PII = true
-			break
-		}
-	}
+	f.PII = hasCanonicalPIIViewsExcept(string(body), norm, dec, rev, nil)
 
 	if !f.Injection {
 		// de-separated (squeeze) pass for distinctive markers only.

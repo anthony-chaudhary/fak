@@ -97,12 +97,7 @@ func HasPIIExcept(body []byte, exemptClasses map[string]bool) bool {
 // exemption or changing the original body.
 func HasCanonicalPIIExcept(body []byte, exemptClasses map[string]bool) bool {
 	norm, dec, rev := scanViews(body)
-	for _, view := range []string{norm, dec, rev} {
-		if HasPIIExcept([]byte(view), exemptClasses) {
-			return true
-		}
-	}
-	return false
+	return hasCanonicalPIIViewsExcept(string(body), norm, dec, rev, exemptClasses)
 }
 
 // RedactPIIClasses masks only named classes. Normgate uses this to remove declared-public
