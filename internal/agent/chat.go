@@ -665,6 +665,7 @@ type HTTPPlanner struct {
 	// upstreams whose chat template accepts Qwen text tool blocks but rejects native
 	// role=tool continuation messages. Default false preserves the normal OpenAI wire.
 	OpenAIToolMessagesAsText bool
+	SystemPlacement          SystemPlacement
 	Temperature              float64
 	MaxTokens                int
 	// MaxTokensCap clamps the outbound provider request's output-token ceiling after

@@ -680,6 +680,7 @@ func (p *HTTPPlanner) prepareUpstreamContext(ctx context.Context, messages []Mes
 			ExtraBody:                extraBody,
 			Stream:                   stream || forceResponsesStream,
 			OpenAIToolMessagesAsText: p.OpenAIToolMessagesAsText,
+			SystemPlacement:          p.SystemPlacement,
 			ReasoningEffort:          sp.ReasoningEffort,
 			ThinkingBudget:           sp.ThinkingBudget,
 			LocalEndpoint:            IsLocalEndpoint(p.BaseURL),

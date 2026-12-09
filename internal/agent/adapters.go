@@ -102,6 +102,7 @@ type adapterRequest struct {
 	// accept tool schemas but reject OpenAI's continuation fields. It is opt-in only;
 	// the default OpenAI/vLLM/SGLang wire keeps native tool_calls + role=tool.
 	OpenAIToolMessagesAsText bool
+	SystemPlacement          SystemPlacement
 	ReasoningEffort          string
 	ThinkingBudget           *int
 	LocalEndpoint            bool
@@ -144,13 +145,14 @@ type OpenAIChatRequestSpec struct {
 	// ToolChoice overrides the adapter default ("auto" when Tools is non-empty).
 	// It is the already-mapped OPENAI wire value; a caller holding an Anthropic
 	// tool_choice maps it first (pkg/anthropicbridge does).
-	ToolChoice  json.RawMessage
-	MaxTokens   int
-	Temperature *float64 // nil => omit from the wire (planner/provider default)
-	TopP        *float64 // nil => omit from the wire
-	Stop        []string // empty => omit from the wire
-	Stream      bool     // true => SSE + stream_options.include_usage
-	ExtraBody   json.RawMessage
+	ToolChoice      json.RawMessage
+	MaxTokens       int
+	Temperature     *float64 // nil => omit from the wire (planner/provider default)
+	TopP            *float64 // nil => omit from the wire
+	Stop            []string // empty => omit from the wire
+	Stream          bool     // true => SSE + stream_options.include_usage
+	ExtraBody       json.RawMessage
+	SystemPlacement SystemPlacement
 }
 
 // MarshalOpenAIChatRequest encodes the canonical request as an OpenAI
@@ -161,15 +163,16 @@ type OpenAIChatRequestSpec struct {
 // and the usage-carrying stream option.
 func MarshalOpenAIChatRequest(spec OpenAIChatRequestSpec) ([]byte, error) {
 	req := adapterRequest{
-		Model:      spec.Model,
-		Messages:   spec.Messages,
-		Tools:      spec.Tools,
-		ToolChoice: spec.ToolChoice,
-		MaxTokens:  spec.MaxTokens,
-		TopP:       spec.TopP,
-		Stop:       spec.Stop,
-		Stream:     spec.Stream,
-		ExtraBody:  spec.ExtraBody,
+		Model:           spec.Model,
+		Messages:        spec.Messages,
+		Tools:           spec.Tools,
+		ToolChoice:      spec.ToolChoice,
+		MaxTokens:       spec.MaxTokens,
+		TopP:            spec.TopP,
+		Stop:            spec.Stop,
+		Stream:          spec.Stream,
+		ExtraBody:       spec.ExtraBody,
+		SystemPlacement: spec.SystemPlacement,
 	}
 	if spec.Temperature != nil {
 		req.Temperature = *spec.Temperature
@@ -301,7 +304,7 @@ func (a openAIAdapter) MarshalRequest(r adapterRequest) ([]byte, error) {
 	if len(r.ToolChoice) > 0 {
 		toolChoice = r.ToolChoice
 	}
-	messages := foldLateSystemMessages(r.Messages)
+	messages := placeSystemMessages(r.Messages, r.SystemPlacement)
 	if r.OpenAIToolMessagesAsText {
 		messages = openAIToolMessagesAsText(messages)
 	}

@@ -57,11 +57,16 @@ func systemOnlyLeading(messages []Message) bool {
 
 func wireMessages(t *testing.T, messages []Message) []Message {
 	t.Helper()
+	return wireMessagesWithPlacement(t, messages, SystemPlacementLeadingOnly)
+}
+
+func wireMessagesWithPlacement(t *testing.T, messages []Message, placement SystemPlacement) []Message {
+	t.Helper()
 	adapter, err := NewTranscriptAdapter(ProviderOpenAI)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := adapter.MarshalRequest(adapterRequest{Model: "m", Messages: messages})
+	raw, err := adapter.MarshalRequest(adapterRequest{Model: "m", Messages: messages, SystemPlacement: placement})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,6 +88,7 @@ func TestOpenAIWire_MidConversationSystemReachesQwenTemplate(t *testing.T) {
 	)
 	srv := qwenTemplateServer(t, &seen, &mu)
 	p := NewHTTPPlanner(srv.URL, "Qwen3.8-27B-UD-Q2_K_XL", "")
+	p.SystemPlacement = SystemPlacementLeadingOnly
 	conversation := []Message{
 		{Role: "system", Content: "base prompt"},
 		{Role: "user", Content: "fix the bug"},
@@ -156,5 +162,51 @@ func TestOpenAIWire_LeadingSystemOnlyIsUnchanged(t *testing.T) {
 		if got[i].Role != in[i].Role || got[i].Content != in[i].Content {
 			t.Fatalf("message %d = %+v, want %+v", i, got[i], in[i])
 		}
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestOpenAIWire_SystemPlacementAnyByteIdentical(t *testing.T) {
+	in := []Message{
+		{Role: "system", Content: "base"},
+		{Role: "user", Content: "u1"},
+		{Role: "assistant", Content: "a1"},
+		{Role: "system", Content: "late directive"},
+		{Role: "user", Content: "u2"},
+	}
+	adapter, err := NewTranscriptAdapter(ProviderOpenAI)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawDefault, err := adapter.MarshalRequest(adapterRequest{Model: "m", Messages: in})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawAny, err := adapter.MarshalRequest(adapterRequest{Model: "m", Messages: in, SystemPlacement: SystemPlacementAny})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawDefault) != string(rawAny) {
+		t.Fatalf("default and explicit SystemPlacementAny differ:\ndefault=%s\nany=%s", rawDefault, rawAny)
+	}
+	gotAny := wireMessagesWithPlacement(t, in, SystemPlacementAny)
+	if len(gotAny) != len(in) {
+		t.Fatalf("SystemPlacementAny len = %d, want %d", len(gotAny), len(in))
+	}
+	for i := range in {
+		if gotAny[i].Role != in[i].Role || gotAny[i].Content != in[i].Content {
+			t.Fatalf("SystemPlacementAny msg[%d] = %+v, want %+v", i, gotAny[i], in[i])
+		}
+	}
+	rawStrict, err := adapter.MarshalRequest(adapterRequest{Model: "m", Messages: in, SystemPlacement: SystemPlacementLeadingOnly})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rawStrict) == string(rawDefault) {
+		t.Fatalf("SystemPlacementLeadingOnly did not fold late system message")
+	}
+	gotStrict := wireMessagesWithPlacement(t, in, SystemPlacementLeadingOnly)
+	if !systemOnlyLeading(gotStrict) {
+		t.Fatalf("SystemPlacementLeadingOnly left late system message unfolded: %+v", gotStrict)
 	}
 }
