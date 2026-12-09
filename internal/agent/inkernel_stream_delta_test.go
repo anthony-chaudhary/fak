@@ -867,3 +867,18 @@ func TestInKernelLegacyReasoningMultipleClosesAndSinkFailure(t *testing.T) {
 		t.Fatalf("writes=%d", writes)
 	}
 }
+
+func TestHasTextToolCandidateAllDialectsNoPanic(t *testing.T) {
+	if hasTextToolCandidate("ordinary answer without markup") {
+		t.Fatal("ordinary answer flagged as tool candidate")
+	}
+	if !hasTextToolCandidate("<function=read_file><parameter=path>go.mod</parameter></function>") {
+		t.Fatal("expected qwen function candidate to be recognized")
+	}
+	if !hasTextToolCandidate(`{"name":"read_file","arguments":{"path":"go.mod"}}`) {
+		t.Fatal("expected bare json tool candidate to be recognized")
+	}
+	for _, d := range toolCallDialects {
+		_ = d.run("ordinary answer without markup", OfferedTools{})
+	}
+}

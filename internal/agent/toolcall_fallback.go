@@ -86,7 +86,10 @@ func (d dialectExtractor) run(content string, offered OfferedTools) []liftedBloc
 	if d.extractWithOffered != nil {
 		return d.extractWithOffered(content, offered)
 	}
-	return d.extract(content)
+	if d.extract != nil {
+		return d.extract(content)
+	}
+	return nil
 }
 
 // toolCallDialects is the ordered registry of text-form tool-call dialects the

@@ -236,7 +236,7 @@ func hasTextToolCandidate(content string) bool {
 	// A fence or JSON value alone is not a tool candidate. Use the same existing
 	// dialect recognizers, so ordinary code and nameless arrays keep legacy status.
 	for _, dialect := range toolCallDialects {
-		if len(dialect.extract(content)) > 0 {
+		if len(dialect.run(content, OfferedTools{})) > 0 {
 			return true
 		}
 	}
