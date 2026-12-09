@@ -70,4 +70,12 @@ func TestInkling2HotReloadGraphResetAndSlotWiringContract(t *testing.T) {
 	if !strings.Contains(nv2Body, "!slab && fcuda_hotreload_try_routed_expert_gemv(") {
 		t.Fatal("ink2_expert_nvfp4_v2 must guard fcuda_hotreload_try_routed_expert_gemv with !slab")
 	}
+	iq3Body := cudaFunctionBody(t, string(expSrc), "static bool ink2_expert_iq_v3")
+	if !strings.Contains(iq3Body, "!Wptrs && fcuda_hotreload_try_inkling2_iq_expert_gemv(") {
+		t.Fatal("ink2_expert_iq_v3 must guard fcuda_hotreload_try_inkling2_iq_expert_gemv with !Wptrs")
+	}
+	attendSeqBody := cudaFunctionBody(t, loopText, "static int ink2_attend_seq")
+	if !strings.Contains(attendSeqBody, "fcuda_hotreload_try_inkling2_attend_decode(") {
+		t.Fatal("ink2_attend_seq missing fcuda_hotreload_try_inkling2_attend_decode dispatch")
+	}
 }

@@ -692,7 +692,11 @@ __global__ void __launch_bounds__(256)
 static bool ink2_expert_iq_v3(int fmt, const uint8_t *W, const unsigned char *const *Wptrs, const int *ids,
                               const float *X, int xStride, float *Y, int k, int rows, int in, const float *escale,
                               int situW, double beta, double lb) {
-  if (!ink2_iq3_enabled() || (in & 255) != 0 || in <= 0) return false;
+  if ((in & 255) != 0 || in <= 0) return false;
+  if (!Wptrs && fcuda_hotreload_try_inkling2_iq_expert_gemv(fmt, W, ids, X, xStride, Y, k, rows, in, escale, situW, beta, lb)) {
+    return true;
+  }
+  if (!ink2_iq3_enabled()) return false;
   static int sms = 0;
   if (sms == 0) {
     int dev = 0;

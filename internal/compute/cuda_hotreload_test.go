@@ -48,10 +48,14 @@ func TestCUDAHotReloadSlotParsingAndDefaults(t *testing.T) {
 		{"Q4K_MMQ_PREFILL", cudaHRSlotQ4KMMQPrefill, "q4k_mmq_prefill", false},
 		{"cascade_attend", cudaHRSlotCascadeAttend, "cascade_attend", false},
 		{"q8_0_mmq_prefill", cudaHRSlotQ80MMQPrefill, "q8_0_mmq_prefill", false},
+		{"inkling2_iq_expert_gemv", cudaHRSlotInkling2IQExpertGEMV, "inkling2_iq_expert_gemv", false},
+		{"INKLING2_IQ_EXPERT_GEMV", cudaHRSlotInkling2IQExpertGEMV, "inkling2_iq_expert_gemv", false},
+		{"inkling2_attend_decode", cudaHRSlotInkling2AttendDecode, "inkling2_attend_decode", false},
+		{"INKLING2_ATTEND_DECODE", cudaHRSlotInkling2AttendDecode, "inkling2_attend_decode", false},
 		{"unknown", -1, "", true},
 	}
-	if len(cudaHROpNames) != cudaHRSlotCount || cudaHRSlotCount != 18 {
-		t.Fatalf("cudaHROpNames len=%d count=%d, want 18", len(cudaHROpNames), cudaHRSlotCount)
+	if len(cudaHROpNames) != cudaHRSlotCount || cudaHRSlotCount != 20 {
+		t.Fatalf("cudaHROpNames len=%d count=%d, want 20", len(cudaHROpNames), cudaHRSlotCount)
 	}
 	for _, tc := range cases {
 		idx, name, err := parseCUDAHotReloadSlot(tc.in)
@@ -76,7 +80,7 @@ func TestCUDAHotReloadSlotParsingAndDefaults(t *testing.T) {
 	if req.benchmarkItersOrDefault() != 50 {
 		t.Fatalf("benchmarkItersOrDefault() = %d, want 50", req.benchmarkItersOrDefault())
 	}
-	for _, op := range []string{"rmsnorm", "gdn_decode", "routed_expert_gemv", "qknorm_rope_cache", "ple_hash", "q4k_mmvq", "q6k_lm_head", "gdn_ssm_decode", "q4k_mmq_prefill", "cascade_attend", "q8_0_mmq_prefill"} {
+	for _, op := range []string{"rmsnorm", "gdn_decode", "routed_expert_gemv", "qknorm_rope_cache", "ple_hash", "q4k_mmvq", "q6k_lm_head", "gdn_ssm_decode", "q4k_mmq_prefill", "cascade_attend", "q8_0_mmq_prefill", "inkling2_iq_expert_gemv", "inkling2_attend_decode"} {
 		if got := defaultCUDAHotReloadSymbol(op); got != "k_"+op {
 			t.Fatalf("defaultCUDAHotReloadSymbol(%s) = %q, want k_%s", op, got, op)
 		}
@@ -144,7 +148,9 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"FCUDA_HR_Q4K_MMQ_PREFILL = 15",
 		"FCUDA_HR_CASCADE_ATTEND = 16",
 		"FCUDA_HR_Q8_0_MMQ_PREFILL = 17",
-		"FCUDA_HR_SLOT_COUNT = 18",
+		"FCUDA_HR_INKLING2_IQ_EXPERT_GEMV = 18",
+		"FCUDA_HR_INKLING2_ATTEND_DECODE = 19",
+		"FCUDA_HR_SLOT_COUNT = 20",
 		"fcuda_hotreload_try_ple_hash",
 		"fcuda_get_q4k_decode_arm",
 		"fcuda_q4k_mmvq_matmul_f32",
@@ -192,6 +198,8 @@ func TestCUDAHotReloadABIDeclarationsMatchDefinitions(t *testing.T) {
 		"fcuda_hotreload_try_q4k_mmq_prefill",
 		"fcuda_hotreload_try_cascade_attend",
 		"fcuda_hotreload_try_q8_0_mmq_prefill",
+		"fcuda_hotreload_try_inkling2_iq_expert_gemv",
+		"fcuda_hotreload_try_inkling2_attend_decode",
 	} {
 		if !strings.Contains(linuxSection, helper) {
 			t.Fatalf("cuda/hotreload_ptx.cuh linux section missing %s", helper)
@@ -810,10 +818,14 @@ func TestCUDAHotReloadHybridSlotsWiring(t *testing.T) {
 		{filepath.Join("cuda", "quant_matmul.cuh"), "fcuda_hotreload_try_q8_0_mmq_prefill("},
 		{filepath.Join("cuda", "inkling2_loop.cuh"), "fcuda_hotreload_try_cascade_attend("},
 		{filepath.Join("cuda", "inkling2_expert_gemv.cuh"), "fcuda_hotreload_try_routed_expert_gemv("},
+		{filepath.Join("cuda", "inkling2_expert_gemv.cuh"), "fcuda_hotreload_try_inkling2_iq_expert_gemv("},
+		{filepath.Join("cuda", "inkling2_loop.cuh"), "fcuda_hotreload_try_inkling2_attend_decode("},
 		{filepath.Join("cuda", "qwen35_qknorm_rope_cache_vllm.cuh"), "fcuda_hotreload_try_qknorm_rope_cache("},
 		{"cuda_qwen4exp_ple_hash_cuda.go", "C.fcuda_hotreload_try_ple_hash("},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotGDNDecode, cudaHRSlotGDNSSMDecode:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotRoutedExpertGEMV:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotInkling2IQExpertGEMV:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotInkling2AttendDecode:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotQKNormRoPECache:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotPLEHash:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ4KMMVQ:"},
@@ -991,6 +1003,8 @@ func TestCUDAHotReloadDecodeSlotsWiringAndParity(t *testing.T) {
 		{"q4k_mmq_prefill", cudaHRSlotQ4KMMQPrefill, "k_q4k_mmq_prefill"},
 		{"cascade_attend", cudaHRSlotCascadeAttend, "k_cascade_attend"},
 		{"q8_0_mmq_prefill", cudaHRSlotQ80MMQPrefill, "k_q8_0_mmq_prefill"},
+		{"inkling2_iq_expert_gemv", cudaHRSlotInkling2IQExpertGEMV, "k_inkling2_iq_expert_gemv"},
+		{"inkling2_attend_decode", cudaHRSlotInkling2AttendDecode, "k_inkling2_attend_decode"},
 	}
 	for _, tc := range ops {
 		idx, name, err := parseCUDAHotReloadSlot(tc.op)
@@ -1195,6 +1209,8 @@ func TestCUDAHotReloadAll18SlotsBenchCoverageAndFixtures(t *testing.T) {
 		"cudaHRSlotQ4KMMQPrefill",
 		"cudaHRSlotCascadeAttend",
 		"cudaHRSlotQ80MMQPrefill",
+		"cudaHRSlotInkling2IQExpertGEMV",
+		"cudaHRSlotInkling2AttendDecode",
 	}
 	if len(wantSlots) != cudaHRSlotCount {
 		t.Fatalf("wantSlots len=%d, cudaHRSlotCount=%d", len(wantSlots), cudaHRSlotCount)

@@ -198,6 +198,26 @@ var hotReloadCatalog = [cudaHRSlotCount]HotReloadSlotSpec{
 		DefaultParityTol: 1e-4,
 		WitnessScope:     "prefill",
 	},
+	{
+		SlotID:           cudaHRSlotInkling2IQExpertGEMV,
+		Op:               cudaHROpNames[cudaHRSlotInkling2IQExpertGEMV],
+		DefaultSymbol:    defaultCUDAHotReloadSymbol(cudaHROpNames[cudaHRSlotInkling2IQExpertGEMV]),
+		ABISignature:     "void(int, const uint8_t*, const int*, const float*, int, float*, int, int, const float*, int, double, double)",
+		ModelFamilies:    []string{"inkling2"},
+		Backends:         []string{"cuda"},
+		DefaultParityTol: 1e-4,
+		WitnessScope:     "moe_decode",
+	},
+	{
+		SlotID:           cudaHRSlotInkling2AttendDecode,
+		Op:               cudaHROpNames[cudaHRSlotInkling2AttendDecode],
+		DefaultSymbol:    defaultCUDAHotReloadSymbol(cudaHROpNames[cudaHRSlotInkling2AttendDecode]),
+		ABISignature:     "void(const float*, const float*, const float*, const float*, const void*, const void*, double*, float*, const float*, int, int, int, int, int, int, int, float, const void*, const void*, int)",
+		ModelFamilies:    []string{"inkling2"},
+		Backends:         []string{"cuda"},
+		DefaultParityTol: 1e-4,
+		WitnessScope:     "attention",
+	},
 }
 
 func cloneSlotSpec(s HotReloadSlotSpec) HotReloadSlotSpec {

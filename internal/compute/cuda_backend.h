@@ -1290,7 +1290,9 @@ enum {
   FCUDA_HR_Q4K_MMQ_PREFILL = 15,
   FCUDA_HR_CASCADE_ATTEND = 16,
   FCUDA_HR_Q8_0_MMQ_PREFILL = 17,
-  FCUDA_HR_SLOT_COUNT = 18
+  FCUDA_HR_INKLING2_IQ_EXPERT_GEMV = 18,
+  FCUDA_HR_INKLING2_ATTEND_DECODE = 19,
+  FCUDA_HR_SLOT_COUNT = 20
 };
 uint32_t fcuda_hotreload_active_mask(void);
 uint64_t fcuda_hotreload_graph_generation(void);

@@ -721,6 +721,70 @@ static inline int fcuda_hotreload_try_q8_0_mmq_prefill(
   return 1;
 }
 
+static inline int fcuda_hotreload_try_inkling2_iq_expert_gemv(
+    int fmt, const uint8_t *W, const int *ids, const float *X,
+    int xStride, float *Y, int k, int rows, int in, const float *escale,
+    int situW, double beta, double lb) {
+  if (__builtin_expect((g_hr_active_mask & (1u << FCUDA_HR_INKLING2_IQ_EXPERT_GEMV)) == 0, 1)) return 0;
+  if (fmt != 1) return 0;
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_INKLING2_IQ_EXPERT_GEMV];
+  if (!s->fn || !W || !ids || !X || !Y || k <= 0 || rows <= 0 || in <= 0) return 0;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : 256u;
+  unsigned int warps = bdim >= 32u ? (bdim / 32u) : 1u;
+  unsigned int grid_x = ((unsigned int)rows + warps - 1u) / warps;
+  unsigned int shmem = s->shared_mem_bytes > 0
+      ? (unsigned int)s->shared_mem_bytes
+      : (unsigned int)((size_t)in * sizeof(float) + 512u * 8u + 128u);
+  void *params[] = {&fmt, (void *)&W, (void *)&ids, (void *)&X, &xStride,
+                    (void *)&Y, &rows, &in, (void *)&escale, &situW, &beta, &lb};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, grid_x, (unsigned int)k, 1, bdim, 1, 1,
+      shmem, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    g_hr_launch_errors[FCUDA_HR_INKLING2_IQ_EXPERT_GEMV]++;
+    if (!g_capture_open) {
+      fprintf(stderr, "fak-cuda: hotreload inkling2_iq_expert_gemv launch failed (%d)\n", rc);
+    }
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_inkling2_attend_decode(
+    const float *q, const float *r, const float *sinks, const float *relBias,
+    const void *kcache, const void *vcache, double *scores, float *out,
+    const float *meta, int heads, int kvHeads, int headDim, int relLen,
+    int extent, int window, int cap, float scale,
+    const void *kscale, const void *vscale, int kvKind) {
+  if (__builtin_expect((g_hr_active_mask & (1u << FCUDA_HR_INKLING2_ATTEND_DECODE)) == 0, 1)) return 0;
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_INKLING2_ATTEND_DECODE];
+  if (!s->fn || !q || !kcache || !vcache || !scores || !out || !meta ||
+      heads <= 0 || kvHeads <= 0 || headDim <= 0 || cap <= 0) return 0;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : 512u;
+  unsigned int shmem = s->shared_mem_bytes > 0
+      ? (unsigned int)s->shared_mem_bytes
+      : (unsigned int)((size_t)cap * sizeof(float));
+  if (shmem > 48u * 1024u && s->shared_mem_bytes <= 0) return 0;
+  void *params[] = {(void *)&q, (void *)&r, (void *)&sinks, (void *)&relBias,
+                    (void *)&kcache, (void *)&vcache, (void *)&scores, (void *)&out,
+                    (void *)&meta, &heads, &kvHeads, &headDim, &relLen,
+                    &extent, &window, &cap, &scale,
+                    (void *)&kscale, (void *)&vscale, &kvKind};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, (unsigned int)heads, 1, 1, bdim, 1, 1,
+      shmem, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    g_hr_launch_errors[FCUDA_HR_INKLING2_ATTEND_DECODE]++;
+    if (!g_capture_open) {
+      fprintf(stderr, "fak-cuda: hotreload inkling2_attend_decode launch failed (%d)\n", rc);
+    }
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
 #else
 
 extern "C" int fcuda_hotreload_available(void) { return 0; }
@@ -755,6 +819,8 @@ static inline int fcuda_hotreload_try_gdn_ssm_decode(const float *, const float 
 static inline int fcuda_hotreload_try_q4k_mmq_prefill(const unsigned char *, const float *, float *, int, int, int) { return 0; }
 static inline int fcuda_hotreload_try_cascade_attend(const float *, const float *, const float *, const float *, const float *, const float *, const float *, const float *, float *, const float *, int, int, int, int, int, int, int, int, int, float, int, int, long long, long long, long long, long long, long long, long long, long long) { return 0; }
 static inline int fcuda_hotreload_try_q8_0_mmq_prefill(const signed char *, const float *, const float *, float *, int, int, int, int) { return 0; }
+static inline int fcuda_hotreload_try_inkling2_iq_expert_gemv(int, const uint8_t *, const int *, const float *, int, float *, int, int, int, const float *, int, double, double) { return 0; }
+static inline int fcuda_hotreload_try_inkling2_attend_decode(const float *, const float *, const float *, const float *, const void *, const void *, double *, float *, const float *, int, int, int, int, int, int, int, float, const void *, const void *, int) { return 0; }
 
 #endif
 #endif

@@ -2267,6 +2267,13 @@ static int ink2_attend_seq(const float *q, const float *r, const float *sinks, c
                            const T *vcache, double *scores, float *out, const float *meta, int heads, int kvHeads,
                            int headDim, int relLen, int extent, int window, int cap, float scale, const Ink2Seq &sq,
                            int C, const void *kscale = nullptr, const void *vscale = nullptr, bool packed_tree = false) {
+  if (C == 1 && !Packed && !packed_tree && (size_t)cap * sizeof(float) <= 48u * 1024u) {
+    const int kvKind = AsymK8V4 ? 4 : (NVFP4 ? 3 : (sizeof(T) == 1 ? 2 : (sizeof(T) == 2 ? 1 : 0)));
+    if (fcuda_hotreload_try_inkling2_attend_decode(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads,
+                                                   kvHeads, headDim, relLen, extent, window, cap, scale, kscale,
+                                                   vscale, kvKind))
+      return ink2_last_error();
+  }
   if (ink2_attend_split<T, NVFP4, AsymK8V4, Packed>(q, r, sinks, relBias, kcache, vcache, scores, out, meta, heads, kvHeads,
                                                     headDim, relLen, extent, window, cap, scale, sq, C, kscale, vscale, packed_tree))
     return ink2_last_error();

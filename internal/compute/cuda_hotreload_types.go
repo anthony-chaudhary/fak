@@ -89,25 +89,27 @@ type CUDAHotReloadSlotStatus struct {
 }
 
 const (
-	cudaHRSlotRMSNorm          = 0
-	cudaHRSlotSwiGLU           = 1
-	cudaHRSlotAdd              = 2
-	cudaHRSlotArgmax           = 3
-	cudaHRSlotQ4KGEMV          = 4
-	cudaHRSlotQ80GEMV          = 5
-	cudaHRSlotRoPE             = 6
-	cudaHRSlotFlashAttention   = 7
-	cudaHRSlotGDNDecode        = 8
-	cudaHRSlotRoutedExpertGEMV = 9
-	cudaHRSlotQKNormRoPECache  = 10
-	cudaHRSlotPLEHash          = 11
-	cudaHRSlotQ4KMMVQ          = 12
-	cudaHRSlotQ6KLMHead        = 13
-	cudaHRSlotGDNSSMDecode     = 14
-	cudaHRSlotQ4KMMQPrefill    = 15
-	cudaHRSlotCascadeAttend    = 16
-	cudaHRSlotQ80MMQPrefill    = 17
-	cudaHRSlotCount            = 18
+	cudaHRSlotRMSNorm              = 0
+	cudaHRSlotSwiGLU               = 1
+	cudaHRSlotAdd                  = 2
+	cudaHRSlotArgmax               = 3
+	cudaHRSlotQ4KGEMV              = 4
+	cudaHRSlotQ80GEMV              = 5
+	cudaHRSlotRoPE                 = 6
+	cudaHRSlotFlashAttention       = 7
+	cudaHRSlotGDNDecode            = 8
+	cudaHRSlotRoutedExpertGEMV     = 9
+	cudaHRSlotQKNormRoPECache      = 10
+	cudaHRSlotPLEHash              = 11
+	cudaHRSlotQ4KMMVQ              = 12
+	cudaHRSlotQ6KLMHead            = 13
+	cudaHRSlotGDNSSMDecode         = 14
+	cudaHRSlotQ4KMMQPrefill        = 15
+	cudaHRSlotCascadeAttend        = 16
+	cudaHRSlotQ80MMQPrefill        = 17
+	cudaHRSlotInkling2IQExpertGEMV = 18
+	cudaHRSlotInkling2AttendDecode = 19
+	cudaHRSlotCount                = 20
 )
 
 var cudaHRSlotActiveMask atomic.Uint32
@@ -157,6 +159,8 @@ var cudaHROpNames = [cudaHRSlotCount]string{
 	"q4k_mmq_prefill",
 	"cascade_attend",
 	"q8_0_mmq_prefill",
+	"inkling2_iq_expert_gemv",
+	"inkling2_attend_decode",
 }
 
 func parseCUDAHotReloadSlot(op string) (int, string, error) {
@@ -197,8 +201,12 @@ func parseCUDAHotReloadSlot(op string) (int, string, error) {
 		return cudaHRSlotCascadeAttend, "cascade_attend", nil
 	case "q8_0_mmq_prefill":
 		return cudaHRSlotQ80MMQPrefill, "q8_0_mmq_prefill", nil
+	case "inkling2_iq_expert_gemv":
+		return cudaHRSlotInkling2IQExpertGEMV, "inkling2_iq_expert_gemv", nil
+	case "inkling2_attend_decode":
+		return cudaHRSlotInkling2AttendDecode, "inkling2_attend_decode", nil
 	default:
-		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, flash_attention, gdn_decode, routed_expert_gemv, qknorm_rope_cache, ple_hash, q4k_mmvq, q6k_lm_head, gdn_ssm_decode, q4k_mmq_prefill, cascade_attend, or q8_0_mmq_prefill)", op)
+		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, flash_attention, gdn_decode, routed_expert_gemv, qknorm_rope_cache, ple_hash, q4k_mmvq, q6k_lm_head, gdn_ssm_decode, q4k_mmq_prefill, cascade_attend, q8_0_mmq_prefill, inkling2_iq_expert_gemv, or inkling2_attend_decode)", op)
 	}
 }
 

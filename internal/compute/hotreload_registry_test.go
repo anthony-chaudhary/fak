@@ -49,7 +49,7 @@ func TestHotReloadSlotsForFamily(t *testing.T) {
 	for _, s := range ink2 {
 		ops = append(ops, s.Op)
 	}
-	for _, want := range []string{"rmsnorm", "add", "q8_0_gemv", "routed_expert_gemv", "cascade_attend"} {
+	for _, want := range []string{"rmsnorm", "add", "q8_0_gemv", "routed_expert_gemv", "cascade_attend", "inkling2_iq_expert_gemv", "inkling2_attend_decode"} {
 		if !slices.Contains(ops, want) {
 			t.Fatalf("inkling2 family missing %q in %v", want, ops)
 		}
