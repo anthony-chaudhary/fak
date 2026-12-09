@@ -331,7 +331,7 @@ func (t *ExpertCheckpointTier) maxExpertGroupBytesLocked() (string, int64, error
 	var tensor string
 	var required int64
 	for name, group := range groups {
-		if group.projections != 7 {
+		if group.projections != 7 && group.projections != 6 {
 			return "", 0, fmt.Errorf("%w: %s has incomplete expert projections", ErrGGUFExpertMetadata, name)
 		}
 		if group.bytes > required || group.bytes == required && name < tensor {

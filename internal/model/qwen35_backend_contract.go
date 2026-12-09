@@ -148,7 +148,7 @@ func ValidateBackendForwardConfig(cfg Config, be compute.Backend) error {
 		return nil
 	}
 	if !cfg.IsQwen35Hybrid() {
-		dedicated := cfg.IsDeepSeekV41() || cfg.usesMLAMoELayout() || cfg.isMiniMaxSparseAttn() || cfg.isGemma4()
+		dedicated := cfg.IsDeepSeekV41() || cfg.usesMLAMoELayout() || cfg.isMiniMaxSparseAttn() || cfg.isGemma4() || cfg.IsErgo()
 		if cfg.LayerNorm && !dedicated {
 			return &UnsupportedBackendForwardError{
 				Backend:      be.Name(),

@@ -308,3 +308,27 @@ func TestExpertCheckpointIsInertWithoutATier(t *testing.T) {
 		t.Fatal("resolving a checkpoint expert read bytes; resolution must be index-only")
 	}
 }
+
+// fak-test:runtime fast est=1ms
+func TestExpertCheckpointTwoProjectionReLU2(t *testing.T) {
+	const H, E = 256, 4
+	stride := int64(H * (H / qkK) * q4kBlockBytes)
+	size := stride * int64(E) * 2
+	tier := NewExpertCheckpointTier(0)
+	fused := []FusedExpertTensor{
+		{Name: "blk.1.ffn_up_exps.weight", Layer: 1, Proj: "up_proj", Quant: ExpertCheckpointQ4K, Offset: 0, Experts: E, Rows: H, Cols: H},
+		{Name: "blk.1.ffn_down_exps.weight", Layer: 1, Proj: "down_proj", Quant: ExpertCheckpointQ4K, Offset: stride * int64(E), Experts: E, Rows: H, Cols: H},
+	}
+	if err := tier.AddShard(bytes.NewReader(make([]byte, size)), size, fused); err != nil {
+		t.Fatalf("AddShard(2-proj ReLU2): %v", err)
+	}
+	tier.mu.Lock()
+	_, req, err := tier.maxExpertGroupBytesLocked()
+	tier.mu.Unlock()
+	if err != nil {
+		t.Fatalf("maxExpertGroupBytesLocked(2-proj ReLU2): %v", err)
+	}
+	if req != 2*stride {
+		t.Fatalf("maxExpertGroupBytesLocked = %d, want %d", req, 2*stride)
+	}
+}

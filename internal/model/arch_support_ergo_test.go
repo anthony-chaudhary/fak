@@ -159,6 +159,17 @@ func TestErgoClassifyForwardPathRoutesNative(t *testing.T) {
 }
 
 // fak-test:runtime fast est=1ms
+func TestErgoValidateBackendForwardConfigDedicated(t *testing.T) {
+	var cfg Config
+	if err := json.Unmarshal([]byte(ergoSampleConfigJSON), &cfg); err != nil {
+		t.Fatalf("json.Unmarshal(ergoSampleConfigJSON): %v", err)
+	}
+	if err := ValidateBackendForwardConfig(cfg, &refusingQwen35CUDA{}); err != nil {
+		t.Fatalf("ValidateBackendForwardConfig(ergo) = %v, want nil (dedicated forward)", err)
+	}
+}
+
+// fak-test:runtime fast est=1ms
 func TestErgoFamilySlidingWindowPattern(t *testing.T) {
 	if got := familySlidingWindowPattern("ergo"); got != 4 {
 		t.Fatalf("familySlidingWindowPattern(\"ergo\") = %d, want 4", got)
