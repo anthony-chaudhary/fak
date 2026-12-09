@@ -82,3 +82,77 @@ func ggmlPreForArch(pre, arch string) string {
 	}
 	return pre
 }
+
+// GGMLSPMTokenizer is the score-based SentencePiece (llama) tokenizer embedded
+// in a GGUF checkpoint's tokenizer.ggml.* metadata when no BPE merges exist.
+type GGMLSPMTokenizer struct {
+	Tokens         []string
+	Scores         []float32
+	TokenTypes     []int32
+	BOS            int
+	EOS            int
+	AddBOS         bool
+	AddEOS         bool
+	AddSpacePrefix bool
+}
+
+// Float32Array reads a GGUF array of floating-point values as []float32.
+func (f *File) Float32Array(key string) ([]float32, bool) {
+	return metadataArray(f, key, func(item Value) (float32, bool) {
+		switch v := item.Value.(type) {
+		case float32:
+			return v, true
+		case float64:
+			return float32(v), true
+		default:
+			return 0, false
+		}
+	})
+}
+
+// GGMLSPMTokenizer extracts an embedded score-based llama SentencePiece tokenizer
+// from tokenizer.ggml.* metadata. ok is true only for model="llama" with equal-length
+// tokens, scores, and token_type arrays.
+func (f *File) GGMLSPMTokenizer() (*GGMLSPMTokenizer, bool) {
+	model, _ := f.String("tokenizer.ggml.model")
+	if model != "llama" {
+		return nil, false
+	}
+	tokens, ok := f.StringArray("tokenizer.ggml.tokens")
+	if !ok || len(tokens) == 0 {
+		return nil, false
+	}
+	scores, ok := f.Float32Array("tokenizer.ggml.scores")
+	if !ok || len(scores) != len(tokens) {
+		return nil, false
+	}
+	types, ok := f.Int32Array("tokenizer.ggml.token_type")
+	if !ok || len(types) != len(tokens) {
+		return nil, false
+	}
+	sp := &GGMLSPMTokenizer{
+		Tokens:         tokens,
+		Scores:         scores,
+		TokenTypes:     types,
+		BOS:            -1,
+		EOS:            -1,
+		AddSpacePrefix: true,
+	}
+	maxInt := uint64(int(^uint(0) >> 1))
+	if v, ok := f.Uint64("tokenizer.ggml.bos_token_id"); ok && v <= maxInt {
+		sp.BOS = int(v)
+	}
+	if v, ok := f.Uint64("tokenizer.ggml.eos_token_id"); ok && v <= maxInt {
+		sp.EOS = int(v)
+	}
+	if v, ok := f.Bool("tokenizer.ggml.add_bos_token"); ok {
+		sp.AddBOS = v
+	}
+	if v, ok := f.Bool("tokenizer.ggml.add_eos_token"); ok {
+		sp.AddEOS = v
+	}
+	if v, ok := f.Bool("tokenizer.ggml.add_space_prefix"); ok {
+		sp.AddSpacePrefix = v
+	}
+	return sp, true
+}

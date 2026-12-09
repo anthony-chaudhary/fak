@@ -102,6 +102,14 @@ func applyErgoConfig(f *File, p string, cfg *model.Config) error {
 		}
 	}
 	cfg.NoPELayers = model.ErgoNoPELayers(cfg.LayerTypes)
+	maxInt := uint64(int(^uint(0) >> 1))
+	if v, ok := f.Uint64("tokenizer.ggml.bos_token_id"); ok && v <= maxInt {
+		id := int(v)
+		cfg.BOSTokenID = &id
+	}
+	if v, ok := f.Uint64("tokenizer.ggml.eos_token_id"); ok && v <= maxInt {
+		cfg.EOSTokenID = int(v)
+	}
 	return nil
 }
 

@@ -186,3 +186,20 @@ func TestErgoGGUFTensorNames(t *testing.T) {
 		t.Fatal("ergo Q/K are in GGML interleaved rotary-pair order and must be un-permuted")
 	}
 }
+
+// fak-test:runtime fast est=1ms
+func TestErgoGGUFConfigBOSEOSSPM(t *testing.T) {
+	md := ergoOneCardMetadata()
+	md["tokenizer.ggml.bos_token_id"] = Value{Type: TypeUint32, Value: uint32(1)}
+	md["tokenizer.ggml.eos_token_id"] = Value{Type: TypeUint32, Value: uint32(2)}
+	cfg, err := (&File{Metadata: md}).Config()
+	if err != nil {
+		t.Fatalf("Config(ergo with BOS/EOS): %v", err)
+	}
+	if cfg.BOSTokenID == nil || *cfg.BOSTokenID != 1 {
+		t.Fatalf("BOSTokenID = %v, want 1", cfg.BOSTokenID)
+	}
+	if cfg.EOSTokenID != 2 {
+		t.Fatalf("EOSTokenID = %d, want 2", cfg.EOSTokenID)
+	}
+}
