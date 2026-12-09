@@ -1,8 +1,13 @@
 package ctxmmu
 
-import "testing"
+import (
+	"runtime"
+	"testing"
+	"weak"
+)
 
 func TestMMUCloseReleasesGlobalRegistries(t *testing.T) {
+	ResetActiveMMUsForTest()
 	activeMMUsMu.RLock()
 	baseActive := len(activeMMUs)
 	activeMMUsMu.RUnlock()
@@ -60,5 +65,38 @@ func TestMMUCloseReleasesGlobalRegistries(t *testing.T) {
 	mmuKVPoolMu.Unlock()
 	if gotKV != baseKV {
 		t.Fatalf("mmuKVPools len = %d, want %d after Close (LEAK)", gotKV, baseKV)
+	}
+}
+
+func TestUnclosedMMUsAreReclaimedByGCAndPruned(t *testing.T) {
+	ResetActiveMMUsForTest()
+	var refs []weak.Pointer[MMU]
+	func() {
+		for i := 0; i < 32; i++ {
+			m := NewWithLimit(4)
+			refs = append(refs, weak.Make(m))
+		}
+	}()
+
+	for i := 0; i < 5; i++ {
+		runtime.GC()
+	}
+	reclaimed := 0
+	for _, r := range refs {
+		if r.Value() == nil {
+			reclaimed++
+		}
+	}
+	if reclaimed == 0 {
+		t.Fatal("expected unclosed MMUs to be reclaimed by GC")
+	}
+
+	live := NewWithLimit(4)
+	defer live.Close()
+	activeMMUsMu.RLock()
+	gotLen := len(activeMMUs)
+	activeMMUsMu.RUnlock()
+	if gotLen > (len(refs)-reclaimed)+1 {
+		t.Fatalf("activeMMUs len = %d after GC prune, expected <= %d", gotLen, (len(refs)-reclaimed)+1)
 	}
 }

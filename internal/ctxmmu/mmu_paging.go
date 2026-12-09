@@ -123,10 +123,7 @@ func ResolvePaged(ctx context.Context, digest string) ([]byte, bool) {
 	if IsQuarantined(clean) || IsQuarantined(digest) {
 		return nil, false
 	}
-	activeMMUsMu.RLock()
-	mmus := make([]*MMU, len(activeMMUs))
-	copy(mmus, activeMMUs)
-	activeMMUsMu.RUnlock()
+	mmus := snapshotActiveMMUs()
 
 	for _, m := range mmus {
 		if m.isHeldUncleared(clean, digest) || m.isQuarantined(clean) || m.isQuarantined(digest) {

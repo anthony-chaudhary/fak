@@ -189,7 +189,7 @@ type MTPDraftPage struct {
 
 // MTPDraftState snapshots speculative multi-token prediction draft depth, tokens, and rollback state.
 type MTPDraftState struct {
-	mu               *sync.Mutex
+	mu               sync.Mutex
 	DraftDepth       int             `json:"draft_depth"`
 	DraftTokens      []int32         `json:"draft_tokens"`
 	AcceptedCount    int             `json:"accepted_count"`
@@ -201,18 +201,10 @@ type MTPDraftState struct {
 	DraftPages       []*MTPDraftPage `json:"-"`
 }
 
-func (s *MTPDraftState) getMutex() *sync.Mutex {
-	if s.mu == nil {
-		s.mu = &sync.Mutex{}
-	}
-	return s.mu
-}
-
 // RecordDraft registers candidate draft tokens and associates speculative page blocks.
 func (s *MTPDraftState) RecordDraft(tokens []int32, pages ...*PageBlock) {
-	mu := s.getMutex()
-	mu.Lock()
-	defer mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	s.DraftDepth = len(tokens)
 	s.DraftTokens = make([]int32, len(tokens))
@@ -261,9 +253,8 @@ func (s *MTPDraftState) releaseDraftPagesLocked() {
 
 // CommitDraft atomically commits accepted draft tokens and immediately frees rejected draft pages.
 func (s *MTPDraftState) CommitDraft(accepted int) (committedPages int, freedPages int, err error) {
-	mu := s.getMutex()
-	mu.Lock()
-	defer mu.Unlock()
+	s.mu.Lock()
+	defer s.mu.Unlock()
 
 	if accepted < 0 || accepted > len(s.DraftTokens) {
 		return 0, 0, fmt.Errorf("%w: accepted %d outside draft range [0, %d]", ErrInvalidAcceptedCount, accepted, len(s.DraftTokens))
@@ -368,9 +359,8 @@ func (d *SessionDescriptor) releasePinsLocked() {
 			}
 		}
 	}
-	mu := d.MTPState.getMutex()
-	mu.Lock()
-	defer mu.Unlock()
+	d.MTPState.mu.Lock()
+	defer d.MTPState.mu.Unlock()
 	d.MTPState.releaseDraftPagesLocked()
 }
 
@@ -671,15 +661,7 @@ func (cm *CheckpointManager) SaveInPlaceCheckpoint(sessionID string) (*SessionDe
 		PositionDelta: 0,
 	}
 
-	// Step 8: Construct MTP draft state
-	mtp := MTPDraftState{
-		DraftDepth:       shape.MTPDraftDepth,
-		DraftTokens:      nil,
-		AcceptedCount:    0,
-		RollbackOccurred: false,
-	}
-
-	// Step 9: Compute PrefixHash Merkle root
+	// Step 8: Compute PrefixHash Merkle root
 	merkleRoot := ComputePrefixMerkleRoot(tokens, pinnedBlocks, pinnedCOWBlocks)
 
 	// If there was an existing un-restored checkpoint, release its pins before replacing
@@ -689,19 +671,24 @@ func (cm *CheckpointManager) SaveInPlaceCheckpoint(sessionID string) (*SessionDe
 
 	ttl := cm.defaultTTL
 	desc := &SessionDescriptor{
-		SessionID:                sessionID,
-		CreatedAt:                time.Now(),
-		TTL:                      ttl,
-		ExpiresAt:                time.Now().Add(ttl),
-		CommittedTokens:          committed,
-		HeadroomTokens:           reserved,
-		TokenSequence:            tokens,
-		PinnedBlocks:             pinnedBlocks,
-		PinnedCOWBlocks:          pinnedCOWBlocks,
-		AttentionMask:            attnMask,
-		DeltaNetState:            deltaNet,
-		RoPE:                     rope,
-		MTPState:                 mtp,
+		SessionID:       sessionID,
+		CreatedAt:       time.Now(),
+		TTL:             ttl,
+		ExpiresAt:       time.Now().Add(ttl),
+		CommittedTokens: committed,
+		HeadroomTokens:  reserved,
+		TokenSequence:   tokens,
+		PinnedBlocks:    pinnedBlocks,
+		PinnedCOWBlocks: pinnedCOWBlocks,
+		AttentionMask:   attnMask,
+		DeltaNetState:   deltaNet,
+		RoPE:            rope,
+		MTPState: MTPDraftState{
+			DraftDepth:       shape.MTPDraftDepth,
+			DraftTokens:      nil,
+			AcceptedCount:    0,
+			RollbackOccurred: false,
+		},
 		PrefixHash:               merkleRoot,
 		PrefixHashHex:            hex.EncodeToString(merkleRoot[:]),
 		PhysicalBytesTransferred: 0,

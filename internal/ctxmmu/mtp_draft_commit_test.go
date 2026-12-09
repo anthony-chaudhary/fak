@@ -2,6 +2,7 @@ package ctxmmu
 
 import (
 	"errors"
+	"sync"
 	"testing"
 )
 
@@ -234,4 +235,21 @@ func TestMTPDraftCommitRollbackPageRefcounts(t *testing.T) {
 			t.Errorf("rolled-back block RefCount = %d, want 0", got)
 		}
 	})
+}
+
+func TestMTPDraftStateZeroValueConcurrentRaceFree(t *testing.T) {
+	var s MTPDraftState
+	var wg sync.WaitGroup
+	for w := 0; w < 8; w++ {
+		wg.Add(1)
+		go func(id int) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				s.RecordDraft([]int32{int32(id), int32(i)})
+				_, _, _ = s.CommitDraft(1)
+				_, _ = s.RollbackDraft()
+			}
+		}(w)
+	}
+	wg.Wait()
 }

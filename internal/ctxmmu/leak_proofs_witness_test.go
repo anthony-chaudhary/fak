@@ -2,11 +2,13 @@ package ctxmmu
 
 import (
 	"math/rand"
+	"runtime"
 	"testing"
 )
 
 // fak-test:runtime fast est=15ms lane=default
 func TestProofLeakL1_CtxMMURegistryStateMachine(t *testing.T) {
+	ResetActiveMMUsForTest()
 	activeMMUsMu.RLock()
 	baseActive := len(activeMMUs)
 	activeMMUsMu.RUnlock()
@@ -132,4 +134,6 @@ func TestProofLeakL1_CtxMMURegistryStateMachine(t *testing.T) {
 				step, op, gotKV, baseKV+wantKV, baseKV, wantKV)
 		}
 	}
+	runtime.KeepAlive(liveList)
+	runtime.KeepAlive(live)
 }

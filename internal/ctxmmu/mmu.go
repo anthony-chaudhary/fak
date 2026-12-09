@@ -14,6 +14,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"weak"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/blobfs"
@@ -78,20 +79,54 @@ func envPositiveInt(key string, def int) int {
 
 var (
 	activeMMUsMu sync.RWMutex
-	activeMMUs   []*MMU
+	activeMMUs   []weak.Pointer[MMU]
 )
 
+func pruneActiveMMUsLocked() {
+	n := 0
+	for _, wp := range activeMMUs {
+		if wp.Value() != nil {
+			activeMMUs[n] = wp
+			n++
+		}
+	}
+	for i := n; i < len(activeMMUs); i++ {
+		activeMMUs[i] = weak.Pointer[MMU]{}
+	}
+	activeMMUs = activeMMUs[:n]
+}
+
+func snapshotActiveMMUs() []*MMU {
+	activeMMUsMu.RLock()
+	mmus := make([]*MMU, 0, len(activeMMUs))
+	hasNil := false
+	for _, wp := range activeMMUs {
+		if m := wp.Value(); m != nil {
+			mmus = append(mmus, m)
+		} else {
+			hasNil = true
+		}
+	}
+	activeMMUsMu.RUnlock()
+	if hasNil {
+		activeMMUsMu.Lock()
+		pruneActiveMMUsLocked()
+		activeMMUsMu.Unlock()
+	}
+	return mmus
+}
+
 func registerActiveMMU(m *MMU) {
+	wp := weak.Make(m)
 	activeMMUsMu.Lock()
 	defer activeMMUsMu.Unlock()
-	activeMMUs = append(activeMMUs, m)
+	pruneActiveMMUsLocked()
+	activeMMUs = append(activeMMUs, wp)
 }
 
 func ResetActiveMMUsForTest() {
 	activeMMUsMu.Lock()
-	for i := range activeMMUs {
-		activeMMUs[i] = nil
-	}
+	clear(activeMMUs)
 	activeMMUs = nil
 	activeMMUsMu.Unlock()
 
@@ -117,14 +152,19 @@ func (m *MMU) Close() {
 		return
 	}
 	activeMMUsMu.Lock()
-	for i, cur := range activeMMUs {
-		if cur == m {
-			copy(activeMMUs[i:], activeMMUs[i+1:])
-			activeMMUs[len(activeMMUs)-1] = nil
-			activeMMUs = activeMMUs[:len(activeMMUs)-1]
-			break
+	n := 0
+	for _, wp := range activeMMUs {
+		cur := wp.Value()
+		if cur == nil || cur == m {
+			continue
 		}
+		activeMMUs[n] = wp
+		n++
 	}
+	for i := n; i < len(activeMMUs); i++ {
+		activeMMUs[i] = weak.Pointer[MMU]{}
+	}
+	activeMMUs = activeMMUs[:n]
 	activeMMUsMu.Unlock()
 
 	mmuCOWMu.Lock()
