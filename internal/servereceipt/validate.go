@@ -132,6 +132,12 @@ func Validate(r Receipt) ValidateDoc {
 			add("arithmetic.expert_seconds_per_forward", ra.ExpertSecondsPerForward, na.ExpertSecondsPerForward)
 			add("arithmetic.expert_estimated", ra.ExpertEstimated, na.ExpertEstimated)
 		}
+		if ra.OffloadedLookupBytes > 0 || ra.OptionalMTPBytes > 0 || ra.TotalCheckpointBytes > 0 ||
+			na.OffloadedLookupBytes > 0 || na.OptionalMTPBytes > 0 || na.TotalCheckpointBytes > 0 {
+			add("arithmetic.offloaded_lookup_bytes", ra.OffloadedLookupBytes, na.OffloadedLookupBytes)
+			add("arithmetic.optional_mtp_bytes", ra.OptionalMTPBytes, na.OptionalMTPBytes)
+			add("arithmetic.total_checkpoint_bytes", ra.TotalCheckpointBytes, na.TotalCheckpointBytes)
+		}
 	}
 
 	// The curve block is recomputed only when the receipt carries one; a

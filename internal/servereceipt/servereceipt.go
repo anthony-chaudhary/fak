@@ -123,6 +123,10 @@ type Facts struct {
 	ExpertsPerToken   int                       `json:"experts_per_token,omitempty"`
 	ExpertBytesPacked int64                     `json:"expert_bytes_packed,omitempty"` // routed-expert weight bytes (scales included when the checkpoint packs them together)
 	ExpertScaleBytes  int64                     `json:"expert_scale_bytes,omitempty"`  // separate scale-tensor bytes when stored apart from the packed payload
+	// Mixed-residency optional fields (issue #14739), all absent in v1 facts:
+	OffloadedLookupBytes int64  `json:"offloaded_lookup_bytes,omitempty"`
+	OptionalMTPBytes     int64  `json:"optional_mtp_bytes,omitempty"`
+	CheckpointQuant      string `json:"checkpoint_quant,omitempty"`
 }
 
 // GPUProfile is one accelerator's serving-relevant shape. VRAMGB is GiB
@@ -211,6 +215,9 @@ type Arithmetic struct {
 	ExpertUnionBytes        int64   `json:"expert_union_bytes,omitempty"`         // union × bytes/expert
 	ExpertSecondsPerForward float64 `json:"expert_seconds_per_forward,omitempty"` // union_bytes ÷ (host_bw × 10^9)
 	ExpertEstimated         bool    `json:"expert_estimated,omitempty"`           // bytes/expert estimated from the weights share (no measured expert bytes in facts)
+	OffloadedLookupBytes    int64   `json:"offloaded_lookup_bytes,omitempty"`
+	OptionalMTPBytes        int64   `json:"optional_mtp_bytes,omitempty"`
+	TotalCheckpointBytes    int64   `json:"total_checkpoint_bytes,omitempty"`
 }
 
 // Curve is the --curve block (issue #14438): every row is an ESTIMATE anchored
@@ -266,6 +273,11 @@ var builtinProfiles = []GPUProfile{
 	// dequant fallback there (vLLM modelopt docs; SGLang NVFP4-Marlin on SM80–90).
 	{Key: "h200-141gb", VRAMGB: 140.4, SM: "9.0", FP4Native: false, NVLink: true},
 	{Key: "rtx-6000-ada-48gb", VRAMGB: 48, SM: "8.9", FP4Native: false, NVLink: false},
+	{Key: "rtx-4070-12gb", VRAMGB: 12, SM: "8.9", FP4Native: false, NVLink: false, PCIe: "4.0 x16"},
+	{Key: "rtx-5070-12gb", VRAMGB: 12, SM: "12.0", FP4Native: true, NVLink: false, PCIe: "5.0 x16"},
+	{Key: "rtx-5080-16gb", VRAMGB: 16, SM: "12.0", FP4Native: true, NVLink: false, PCIe: "5.0 x16"},
+	{Key: "rtx-4090-24gb", VRAMGB: 24, SM: "8.9", FP4Native: false, NVLink: false, PCIe: "4.0 x16"},
+	{Key: "rtx-5090-32gb", VRAMGB: 32, SM: "12.0", FP4Native: true, NVLink: false, PCIe: "5.0 x16"},
 }
 
 // AllProfiles returns the built-in catalog sorted by key.
@@ -479,6 +491,12 @@ func validateInputs(f Facts, gpu GPUProfile, cfg Config) error {
 	if f.WeightsBytes <= 0 {
 		return fmt.Errorf("facts.weights_bytes %d: must be > 0", f.WeightsBytes)
 	}
+	if f.OffloadedLookupBytes < 0 {
+		return fmt.Errorf("facts.offloaded_lookup_bytes %d: must be ≥ 0", f.OffloadedLookupBytes)
+	}
+	if f.OptionalMTPBytes < 0 {
+		return fmt.Errorf("facts.optional_mtp_bytes %d: must be ≥ 0", f.OptionalMTPBytes)
+	}
 	if f.KV.FullAttnLayers <= 0 {
 		return fmt.Errorf("facts.kv.full_attn_layers %d: must be > 0", f.KV.FullAttnLayers)
 	}
@@ -657,7 +675,7 @@ func Plan(f Facts, gpu GPUProfile, cfg Config) (Receipt, error) {
 	}
 
 	var warnings []string
-	if !gpu.FP4Native {
+	if !gpu.FP4Native && checkpointRequiresFP4(f.CheckpointQuant) {
 		warnings = append(warnings, WarnFP4NotNative)
 	}
 	if cfg.TP > 2 && !gpu.NVLink {
@@ -720,6 +738,11 @@ func Plan(f Facts, gpu GPUProfile, cfg Config) (Receipt, error) {
 		}
 	}
 
+	var totalCheckpoint int64
+	if f.OffloadedLookupBytes > 0 || f.OptionalMTPBytes > 0 {
+		totalCheckpoint = f.WeightsBytes + f.OffloadedLookupBytes + f.OptionalMTPBytes
+	}
+
 	ar := Arithmetic{
 		Units:                   UnitsNote,
 		GPUsTotal:               gpus,
@@ -751,6 +774,9 @@ func Plan(f Facts, gpu GPUProfile, cfg Config) (Receipt, error) {
 		ExpertUnionBytes:        unionBytes,
 		ExpertSecondsPerForward: secondsPerForward,
 		ExpertEstimated:         expertEstimated,
+		OffloadedLookupBytes:    f.OffloadedLookupBytes,
+		OptionalMTPBytes:        f.OptionalMTPBytes,
+		TotalCheckpointBytes:    totalCheckpoint,
 	}
 
 	receipt := Receipt{
@@ -771,4 +797,12 @@ func Plan(f Facts, gpu GPUProfile, cfg Config) (Receipt, error) {
 		receipt.Curve = computeCurve(devicePool, kvPerTok, cfg)
 	}
 	return receipt, nil
+}
+
+func checkpointRequiresFP4(quant string) bool {
+	q := strings.TrimSpace(quant)
+	if q == "" {
+		return true
+	}
+	return strings.Contains(strings.ToLower(q), "nvfp4")
 }

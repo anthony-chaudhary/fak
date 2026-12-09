@@ -19,13 +19,13 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/servereceipt"
 )
 
-const serveReceiptUsage = `fak serve-receipt — on-demand model→GPU serving-config receipts (issue #14362, offload-aware per #14438)
+const serveReceiptUsage = `fak serve-receipt — on-demand model→GPU serving-config receipts (issue #14362, offload-aware per #14438, GGUF/RCO mixed-residency per #14739)
 
-  fak serve-receipt plan --facts <json> --gpu <profile|@file.json> [--tp N] [--pp P]
-                         [--max-model-len L] [--max-num-seqs S] [--gpu-mem-util F]
-                         [--activation-reserve-gb F] [--host-kv-gib G] [--host-pool-usability F]
-                         [--dcp N] [--kv-variant fp8|nvfp4|nvfp4_mxfp4keys] [--host-bandwidth-gbs F]
-                         [--curve] [--format md|json] [--out <path>]
+  fak serve-receipt plan (--facts <json> | --gguf <path> [--rco-allocation <txt>]) --gpu <profile|@file.json>
+                         [--tp N] [--pp P] [--max-model-len L] [--max-num-seqs S]
+                         [--gpu-mem-util F] [--activation-reserve-gb F] [--host-kv-gib G]
+                         [--host-pool-usability F] [--dcp N] [--kv-variant fp8|nvfp4|nvfp4_mxfp4keys]
+                         [--host-bandwidth-gbs F] [--curve] [--format md|json] [--out <path>]
   fak serve-receipt validate --receipt <json> [--format md|json]
   fak serve-receipt profiles [--format md|json]`
 
@@ -51,7 +51,9 @@ func cmdServeReceipt(args []string) {
 
 func runServeReceiptPlan(stdout, stderr io.Writer, args []string) int {
 	fs := flag.NewFlagSet("serve-receipt plan", flag.ExitOnError)
-	factsPath := fs.String("facts", "", "path to a fak.serve-receipt.facts/1 JSON document (required)")
+	factsPath := fs.String("facts", "", "path to a fak.serve-receipt.facts/1 JSON document")
+	ggufPath := fs.String("gguf", "", "path to a GGUF file (or split shard) to derive mixed-residency facts from its header")
+	rcoAllocPath := fs.String("rco-allocation", "", "path to an RCO .rco-allocation.txt sidecar manifest (requires --gguf)")
 	gpuSpec := fs.String("gpu", "", "built-in profile key or @file.json with the same shape (required)")
 	tp := fs.Int("tp", 8, "tensor parallelism")
 	pp := fs.Int("pp", 1, "pipeline parallelism")
@@ -69,11 +71,27 @@ func runServeReceiptPlan(stdout, stderr io.Writer, args []string) int {
 	out := fs.String("out", "", "write the receipt to this path instead of stdout")
 	_ = fs.Parse(args)
 
-	if *factsPath == "" {
-		fmt.Fprintln(stderr, "fak serve-receipt plan: --facts is required")
+	if *factsPath == "" && *ggufPath == "" {
+		fmt.Fprintln(stderr, "fak serve-receipt plan: --facts or --gguf is required")
 		return 2
 	}
-	facts, err := servereceipt.LoadFacts(*factsPath)
+	if *factsPath != "" && *ggufPath != "" {
+		fmt.Fprintln(stderr, "fak serve-receipt plan: --facts and --gguf are mutually exclusive")
+		return 2
+	}
+	if *rcoAllocPath != "" && *ggufPath == "" {
+		fmt.Fprintln(stderr, "fak serve-receipt plan: --rco-allocation requires --gguf")
+		return 2
+	}
+	var (
+		facts servereceipt.Facts
+		err   error
+	)
+	if *ggufPath != "" {
+		facts, err = deriveFactsFromGGUF(*ggufPath, *rcoAllocPath)
+	} else {
+		facts, err = servereceipt.LoadFacts(*factsPath)
+	}
 	if err != nil {
 		fmt.Fprintf(stderr, "fak serve-receipt plan: %v\n", err)
 		return 2

@@ -70,6 +70,9 @@ func RenderMD(r Receipt) string {
 		fmt.Fprintf(&b, ", dcp %d", dcp)
 	}
 	fmt.Fprintf(&b, ", kv_variant %s", r.Arithmetic.KVVariant)
+	if r.Facts.CheckpointQuant != "" {
+		fmt.Fprintf(&b, ", checkpoint_quant %s", r.Facts.CheckpointQuant)
+	}
 	if host := r.Arithmetic.HostPoolBytes; host > 0 {
 		fmt.Fprintf(&b, ", host_kv_pool %s GiB (usability %g, host↔device %g GB/s)",
 			comma(host/GibBytes), r.Arithmetic.HostPoolUsability, r.Arithmetic.HostBandwidthGBs)
@@ -81,6 +84,16 @@ func RenderMD(r Receipt) string {
 	ar := r.Arithmetic
 	fmt.Fprintf(&b, "- gpus = tp %d × pp %d = %d\n", r.Config.TP, r.Config.PP, ar.GPUsTotal)
 	fmt.Fprintf(&b, "- weights_per_gpu = ceil(%s B / %d) = %s B\n", comma(r.Facts.WeightsBytes), ar.GPUsTotal, comma(ar.WeightsPerGPUBytes))
+	if ar.OffloadedLookupBytes > 0 {
+		fmt.Fprintf(&b, "- offloaded_lookup = %s B (host/mmap sparse lookup; excluded from VRAM weights)\n", comma(ar.OffloadedLookupBytes))
+	}
+	if ar.OptionalMTPBytes > 0 {
+		fmt.Fprintf(&b, "- optional_mtp = %s B (excluded from VRAM weights)\n", comma(ar.OptionalMTPBytes))
+	}
+	if ar.TotalCheckpointBytes > 0 {
+		fmt.Fprintf(&b, "- total_checkpoint = %s B (vram weights %s B + offloaded_lookup %s B + optional_mtp %s B)\n",
+			comma(ar.TotalCheckpointBytes), comma(r.Facts.WeightsBytes), comma(ar.OffloadedLookupBytes), comma(ar.OptionalMTPBytes))
+	}
 	fmt.Fprintf(&b, "- kv_bytes_per_token_per_gpu = %s = %s B (kv.tp_replicated=%t → %s)\n",
 		ar.KVFormula, comma(ar.KVBytesPerTokenPerGPU), r.Facts.KV.TPReplicated, tpDivideLabel(r.Facts.KV.TPReplicated))
 	fmt.Fprintf(&b, "- state_per_gpu_per_seq = %s B / tp %d = %s B (state_tp_sharded=%t)\n",

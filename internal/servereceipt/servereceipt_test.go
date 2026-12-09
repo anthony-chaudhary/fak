@@ -281,6 +281,11 @@ func TestProfiles(t *testing.T) {
 		"gb300-288gb":                 {Key: "gb300-288gb", VRAMGB: 288, SM: "10.3", FP4Native: true, NVLink: true},
 		"h200-141gb":                  {Key: "h200-141gb", VRAMGB: 140.4, SM: "9.0", FP4Native: false, NVLink: true},
 		"rtx-6000-ada-48gb":           {Key: "rtx-6000-ada-48gb", VRAMGB: 48, SM: "8.9", FP4Native: false, NVLink: false},
+		"rtx-4070-12gb":               {Key: "rtx-4070-12gb", VRAMGB: 12, SM: "8.9", FP4Native: false, NVLink: false, PCIe: "4.0 x16"},
+		"rtx-5070-12gb":               {Key: "rtx-5070-12gb", VRAMGB: 12, SM: "12.0", FP4Native: true, NVLink: false, PCIe: "5.0 x16"},
+		"rtx-5080-16gb":               {Key: "rtx-5080-16gb", VRAMGB: 16, SM: "12.0", FP4Native: true, NVLink: false, PCIe: "5.0 x16"},
+		"rtx-4090-24gb":               {Key: "rtx-4090-24gb", VRAMGB: 24, SM: "8.9", FP4Native: false, NVLink: false, PCIe: "4.0 x16"},
+		"rtx-5090-32gb":               {Key: "rtx-5090-32gb", VRAMGB: 32, SM: "12.0", FP4Native: true, NVLink: false, PCIe: "5.0 x16"},
 	}
 	seen := map[string]bool{}
 	for _, p := range profiles {
