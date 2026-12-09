@@ -257,7 +257,7 @@ func completeDispatchTickEvaluation(root, runsDir string, opts dispatchTickOptio
 		return nil, err
 	}
 
-	if !applyDispatchModelAcceptance(opts.AcceptanceArtifact, launch.Model, labels, time.Now().UTC(), opts.AcceptanceOverride, payload) {
+	if !applyDispatchModelAcceptanceWithOptions(opts.AcceptanceArtifact, launch.Model, labels, time.Now().UTC(), opts.AcceptanceOverride, opts.AllowWeakModel, payload) {
 		return finish(payload), nil
 	}
 

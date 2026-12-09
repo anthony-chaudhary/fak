@@ -74,6 +74,7 @@ type dispatchTickOptions struct {
 	PinWorkerModel     bool
 	AcceptanceArtifact string
 	AcceptanceOverride string
+	AllowWeakModel     bool
 	// WorkClassModel is a LOW-precedence worker-model default for the tick's work class:
 	// `fak garden dispatch` (the project-management / repo-maintenance dispatcher) sets it
 	// to fable so routine coordination work runs on the cheap model by default. It sits
@@ -337,6 +338,7 @@ func parseDispatchTickFlags(stderr io.Writer, argv []string) (dispatchTickOption
 	pinWorkerModel := fs.Bool("pin-worker-model", false, "benchmark gate: pin the claude worker to the account/default model (model-accounting run) instead of the seat default + fallback chain")
 	acceptanceArtifact := fs.String("model-acceptance", "", "require this exact-ID model acceptance artifact before provider launch")
 	acceptanceOverride := fs.String("model-acceptance-override", "", "operator reason to override a model acceptance HOLD (audited)")
+	allowWeakModel := fs.Bool("allow-weak-model", false, "allow cheap-hosted (weak) models such as haiku/mini/nano/flash on dispatch ticks")
 	modelDowngrade := fs.Bool("model-downgrade", dispatchModelDowngradeDefault(), "Layer-2 in-tick re-dispatch for model-switchable exits (default on; --model-downgrade=false or FLEET_DISPATCH_MODEL_DOWNGRADE=false disables)")
 	focusHold := fs.Bool("focus-hold", false, "focus WIP backpressure (#3223): HOLD (refuse) a spawn that OPENS a new objective while the fleet is at/over the focusscore WIP cap, instead of the default WARN (advise + still spawn); continuation of an already-open objective is never held ($FLEET_DISPATCH_FOCUS_HOLD also enables)")
 	codexLoopGate := fs.String("codex-loop-gate", dispatchCodexLoopGateDefaultThreshold(), "for live Codex workers, opt in to a pre-spawn audit of recent Codex sessions and refuse at threshold loop|action, or use off (default: $FLEET_CODEX_LOOP_GATE, else off)")
@@ -464,6 +466,7 @@ func parseDispatchTickFlags(stderr io.Writer, argv []string) (dispatchTickOption
 		PinWorkerModel:          *pinWorkerModel || dispatchBoolValue(os.Getenv("FLEET_DISPATCH_PIN_MODEL")),
 		AcceptanceArtifact:      firstString(strings.TrimSpace(*acceptanceArtifact), strings.TrimSpace(os.Getenv("FLEET_MODEL_ACCEPTANCE"))),
 		AcceptanceOverride:      strings.TrimSpace(*acceptanceOverride),
+		AllowWeakModel:          *allowWeakModel,
 		ModelDowngrade:          *modelDowngrade,
 		FocusHold:               *focusHold || dispatchBoolValue(os.Getenv("FLEET_DISPATCH_FOCUS_HOLD")),
 		CodexLoopGate:           strings.TrimSpace(*codexLoopGate),
@@ -706,6 +709,7 @@ func prepareDispatchWorkerCommand(root string, opts dispatchTickOptions, pick di
 	// default fleet tick is byte-identical to before this seam.
 	tierProfile, tierBucket := dispatchTierLaunchProfile(opts.Backend, labels, opts.WorkKind)
 	modelPolicy := resolveWorkerModelPolicy(opts.Backend, pick.Lane, opts.WorkerModel, account, dispatchTickPolicy(root), opts.PinWorkerModel, tierProfile, opts.WorkClassModel)
+	modelPolicy = applyTierFloorDefault(modelPolicy, opts.Backend, labels)
 	// Opt-in automatic placement ladder (--rung-placement, #5416 track E): grade
 	// the roster's bound models from the turn journal and start this worker on the cheapest
 	// rung the evidence supports, instead of the seat's vendor default. Lowest precedence of

@@ -43,18 +43,30 @@ func dispatchRequiredModelTier(labels []string) int {
 	return required
 }
 
+func isCheapHostedModel(model string) bool {
+	m := strings.ToLower(strings.TrimSpace(model))
+	if m == "" {
+		return false
+	}
+	for _, marker := range []string{"haiku", "mini", "nano", "flash", "deepseek-chat", "space-bunny", "nemotron"} {
+		if strings.Contains(m, marker) {
+			return true
+		}
+	}
+	return false
+}
+
 func evaluateDispatchModelAcceptance(path, model string, labels []string, now time.Time, overrideReason string) dispatchAcceptanceDecision {
+	return evaluateDispatchModelAcceptanceWithOptions(path, model, labels, now, overrideReason, false)
+}
+
+func evaluateDispatchModelAcceptanceWithOptions(path, model string, labels []string, now time.Time, overrideReason string, allowWeakModel bool) dispatchAcceptanceDecision {
 	d := dispatchAcceptanceDecision{
 		Enabled:      strings.TrimSpace(path) != "",
 		Model:        strings.TrimSpace(model),
 		RequiredTier: dispatchRequiredModelTier(labels),
 		Artifact:     strings.TrimSpace(path),
 		Verdict:      string(modelaccept.Hold),
-	}
-	if !d.Enabled {
-		d.Allowed = true
-		d.Reason = "acceptance artifact not configured"
-		return d
 	}
 
 	hold := func(reason string) dispatchAcceptanceDecision {
@@ -64,6 +76,14 @@ func evaluateDispatchModelAcceptance(path, model string, labels []string, now ti
 			d.Override = true
 			d.Reason = reason + "; operator override: " + strings.TrimSpace(overrideReason)
 		}
+		return d
+	}
+	if !d.Enabled {
+		if isCheapHostedModel(d.Model) && !allowWeakModel && d.RequiredTier <= 1 {
+			return hold("cheap-hosted model rejected without --allow-weak-model")
+		}
+		d.Allowed = true
+		d.Reason = "acceptance artifact not configured"
 		return d
 	}
 	if d.Model == "" {
@@ -104,6 +124,9 @@ func evaluateDispatchModelAcceptance(path, model string, labels []string, now ti
 		if witnessed > d.RequiredTier {
 			return hold(fmt.Sprintf("witnessed tier %d is below required tier %d", witnessed, d.RequiredTier))
 		}
+		if isCheapHostedModel(d.Model) && !allowWeakModel && d.RequiredTier <= 1 {
+			return hold("cheap-hosted model rejected without --allow-weak-model")
+		}
 		d.Allowed = true
 		d.Verdict = string(modelaccept.Pass)
 		d.Reason = "exact model is witnessed for required tier"
@@ -113,8 +136,12 @@ func evaluateDispatchModelAcceptance(path, model string, labels []string, now ti
 }
 
 func applyDispatchModelAcceptance(path, model string, labels []string, now time.Time, overrideReason string, payload map[string]any) bool {
-	d := evaluateDispatchModelAcceptance(path, model, labels, now, overrideReason)
-	if !d.Enabled {
+	return applyDispatchModelAcceptanceWithOptions(path, model, labels, now, overrideReason, false, payload)
+}
+
+func applyDispatchModelAcceptanceWithOptions(path, model string, labels []string, now time.Time, overrideReason string, allowWeakModel bool, payload map[string]any) bool {
+	d := evaluateDispatchModelAcceptanceWithOptions(path, model, labels, now, overrideReason, allowWeakModel)
+	if !d.Enabled && d.Allowed {
 		return true
 	}
 	payload["model_acceptance"] = d

@@ -145,6 +145,21 @@ func ultracodePostureWord(posture string) string {
 // WITHIN the Opus class instead of dropping a whole tier on every launch.
 const defaultLaunchModel = "claude-opus-5"
 
+func propagateSubagentModelEnv(env []string, command, model string) []string {
+	m := strings.TrimSpace(model)
+	if !isClaudeLaunchCommand(command) || m == "" {
+		return env
+	}
+	out := make([]string, 0, len(env)+1)
+	for _, kv := range env {
+		if strings.HasPrefix(kv, "CLAUDE_CODE_SUBAGENT_MODEL=") {
+			continue
+		}
+		out = append(out, kv)
+	}
+	return append(out, "CLAUDE_CODE_SUBAGENT_MODEL="+m)
+}
+
 // defaultLaunchFallbackModel is the default fallback CHAIN (`--fallback-model`, comma-separated)
 // tried in order when the default Opus 5 launch is refused before a session starts because the
 // model is unavailable — unknown/invalid OR a usage/rate limit (e.g. an Opus weekly cap). The two

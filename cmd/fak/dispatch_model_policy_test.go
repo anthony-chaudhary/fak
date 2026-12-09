@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/dispatchtick"
 	"github.com/anthony-chaudhary/fak/internal/fleetaccounts"
@@ -411,5 +412,55 @@ func TestApplyPlacementGate_WorkClassPinIsGated(t *testing.T) {
 	gated, fired := applyPlacementGate(wc, dispatchtick.ShapeChurning)
 	if !fired || gated.Model != dispatchtick.WorkerModelOpus || gated.Source != modelSourcePlacement {
 		t.Fatalf("work-class fable on churning must re-route: fired=%v %+v", fired, gated)
+	}
+}
+
+func TestResolveWorkerModelPolicy_MainlineCodeLaneDefaultsToOpus(t *testing.T) {
+	acct := dispatchtick.Account{Tag: "gem8"}
+	for _, lane := range []string{"cmd", "gateway", "engine", "compute", "mainline"} {
+		got := resolveWorkerModelPolicy("claude", lane, "", acct, fleetaccounts.DefaultPolicy(), false, nil, "")
+		if got.Model != defaultLaunchModel || got.Source != modelSourceDefault {
+			t.Fatalf("lane %q: got model=%q source=%q, want %q/%q", lane, got.Model, got.Source, defaultLaunchModel, modelSourceDefault)
+		}
+	}
+}
+
+func TestApplyTierFloorDefault_T0AndT1DefaultToOpus(t *testing.T) {
+	blank := workerModelPolicy{Model: "", Chain: []string{"claude-opus-4-8"}, Source: modelSourceSeatDefault}
+	for _, label := range []string{"tier/T0-required", "tier/T0", "tier/T1-required", "tier/T1"} {
+		got := applyTierFloorDefault(blank, "claude", []string{label})
+		if got.Model != defaultLaunchModel || got.Source != modelSourceDefault {
+			t.Fatalf("label %q: got model=%q source=%q, want %q/%q", label, got.Model, got.Source, defaultLaunchModel, modelSourceDefault)
+		}
+	}
+	untiered := applyTierFloorDefault(blank, "claude", []string{"tier/T2-optimal"})
+	if untiered.pinned() || untiered.Source != modelSourceSeatDefault {
+		t.Fatalf("tier/T2 should stay seat-default, got %+v", untiered)
+	}
+}
+
+func TestDispatchModelAcceptanceRejectsCheapHostedWithoutAllowWeakModel(t *testing.T) {
+	payload := map[string]any{"ok": true}
+	if applyDispatchModelAcceptanceWithOptions("", "claude-haiku-5-5", []string{"tier/T0-required"}, time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC), "", false, payload) {
+		t.Fatal("expected cheap-hosted model to be rejected without --allow-weak-model")
+	}
+	if payload["action"] != "model_acceptance_hold" || payload["verdict"] != "HOLD" {
+		t.Fatalf("unexpected refusal payload: %#v", payload)
+	}
+	payloadAllowed := map[string]any{"ok": true}
+	if !applyDispatchModelAcceptanceWithOptions("", "claude-haiku-5-5", []string{"tier/T0-required"}, time.Date(2026, 7, 15, 0, 0, 0, 0, time.UTC), "", true, payloadAllowed) {
+		t.Fatalf("expected cheap-hosted model to be allowed with --allow-weak-model: %#v", payloadAllowed)
+	}
+}
+
+func TestPropagateSubagentModelEnv(t *testing.T) {
+	base := []string{"PATH=/bin", "CLAUDE_CODE_SUBAGENT_MODEL=claude-haiku-5-5"}
+	got := propagateSubagentModelEnv(base, "claude", defaultLaunchModel)
+	if testEnvValue(got, "CLAUDE_CODE_SUBAGENT_MODEL") != defaultLaunchModel {
+		t.Fatalf("CLAUDE_CODE_SUBAGENT_MODEL = %q, want %q", testEnvValue(got, "CLAUDE_CODE_SUBAGENT_MODEL"), defaultLaunchModel)
+	}
+	codex := propagateSubagentModelEnv([]string{"PATH=/bin"}, "codex", defaultLaunchModel)
+	if testEnvValue(codex, "CLAUDE_CODE_SUBAGENT_MODEL") != "" {
+		t.Fatalf("non-claude command must not receive CLAUDE_CODE_SUBAGENT_MODEL, got %v", codex)
 	}
 }

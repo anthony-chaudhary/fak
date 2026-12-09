@@ -202,6 +202,7 @@ func prepareAccountsLaunch(stderr io.Writer, state *accountsLaunchState) int {
 		return 2
 	}
 	env, scrubbed := launchSeatEnv(os.Environ(), home)
+	env = propagateSubagentModelEnv(env, command, p.model)
 	if guardAgentBaseName(command) == "codex" {
 		env = launchCodexEnv(env, home.Dir)
 	}
@@ -288,7 +289,7 @@ func executeAccountsLaunch(stdout, stderr io.Writer, state *accountsLaunchState)
 				passthrough:     p.passthrough,
 				permission:      state.permission,
 			})
-			fallbackGrant := launchSpawnBroker(newLaunchBrokerAttemptDeclaring("accounts_launch", guardAgentBaseName(command), fallbackArgv, envMap(env), home.Dir, declaredCreds))
+			fallbackGrant := launchSpawnBroker(newLaunchBrokerAttemptDeclaring("accounts_launch", guardAgentBaseName(command), fallbackArgv, envMap(propagateSubagentModelEnv(env, command, fallback)), home.Dir, declaredCreds))
 			fmt.Fprintf(stderr, "  fallback command  = %s\n", strings.Join(fallbackGrant.SanitizedArgv, " "))
 			fmt.Fprintf(stderr, "  fallback agent_run = %s policy_digest=%s broker=%s\n",
 				fallbackGrant.Metadata.AgentRunID, fallbackGrant.Metadata.PolicyDigest, fallbackGrant.Reason)

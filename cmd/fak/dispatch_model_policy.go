@@ -307,7 +307,37 @@ func resolveWorkerModelPolicy(backend, lane, explicit string, account dispatchti
 	if m := strings.TrimSpace(workClassModel); m != "" {
 		return pin(m, modelSourceWorkClass)
 	}
+	if isMainlineOrCodeLane(lane) {
+		return pin(defaultLaunchModel, modelSourceDefault)
+	}
 	return workerModelPolicy{Model: "", Chain: chain, Source: modelSourceSeatDefault}
+}
+
+func isMainlineOrCodeLane(lane string) bool {
+	l := strings.ToLower(strings.TrimSpace(lane))
+	if l == "" {
+		return false
+	}
+	switch l {
+	case "docs", "pm", "project-management", "project_management", "gardening", "triage", "meta", "research":
+		return false
+	default:
+		return true
+	}
+}
+
+func applyTierFloorDefault(p workerModelPolicy, backend string, labels []string) workerModelPolicy {
+	if strings.ToLower(strings.TrimSpace(backend)) != "claude" || p.pinned() {
+		return p
+	}
+	if dispatchRequiredModelTier(labels) <= 1 {
+		return workerModelPolicy{
+			Model:  defaultLaunchModel,
+			Chain:  dropModel(p.Chain, defaultLaunchModel),
+			Source: modelSourceDefault,
+		}
+	}
+	return p
 }
 
 // workerDowngradeChain is the ordered, de-duplicated model chain a worker degrades through —
