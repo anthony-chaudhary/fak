@@ -26,6 +26,8 @@ func Collect(root string, commits []Commit) ([]Finding, map[Class]int) {
 	findings = append(findings, detectCheckerGames(root)...)
 
 	findings = append(findings, DetectRedundantRework(commits)...)
+	findings = append(findings, DetectRepeatFixChurn(commits)...)
+	findings = append(findings, structuralCatalogFindings(root)...)
 
 	up, upUniverse := unwiredPkgFindings(root)
 	findings = append(findings, up...)

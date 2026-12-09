@@ -176,6 +176,30 @@ var registry = []Spec{
 		Mitigation: "route/register it, or delete it",
 		Cure:       "manual: reference the func from its intended call site, or delete it as dead code (no auto-dispatch verb yet)",
 	},
+	{
+		Class:      ClassStructuralClone,
+		Group:      GroupRepetition,
+		Rung:       RungRatcheted,
+		Title:      "structural alpha-normalized code clones across files",
+		Mitigation: "extract or reuse the canonical seam and ratchet the pattern in .fak/patterns/catalog.json",
+		Cure:       "run `fak pattern status` and `fak pattern check --staged --gate`, consolidate onto the canonical seam, or ratchet via `fak pattern promote --id <ID> --seam <pkg.Symbol> --ratchet`",
+	},
+	{
+		Class:      ClassTestHarnessClone,
+		Group:      GroupRepetition,
+		Rung:       RungRatcheted,
+		Title:      "duplicated test harness or mock scaffolding across *_test.go files",
+		Mitigation: "reuse the package's shared test harness seam and ratchet the pattern",
+		Cure:       "run `fak pattern query --file <test.go>` or `fak dup query --include-tests --structural --file <test.go>`, migrate onto the shared test harness, and ratchet via `fak pattern promote --ratchet`",
+	},
+	{
+		Class:      ClassRepeatFixChurn,
+		Group:      GroupRepetition,
+		Rung:       RungScored,
+		Title:      "package/directory accumulating >= 3 fix commits in the recent window",
+		Mitigation: "extract a shared invariant/seam for the recurring failure and lock a regression test",
+		Cure:       "run `fak pattern mine` to extract recurring structural patterns in the package and `fak pattern synth-guard` if guard-adjacent",
+	},
 }
 
 // specByClass indexes the registry for O(1) lookup.
@@ -341,6 +365,9 @@ func Fold(findings []Finding, universe map[Class]int) scorecard.Payload {
 			"redundant_rework":   counts[ClassRedundantRework],
 			"unwired_pkg":        counts[ClassUnwiredPkg],
 			"orphan_func":        counts[ClassOrphanFunc],
+			"structural_clone":   counts[ClassStructuralClone],
+			"test_harness_clone": counts[ClassTestHarnessClone],
+			"repeat_fix_churn":   counts[ClassRepeatFixChurn],
 			// The routed cure per registered class: the mitigation half of the loop. A
 			// consumer (a `fak superloop` intent) reads this to turn each detected finding
 			// into a concrete remediation action rather than re-deriving it.
