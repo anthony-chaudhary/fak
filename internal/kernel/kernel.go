@@ -38,6 +38,10 @@ type Counters struct {
 	Admitted     int64
 }
 
+const DefaultMaxPending = 4096
+
+const defaultReapAllWorkers = 32
+
 // Kernel is the concrete abi.Kernel. Construct with New.
 type Kernel struct {
 	engineID string
@@ -50,11 +54,17 @@ type Kernel struct {
 	// independent policies and run CONCURRENTLY without colliding on the global
 	// monitor's mutable policy. When nil (the default for every existing caller),
 	// decide() reads the global registry EXACTLY as before, so back-compat is total.
-	adjChain []abi.Adjudicator
+	adjChain     []abi.Adjudicator
+	raChain      []abi.ResultAdmitter
+	hasRAChain   bool
+	fastPaths    []abi.FastPath
+	hasFastPaths bool
+	maxPending   int
 
-	mu      sync.Mutex
-	seq     uint64
-	pending map[uint64]*pendingCall
+	mu           sync.Mutex
+	seq          uint64
+	pending      map[uint64]*pendingCall
+	pendingOrder []uint64
 
 	ctr Counters
 }
@@ -81,6 +91,40 @@ func WithAdjudicators(chain []abi.Adjudicator) Option {
 	}
 }
 
+func WithResultAdmitters(chain []abi.ResultAdmitter) Option {
+	return func(k *Kernel) {
+		if chain != nil {
+			k.raChain = append([]abi.ResultAdmitter(nil), chain...)
+			k.hasRAChain = true
+		}
+	}
+}
+
+func WithFastPaths(fps []abi.FastPath) Option {
+	return func(k *Kernel) {
+		if fps != nil {
+			k.fastPaths = append([]abi.FastPath(nil), fps...)
+			k.hasFastPaths = true
+		}
+	}
+}
+
+func WithResolver(r abi.Resolver) Option {
+	return func(k *Kernel) {
+		if r != nil {
+			k.resolver = r
+		}
+	}
+}
+
+func WithMaxPending(max int) Option {
+	return func(k *Kernel) {
+		if max > 0 {
+			k.maxPending = max
+		}
+	}
+}
+
 // SetVDSO toggles the vDSO fast path (the --vdso on/off ablation, unit 5). When
 // off, Submit never consults a FastPath, so every call falls through to
 // adjudication + engine — the "off" arm of the A/B benchmark.
@@ -90,10 +134,12 @@ func (k *Kernel) SetVDSO(enabled bool) { k.vdsoOff = !enabled }
 func (k *Kernel) VDSOEnabled() bool { return !k.vdsoOff }
 
 type pendingCall struct {
-	call    *abi.ToolCall
-	verdict abi.Verdict
-	ready   *abi.Result // set when the fast path already produced a result
-	denied  bool
+	call       *abi.ToolCall
+	verdict    abi.Verdict
+	ready      *abi.Result // set when the fast path already produced a result
+	denied     bool
+	ctx        context.Context
+	stopCancel func() bool
 }
 
 // New builds a kernel bound to a registered engine id ("" => first/any engine,
@@ -102,9 +148,10 @@ type pendingCall struct {
 // after construction; New with no options builds the v0.1 kernel unchanged.
 func New(engineID string, opts ...Option) *Kernel {
 	k := &Kernel{
-		engineID: engineID,
-		resolver: abi.ActiveResolver(),
-		pending:  map[uint64]*pendingCall{},
+		engineID:   engineID,
+		resolver:   abi.ActiveResolver(),
+		maxPending: DefaultMaxPending,
+		pending:    map[uint64]*pendingCall{},
 	}
 	for _, opt := range opts {
 		opt(k)
@@ -196,7 +243,7 @@ func Fold(ctx context.Context, chain []abi.Adjudicator, c *abi.ToolCall) abi.Ver
 	sawIndeterminate := false
 	indeterminateBy := ""
 	for _, a := range chain {
-		v := a.Adjudicate(ctx, c)
+		v := adjudicateSafe(ctx, a, c)
 		switch v.Kind {
 		case abi.VerdictDefer:
 			continue
@@ -230,6 +277,49 @@ func Fold(ctx context.Context, chain []abi.Adjudicator, c *abi.ToolCall) abi.Ver
 
 func isMaxFoldRank(rank int) bool {
 	return rank >= abi.FoldRank(abi.VerdictDeny)
+}
+
+func adjudicateSafe(ctx context.Context, a abi.Adjudicator, c *abi.ToolCall) (v abi.Verdict) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			v = abi.Verdict{
+				Kind:   abi.VerdictDeny,
+				Reason: abi.ReasonPolicyBlock,
+				By:     "adjudicator-panic",
+				Meta: map[string]string{
+					"panic":       fmt.Sprint(rec),
+					"adjudicator": fmt.Sprintf("%T", a),
+				},
+			}
+		}
+	}()
+	return a.Adjudicate(ctx, c)
+}
+
+func admitSafe(ctx context.Context, ra abi.ResultAdmitter, c *abi.ToolCall, r *abi.Result) (v abi.Verdict) {
+	defer func() {
+		if rec := recover(); rec != nil {
+			v = abi.Verdict{
+				Kind:   abi.VerdictDeny,
+				Reason: abi.ReasonTrustViolation,
+				By:     "result-admitter-panic",
+				Meta: map[string]string{
+					"panic":    fmt.Sprint(rec),
+					"admitter": fmt.Sprintf("%T", ra),
+				},
+			}
+		}
+	}()
+	return ra.Admit(ctx, c, r)
+}
+
+func lookupFastPathSafe(ctx context.Context, fp abi.FastPath, c *abi.ToolCall) (r *abi.Result, ok bool) {
+	defer func() {
+		if recover() != nil {
+			r, ok = nil, false
+		}
+	}()
+	return fp.Lookup(ctx, c)
 }
 
 // resolveWitness drives the require-witness gate. It asks every registered
@@ -275,10 +365,52 @@ func (k *Kernel) AdmitResult(ctx context.Context, c *abi.ToolCall, r *abi.Result
 	return k.admitResult(ctx, c, r)
 }
 
+func (k *Kernel) resultAdmittersFor(c *abi.ToolCall) []abi.ResultAdmitter {
+	if k.hasRAChain {
+		return scopedResultAdmittersFor(k.raChain, c)
+	}
+	return abi.ResultAdmittersFor(c)
+}
+
+func scopedResultAdmittersFor(chain []abi.ResultAdmitter, c *abi.ToolCall) []abi.ResultAdmitter {
+	if c == nil || len(chain) == 0 {
+		return chain
+	}
+	scoped := false
+	for _, ra := range chain {
+		if cs, ok := ra.(abi.CallScope); ok && len(cs.Tools()) > 0 {
+			scoped = true
+			break
+		}
+	}
+	if !scoped {
+		return chain
+	}
+	out := make([]abi.ResultAdmitter, 0, len(chain))
+	for _, ra := range chain {
+		if cs, ok := ra.(abi.CallScope); ok {
+			if ts := cs.Tools(); len(ts) > 0 && !containsTool(ts, c.Tool) {
+				continue
+			}
+		}
+		out = append(out, ra)
+	}
+	return out
+}
+
+func containsTool(tools []string, target string) bool {
+	for _, t := range tools {
+		if t == target {
+			return true
+		}
+	}
+	return false
+}
+
 // admitResult folds the ResultAdmitter (context-MMU) chain over a produced
 // result, applying the most-restrictive admission verdict, and returns it.
 func (k *Kernel) admitResult(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Verdict {
-	chain := abi.ResultAdmittersFor(c)
+	chain := k.resultAdmittersFor(c)
 	if len(chain) == 0 || r == nil {
 		atomic.AddInt64(&k.ctr.Admitted, 1)
 		return abi.Verdict{Kind: abi.VerdictAllow, By: "default-admit"}
@@ -286,7 +418,7 @@ func (k *Kernel) admitResult(ctx context.Context, c *abi.ToolCall, r *abi.Result
 	best := abi.Verdict{Kind: abi.VerdictAllow, By: "default-admit"}
 	bestRank := abi.FoldRank(abi.VerdictAllow)
 	for _, ra := range chain {
-		v := ra.Admit(ctx, c, r)
+		v := admitSafe(ctx, ra, c, r)
 		if rk := abi.FoldRank(v.Kind); rk > bestRank {
 			bestRank, best = rk, v
 		}
@@ -380,17 +512,17 @@ func (k *Kernel) Submit(ctx context.Context, c *abi.ToolCall) (abi.SubmissionHan
 			if vdsoV, ok := k.tryFastPath(ctx, seq, c, adjNs); ok {
 				return h, vdsoV
 			}
-			k.store(seq, &pendingCall{call: c, verdict: v})
+			k.store(ctx, seq, &pendingCall{call: c, verdict: v})
 			emit(abi.Event{Kind: abi.EvDecide, Call: c, Verdict: &v, Fields: costFields(adjNs, 0)})
 			return h, v
 		}
 		atomic.AddInt64(&k.ctr.Denies, 1)
-		k.store(seq, &pendingCall{call: c, verdict: v, denied: true})
+		k.store(ctx, seq, &pendingCall{call: c, verdict: v, denied: true})
 		emit(abi.Event{Kind: abi.EvDeny, Call: c, Verdict: &v, Fields: costFields(adjNs, 0)})
 		return h, v
 	case abi.VerdictDeny:
 		atomic.AddInt64(&k.ctr.Denies, 1)
-		k.store(seq, &pendingCall{call: c, verdict: v, denied: true})
+		k.store(ctx, seq, &pendingCall{call: c, verdict: v, denied: true})
 		emit(abi.Event{Kind: abi.EvDeny, Call: c, Verdict: &v, Fields: costFields(adjNs, 0)})
 		return h, v
 	case abi.VerdictTransform:
@@ -398,14 +530,14 @@ func (k *Kernel) Submit(ctx context.Context, c *abi.ToolCall) (abi.SubmissionHan
 		if tp, ok := v.Payload.(abi.TransformPayload); ok {
 			c.Args = tp.NewArgs
 		}
-		k.store(seq, &pendingCall{call: c, verdict: v})
+		k.store(ctx, seq, &pendingCall{call: c, verdict: v})
 		return h, v
 	case abi.VerdictAllow, abi.VerdictDefer:
 		// The only dispatching outcomes: an affirmative allow (or a defer that the
 		// fold left unrefused). The vDSO fast path already missed above; it is only
 		// ever consulted after adjudication admits the call, so policy reloads and
 		// per-kernel chains stay authoritative.
-		k.store(seq, &pendingCall{call: c, verdict: v})
+		k.store(ctx, seq, &pendingCall{call: c, verdict: v})
 		return h, v
 	default:
 		// A non-allow verdict the core does not special-case — a REGISTERED
@@ -415,7 +547,7 @@ func (k *Kernel) Submit(ctx context.Context, c *abi.ToolCall) (abi.SubmissionHan
 		// approval). Nothing in v0.1 produces such a kind, so this only ever engages
 		// for an additive driver and never changes the Allow/Deny/Transform paths.
 		atomic.AddInt64(&k.ctr.Denies, 1)
-		k.store(seq, &pendingCall{call: c, verdict: v, denied: true})
+		k.store(ctx, seq, &pendingCall{call: c, verdict: v, denied: true})
 		emit(abi.Event{Kind: abi.EvDeny, Call: c, Verdict: &v, Fields: costFields(adjNs, 0)})
 		return h, v
 	}
@@ -428,11 +560,15 @@ func (k *Kernel) tryFastPath(ctx context.Context, seq uint64, c *abi.ToolCall, a
 	if k.vdsoOff {
 		return abi.Verdict{}, false
 	}
-	for _, fp := range abi.FastPaths() {
-		if r, ok := fp.Lookup(ctx, c); ok {
+	fps := abi.FastPaths()
+	if k.hasFastPaths {
+		fps = k.fastPaths
+	}
+	for _, fp := range fps {
+		if r, ok := lookupFastPathSafe(ctx, fp, c); ok {
 			atomic.AddInt64(&k.ctr.VDSOHits, 1)
 			v := abi.Verdict{Kind: abi.VerdictAllow, By: "vdso"}
-			k.store(seq, &pendingCall{call: c, verdict: v, ready: r})
+			k.store(ctx, seq, &pendingCall{call: c, verdict: v, ready: r})
 			// A vDSO hit SAVED the engine round-trip: the token-delta is negative,
 			// the local result's tokens the kernel did not have to generate (#1149).
 			emit(abi.Event{Kind: abi.EvVDSOHit, Call: c, Verdict: &v, Result: r, Fields: costFields(adjNs, -refLen(r.Payload))})
@@ -442,10 +578,102 @@ func (k *Kernel) tryFastPath(ctx context.Context, seq uint64, c *abi.ToolCall, a
 	return abi.Verdict{}, false
 }
 
-func (k *Kernel) store(seq uint64, p *pendingCall) {
+func (k *Kernel) store(ctx context.Context, seq uint64, p *pendingCall) {
+	p.ctx = ctx
+	if ctx != nil && ctx.Done() != nil && ctx.Err() == nil {
+		p.stopCancel = context.AfterFunc(ctx, func() {
+			k.discardPendingEntry(seq, p)
+		})
+	}
 	k.mu.Lock()
+	old, exists := k.pending[seq]
+	if exists {
+		if old != nil && old.stopCancel != nil {
+			old.stopCancel()
+		}
+		delete(k.pending, seq)
+	}
+	maxPending := k.maxPending
+	if maxPending <= 0 {
+		maxPending = DefaultMaxPending
+	}
+	if len(k.pending) >= maxPending {
+		k.evictPendingLocked(maxPending - 1)
+	}
 	k.pending[seq] = p
+	if !exists {
+		k.pendingOrder = append(k.pendingOrder, seq)
+	}
+	if len(k.pendingOrder) > maxPending*2 {
+		k.compactPendingOrderLocked()
+	}
 	k.mu.Unlock()
+}
+
+func (k *Kernel) discardPendingEntry(seq uint64, target *pendingCall) {
+	k.mu.Lock()
+	if cur, ok := k.pending[seq]; ok && cur == target {
+		delete(k.pending, seq)
+	}
+	k.mu.Unlock()
+}
+
+func (k *Kernel) evictPendingLocked(targetLen int) {
+	if targetLen < 0 {
+		targetLen = 0
+	}
+	for seq, p := range k.pending {
+		if len(k.pending) <= targetLen {
+			return
+		}
+		if p != nil && p.ctx != nil && p.ctx.Err() != nil {
+			if p.stopCancel != nil {
+				p.stopCancel()
+			}
+			delete(k.pending, seq)
+		}
+	}
+	consumed := 0
+	for consumed < len(k.pendingOrder) && len(k.pending) > targetLen {
+		seq := k.pendingOrder[consumed]
+		consumed++
+		if p, ok := k.pending[seq]; ok {
+			if p != nil && p.stopCancel != nil {
+				p.stopCancel()
+			}
+			delete(k.pending, seq)
+		}
+	}
+	if consumed > 0 {
+		n := copy(k.pendingOrder, k.pendingOrder[consumed:])
+		k.pendingOrder = k.pendingOrder[:n]
+	}
+	for seq, p := range k.pending {
+		if len(k.pending) <= targetLen {
+			return
+		}
+		if p != nil && p.stopCancel != nil {
+			p.stopCancel()
+		}
+		delete(k.pending, seq)
+	}
+}
+
+func (k *Kernel) compactPendingOrderLocked() {
+	n := 0
+	for _, seq := range k.pendingOrder {
+		if _, ok := k.pending[seq]; ok {
+			k.pendingOrder[n] = seq
+			n++
+		}
+	}
+	k.pendingOrder = k.pendingOrder[:n]
+}
+
+func (k *Kernel) PendingLen() int {
+	k.mu.Lock()
+	defer k.mu.Unlock()
+	return len(k.pending)
 }
 
 // TestHandle is the concrete-kernel non-consuming poll for a submitted handle.
@@ -511,26 +739,34 @@ func (k *Kernel) ReapAll(ctx context.Context, handles []abi.SubmissionHandle) ([
 		return results, nil
 	}
 
+	workers := len(handles)
+	if workers > defaultReapAllWorkers {
+		workers = defaultReapAllWorkers
+	}
+	errs := make([]error, len(handles))
+	var next atomic.Int64
 	var wg sync.WaitGroup
-	errs := make(chan error, len(handles))
-	for i, h := range handles {
-		wg.Add(1)
-		go func(i int, h abi.SubmissionHandle) {
+	wg.Add(workers)
+	for w := 0; w < workers; w++ {
+		go func() {
 			defer wg.Done()
-			r, err := k.Reap(ctx, h)
-			if err != nil {
-				errs <- fmt.Errorf("handle %d/%d seq %d: %w", i, len(handles), h.Seq, err)
-				return
+			for {
+				i := int(next.Add(1) - 1)
+				if i >= len(handles) {
+					return
+				}
+				h := handles[i]
+				r, err := k.Reap(ctx, h)
+				if err != nil {
+					errs[i] = fmt.Errorf("handle %d/%d seq %d: %w", i, len(handles), h.Seq, err)
+					continue
+				}
+				results[i] = r
 			}
-			results[i] = r
-		}(i, h)
+		}()
 	}
 	wg.Wait()
-	close(errs)
-	if err, ok := <-errs; ok {
-		return results, err
-	}
-	return results, nil
+	return results, errors.Join(errs...)
 }
 
 // Reap completes a submission. A fast-path result is returned directly. A denied
@@ -542,6 +778,9 @@ func (k *Kernel) Reap(ctx context.Context, h abi.SubmissionHandle) (*abi.Result,
 	p := k.pending[h.Seq]
 	delete(k.pending, h.Seq)
 	k.mu.Unlock()
+	if p != nil && p.stopCancel != nil {
+		p.stopCancel()
+	}
 	if p == nil {
 		return nil, fmt.Errorf("kernel: no pending submission %d", h.Seq)
 	}

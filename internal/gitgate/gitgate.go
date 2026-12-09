@@ -86,6 +86,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 
@@ -109,68 +110,59 @@ type hazard struct {
 	law   string // the agent-facing reason cited in the deny witness
 }
 
-const neverAmendSharedReason = "NEVER_AMEND_SHARED"
+const (
+	ProfileEnv = "FAK_GITGATE_PROFILE"
 
-const neverAmendSharedLaw = neverAmendSharedReason + ": shared-history rewrite refused: never amend, rebase, or force-push on the shared trunk. Make a new path-scoped commit (`git commit -- <paths>`, or `fak commit --path <path>`), or fetch and merge the trunk in place."
+	neverAmendSharedReason = "NEVER_AMEND_SHARED"
 
-// defaultHazards is the repo's structurally-decidable trunk discipline, encoded
-// once. Every entry maps 1:1 to a documented law (AGENTS.md / CLAUDE.md) that today
-// only a doc sentence or an after-the-fact git hook enforces.
-var defaultHazards = []hazard{
-	// Never force-push the shared trunk (AGENTS.md). Closes the gap that the
-	// named-tool `git_push` deny leaves for a Bash command="git push --force".
+	neverAmendSharedLaw = neverAmendSharedReason + ": shared-history rewrite refused: never amend, rebase, or force-push on the shared trunk. Make a new path-scoped commit (`git commit -- <paths>`, or `fak commit --path <path>`), or fetch and merge the trunk in place."
+
+	universalForcePushLaw        = "force-push refused: re-run `git push` without --force/-f or --force-with-lease."
+	universalForcePushRefspecLaw = "force-push refused: a `+<refspec>` push forces the remote update like --force. Push without the leading `+`."
+)
+
+type Profile string
+
+const (
+	ProfileAuto        Profile = ""
+	ProfileUniversal   Profile = "universal"
+	ProfileExternal    Profile = "external"
+	ProfileSharedTrunk Profile = "shared-trunk"
+)
+
+var universalHazards = []hazard{
+	{sub: "push", long: "--force", short: 'f', law: universalForcePushLaw},
+	{sub: "push", long: "--force-with-lease", law: universalForcePushLaw},
+	{sub: "push", long: "--no-verify", law: "skip-hooks refused: never bypass pre-push hooks (push --no-verify). Push with hooks enabled."},
+	{sub: "push", long: "--delete", short: 'd', law: "remote-ref delete refused: do not delete a remote branch automatically (push --delete/-d)."},
+	{sub: "commit", long: "--no-verify", short: 'n', law: "skip-hooks refused: never bypass commit hooks (commit --no-verify/-n). Commit with hooks enabled."},
+	{sub: "commit", long: "--no-gpg-sign", law: "skip-signing refused: do not disable commit signing (commit --no-gpg-sign)."},
+	{sub: "tag", long: "--force", short: 'f', law: "tag-force refused: never overwrite an existing tag (tag -f/--force)."},
+	{sub: "tag", long: "--delete", short: 'd', law: "tag-delete refused: do not delete a tag automatically (tag -d/--delete)."},
+	{sub: "reset", long: "--hard", law: "reset-hard refused: `git reset --hard` discards all uncommitted changes to tracked files. Scope your undo with `git restore -- <paths>`."},
+	{sub: "clean", long: "--force", short: 'f', law: "clean-force refused: `git clean -f` permanently deletes untracked files. Remove specific files explicitly instead."},
+	{sub: "push", long: "--mirror", law: "push-mirror refused: `git push --mirror` overwrites every remote ref and deletes remote refs absent locally. Push specific refs without --mirror."},
+	{sub: "push", long: "--prune", law: "push-prune refused: `git push --prune` deletes every remote ref absent from this clone under the pushed refspec. Push specific refs without --prune, or use `git fetch --prune` for local remote-tracking cleanup."},
+}
+
+var sharedTrunkHazards = []hazard{
 	{sub: "push", long: "--force", short: 'f', law: neverAmendSharedLaw + " force-push refused: re-run `git push` WITHOUT --force/-f."},
 	{sub: "push", long: "--force-with-lease", law: neverAmendSharedLaw + " force-push refused: re-run `git push` WITHOUT --force-with-lease."},
-	// Never skip the guards / signing.
-	{sub: "push", long: "--no-verify", law: "skip-hooks refused: never bypass the pre-push guards (push --no-verify). Push with the hooks enabled."},
-	// Do not delete a remote ref from an agent.
-	{sub: "push", long: "--delete", short: 'd', law: "remote-ref delete refused: do not delete a remote branch from an agent (push --delete/-d)."},
-	// Never amend in a shared tree — HEAD moves between peers (CLAUDE.md).
 	{sub: "commit", long: "--amend", law: neverAmendSharedLaw + " amend refused: HEAD moves between peers. If the existing commit has only a message typo, leave that message intact; shared history has no compliant rewrite path. Make a NEW path-scoped commit only for new content, and validate future subjects first with `fak commit --preview`."},
-	{sub: "commit", long: "--no-verify", short: 'n', law: "skip-hooks refused: never bypass the commit guards (commit --no-verify/-n). Commit with the hooks enabled."},
-	{sub: "commit", long: "--no-gpg-sign", law: "skip-signing refused: do not disable commit signing (commit --no-gpg-sign)."},
-	// Commit by explicit path — never sweep a peer's files in a shared tree (AGENTS.md).
-	{sub: "commit", long: "--all", short: 'a', law: "commit-by-explicit-path: `git commit -a/--all` sweeps every tracked change in a shared tree (AGENTS.md). Stage explicit paths, then `git commit -- <paths>`."},
-	{sub: "add", long: "--all", short: 'A', law: "commit-by-explicit-path: `git add -A/--all` stages everything, incl. a peer's files (AGENTS.md). Add explicit paths instead."},
-	{sub: "add", long: "--update", short: 'u', law: "commit-by-explicit-path: `git add -u` stages every tracked change (AGENTS.md). Add explicit paths instead."},
-	// Shared-history tags are append-only.
-	{sub: "tag", long: "--force", short: 'f', law: "tag-force refused: never overwrite a tag (tag -f/--force); shared-history tags are append-only."},
-	{sub: "tag", long: "--delete", short: 'd', law: "tag-delete refused: do not delete a tag from an agent (tag -d/--delete)."},
-	// No history rewrite on the shared trunk.
+	{sub: "commit", long: "--all", short: 'a', law: "commit-by-explicit-path: `git commit -a/--all` sweeps every tracked change in a shared tree. Stage explicit paths, then `git commit -- <paths>`."},
+	{sub: "add", long: "--all", short: 'A', law: "commit-by-explicit-path: `git add -A/--all` stages everything, incl. a peer's files. Add explicit paths instead."},
+	{sub: "add", long: "--update", short: 'u', law: "commit-by-explicit-path: `git add -u` stages every tracked change. Add explicit paths instead."},
 	{sub: "rebase", long: "--interactive", short: 'i', law: neverAmendSharedLaw + " history-rewrite refused: no interactive rebase on the shared trunk (rebase -i/--interactive)."},
 	{sub: "pull", long: "--rebase", law: neverAmendSharedLaw + " pull-rebase refused: fetch, then merge the trunk in place instead of rebasing shared-trunk commits."},
-	// Never --autostash in the shared tree: an aborted/conflicted rebase pops the
-	// stash back as a working-tree blob, dumping a peer's in-flight WIP into your
-	// tree and leaving a dangling `autostash` stash (CLAUDE.md / [[fak-shared-tree-high-churn-commit]]).
-	// The remedy MUST name `git merge`, not `git rebase`: rebase is refused
-	// categorically below (sub=="rebase") for the shared trunk, so a remedy that
-	// says "then rebase" points the agent straight at another refusal — the
-	// self-refuting-remedy loop (docs/notes/CONFIRM-GATE-DEADLOCK-2026-07-04.md).
-	{sub: "rebase", long: "--autostash", law: "autostash refused: never `rebase --autostash` in the shared tree — an abort pops the stash into your working tree, sweeping a peer's WIP (CLAUDE.md). Reach a clean tree first (stash explicit paths or commit your work), then `git fetch` + `git merge origin/main` in place — never rebase the shared trunk."},
-	{sub: "pull", long: "--autostash", law: "autostash refused: never `pull --rebase --autostash` in the shared tree — a conflict abort pops the stash into your working tree, sweeping a peer's WIP (CLAUDE.md). Reach a clean tree first (stash explicit paths or commit your work), then `git fetch` + `git merge origin/main` in place — never rebase the shared trunk."},
-	// Never destroy the shared working tree: `reset --hard` discards tracked-file
-	// changes and `clean -f` deletes untracked files — both sweep a peer's WIP
-	// (AGENTS.md destructive-op list). A `--soft`/`--mixed` reset and a `clean -n`
-	// dry-run are non-destructive and do not match.
-	{sub: "reset", long: "--hard", law: "reset-hard refused: `git reset --hard` discards every working-tree change to tracked files — incl. a peer's unstaged WIP in the shared tree (AGENTS.md destructive-op list). Reconcile in place, or scope your undo: `git restore -- <your-paths>`."},
-	{sub: "clean", long: "--force", short: 'f', law: "clean-force refused: `git clean -f` deletes untracked files — incl. a peer's new files and your own uncommitted work in the shared tree (AGENTS.md). Remove specific files explicitly; never whole-tree clean a shared checkout."},
-	// Never open a feature branch — the argv-decidable half of OFF_TRUNK (AGENTS.md).
+	{sub: "rebase", long: "--autostash", law: "autostash refused: never `rebase --autostash` in the shared tree — an abort pops the stash into your working tree, sweeping a peer's WIP. Reach a clean tree first (stash explicit paths or commit your work), then `git fetch` + `git merge origin/main` in place — never rebase the shared trunk."},
+	{sub: "pull", long: "--autostash", law: "autostash refused: never `pull --rebase --autostash` in the shared tree — a conflict abort pops the stash into your working tree, sweeping a peer's WIP. Reach a clean tree first (stash explicit paths or commit your work), then `git fetch` + `git merge origin/main` in place — never rebase the shared trunk."},
 	{sub: "checkout", short: 'b', law: offTrunkBranchLaw},
 	{sub: "checkout", short: 'B', law: offTrunkBranchLaw},
 	{sub: "switch", long: "--create", short: 'c', law: offTrunkBranchLaw},
 	{sub: "switch", long: "--force-create", short: 'C', law: offTrunkBranchLaw},
-	// `git push --mirror` overwrites EVERY remote ref (and deletes remote refs
-	// absent locally) — catastrophic on a shared remote (a superset of force-push).
-	{sub: "push", long: "--mirror", law: "push-mirror refused: `git push --mirror` overwrites EVERY remote ref and deletes remote refs absent locally — catastrophic on a shared remote. Push specific refs without --mirror."},
-	// `git push --prune` deletes every remote ref absent from THIS clone under the
-	// pushed refspec (no --mirror needed) — the converge that emptied the fleet's
-	// refs/fak/locks/* and refs/fak/wip/* from a stale clone (#5360). Same catastrophe
-	// class as --mirror; scoped to push so a safe fetch/remote prune (local-tracking
-	// cleanup) stays deferred.
-	{sub: "push", long: "--prune", law: "push-prune refused: `git push --prune` deletes every remote ref absent from THIS clone under the pushed refspec — on a shared fleet remote where each clone holds only a subset of refs, that mass-deletes peers' branches, lock leases, and WIP checkpoint refs (a superset of push --delete). Push specific refs without --prune; a safe `git fetch --prune` prunes only local remote-tracking refs."},
 }
 
-const dotAddLaw = "commit-by-explicit-path: `git add .` stages the whole tree (AGENTS.md). Add explicit paths instead."
+const dotAddLaw = "commit-by-explicit-path: `git add .` stages the whole tree. Add explicit paths instead."
 
 // pushForceRefspecLaw / pushDeleteRefspecLaw fire on the REFSPEC spellings of a
 // force-push and a remote-ref delete, which the flag-matching hazard table cannot
@@ -239,19 +231,19 @@ const unscopedStashLaw = "unscoped-stash refused: a bare `git stash`/`git stash 
 // unstages the shared index), sweeping a peer's in-flight WIP. A SPECIFIC-path
 // revert (`git checkout -- <file>`) is left alone — only the whole-tree `.` form is
 // refused, the same shape as the `git add .` law.
-const wholeTreeDiscardLaw = "whole-tree-discard refused: `git checkout .` / `git restore .` operates on the WHOLE shared tree — discarding every working-tree change (or unstaging the shared index), sweeping a peer's in-flight WIP (AGENTS.md). Scope your undo to your own paths: `git restore -- <your-paths>`."
+const wholeTreeDiscardLaw = "whole-tree-discard refused: `git checkout .` / `git restore .` discards every uncommitted working-tree change (or unstages the index). Scope your undo to specific paths: `git restore -- <paths>`."
 
 // offTrunkBranchLaw fires on a branch/worktree CREATE — the argv-decidable shape of
 // the OFF_TRUNK escape (`git checkout -b`, `git switch -c`, `git worktree add`). The
 // trunk guard refuses off-trunk commits after the fact; this catches the branch open
 // at the call boundary. Switching to an EXISTING branch needs repo state (is the
 // target development branch?) and stays deferred — only the unconditional CREATE forms fire here.
-const offTrunkBranchLaw = "off-trunk refused: `git checkout -b` / `git switch -c` / raw `git worktree add` opens an unmanaged branch or worktree. Work directly on the configured development branch. For an explicitly requested detached worker, use the collision-safe sanctioned route instead: `fak worktree worker prepare --id <worker-id> --scope <path>`, then `fak worktree worker land --id <worker-id>` and `fak worktree worker reap --id <worker-id>` (AGENTS.md OFF_TRUNK)."
+const offTrunkBranchLaw = "off-trunk refused: `git checkout -b` / `git switch -c` / raw `git worktree add` opens an unmanaged branch or worktree. Work directly on the configured development branch. For an explicitly requested detached worker, use the collision-safe sanctioned route instead: `fak worktree worker prepare --id <worker-id> --scope <path>`, then `fak worktree worker land --id <worker-id>` and `fak worktree worker reap --id <worker-id>`."
 
 // historyRewriteLaw fires on a whole-history rewrite subcommand (`git filter-branch`,
 // `git filter-repo`). These rewrite every commit on the shared trunk — the same class
 // of forbidden act as a force-push or an interactive rebase, just applied wholesale.
-const historyRewriteLaw = "history-rewrite refused: `git filter-branch` / `git filter-repo` rewrites shared history — forbidden on the trunk (AGENTS.md: never rewrite or force-push shared history). Make a new commit instead."
+const historyRewriteLaw = "history-rewrite refused: `git filter-branch` / `git filter-repo` rewrites repository history. Make a new commit instead."
 
 // configHooksLaw fires on a PERSISTENT `git config core.hooksPath ...` write — the
 // durable sibling of the `git -c core.hooksPath=` per-invocation override the global
@@ -275,12 +267,27 @@ const ToolCollectiveCommit = "gitgate.collective_commit"
 // after construction, and the optional recorder is atomic, so one instance is safe
 // for the whole process.
 type GitGate struct {
-	rules []hazard
-	rec   atomic.Pointer[witness.Recorder]
+	rules       []hazard
+	sharedRules []hazard
+	profile     Profile
+	rec         atomic.Pointer[witness.Recorder]
 }
 
-// New builds a gate carrying the default trunk-discipline hazard table.
-func New() *GitGate { return &GitGate{rules: defaultHazards} }
+func New() *GitGate {
+	return &GitGate{
+		rules:       universalHazards,
+		sharedRules: sharedTrunkHazards,
+		profile:     ProfileAuto,
+	}
+}
+
+func NewWithProfile(p Profile) *GitGate {
+	return &GitGate{
+		rules:       universalHazards,
+		sharedRules: sharedTrunkHazards,
+		profile:     p,
+	}
+}
 
 // SetRecorder wires an optional durable witness sink. When set, a refusal verdict
 // also appends a witness.Decision to refs/notes/fak/decisions, best-effort: a note
@@ -306,12 +313,12 @@ func (g *GitGate) Adjudicate(ctx context.Context, c *abi.ToolCall) abi.Verdict {
 	if c.Tool == ToolSweepGuard {
 		return g.adjudicateSweepGuard(ctx, c)
 	}
-	cmd := shellCommand(ctx, c)
+	cmd, workdir := shellCommandAndWorkdir(ctx, c)
 	// Cheap reject: no command arg, or no "git" anywhere in it — nothing to prove.
 	if cmd == "" || !strings.Contains(strings.ToLower(cmd), "git") {
 		return deferVerdict()
 	}
-	if law, denied := g.classify(cmd); denied {
+	if law, denied := g.classifyWithWorkdir(cmd, workdir); denied {
 		v := abi.Verdict{
 			Kind:    abi.VerdictDeny,
 			Reason:  abi.ReasonPolicyBlock,
@@ -575,21 +582,17 @@ func CoveredByAnyTree(p string, trees []string) bool { return coveredByAnyTree(p
 // contains a refused git hazard, else ("", false). Exported (via the method on
 // the rule set) so tests exercise the tokenizer + table directly over command
 // strings without building a ToolCall.
-func (g *GitGate) Classify(cmd string) (string, bool) { return g.classify(cmd) }
+func (g *GitGate) Classify(cmd string) (string, bool) { return g.classifyWithWorkdir(cmd, "") }
 
-func (g *GitGate) classify(cmd string) (string, bool) {
+func (g *GitGate) classify(cmd string) (string, bool) { return g.classifyWithWorkdir(cmd, "") }
+
+func (g *GitGate) classifyWithWorkdir(cmd, workdir string) (string, bool) {
 	cmd = stripQuotedHeredocBodies(cmd)
-	// The unwrap pass yields cmd itself PLUS every command string the shell grammar
-	// wraps around a git call the flat tokenizer cannot see: a `$(...)` / backtick
-	// command substitution and the `-c` string of a `bash -c '...'` / `sh -c '...'`
-	// sub-shell, recursively. Each recovered string is then tokenized + inspected by
-	// the EXACT same defaultHazards rules — the pass only widens what the existing
-	// rules can SEE, it adds no new hazard logic and changes no verdict. (Pipes,
-	// `&&`/`||`/`;`, newline already segment correctly in tokenizeSegments.)
+	sharedTrunk := g.isSharedTrunk(cmd, workdir)
 	for _, src := range unwrapShellSources(cmd) {
 		for _, seg := range tokenizeSegments(src) {
 			if argv := gitArgv(seg); argv != nil {
-				if law, ok := g.inspectGit(argv); ok {
+				if law, ok := g.inspectGitArgs(argv, false, sharedTrunk); ok {
 					return law, true
 				}
 				continue
@@ -598,7 +601,7 @@ func (g *GitGate) classify(cmd string) (string, bool) {
 			// its operands supplied by a pipe. Same rules, plus the provenance bit that
 			// makes an unreadable push argv fail closed.
 			if argv := gitArgvViaXargs(seg); argv != nil {
-				if law, ok := g.inspectGitArgs(argv, true); ok {
+				if law, ok := g.inspectGitArgs(argv, true, sharedTrunk); ok {
 					return law, true
 				}
 			}
@@ -611,12 +614,14 @@ func (g *GitGate) classify(cmd string) (string, bool) {
 // program word): it skips the value-bearing global options to locate the
 // subcommand, catches a `-c core.hooksPath=...` skip-hooks override along the way,
 // then matches the subcommand's flags against the hazard table.
-func (g *GitGate) inspectGit(args []string) (string, bool) { return g.inspectGitArgs(args, false) }
+func (g *GitGate) inspectGit(args []string) (string, bool) {
+	return g.inspectGitArgs(args, false, true)
+}
 
 // inspectGitArgs is inspectGit with the provenance of the argv: viaXargs is true when
 // the git call was found behind an `xargs` (see gitArgvViaXargs), meaning its OPERANDS
 // arrive on stdin and are not in the argv the gate can read.
-func (g *GitGate) inspectGitArgs(args []string, viaXargs bool) (string, bool) {
+func (g *GitGate) inspectGitArgs(args []string, viaXargs, sharedTrunk bool) (string, bool) {
 	i, law, refused := inspectGitGlobalArgs(args)
 	if refused {
 		return law, true
@@ -627,52 +632,32 @@ func (g *GitGate) inspectGitArgs(args []string, viaXargs bool) (string, bool) {
 	sub := args[i]
 	rest := args[i+1:]
 
-	// A rebase that ADVANCES history stays categorically refused on the shared
-	// trunk. The rebase STATE-CONTROL forms are not that act and no longer ride the
-	// same refusal: `--abort` restores the pre-rebase HEAD and working tree (it is
-	// the UNDO), `--quit` drops the rebase state without moving history further, and
-	// `--show-current-patch` only reads. Refusing those made the law self-refuting —
-	// a checkout that is ALREADY mid-rebase (started by a human, by another tool, or
-	// by a `pull.rebase=true` config, none of which this argv-only rung can see) then
-	// had no sanctioned exit, so the tree stayed parked in a conflicted detached-HEAD
-	// state that fails every peer's commit in the shared checkout. That is the very
-	// outcome the law exists to prevent, reached by refusing the repair — the
-	// self-refuting-remedy loop this file already warns about for --autostash
-	// (docs/notes/CONFIRM-GATE-DEADLOCK-2026-07-04.md). `--continue` and `--skip`
-	// keep applying commits, so they keep advancing the rewrite and stay refused;
-	// because `--abort` is always available as the safe exit, nothing is trapped.
-	if sub == "rebase" && !rebaseStateControlOnly(rest) {
+	if sharedTrunk && sub == "rebase" && !rebaseStateControlOnly(rest) {
 		return neverAmendSharedLaw + " rebase refused: merge the trunk in place instead. If a rebase is ALREADY in progress, `git rebase --abort` (restore the pre-rebase HEAD and working tree) is allowed and is the sanctioned exit.", true
 	}
 
-	// The refspec spellings of force-push and remote-delete (see the law consts):
-	// a push OPERAND starting with `+` forces the ref; one starting with `:`
-	// (empty src, non-empty dst) deletes it. Flags are skipped — the hazard table
-	// below owns them — and only `push` operands are hazardous refspecs.
 	if sub == "push" {
-		// FAIL CLOSED. Every other rule on this path decides from the argv; an
-		// xargs-fed push has no argv to decide from — its refspecs, including the
-		// deletions, are on a pipe. The gate therefore cannot show that the act is
-		// bounded, and "cannot show it is bounded" on a mass-delete-capable path must
-		// resolve to REFUSE, not to admit-with-a-warning: the 2026-07-22 converge was
-		// exactly an unattributed deletion set, and admitting it a second time because
-		// the evidence is missing would make the gate's silence mean consent.
 		if viaXargs {
-			return xargsPushLaw, true
+			if sharedTrunk {
+				return xargsPushLaw, true
+			}
+			return "unattributable-push refused: a `git push` fed by `xargs` takes its refspecs from a pipe so the remote refs cannot be bounded. Push explicit refspecs instead.", true
 		}
-		// A converge spelled longhand — many `:ref` operands, or many refs after
-		// --delete — is the SAME act as --prune, so it is judged by its scale before
-		// the singular per-ref laws get to speak (both outcomes deny; this only picks
-		// the law and the remedy).
 		if n := countRemoteRefDeletes(rest); n >= massRemoteRefDeleteThreshold {
-			return massRemoteRefDeleteLaw(n), true
+			if sharedTrunk {
+				return massRemoteRefDeleteLaw(n), true
+			}
+			return fmt.Sprintf("mass-remote-ref-delete refused: this push names %d remote refs for deletion in one command (threshold %d). Delete explicit refs one at a time.", n, massRemoteRefDeleteThreshold), true
 		}
 		for _, t := range rest {
 			if strings.HasPrefix(t, "-") {
 				continue
 			}
 			if strings.HasPrefix(t, "+") && len(t) > 1 {
-				return pushForceRefspecLaw, true
+				if sharedTrunk {
+					return pushForceRefspecLaw, true
+				}
+				return universalForcePushRefspecLaw, true
 			}
 			if strings.HasPrefix(t, ":") && len(t) > 1 {
 				return pushDeleteRefspecLaw, true
@@ -680,8 +665,7 @@ func (g *GitGate) inspectGitArgs(args []string, viaXargs bool) (string, bool) {
 		}
 	}
 
-	// `git add .` / `git add -- .` stages the whole tree regardless of flag order.
-	if sub == "add" {
+	if sharedTrunk && sub == "add" {
 		for _, t := range rest {
 			if t == "." {
 				return dotAddLaw, true
@@ -689,19 +673,10 @@ func (g *GitGate) inspectGitArgs(args []string, viaXargs bool) (string, bool) {
 		}
 	}
 
-	// A whole-tree stash CREATE (bare `git stash`, or `git stash push`/`save`
-	// with no pathspec) sweeps every dirty file, incl. a peer's WIP. Only the
-	// stash CREATE forms are hazardous — list/show/pop/apply/drop/branch/clear
-	// inspect or unwind an existing stash and never snapshot the tree. A `--`
-	// (or a trailing pathspec) scopes the snapshot to the agent's own files, so
-	// that form is allowed.
-	if sub == "stash" && isUnscopedStashCreate(rest) {
+	if sharedTrunk && sub == "stash" && isUnscopedStashCreate(rest) {
 		return unscopedStashLaw, true
 	}
 
-	// `git checkout .` / `git restore .` discards the WHOLE working tree (the `.`
-	// operand may follow a `--`), the same shape as `git add .`. A specific-path
-	// revert (`git checkout -- <file>`) is left alone — only `.` fires.
 	if sub == "checkout" || sub == "restore" {
 		for _, t := range rest {
 			if t == "." {
@@ -710,29 +685,21 @@ func (g *GitGate) inspectGitArgs(args []string, viaXargs bool) (string, bool) {
 		}
 	}
 
-	// `git worktree add ...` opens a new worktree — the OFF_TRUNK escape (AGENTS.md).
-	// Other worktree subcommands (list/remove/prune/move/lock) do not open one.
-	if sub == "worktree" && len(rest) > 0 && rest[0] == "add" {
+	if sharedTrunk && sub == "worktree" && len(rest) > 0 && rest[0] == "add" {
 		return offTrunkBranchLaw, true
 	}
 
-	// `git filter-branch` / `git filter-repo` rewrite the whole shared history.
 	if sub == "filter-branch" || sub == "filter-repo" {
 		return historyRewriteLaw, true
 	}
 
-	// Persistent `git config` writes that disable a guard: `core.hooksPath` (relocates
-	// the hooks dir) and `commit.gpgsign false` (turns signing off) — the durable
-	// siblings of `git -c core.hooksPath=` and `commit --no-gpg-sign`. Refuse the SET
-	// form only; a read (--get*/--list/-l), an --unset (restores the default), and
-	// setting gpgsign back ON all fall through to defer.
 	if sub == "config" {
 		if law, refused := inspectGitConfig(rest); refused {
 			return law, true
 		}
 	}
 
-	return g.inspectGitRuleFlags(sub, rest)
+	return g.inspectGitRuleFlags(sub, rest, sharedTrunk)
 }
 
 func inspectGitGlobalArgs(args []string) (int, string, bool) {
@@ -819,25 +786,156 @@ func inspectGitConfig(rest []string) (string, bool) {
 	return "", false
 }
 
-func (g *GitGate) inspectGitRuleFlags(sub string, rest []string) (string, bool) {
-	for _, t := range rest {
-		if t == "--" {
-			break // end of options; the remainder are pathspecs/operands, not flags
+func (g *GitGate) inspectGitRuleFlags(sub string, rest []string, sharedTrunk bool) (string, bool) {
+	matchRules := func(rules []hazard) (string, bool) {
+		for _, t := range rest {
+			if t == "--" {
+				break // end of options; the remainder are pathspecs/operands, not flags
+			}
+			for k := range rules {
+				h := &rules[k]
+				if h.sub != sub {
+					continue
+				}
+				if h.long != "" && (t == h.long || strings.HasPrefix(t, h.long+"=")) {
+					return h.law, true
+				}
+				if h.short != 0 && isShortCluster(t) && clusterHas(t, h.short) {
+					return h.law, true
+				}
+			}
 		}
-		for k := range g.rules {
-			h := &g.rules[k]
-			if h.sub != sub {
-				continue
+		return "", false
+	}
+	if sharedTrunk {
+		if law, ok := matchRules(g.sharedRules); ok {
+			return law, true
+		}
+	}
+	return matchRules(g.rules)
+}
+
+func (g *GitGate) isSharedTrunk(cmd, workdir string) bool {
+	switch strings.ToLower(strings.TrimSpace(string(g.profile))) {
+	case string(ProfileSharedTrunk), "shared_trunk":
+		return true
+	case string(ProfileUniversal), string(ProfileExternal), "default":
+		return false
+	}
+	if env := strings.ToLower(strings.TrimSpace(os.Getenv(ProfileEnv))); env != "" {
+		switch env {
+		case string(ProfileSharedTrunk), "shared_trunk":
+			return true
+		case string(ProfileUniversal), string(ProfileExternal), "default":
+			return false
+		}
+	}
+	if dir := extractTargetDir(cmd, workdir); dir != "" {
+		return hasSharedTrunkMarker(dir)
+	}
+	if cwd, err := os.Getwd(); err == nil {
+		return hasSharedTrunkMarker(cwd)
+	}
+	return false
+}
+
+func shellCommandAndWorkdir(ctx context.Context, c *abi.ToolCall) (string, string) {
+	b := refBytes(ctx, c.Args)
+	if len(b) == 0 {
+		return "", ""
+	}
+	var m map[string]any
+	if json.Unmarshal(b, &m) != nil {
+		return "", ""
+	}
+	var cmd string
+	if s, ok := m["command"].(string); ok {
+		cmd = s
+	} else if s, ok := m["cmd"].(string); ok {
+		cmd = s
+	}
+	var workdir string
+	if s, ok := m["workdir"].(string); ok {
+		workdir = strings.TrimSpace(s)
+	} else if s, ok := m["cwd"].(string); ok {
+		workdir = strings.TrimSpace(s)
+	}
+	return cmd, workdir
+}
+
+func extractTargetDir(cmd, workdir string) string {
+	cwd, _ := os.Getwd()
+	resolve := func(dir string) string {
+		dir = strings.TrimSpace(dir)
+		if dir == "" {
+			return ""
+		}
+		if !filepath.IsAbs(dir) && cwd != "" {
+			dir = filepath.Join(cwd, dir)
+		}
+		dir = filepath.Clean(dir)
+		if info, err := os.Stat(dir); err == nil && info.IsDir() {
+			return dir
+		}
+		return ""
+	}
+	if workdir != "" {
+		if resolved := resolve(workdir); resolved != "" {
+			return resolved
+		}
+	}
+	for _, src := range unwrapShellSources(cmd) {
+		for _, seg := range tokenizeSegments(src) {
+			if argv := gitArgv(seg); argv != nil {
+				for i := 0; i < len(argv); i++ {
+					a := argv[i]
+					if !strings.HasPrefix(a, "-") {
+						break
+					}
+					if a == "-C" && i+1 < len(argv) {
+						if resolved := resolve(argv[i+1]); resolved != "" {
+							return resolved
+						}
+						i++
+						continue
+					}
+					if a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" || a == "--exec-path" {
+						i++
+					}
+				}
 			}
-			if h.long != "" && (t == h.long || strings.HasPrefix(t, h.long+"=")) {
-				return h.law, true
-			}
-			if h.short != 0 && isShortCluster(t) && clusterHas(t, h.short) {
-				return h.law, true
+			i := skipEnvPrefix(seg)
+			if i+1 < len(seg) && programBasename(seg[i]) == "cd" {
+				if resolved := resolve(seg[i+1]); resolved != "" {
+					return resolved
+				}
 			}
 		}
 	}
-	return "", false
+	return ""
+}
+
+func hasSharedTrunkMarker(startDir string) bool {
+	cur := filepath.Clean(strings.TrimSpace(startDir))
+	if cur == "" {
+		return false
+	}
+	for {
+		if _, err := os.Stat(filepath.Join(cur, "dos.toml")); err == nil {
+			return true
+		}
+		if _, err := os.Stat(filepath.Join(cur, ".fak")); err == nil {
+			return true
+		}
+		if _, err := os.Stat(filepath.Join(cur, ".git")); err == nil {
+			return false
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
 }
 
 // isUnscopedStashCreate reports whether the args AFTER `git stash` describe a
