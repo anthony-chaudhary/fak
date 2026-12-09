@@ -12,6 +12,8 @@ const (
 	// serveEnvelopeMinChunk is the lowest prefill chunk rung used for
 	// step-down under VRAM pressure and for LongCtxC1Threshold sizing.
 	serveEnvelopeMinChunk = 128
+
+	serveEnvelopeLargeVRAMBytes = int64(192) << 30
 )
 
 // ModelMemoryBudget abstracts model-specific VRAM and KV-cache byte accounting
@@ -44,6 +46,7 @@ type ServeEnvelopeConstraints struct {
 	MinCtx                 int
 	AutoCtxCeiling         int
 	ResidentCtxFitMax      int
+	LargeVRAMCtxFitMax     int
 	HardMaxCtx             int
 	MaxBatch               int
 	PrefillChunkBase       int
@@ -79,6 +82,7 @@ type ServeCaps struct {
 	NVFP4Ready       bool
 	NVFP4KLQualified bool
 	SpecActive       bool
+	TotalVRAMBytes   int64
 }
 
 // ServeOverrides carries explicit CLI flag and env overrides that act as hard
@@ -183,6 +187,10 @@ func resolveServeEnvelopeMaxCtx(budget ModelMemoryBudget, c ServeEnvelopeConstra
 	ceiling := c.AutoCtxCeiling
 	if kvDtype != ServeKVF32 {
 		ceiling = c.ResidentCtxFitMax
+		if (kvDtype == ServeKVFP8 || kvDtype == ServeKVNVFP4) && c.LargeVRAMCtxFitMax > ceiling &&
+			(caps.TotalVRAMBytes >= serveEnvelopeLargeVRAMBytes || freeBytes >= serveEnvelopeLargeVRAMBytes) {
+			ceiling = c.LargeVRAMCtxFitMax
+		}
 	}
 	if c.HardMaxCtx > 0 && ceiling > c.HardMaxCtx {
 		ceiling = c.HardMaxCtx

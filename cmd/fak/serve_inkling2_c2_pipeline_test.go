@@ -204,4 +204,8 @@ func TestServeInkling2BatchSpecWiringAndStats(t *testing.T) {
 	if stats.Verifies != 10 || stats.Drafted != 40 || stats.Accepted != 32 {
 		t.Fatalf("BatchSpecStats=%+v, want verifies=10 drafted=40 accepted=32", stats)
 	}
+	spec := &ggufload.Inkling2ServeSpec{}
+	if e.setServeSpec(spec) {
+		t.Fatal("inactive spec must not wire")
+	}
 }

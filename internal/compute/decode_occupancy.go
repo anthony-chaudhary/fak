@@ -49,6 +49,8 @@ const (
 	SM90
 	// SM100 is GB100 / B200 (CC 10.0) — Blackwell, the shortlist's real target (tmem, nvfp4, CLC).
 	SM100
+	// SM103 is GB300 / B300 (CC 10.3) — Blackwell Ultra, 288 GiB HBM3e [MODELED].
+	SM103
 	// SM89 is CC 8.9 (Ada Lovelace) — the per-SM thread/warp/block/shared ceilings below SM80's.
 	SM89
 	// SM120 is CC 12.x — per-SM ceilings identical to SM89's in the vendor table.
@@ -91,6 +93,9 @@ var nvArches = []NVArch{
 		MaxBlocksPerSM: 32, SmemPerSM: 228 * 1024, WarpSize: 32, RegAllocUnit: 256,
 		WarpAllocGranularity: 4, SmemAllocUnit: 128, Source: nvSourceLimits},
 	{Cap: SM100, Label: "sm_100", RegsPerSM: 65536, MaxThreadsPerSM: 2048, MaxWarpsPerSM: 64,
+		MaxBlocksPerSM: 32, SmemPerSM: 228 * 1024, WarpSize: 32, RegAllocUnit: 256,
+		WarpAllocGranularity: 4, SmemAllocUnit: 128, Source: nvSourceLimits},
+	{Cap: SM103, Label: "sm_103", RegsPerSM: 65536, MaxThreadsPerSM: 2048, MaxWarpsPerSM: 64,
 		MaxBlocksPerSM: 32, SmemPerSM: 228 * 1024, WarpSize: 32, RegAllocUnit: 256,
 		WarpAllocGranularity: 4, SmemAllocUnit: 128, Source: nvSourceLimits},
 	{Cap: SM89, Label: "sm_89", RegsPerSM: 65536, MaxThreadsPerSM: 1536, MaxWarpsPerSM: 48,

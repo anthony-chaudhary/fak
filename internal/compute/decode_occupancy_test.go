@@ -32,11 +32,14 @@ func TestNVArchTable(t *testing.T) {
 		t.Errorf("sm_80 SmemPerSM = %d, want 164 KiB", a.SmemPerSM)
 	}
 	// sm_90/sm_100 grew shared memory to 228 KiB; the per-SM ISA ceilings are otherwise identical.
-	for _, cap := range []NVCompute{SM90, SM100} {
+	for _, cap := range []NVCompute{SM90, SM100, SM103} {
 		g, ok := LookupNVArch(cap)
 		if !ok || g.SmemPerSM != 228*1024 {
 			t.Errorf("%v SmemPerSM wrong: %+v (ok=%v)", cap, g, ok)
 		}
+	}
+	if g, ok := LookupNVArch(SM103); !ok || g.Label != "sm_103" {
+		t.Errorf("SM103 label wrong: %+v (ok=%v)", g, ok)
 	}
 	// sm_89 and sm_120 share the smaller per-SM thread/warp/block ceilings and 100 KiB shared memory.
 	for _, cap := range []NVCompute{SM89, SM120} {
@@ -61,8 +64,8 @@ func TestNVArchTable(t *testing.T) {
 	if _, ok := LookupNVArch(NVUnknown); ok {
 		t.Error("NVUnknown must not resolve to an arch")
 	}
-	if n := len(KnownNVArches()); n != 5 {
-		t.Errorf("KnownNVArches len = %d, want 5", n)
+	if n := len(KnownNVArches()); n != 6 {
+		t.Errorf("KnownNVArches len = %d, want 6", n)
 	}
 }
 

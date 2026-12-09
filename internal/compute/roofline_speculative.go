@@ -26,7 +26,7 @@ type HardwareProfile struct {
 }
 
 // BaselineHardwareProfile returns a standard hardware configuration by known canonical name.
-// Supported keys: "l4", "a100", "m3_max", "h100".
+// Supported keys: "l4", "a100", "m3_max", "h100", "b300", "sm_103".
 // Name matching is case-insensitive and tolerant of hyphens/underscores.
 func BaselineHardwareProfile(name string) HardwareProfile {
 	p, _ := LookupHardwareProfile(name)
@@ -82,6 +82,17 @@ func LookupHardwareProfile(name string) (HardwareProfile, bool) {
 			PeakComputeTFLOPs:      989.0,  // FP16/BF16 dense tensor cores
 			MemoryCapacityBytes:    80 * (1 << 30),
 			OverheadLatencySec:     8e-6, // 8 microseconds launch overhead
+		}, true
+
+	case "b300", "nvidia_b300", "b300_288gb", "b300_sxm_288gb", "sm_103":
+		return HardwareProfile{
+			Name:                   "NVIDIA B300-288GB [MODELED]",
+			Arch:                   "blackwell",
+			PeakMemoryBandwidthGBs: 8000.0,
+			EffectiveBandwidthGBs:  6400.0,
+			PeakComputeTFLOPs:      2250.0,
+			MemoryCapacityBytes:    288 * (1 << 30),
+			OverheadLatencySec:     6e-6,
 		}, true
 
 	default:

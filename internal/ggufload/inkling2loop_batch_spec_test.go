@@ -490,6 +490,12 @@ func TestInkling2BatchSpecParity(t *testing.T) {
 		if got := inkling2BatchSpecDepthFrom(env(map[string]string{"FAK_INKLING2_SPEC": "5"}), nil, false); got != 0 {
 			t.Fatalf("bare FAK_INKLING2_SPEC=5 without neural draft = %d, want 0", got)
 		}
+		if got := inkling2BatchSpecDepthFrom(env(map[string]string{"FAK_INKLING2_SPEC": "4"}), dsparkSpec, false); got != 5 {
+			t.Fatalf("explicit FAK_INKLING2_SPEC=4 with dspark serveSpec = %d, want 5", got)
+		}
+		if got := inkling2BatchSpecDepthFrom(env(map[string]string{"FAK_INKLING2_SPEC": "4", inkling2BatchSpecEnv: "0"}), dsparkSpec, false); got != 0 {
+			t.Fatalf("explicit BATCH_SPEC=0 overrides FAK_INKLING2_SPEC=4 = %d, want 0", got)
+		}
 		if got := inkling2BatchSpecDepthFrom(env(nil), nil, false); got != 0 {
 			t.Fatalf("unset without serveSpec = %d, want 0", got)
 		}

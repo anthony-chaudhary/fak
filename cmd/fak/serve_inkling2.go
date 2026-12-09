@@ -939,6 +939,7 @@ func newServeInkling2GeneratorWithContext(m *ggufload.Inkling2LoopModel, be comp
 	batchEng.specActive = spec.Active()
 	batchEng.checkpointUnavailable = scalar.checkpointUnavailableCount
 	if spec.Active() {
+		batchEng.setServeSpec(spec)
 		batchEng.scalarDropSlots = scalar.dropCachedSlots
 	}
 	contended := ""

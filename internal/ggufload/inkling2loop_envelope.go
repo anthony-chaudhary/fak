@@ -75,6 +75,7 @@ func (b inkling2MemoryBudget) EnvelopeConstraints(backendName string) ServeEnvel
 		MinCtx:                 Inkling2ResidentCtxMin,
 		AutoCtxCeiling:         Inkling2AutoCtxCeiling,
 		ResidentCtxFitMax:      Inkling2ResidentCtxFitMax,
+		LargeVRAMCtxFitMax:     524288,
 		HardMaxCtx:             inkling2ResidentHardMax(backendName),
 		MaxBatch:               Inkling2LoopMaxBatch,
 		PrefillChunkBase:       inkling2PrefillChunkBase,
@@ -134,11 +135,14 @@ func Inkling2ServeCapsFromBackend(m *Inkling2LoopModel, be compute.Backend, look
 	if be != nil {
 		caps.BackendName = be.Name()
 	}
-	if m != nil && inkling2SpecDepthFor(m) > 0 {
+	if m != nil && inkling2SpecDepthForFrom(m, lookup) > 0 {
 		caps.SpecActive = true
 	}
 	if be == nil {
 		return caps
+	}
+	if total, _, known := compute.DeviceMemoryInfo(be); known && total > 0 {
+		caps.TotalVRAMBytes = total
 	}
 	if _, ok := be.(compute.Inkling2PrefillDevice); ok {
 		caps.BatchEligible = Inkling2LoopBatchEligible(m, be)

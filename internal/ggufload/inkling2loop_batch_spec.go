@@ -534,6 +534,9 @@ func inkling2BatchSpecDepthFrom(lookup func(string) (string, bool), serveSpec *I
 			return 0
 		}
 	}
+	if serveSpec != nil && serveSpec.Active() && serveSpec.dspark != nil && inkling2SpecExplicit(lookup) && inkling2SpecDepthFrom(lookup) > 0 {
+		return min(serveSpec.Depth(), inkling2SpecMaxDraft)
+	}
 	if hasCustomDrafter {
 		return 4
 	}

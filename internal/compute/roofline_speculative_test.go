@@ -24,6 +24,8 @@ func TestBaselineHardwareProfiles(t *testing.T) {
 		{"m3max", "Apple M3 Max", 400.0, 30.0, 64 * (1 << 30)},
 		{"h100", "NVIDIA H100-SXM5-80GB", 3300.0, 900.0, 80 * (1 << 30)},
 		{"H100", "NVIDIA H100-SXM5-80GB", 3300.0, 900.0, 80 * (1 << 30)},
+		{"b300", "NVIDIA B300-288GB [MODELED]", 8000.0, 2000.0, 288 * (1 << 30)},
+		{"sm_103", "NVIDIA B300-288GB [MODELED]", 8000.0, 2000.0, 288 * (1 << 30)},
 	}
 
 	for _, tc := range profiles {
