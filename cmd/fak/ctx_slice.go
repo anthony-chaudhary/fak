@@ -5,10 +5,12 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/ctxmmu"
 	"github.com/anthony-chaudhary/fak/internal/interspersedflags"
+	"github.com/anthony-chaudhary/fak/internal/mddoc"
 )
 
 const defaultCtxSliceMaxLines = 150
@@ -66,10 +68,25 @@ func runCtxSlice(stdout, stderr io.Writer, args []string) int {
 		return 1
 	}
 
-	out, err := ctxmmu.SliceGoSymbol(src, *symbol)
-	if err != nil {
-		fmt.Fprintf(stderr, "fak ctx slice: %v\n", err)
-		return 1
+	var out []byte
+	ext := filepath.Ext(*filePath)
+	if strings.EqualFold(ext, ".md") || strings.EqualFold(ext, ".markdown") {
+		slice, sliceErr := mddoc.ExtractSection(src, *symbol, true)
+		if sliceErr != nil {
+			fmt.Fprintf(stderr, "fak ctx slice: %v\n", sliceErr)
+			return 1
+		}
+		content := slice.Content
+		if content != "" && !strings.HasSuffix(content, "\n") {
+			content += "\n"
+		}
+		out = []byte(content)
+	} else {
+		out, err = ctxmmu.SliceGoSymbol(src, *symbol)
+		if err != nil {
+			fmt.Fprintf(stderr, "fak ctx slice: %v\n", err)
+			return 1
+		}
 	}
 
 	bounded := boundSliceLines(string(out), *maxLines)

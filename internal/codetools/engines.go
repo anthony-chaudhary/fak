@@ -2,9 +2,11 @@ package codetools
 
 import (
 	"context"
+	"fmt"
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/mddoc"
 )
 
 // engines.go — the filesystem read engine.
@@ -85,18 +87,79 @@ func (t *Toolset) read(ctx context.Context, body []byte) ([]byte, bool) {
 		}
 		return r.JSON(), true
 	}
+	if a.Outline {
+		sections := mddoc.ParseOutline(obs.Content)
+		formatted := mddoc.FormatOutline(sections, len(obs.Content))
+		return okJSON(map[string]any{
+			"file_path":   res.Rel,
+			"content":     formatted,
+			"bytes":       len(formatted),
+			"total_bytes": len(obs.Content),
+			"sections":    len(sections),
+			"version":     obs.Version,
+		}), false
+	}
+	if a.Section != "" {
+		slice, err := mddoc.ExtractSection(obs.Content, a.Section, a.LineNumbers)
+		if err != nil {
+			return refuse(CodeEditConflict, err.Error()).JSON(), true
+		}
+		return okJSON(map[string]any{
+			"file_path":    res.Rel,
+			"content":      slice.Content,
+			"section_path": slice.Section.Path,
+			"start_line":   slice.Section.StartLine,
+			"end_line":     slice.Section.EndLine,
+			"bytes":        len(slice.Content),
+			"version":      obs.Version,
+		}), false
+	}
 	content := string(obs.Content)
 	truncated := obs.Truncated
 	if a.Offset > 0 || a.Limit > 0 {
 		content, truncated = window(content, a.Offset, a.Limit, truncated)
 	}
-	return okJSON(map[string]any{
+	if a.LineNumbers {
+		startLine := 1
+		if a.Offset > 0 {
+			startLine = a.Offset
+		}
+		content = addLineNumbers(content, startLine)
+	}
+	resp := map[string]any{
 		"file_path": res.Rel,
 		"content":   content,
 		"bytes":     len(content),
 		"truncated": truncated,
 		"version":   obs.Version,
-	}), false
+	}
+	if a.Offset == 0 && a.Limit == 0 && !a.Outline && a.Section == "" && isMarkdownPath(res.Rel) && len(obs.Content) > 16384 {
+		resp["doc_hint"] = "Large markdown file; use Read(outline=true) then Read(section=...) and Edit(section=...) to save context."
+	}
+	return okJSON(resp), false
+}
+
+func addLineNumbers(content string, startLine int) string {
+	if content == "" {
+		return ""
+	}
+	if startLine < 1 {
+		startLine = 1
+	}
+	hasTrailingNL := strings.HasSuffix(content, "\n")
+	trimmed := strings.TrimSuffix(content, "\n")
+	lines := strings.Split(trimmed, "\n")
+	var b strings.Builder
+	for i, line := range lines {
+		if i > 0 {
+			b.WriteByte('\n')
+		}
+		fmt.Fprintf(&b, "L%d: %s", startLine+i, line)
+	}
+	if hasTrailingNL {
+		b.WriteByte('\n')
+	}
+	return b.String()
 }
 
 func (t *Toolset) readBatch(ctx context.Context, a ReadArgs) ([]byte, bool) {

@@ -103,6 +103,34 @@ func (s *Service) Run(n int) int {
 	})
 }
 
+func TestCtxSliceMarkdown(t *testing.T) {
+	dir := t.TempDir()
+	mdFile := filepath.Join(dir, "cli-reference.md")
+	src := "# CLI Reference\n\n## fak serve\n\nStarts inference.\n\n## fak guard\n\nGuards tools.\n"
+	if err := os.WriteFile(mdFile, []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runCtx(&stdout, &stderr, []string{"slice", "--file", mdFile, "--symbol", "fak serve"})
+	if code != 0 {
+		t.Fatalf("runCtx exit=%d stderr=%q", code, stderr.String())
+	}
+	out := stdout.String()
+	if !strings.Contains(out, "L3: ## fak serve") || !strings.Contains(out, "L5: Starts inference.") {
+		t.Errorf("unexpected markdown slice:\n%s", out)
+	}
+	if strings.Contains(out, "fak guard") {
+		t.Errorf("markdown slice leaked next section:\n%s", out)
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := runCtx(&stdout, &stderr, []string{"slice", "--file", mdFile, "--symbol", "missing"}); code != 1 {
+		t.Fatalf("missing markdown section exit=%d, want 1", code)
+	}
+}
+
 func TestValidateCompressesBuildErrorsByDefaultAndSupportsRawErrors(t *testing.T) {
 	root := t.TempDir()
 	runGit := func(args ...string) {

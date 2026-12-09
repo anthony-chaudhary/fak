@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
+	"github.com/anthony-chaudhary/fak/internal/mddoc"
 	"github.com/anthony-chaudhary/fak/internal/strmatch"
 )
 
@@ -155,6 +156,7 @@ func (t *Toolset) writeLocked(ctx context.Context, a WriteArgs, target mutationT
 		return r.JSON(), true
 	}
 	warnings := append(goSourceWarnings(fresh.Rel, []byte(a.Content)), commentHygieneWarnings(fresh.Rel, []byte(a.Content))...)
+	warnings = append(warnings, markdownWarnings(fresh.Rel, []byte(a.Content), t.root)...)
 	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(a.Content), Version: after.Version, Warnings: warnings}), false
 }
 
@@ -214,6 +216,36 @@ func (t *Toolset) editLocked(ctx context.Context, a EditArgs, target mutationTar
 		return staleVersion("Edit target changed since it was read")
 	}
 	b := observed.Content
+	if a.Section != "" {
+		op := mddoc.EditOp(a.SectionOp)
+		if op == "" {
+			op = mddoc.OpReplace
+		}
+		next, _, err := mddoc.ApplySectionEdit(b, a.Section, op, a.NewString)
+		if err != nil {
+			return refuse(CodeEditConflict, err.Error()).JSON(), true
+		}
+		if int64(len(next)) > t.limits.MaxWriteBytes {
+			return refuse(CodeTooLarge, "Edit result exceeds byte bound").JSON(), true
+		}
+		if r := canceled(ctx); r != nil {
+			return r.JSON(), true
+		}
+		return t.finishEdit(ctx, a, target, info, observed, next, 1)
+	}
+	if a.StartLine > 0 {
+		next, err := mddoc.ApplyLineRangeEdit(b, a.StartLine, a.EndLine, a.NewString)
+		if err != nil {
+			return refuse(CodeEditConflict, err.Error()).JSON(), true
+		}
+		if int64(len(next)) > t.limits.MaxWriteBytes {
+			return refuse(CodeTooLarge, "Edit result exceeds byte bound").JSON(), true
+		}
+		if r := canceled(ctx); r != nil {
+			return r.JSON(), true
+		}
+		return t.finishEdit(ctx, a, target, info, observed, next, 1)
+	}
 	oldBytes := []byte(a.OldString)
 	newBytes := []byte(a.NewString)
 	n := bytes.Count(b, oldBytes)
@@ -317,6 +349,7 @@ func (t *Toolset) finishEdit(ctx context.Context, a EditArgs, target mutationTar
 		return r.JSON(), true
 	}
 	warnings := append(goSourceWarnings(fresh.Rel, next), commentHygieneWarnings(fresh.Rel, addedEditLines(a.OldString, a.NewString))...)
+	warnings = append(warnings, markdownWarnings(fresh.Rel, next, t.root)...)
 	return okJSON(mutationResult{Path: fresh.Rel, Bytes: len(next), Replacements: repCount, Version: after.Version, Warnings: warnings}), false
 }
 

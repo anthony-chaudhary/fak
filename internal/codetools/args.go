@@ -40,10 +40,13 @@ const (
 const maxBatchReadFiles = 16
 
 type ReadArgs struct {
-	FilePath  string   `json:"file_path,omitempty"`
-	FilePaths []string `json:"file_paths,omitempty"`
-	Offset    int      `json:"offset,omitempty"`
-	Limit     int      `json:"limit,omitempty"`
+	FilePath    string   `json:"file_path,omitempty"`
+	FilePaths   []string `json:"file_paths,omitempty"`
+	Offset      int      `json:"offset,omitempty"`
+	Limit       int      `json:"limit,omitempty"`
+	Outline     bool     `json:"outline,omitempty"`
+	Section     string   `json:"section,omitempty"`
+	LineNumbers bool     `json:"line_numbers,omitempty"`
 }
 
 func (a ReadArgs) Validate() *Refusal {
@@ -65,6 +68,15 @@ func (a ReadArgs) Validate() *Refusal {
 	}
 	if a.Offset < 0 || a.Limit < 0 {
 		return refuse(CodeMalformed, "Read: offset and limit must be >= 0")
+	}
+	if a.Outline && a.Section != "" {
+		return refuse(CodeMalformed, "Read: pass either outline or section, not both")
+	}
+	if a.Outline && hasBatch {
+		return refuse(CodeMalformed, "Read: outline is not supported with file_paths")
+	}
+	if a.Section != "" && hasBatch {
+		return refuse(CodeMalformed, "Read: section is not supported with file_paths")
 	}
 	return nil
 }
@@ -105,18 +117,43 @@ func (a WriteArgs) Validate() *Refusal {
 // match; ReplaceAll requires at least one and replaces every match.
 type EditArgs struct {
 	FilePath        string `json:"file_path"`
-	OldString       string `json:"old_string"`
-	NewString       string `json:"new_string"`
+	OldString       string `json:"old_string,omitempty"`
+	NewString       string `json:"new_string,omitempty"`
 	ReplaceAll      bool   `json:"replace_all,omitempty"`
 	ExpectedVersion string `json:"expected_version"`
+	Section         string `json:"section,omitempty"`
+	SectionOp       string `json:"section_op,omitempty"`
+	StartLine       int    `json:"start_line,omitempty"`
+	EndLine         int    `json:"end_line,omitempty"`
 }
 
 func (a EditArgs) Validate() *Refusal {
 	if strings.TrimSpace(a.FilePath) == "" {
 		return refuse(CodeMalformed, "Edit: missing required field: file_path")
 	}
-	if a.OldString == "" {
-		return refuse(CodeMalformed, "Edit: old_string must not be empty")
+	switch {
+	case a.OldString != "":
+		if a.Section != "" || a.SectionOp != "" || a.StartLine != 0 || a.EndLine != 0 {
+			return refuse(CodeMalformed, "Edit: old_string cannot be combined with section, section_op, start_line, or end_line")
+		}
+	case a.Section != "":
+		if a.StartLine != 0 || a.EndLine != 0 {
+			return refuse(CodeMalformed, "Edit: section cannot be combined with start_line or end_line")
+		}
+		switch a.SectionOp {
+		case "", "replace", "replace_body", "append", "prepend", "insert_after", "delete":
+		default:
+			return refuse(CodeMalformed, "Edit: invalid section_op")
+		}
+	case a.StartLine > 0:
+		if a.Section != "" || a.SectionOp != "" {
+			return refuse(CodeMalformed, "Edit: start_line cannot be combined with section or section_op")
+		}
+		if a.EndLine < a.StartLine {
+			return refuse(CodeMalformed, "Edit: end_line must be >= start_line")
+		}
+	default:
+		return refuse(CodeMalformed, "Edit: must specify old_string, section, or start_line > 0")
 	}
 	if a.ExpectedVersion == "" {
 		return refuse(CodeMalformed, "Edit: missing required field: expected_version; Read the file first and pass the version it returns as expected_version")
@@ -309,7 +346,10 @@ func Catalog() []ToolDef {
 				`"file_path":{"type":"string","description":"workspace-relative or absolute path inside the workspace"},` +
 				`"file_paths":{"type":"array","items":{"type":"string"},"description":"multiple workspace-relative or absolute paths to read in one call"},` +
 				`"offset":{"type":"integer","description":"1-based first line to return"},` +
-				`"limit":{"type":"integer","description":"maximum number of lines to return"}},` +
+				`"limit":{"type":"integer","description":"maximum number of lines to return"},` +
+				`"outline":{"type":"boolean","description":"return markdown heading outline"},` +
+				`"section":{"type":"string","description":"markdown section query"},` +
+				`"line_numbers":{"type":"boolean","description":"prefix lines with 1-based L<n>: numbers"}},` +
 				`"additionalProperties":false}`),
 			ReadOnly: true,
 		},
@@ -333,12 +373,12 @@ func Catalog() []ToolDef {
 		{
 			Name:        ToolEdit,
 			Description: "Atomically replace exact text in a file. After Read in the same agent run, omit expected_version so the exact observed version is bound automatically; direct calls must provide it.",
-			Parameters:  json.RawMessage(`{"type":"object","properties":{"file_path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"},"expected_version":{"type":"string","description":"opaque version returned by Read; omit after a successful same-run Read"}},"required":["file_path","old_string","new_string"],"additionalProperties":false}`),
+			Parameters:  json.RawMessage(`{"type":"object","properties":{"file_path":{"type":"string"},"old_string":{"type":"string"},"new_string":{"type":"string"},"replace_all":{"type":"boolean"},"expected_version":{"type":"string","description":"opaque version returned by Read; omit after a successful same-run Read"},"section":{"type":"string","description":"markdown section query"},"section_op":{"type":"string","enum":["replace","replace_body","append","prepend","insert_after","delete"],"description":"section edit op"},"start_line":{"type":"integer","description":"1-based start line"},"end_line":{"type":"integer","description":"1-based end line"}},"required":["file_path"],"additionalProperties":false}`),
 			ReadOnly:    false,
 		},
 		{
 			Name:        ToolBash,
-			Description: "Run a bounded command through the platform shell in a confined workspace directory.",
+			Description: "Run a bounded command through the platform shell in a confined workspace directory. Default timeout is 120s (override via timeout_ms); the OS process tree is automatically cleaned up on exit or timeout.",
 			Parameters:  json.RawMessage(`{"type":"object","properties":{"command":{"type":"string"},"cwd":{"type":"string"},"timeout_ms":{"type":"integer","minimum":0}},"required":["command"],"additionalProperties":false}`),
 			ReadOnly:    false,
 		},
