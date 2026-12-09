@@ -18,8 +18,11 @@ import (
 	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/flock"
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 	"github.com/anthony-chaudhary/fak/pkg/sysproc"
 )
+
+var userHomeDir = os.UserHomeDir
 
 // Schema identifies the canonical JSON persistence format for goal registry storage.
 const Schema = "fak-goal-registry/1"
@@ -153,6 +156,9 @@ type Store struct {
 }
 
 func (s Store) withWriteLock(fn func() error) error {
+	if strings.TrimSpace(s.Path) == "" {
+		return errors.New("goal registry path is required")
+	}
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
 	}
@@ -180,9 +186,13 @@ func DefaultPath() string {
 	if p := strings.TrimSpace(os.Getenv("FAK_GOAL_REGISTRY")); p != "" {
 		return p
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return filepath.Join(".fak", "goals.json")
+	home, err := userHomeDir()
+	if err != nil || strings.TrimSpace(home) == "" {
+		p, err := runtimestate.Join(filepath.Join(".fak", "goals.json"))
+		if err != nil {
+			return ""
+		}
+		return p
 	}
 	return filepath.Join(home, ".fak", "goals.json")
 }
@@ -190,6 +200,9 @@ func DefaultPath() string {
 // Load reads and decodes the registry contents from disk, initializing an empty state if nonexistent.
 func (s Store) Load() (Registry, error) {
 	r := Registry{Schema: Schema, Goals: []Goal{}, Bindings: []Binding{}, OutcomeEvidence: []OutcomeEvidence{}}
+	if strings.TrimSpace(s.Path) == "" {
+		return r, errors.New("goal registry path is required")
+	}
 	b, err := os.ReadFile(s.Path)
 	if errors.Is(err, os.ErrNotExist) {
 		return r, nil
@@ -605,6 +618,9 @@ func (s Store) now() time.Time {
 }
 
 func (s Store) save(r Registry) error {
+	if strings.TrimSpace(s.Path) == "" {
+		return errors.New("goal registry path is required")
+	}
 	r.Schema = Schema
 	if err := os.MkdirAll(filepath.Dir(s.Path), 0o700); err != nil {
 		return err
