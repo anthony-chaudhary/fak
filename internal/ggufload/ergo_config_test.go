@@ -2,6 +2,7 @@ package ggufload
 
 import (
 	"math"
+	"slices"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/model"
@@ -20,6 +21,7 @@ func ergoOneCardMetadata() map[string]Value {
 		p + "embedding_length":                  u(8192),
 		p + "attention.head_count":              u(64),
 		p + "attention.head_count_kv":           u(8),
+		p + "attention.value_length":            u(128),
 		p + "attention.layer_norm_rms_epsilon":  {Type: TypeFloat32, Value: float32(1e-6)},
 		p + "rope.freq_base":                    {Type: TypeFloat32, Value: float32(1e6)},
 		p + "feed_forward_length":               u(32768),
@@ -111,6 +113,23 @@ func TestErgoGGUFConfigRefusesNonSigmoidGating(t *testing.T) {
 	md["ergo.expert_gating_func"] = Value{Type: TypeUint32, Value: uint32(1)}
 	if _, err := (&File{Metadata: md}).Config(); err == nil {
 		t.Fatal("Config(ergo softmax gating) = nil error, want refusal")
+	}
+}
+
+// fak-test:runtime fast est=1ms
+func TestErgoGGUFConfigAttentionValueLength(t *testing.T) {
+	f := &File{Metadata: ergoOneCardMetadata()}
+	f.TraceKeyReads()
+	if _, err := f.Config(); err != nil {
+		t.Fatalf("Config(ergo): %v", err)
+	}
+	if !slices.Contains(f.ReadKeys(), "ergo.attention.value_length") {
+		t.Fatal("ergo.attention.value_length was not marked read during Config()")
+	}
+	md := ergoOneCardMetadata()
+	md["ergo.attention.value_length"] = Value{Type: TypeUint32, Value: uint32(64)}
+	if _, err := (&File{Metadata: md}).Config(); err == nil {
+		t.Fatal("Config(ergo mismatched value_length) = nil error, want refusal")
 	}
 }
 

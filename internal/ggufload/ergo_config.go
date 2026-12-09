@@ -29,6 +29,9 @@ func applyErgoConfig(f *File, p string, cfg *model.Config) error {
 	cfg.BlockTopology = model.SandwichNorm
 	cfg.HiddenAct = "relu2"
 	cfg.QKNorm = f.hasTensor("blk.0.attn_q_norm.weight")
+	if v, ok := f.Uint64(p + "attention.value_length"); ok && int(v) != cfg.HeadDim {
+		return fmt.Errorf("gguf: ergo %sattention.value_length=%d, want key_length=%d", p, v, cfg.HeadDim)
+	}
 
 	dense := intValueOrZero(f, p+glmKeyLeadingDenseBlocks)
 	if dense > n {
