@@ -923,9 +923,10 @@ func preTokenizeWith(text string, matchAt func(rs []rune, i int) int) []string {
 	return out
 }
 
-func isL(r rune) bool  { return unicode.IsLetter(r) }
-func isN(r rune) bool  { return unicode.IsNumber(r) }
-func isWS(r rune) bool { return unicode.IsSpace(r) }
+func isL(r rune) bool     { return unicode.IsLetter(r) }
+func isQwenL(r rune) bool { return unicode.IsLetter(r) || unicode.IsMark(r) }
+func isN(r rune) bool     { return unicode.IsNumber(r) }
+func isWS(r rune) bool    { return unicode.IsSpace(r) }
 
 // preTokenizeGLM4 implements the GLM-4 / ChatGLM4 (llama.cpp LLAMA_VOCAB_PRE_TYPE_CHATGLM4)
 // pre-tokenizer. Its regex is IDENTICAL to Qwen2's EXCEPT the number alternative: GLM-4 groups
@@ -971,11 +972,11 @@ func matchQwenAt(rs []rune, i int) int {
 	// 2. [^\r\n\p{L}\p{N}]?\p{L}+
 	{
 		j := i
-		if r != '\r' && r != '\n' && !isL(r) && !isN(r) {
+		if r != '\r' && r != '\n' && !isQwenL(r) && !isN(r) {
 			j++
 		}
 		k := j
-		for k < n && isL(rs[k]) {
+		for k < n && isQwenL(rs[k]) {
 			k++
 		}
 		if k > j {
@@ -995,7 +996,7 @@ func matchQwenAt(rs []rune, i int) int {
 			j++
 		}
 		start := j
-		for j < n && !isWS(rs[j]) && !isL(rs[j]) && !isN(rs[j]) {
+		for j < n && !isWS(rs[j]) && !isQwenL(rs[j]) && !isN(rs[j]) {
 			j++
 		}
 		if j > start {

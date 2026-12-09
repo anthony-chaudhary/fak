@@ -304,6 +304,32 @@ func isWSRune(r rune) bool {
 	return unicode.IsSpace(r)
 }
 
+func isQwenLRune(r rune) bool {
+	if r < utf8.RuneSelf {
+		return asciiClass[r]&asciiLetter != 0
+	}
+	return unicode.IsLetter(r) || unicode.IsMark(r)
+}
+
+func isQwenLByte(s string, i int) (bool, int) {
+	if b := s[i]; b < utf8.RuneSelf {
+		return asciiClass[b]&asciiLetter != 0, 1
+	}
+	r, sz := utf8.DecodeRuneInString(s[i:])
+	return unicode.IsLetter(r) || unicode.IsMark(r), sz
+}
+
+func isQwenNonSpaceAlnumByteTrack(s string, i int, invalid *bool) (bool, int) {
+	if b := s[i]; b < utf8.RuneSelf {
+		return asciiClass[b]&(asciiSpace|asciiLetter|asciiDigit) == 0, 1
+	}
+	r, sz := utf8.DecodeRuneInString(s[i:])
+	if r == utf8.RuneError && sz == 1 {
+		*invalid = true
+	}
+	return !unicode.IsSpace(r) && !unicode.IsLetter(r) && !unicode.IsMark(r) && !unicode.IsNumber(r), sz
+}
+
 func isLByte(s string, i int) (bool, int) {
 	if b := s[i]; b < utf8.RuneSelf {
 		return asciiClass[b]&asciiLetter != 0, 1
@@ -498,7 +524,7 @@ func matchQwenAtBytes(s string, i int, invalid *bool) int {
 
 	{
 		j := i
-		if r != '\r' && r != '\n' && !isLRune(r) && !isNRune(r) {
+		if r != '\r' && r != '\n' && !isQwenLRune(r) && !isNRune(r) {
 			j += sz
 		}
 		k := scanASCIILetterRun(s, j, n)
@@ -510,7 +536,7 @@ func matchQwenAtBytes(s string, i int, invalid *bool) int {
 				k = scanASCIILetterRun(s, k, n)
 				continue
 			}
-			ok, csz := isLByte(s, k)
+			ok, csz := isQwenLByte(s, k)
 			if !ok {
 				break
 			}
@@ -540,7 +566,7 @@ func matchQwenAtBytes(s string, i int, invalid *bool) int {
 				j = scanASCIINonSpaceAlnumRun(s, j, n)
 				continue
 			}
-			ok, csz := isNonSpaceAlnumByteTrack(s, j, invalid)
+			ok, csz := isQwenNonSpaceAlnumByteTrack(s, j, invalid)
 			if !ok {
 				break
 			}
