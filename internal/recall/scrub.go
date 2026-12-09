@@ -163,6 +163,7 @@ func Scrub(ctx context.Context, dir string, opt ScrubOptions) (ScrubReport, erro
 	// Its cleared map is unused (Scrub never calls Resolve/Clear); the clearance state that
 	// matters is the working `cleared` below, which is written to the output.
 	s := &Session{Manifest: m, cas: cas, cleared: map[string]bool{}, gate: ctxmmu.New()}
+	defer s.gate.Close()
 
 	pages := append([]Page(nil), m.Pages...)
 	changes := append([]ContextChange(nil), m.ContextChanges...)

@@ -60,16 +60,24 @@ type ArtifactVerifier func(context.Context, []ArtifactClaim) []ArtifactFinding
 // WithArtifactVerifier overrides the read-time artifact verifier for this loaded
 // session. Passing nil restores the default verifier.
 func (s *Session) WithArtifactVerifier(v ArtifactVerifier) *Session {
+	s.mu.Lock()
 	s.artifactVerifier = v
+	s.mu.Unlock()
 	return s
 }
 
 func (s *Session) verifyArtifacts(ctx context.Context, p Page, body []byte) error {
+	s.mu.RLock()
+	verifier := s.artifactVerifier
+	s.mu.RUnlock()
+	return verifyArtifactsWithVerifier(ctx, p, body, verifier)
+}
+
+func verifyArtifactsWithVerifier(ctx context.Context, p Page, body []byte, verifier ArtifactVerifier) error {
 	claims := ExtractArtifactClaims(string(body) + "\n" + p.Descriptor)
 	if len(claims) == 0 {
 		return nil
 	}
-	verifier := s.artifactVerifier
 	if verifier == nil {
 		verifier = DefaultArtifactVerifier
 	}

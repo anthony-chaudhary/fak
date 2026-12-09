@@ -89,7 +89,7 @@ type ParityReport struct {
 // is deferred: a recall image carries no inherent resource identity to group by — that is
 // caller knowledge — so the hook is exposed on Session for the caller to invoke.)
 func (s *Session) ParityAudit(key func(Page) string) ParityReport {
-	return ParityScan(GroupByResource(s.Manifest.Pages, key))
+	return ParityScan(GroupByResource(s.Pages(), key))
 }
 
 // ParityCheck decides the parity verdict for a group of replicas the caller asserts are

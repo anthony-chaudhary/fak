@@ -28,8 +28,10 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 	"github.com/anthony-chaudhary/fak/internal/canon"
@@ -151,7 +153,17 @@ const (
 // PromotionWarn (audit-only) so recording stays non-behavior-changing; opt into the
 // enforced default-expire boundary with WithPromotion(PromotionEnforce).
 func NewRecorder(sessionID string) *Recorder {
-	return &Recorder{id: sessionID, mmu: ctxmmu.New(), cas: map[string][]byte{}}
+	mmu := ctxmmu.New()
+	r := &Recorder{id: sessionID, mmu: mmu, cas: map[string][]byte{}}
+	runtime.AddCleanup(r, func(m *ctxmmu.MMU) { m.Close() }, mmu)
+	return r
+}
+
+// Close releases the underlying ctxmmu.MMU owned by this recorder.
+func (r *Recorder) Close() {
+	if r != nil && r.mmu != nil {
+		r.mmu.Close()
+	}
 }
 
 // WithPromotion sets the rung-1 promotion gate posture and returns the recorder for
@@ -305,10 +317,12 @@ func (r *Recorder) Persist(dir string) error {
 // internal/session.Table / session.State. See the vocabulary worklist at
 // docs/notes/VOCAB-DISAMBIGUATION-WORKLIST-2026-06-24.md.
 type Session struct {
-	Manifest Manifest
-	cas      map[string][]byte
-	cleared  map[string]bool
-	gate     *ctxmmu.MMU // a fresh gate for the rung-4 re-screen on page-in
+	mu        sync.RWMutex
+	persistMu sync.Mutex
+	Manifest  Manifest
+	cas       map[string][]byte
+	cleared   map[string]bool
+	gate      *ctxmmu.MMU // a fresh gate for the rung-4 re-screen on page-in
 
 	artifactVerifier ArtifactVerifier // read-time reverify for concrete artifact claims (#1158)
 }
@@ -332,13 +346,29 @@ func Load(dir string) (*Session, error) {
 	for id, ok := range m.Cleared {
 		cleared[id] = ok
 	}
-	return &Session{Manifest: m, cas: cas, cleared: cleared, gate: ctxmmu.New()}, nil
+	gate := ctxmmu.New()
+	s := &Session{Manifest: m, cas: cas, cleared: cleared, gate: gate}
+	runtime.AddCleanup(s, func(m *ctxmmu.MMU) { m.Close() }, gate)
+	return s, nil
+}
+
+func (s *Session) Close() {
+	if s != nil && s.gate != nil {
+		s.gate.Close()
+	}
 }
 
 // Clear records a witness clearance for a quarantined id on this reloaded session.
 // It is NECESSARY but NOT SUFFICIENT: Resolve still re-screens the bytes through the
 // content gate, so clearing a still-poisoned page does not release it.
-func (s *Session) Clear(qid string) { s.cleared[qid] = true }
+func (s *Session) Clear(qid string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cleared == nil {
+		s.cleared = map[string]bool{}
+	}
+	s.cleared[qid] = true
+}
 
 // Resolve returns the bytes of page `step`, enforcing rung 0 (verbatim re-output)
 // and rung 4 (the trust gate):
@@ -347,31 +377,38 @@ func (s *Session) Clear(qid string) { s.cleared[qid] = true }
 //   - quarantined page: refused unless a witness Clear() ran AND a fresh content
 //     re-screen passes. Either gate failing keeps the page sealed.
 func (s *Session) Resolve(ctx context.Context, step int, asOf ...int64) ([]byte, error) {
+	s.mu.RLock()
 	if step < 0 || step >= len(s.Manifest.Pages) {
+		s.mu.RUnlock()
 		return nil, fmt.Errorf("recall: no page %d", step)
 	}
 	p := s.Manifest.Pages[step]
+	ch, tombstoned := s.tombstoneForLocked(step)
+	body, hasBody := s.cas[p.Digest]
+	isCleared := s.cleared[p.QID]
+	verifier := s.artifactVerifier
+	s.mu.RUnlock()
+
 	if err := validityGate(p, firstAsOf(asOf)); err != nil {
 		return nil, err
 	}
 	if err := s.trustGate(p, step); err != nil {
 		return nil, err
 	}
-	if ch, ok := s.tombstoneFor(step); ok {
+	if tombstoned {
 		return nil, fmt.Errorf("%w: page %d suppressed by %s (%s)", ErrTombstoned, step, ch.ID, ch.Reason)
 	}
-	body, ok := s.cas[p.Digest]
-	if !ok {
+	if !hasBody {
 		return nil, fmt.Errorf("recall: page %d bytes (%s) absent from CAS", step, short(p.Digest))
 	}
 	if p.Quarantined {
-		if !s.cleared[p.QID] {
+		if !isCleared {
 			return nil, fmt.Errorf("%w: page %d (%s) refused — no witness Clear(%q)", ErrSealed, step, p.Reason, p.QID)
 		}
-		return s.screenAndCopy(ctx, step, p, body,
+		return s.screenAndCopyWithVerifier(ctx, step, p, body, verifier,
 			"%w: page %d cleared by witness but the content re-screen RE-QUARANTINED it (%s) — clearance does not launder poison")
 	}
-	return s.screenAndCopy(ctx, step, p, body,
+	return s.screenAndCopyWithVerifier(ctx, step, p, body, verifier,
 		"%w: page %d was benign at write time but a tightened gate now flags it (%s)")
 }
 
@@ -381,10 +418,17 @@ func (s *Session) Resolve(ctx context.Context, step int, asOf ...int64) ([]byte,
 // byte-identical copy. quarantineFmt is the branch-specific error format, threaded with
 // ErrSealed, the step, and the re-screen reason. It is the body both Resolve branches shared.
 func (s *Session) screenAndCopy(ctx context.Context, step int, p Page, body []byte, quarantineFmt string) ([]byte, error) {
+	s.mu.RLock()
+	verifier := s.artifactVerifier
+	s.mu.RUnlock()
+	return s.screenAndCopyWithVerifier(ctx, step, p, body, verifier, quarantineFmt)
+}
+
+func (s *Session) screenAndCopyWithVerifier(ctx context.Context, step int, p Page, body []byte, verifier ArtifactVerifier, quarantineFmt string) ([]byte, error) {
 	if v := s.reScreen(ctx, p.Role, body); v.Kind == abi.VerdictQuarantine {
 		return nil, fmt.Errorf(quarantineFmt, ErrSealed, step, abi.ReasonName(v.Reason))
 	}
-	if err := s.verifyArtifacts(ctx, p, body); err != nil {
+	if err := verifyArtifactsWithVerifier(ctx, p, body, verifier); err != nil {
 		return nil, err
 	}
 	return append([]byte(nil), body...), nil
@@ -498,8 +542,12 @@ func (s *Session) Recall(ctx context.Context, query string, k int, asOf ...int64
 	q := tokenize(query)
 	now := firstAsOf(asOf)
 	var cand []scored
+	s.mu.RLock()
 	for _, p := range s.Manifest.Pages {
-		if p.Quarantined || s.Tombstoned(p.Step) {
+		if p.Quarantined {
+			continue
+		}
+		if _, tombstoned := s.tombstoneForLocked(p.Step); tombstoned {
 			continue
 		}
 		if validityGate(p, now) != nil {
@@ -522,6 +570,7 @@ func (s *Session) Recall(ctx context.Context, query string, k int, asOf ...int64
 		// pre-#540 lexical-only ranking.
 		cand = append(cand, scored{p, score, float64(score) + p.Utility})
 	}
+	s.mu.RUnlock()
 	sort.SliceStable(cand, func(i, j int) bool { return cand[i].rank > cand[j].rank })
 
 	var out []Slice
@@ -549,6 +598,8 @@ type Stats struct {
 
 // Stats reports the page/quarantine/byte accounting of a loaded session.
 func (s *Session) Stats() Stats {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	st := Stats{Version: s.Manifest.Version, SessionID: s.Manifest.SessionID, Pages: len(s.Manifest.Pages)}
 	for _, p := range s.Manifest.Pages {
 		if p.Quarantined {
@@ -556,7 +607,7 @@ func (s *Session) Stats() Stats {
 		} else {
 			st.Benign++
 		}
-		if s.Tombstoned(p.Step) {
+		if _, tombstoned := s.tombstoneForLocked(p.Step); tombstoned {
 			st.Tombstoned++
 		}
 	}
@@ -572,7 +623,11 @@ func (s *Session) Stats() Stats {
 }
 
 // Pages exposes the (read-only) page table for a loaded session.
-func (s *Session) Pages() []Page { return append([]Page(nil), s.Manifest.Pages...) }
+func (s *Session) Pages() []Page {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return append([]Page(nil), s.Manifest.Pages...)
+}
 
 // ---------------------------------------------------------------------------
 // helpers

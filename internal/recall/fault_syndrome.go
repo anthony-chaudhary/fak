@@ -319,6 +319,8 @@ func classifySyndromeCleared(p Page, body []byte, oracle RepairOracle, cleared b
 // repairable-vs-erasure verdict under the supplied recovery oracle (nil ⇒ fail closed). Pure:
 // it derives the classification and mutates nothing.
 func (s *Session) ClassifyFaultSyndrome(step int, oracle RepairOracle) (FaultSyndrome, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if step < 0 || step >= len(s.Manifest.Pages) {
 		return FaultSyndrome{}, fmt.Errorf("recall: no page %d", step)
 	}

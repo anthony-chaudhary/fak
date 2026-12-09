@@ -70,13 +70,6 @@ func (s *Session) RequestContextChange(req ContextChangeRequest) (ContextChange,
 	if action != ContextActionTombstone {
 		return ContextChange{}, fmt.Errorf("%w: unsupported action %q", ErrBadContextChange, action)
 	}
-	if req.Step < 0 || req.Step >= len(s.Manifest.Pages) {
-		return ContextChange{}, fmt.Errorf("%w: no page %d", ErrBadContextChange, req.Step)
-	}
-	p := s.Manifest.Pages[req.Step]
-	if req.Digest != "" && req.Digest != p.Digest {
-		return ContextChange{}, fmt.Errorf("%w: digest mismatch for page %d", ErrBadContextChange, req.Step)
-	}
 	reason := strings.TrimSpace(req.Reason)
 	if reason == "" {
 		return ContextChange{}, fmt.Errorf("%w: reason is required", ErrBadContextChange)
@@ -85,7 +78,17 @@ func (s *Session) RequestContextChange(req ContextChangeRequest) (ContextChange,
 	if requestedBy == "" {
 		requestedBy = "agent"
 	}
-	if existing, ok := s.tombstoneFor(req.Step); ok {
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if req.Step < 0 || req.Step >= len(s.Manifest.Pages) {
+		return ContextChange{}, fmt.Errorf("%w: no page %d", ErrBadContextChange, req.Step)
+	}
+	p := s.Manifest.Pages[req.Step]
+	if req.Digest != "" && req.Digest != p.Digest {
+		return ContextChange{}, fmt.Errorf("%w: digest mismatch for page %d", ErrBadContextChange, req.Step)
+	}
+	if existing, ok := s.tombstoneForLocked(req.Step); ok {
 		return existing, nil
 	}
 	ch := ContextChange{
@@ -105,12 +108,16 @@ func (s *Session) RequestContextChange(req ContextChangeRequest) (ContextChange,
 
 // Tombstoned reports whether a page is suppressed from model-visible recall.
 func (s *Session) Tombstoned(step int) bool {
-	_, ok := s.tombstoneFor(step)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	_, ok := s.tombstoneForLocked(step)
 	return ok
 }
 
 // ContextChanges returns a copy of the applied context-control ledger.
 func (s *Session) ContextChanges() []ContextChange {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	return append([]ContextChange(nil), s.Manifest.ContextChanges...)
 }
 
@@ -118,10 +125,19 @@ func (s *Session) ContextChanges() []ContextChange {
 // directory. This is used by the context-control plane after tombstoning: the
 // manifest changes, the CAS bytes are preserved byte-for-byte.
 func (s *Session) Persist(dir string) error {
-	return writeImage(dir, s.Manifest, s.cas)
+	s.mu.RLock()
+	m := s.Manifest
+	m.Pages = append([]Page(nil), s.Manifest.Pages...)
+	m.Cleared = copyBoolMap(s.Manifest.Cleared)
+	m.ContextChanges = append([]ContextChange(nil), s.Manifest.ContextChanges...)
+	cas := copyCAS(s.cas)
+	s.mu.RUnlock()
+	s.persistMu.Lock()
+	defer s.persistMu.Unlock()
+	return writeImage(dir, m, cas)
 }
 
-func (s *Session) tombstoneFor(step int) (ContextChange, bool) {
+func (s *Session) tombstoneForLocked(step int) (ContextChange, bool) {
 	if step < 0 {
 		return ContextChange{}, false
 	}

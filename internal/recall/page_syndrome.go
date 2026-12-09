@@ -292,6 +292,8 @@ func (s PageSyndrome) EvidenceFor(axis EvidenceAxis) (Evidence, bool) {
 // mutates the page table or the CAS. body is resolved from the session's own CAS, so
 // the digest axis is checked against the loaded image's actual bytes (nil ⇒ erasure).
 func (s *Session) PageSyndrome(step int) (PageSyndrome, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	if step < 0 || step >= len(s.Manifest.Pages) {
 		return PageSyndrome{}, fmt.Errorf("recall: no page %d", step)
 	}

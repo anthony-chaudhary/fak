@@ -44,7 +44,7 @@ func PersistIndex(dir string, ix *ctxplan.Index) error {
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(filepath.Join(dir, IndexFile), b, 0o644)
+	return writeFileAtomic(filepath.Join(dir, IndexFile), b, 0o644)
 }
 
 // LoadIndex reads a persisted candidate index from dir/index.json and re-attaches it

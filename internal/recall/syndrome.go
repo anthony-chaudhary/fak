@@ -149,6 +149,8 @@ type PageFault struct {
 // read-only: it classifies, it does not repair. A nil/empty result means every
 // stamped page verified clean.
 func (s *Session) Verify() []PageFault {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	var faults []PageFault
 	for i, p := range s.Manifest.Pages {
 		body := s.cas[p.Digest] // nil if absent — ClassifyFault treats that as erasure

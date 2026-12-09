@@ -83,6 +83,8 @@ func (s *Session) Credit(steps []int, out Outcome) (int, error) {
 	if vdso.Default.Revoked(out.Witness) {
 		return 0, fmt.Errorf("%w: outcome witness %q is revoked — a refuted session cannot up-weight its memories", ErrSealed, out.Witness)
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	credited := 0
 	for _, step := range steps {
 		if step < 0 || step >= len(s.Manifest.Pages) {
