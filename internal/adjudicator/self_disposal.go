@@ -17,7 +17,11 @@ import (
 // trace after the run began and absent from Git's index. Every uncertainty fails
 // closed back to the normal REQUIRE_WITNESS path (#4999).
 func (a *Adjudicator) selfAuthoredUntrackedRemoval(c *abi.ToolCall, args map[string]any) bool {
-	if c == nil || c.TraceID == "" || a.receiptRoot == "" {
+	if a == nil || c == nil || c.TraceID == "" {
+		return false
+	}
+	root := a.effectiveReceiptRoot()
+	if root == "" {
 		return false
 	}
 	switch strings.ToLower(c.Tool) {
@@ -33,18 +37,18 @@ func (a *Adjudicator) selfAuthoredUntrackedRemoval(c *abi.ToolCall, args map[str
 	if !ok {
 		return false
 	}
-	base := a.receiptRoot
+	base := root
 	if workdir, _ := argString(args, "workdir"); workdir != "" {
 		if filepath.IsAbs(workdir) {
 			base = workdir
 		} else {
-			base = filepath.Join(a.receiptRoot, workdir)
+			base = filepath.Join(root, workdir)
 		}
 	}
 	if !filepath.IsAbs(target) {
 		target = filepath.Join(base, target)
 	}
-	canonical, ok := canonicalLocalReceiptPath(a.receiptRoot, target)
+	canonical, ok := canonicalLocalReceiptPath(root, target)
 	if !ok {
 		return false
 	}
@@ -52,7 +56,7 @@ func (a *Adjudicator) selfAuthoredUntrackedRemoval(c *abi.ToolCall, args map[str
 	if err != nil || !info.Mode().IsRegular() || !a.hasPriorWriteReceipt(c.TraceID, canonical, c.SeqNo) {
 		return false
 	}
-	repositoryRoot := canonicalReceiptRoot(a.receiptRoot)
+	repositoryRoot := canonicalReceiptRoot(root)
 	ignored, err := repositoryIgnores(repositoryRoot, canonical)
 	if err != nil || ignored {
 		return false
@@ -111,7 +115,13 @@ func gitIndexLists(root, target string, foldCase bool) (bool, error) {
 	payload, checksum := data[:len(data)-sha1.Size], data[len(data)-sha1.Size:]
 	sum := sha1.Sum(payload)
 	if subtle.ConstantTimeCompare(sum[:], checksum) != 1 {
-		return false, errors.New("invalid git index checksum")
+		if !isZeroBytes(checksum) {
+			return false, errors.New("invalid git index checksum")
+		}
+		flags, cfgErr := readGitConfigFlags(root)
+		if cfgErr != nil || !flags.skipHash {
+			return false, errors.New("invalid git index checksum")
+		}
 	}
 	version := binary.BigEndian.Uint32(payload[4:8])
 	if version != 2 && version != 3 {
@@ -265,12 +275,34 @@ func gitIgnorePatternMatch(raw, base, rel string) (bool, bool, error) {
 	return matched, negate, nil
 }
 
+type gitConfigFlags struct {
+	externalExcludes bool
+	skipHash         bool
+}
+
+func isZeroBytes(b []byte) bool {
+	for _, v := range b {
+		if v != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func configuredExternalExcludes(root string) (bool, error) {
+	flags, err := readGitConfigFlags(root)
+	return flags.externalExcludes, err
+}
+
+func readGitConfigFlags(root string) (gitConfigFlags, error) {
 	type configSource struct {
 		path     string
 		required bool
 	}
-	sources := []configSource{{path: filepath.Join(root, ".git", "config")}}
+	var sources []configSource
+	if cfgPath := repositoryConfigPath(root); cfgPath != "" {
+		sources = append(sources, configSource{path: cfgPath})
+	}
 	if home, err := os.UserHomeDir(); err == nil {
 		sources = append(sources, configSource{path: filepath.Join(home, ".gitconfig")})
 	}
@@ -278,6 +310,7 @@ func configuredExternalExcludes(root string) (bool, error) {
 		sources = append(sources, configSource{path: filepath.Join(xdg, "git", "config")})
 	}
 	seen := make(map[string]bool)
+	var flags gitConfigFlags
 	for len(sources) > 0 {
 		source := sources[0]
 		sources = sources[1:]
@@ -291,21 +324,63 @@ func configuredExternalExcludes(root string) (bool, error) {
 			continue
 		}
 		if err != nil {
-			return false, err
+			return gitConfigFlags{}, err
 		}
-		unsupported, includes, err := inspectGitConfig(path, data)
-		if err != nil || unsupported {
-			return unsupported, err
+		f, includes, err := inspectGitConfig(path, data)
+		if err != nil {
+			return gitConfigFlags{}, err
+		}
+		if f.externalExcludes {
+			flags.externalExcludes = true
+		}
+		if f.skipHash {
+			flags.skipHash = true
 		}
 		for _, include := range includes {
 			sources = append(sources, configSource{path: include, required: true})
 		}
 	}
-	return false, nil
+	return flags, nil
 }
 
-func inspectGitConfig(path string, data []byte) (bool, []string, error) {
+func repositoryConfigPath(root string) string {
+	gitPath := filepath.Join(root, ".git")
+	info, err := os.Stat(gitPath)
+	if err != nil {
+		return ""
+	}
+	if info.IsDir() {
+		return filepath.Join(gitPath, "config")
+	}
+	data, err := os.ReadFile(gitPath)
+	if err != nil {
+		return ""
+	}
+	line := strings.TrimSpace(string(data))
+	rest, ok := strings.CutPrefix(line, "gitdir:")
+	if !ok {
+		return ""
+	}
+	dir := strings.TrimSpace(rest)
+	if !filepath.IsAbs(dir) {
+		dir = filepath.Join(root, dir)
+	}
+	dir = filepath.Clean(dir)
+	if common, err := os.ReadFile(filepath.Join(dir, "commondir")); err == nil {
+		c := strings.TrimSpace(string(common))
+		if c != "" {
+			if !filepath.IsAbs(c) {
+				c = filepath.Join(dir, c)
+			}
+			return filepath.Join(filepath.Clean(c), "config")
+		}
+	}
+	return filepath.Join(dir, "config")
+}
+
+func inspectGitConfig(path string, data []byte) (gitConfigFlags, []string, error) {
 	section := ""
+	var flags gitConfigFlags
 	var includes []string
 	for _, raw := range strings.Split(string(data), "\n") {
 		line := strings.TrimSpace(strings.TrimSuffix(raw, "\r"))
@@ -323,17 +398,20 @@ func inspectGitConfig(path string, data []byte) (bool, []string, error) {
 		key = strings.ToLower(strings.TrimSpace(key))
 		value = strings.Trim(strings.TrimSpace(value), `"`)
 		if key == "excludesfile" {
-			return true, nil, nil
+			flags.externalExcludes = true
+		}
+		if ((section == "index" && key == "skiphash") || (section == "feature" && key == "manyfiles")) && strings.EqualFold(value, "true") {
+			flags.skipHash = true
 		}
 		if (section == "include" || strings.HasPrefix(section, "includeif ")) && key == "path" {
 			include := expandGitConfigPath(filepath.Dir(path), value)
 			if include == "" {
-				return false, nil, errors.New("invalid git config include path")
+				return gitConfigFlags{}, nil, errors.New("invalid git config include path")
 			}
 			includes = append(includes, include)
 		}
 	}
-	return false, includes, nil
+	return flags, includes, nil
 }
 
 func expandGitConfigPath(base, value string) string {

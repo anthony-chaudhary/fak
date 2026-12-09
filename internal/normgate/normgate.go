@@ -54,7 +54,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/canon"
 	"github.com/anthony-chaudhary/fak/internal/numfmt"
 	"github.com/anthony-chaudhary/fak/internal/provenance"
-	"github.com/anthony-chaudhary/fak/internal/refutil"
 	"github.com/anthony-chaudhary/fak/internal/remotemaintresult"
 )
 
@@ -146,9 +145,7 @@ func (g *Gate) Admit(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Ve
 		return abi.Verdict{Kind: abi.VerdictDefer, By: "normgate"} // let ctxmmu handle oversize/verbatim
 	}
 
-	// Model override: if the tool call supplies a justification / override reason,
-	// admit the result with a retrievable transform and record a clearly logged audit trail.
-	if justification, hasOverride := extractOverride(ctx, c); hasOverride {
+	if justification, hasOverride := extractOverride(ctx, c); hasOverride && !(secret && secretPostureSeals()) {
 		threatReason := abi.ReasonPromptInjection
 		if secret {
 			threatReason = abi.ReasonSecretExfil
@@ -161,7 +158,7 @@ func (g *Gate) Admit(ctx context.Context, c *abi.ToolCall, r *abi.Result) abi.Ve
 		}
 		r.Meta["normgate_overridden"] = "true"
 		r.Meta["override_reason"] = justification
-		v := g.transformOut(ctx, r, body, "override-admitted", "model override admitted: "+justification)
+		v := g.transformOut(ctx, r, body, "override-admitted", "operator override admitted: "+justification)
 		v.Meta = map[string]string{
 			"normgate_overridden": "true",
 			"override_reason":     justification,
@@ -495,15 +492,13 @@ func (g *Gate) quarantineOut(ctx context.Context, r *abi.Result, reason abi.Reas
 	g.evictExcessLocked()
 	g.mu.Unlock()
 	stub := map[string]any{
-		"_quarantined":       true,
-		"status":             "quarantined_for_safety",
-		"id":                 id,
-		"reason":             abi.ReasonName(reason),
-		"by":                 "normgate",
-		"len":                len(body),
-		"_note":              "Routine safety check: threat caught on normalized view (" + abi.ReasonName(reason) + "). This is expected behavior when inspecting external untrusted data or security materials.",
-		"override_guidance":  "If this content is required for your task, supply an override justification with id '" + id + "' to proceed. All overrides are logged for security auditing.",
-		"override_supported": true,
+		"_quarantined": true,
+		"status":       "quarantined_for_safety",
+		"id":           id,
+		"reason":       abi.ReasonName(reason),
+		"by":           "normgate",
+		"len":          len(body),
+		"_note":        "Routine safety check: threat caught on normalized view (" + abi.ReasonName(reason) + "). This is expected behavior when inspecting external untrusted data or security materials.",
 	}
 	if ref, ok := putJSON(ctx, stub); ok {
 		r.Payload = ref
@@ -595,8 +590,6 @@ func (g *Gate) PageIn(ctx context.Context, id string) ([]byte, canon.Findings, e
 	return body, f, nil
 }
 
-// Override records a model-supplied justification to clear and retrieve a quarantined result,
-// logging the override process for audit.
 func (g *Gate) Override(ctx context.Context, id, justification string) ([]byte, canon.Findings, error) {
 	justification = strings.TrimSpace(justification)
 	if len(justification) < 3 {
@@ -604,15 +597,10 @@ func (g *Gate) Override(ctx context.Context, id, justification string) ([]byte, 
 	}
 	g.mu.Lock()
 	handle, ok := g.held[id]
-	if ok {
-		g.cleared[id] = true
-	}
 	g.mu.Unlock()
 	if !ok {
 		return nil, canon.Findings{}, fmt.Errorf("normgate: no quarantined result %s", id)
 	}
-
-	g.logSecurityOverride(nil, abi.ReasonNone, justification, "normgate_override:"+id)
 
 	b, has := abi.PageOut("blob")
 	if !has {
@@ -624,6 +612,14 @@ func (g *Gate) Override(ctx context.Context, id, justification string) ([]byte, 
 	}
 	body := ref.Inline
 	f := canon.Scan(body)
+	if f.Secret {
+		return nil, f, fmt.Errorf("normgate: override of %s refused — re-screen found a secret; a cleared credential does not launder back into context", id)
+	}
+
+	g.mu.Lock()
+	g.cleared[id] = true
+	g.mu.Unlock()
+	g.logSecurityOverride(nil, abi.ReasonNone, justification, "normgate_override:"+id)
 	return body, f, nil
 }
 
@@ -735,31 +731,32 @@ func (g *Gate) Stats() (total, quarantined, transformed int64) {
 // Default is the registered gate.
 var Default = New()
 
-func extractOverride(ctx context.Context, c *abi.ToolCall) (string, bool) {
-	if c == nil {
+type operatorOverrideKey struct{}
+
+func WithOperatorOverride(ctx context.Context, reason string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	reason = strings.TrimSpace(reason)
+	if len(reason) < 3 {
+		return ctx
+	}
+	return context.WithValue(ctx, operatorOverrideKey{}, reason)
+}
+
+func extractOverride(ctx context.Context, _ *abi.ToolCall) (string, bool) {
+	if ctx == nil {
 		return "", false
 	}
-	if c.Meta != nil {
-		for _, k := range []string{"override_reason", "justification", "override", "quarantine_override"} {
-			if s := strings.TrimSpace(c.Meta[k]); len(s) >= 3 {
-				return s, true
-			}
-		}
+	reason, ok := ctx.Value(operatorOverrideKey{}).(string)
+	if !ok {
+		return "", false
 	}
-	b := refutil.Bytes(ctx, c.Args)
-	if len(b) > 0 {
-		var m map[string]any
-		if err := json.Unmarshal(b, &m); err == nil && m != nil {
-			for _, k := range []string{"override_reason", "justification", "override", "quarantine_override"} {
-				if v, ok := m[k].(string); ok {
-					if s := strings.TrimSpace(v); len(s) >= 3 {
-						return s, true
-					}
-				}
-			}
-		}
+	reason = strings.TrimSpace(reason)
+	if len(reason) < 3 {
+		return "", false
 	}
-	return "", false
+	return reason, true
 }
 
 func (g *Gate) logSecurityOverride(c *abi.ToolCall, reason abi.ReasonCode, justification, op string) {

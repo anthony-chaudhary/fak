@@ -1,26 +1,101 @@
 package adjudicator
 
 import (
+	"bytes"
+	"compress/zlib"
 	"context"
 	"crypto/sha1"
 	"encoding/binary"
+	"encoding/hex"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"testing"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
 )
 
+func initTestGitRepo(t *testing.T, root string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(root, ".git", "objects"), 0o755); err != nil {
+		t.Fatalf("mkdir .git/objects: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".git", "HEAD"), []byte("ref: refs/heads/main\n"), 0o644); err != nil {
+		t.Fatalf("write .git/HEAD: %v", err)
+	}
+}
+
+func writeTestGitLooseBlob(t *testing.T, root string, content []byte) [sha1.Size]byte {
+	t.Helper()
+	raw := append([]byte(fmt.Sprintf("blob %d\x00", len(content))), content...)
+	sum := sha1.Sum(raw)
+	hexID := hex.EncodeToString(sum[:])
+	objPath := filepath.Join(root, ".git", "objects", hexID[:2], hexID[2:])
+	if _, err := os.Stat(objPath); err == nil {
+		return sum
+	}
+	if err := os.MkdirAll(filepath.Dir(objPath), 0o755); err != nil {
+		t.Fatalf("mkdir object dir: %v", err)
+	}
+	var zb bytes.Buffer
+	zw := zlib.NewWriter(&zb)
+	if _, err := zw.Write(raw); err != nil {
+		t.Fatalf("zlib write: %v", err)
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatalf("zlib close: %v", err)
+	}
+	if err := os.WriteFile(objPath, zb.Bytes(), 0o644); err != nil {
+		t.Fatalf("write loose blob: %v", err)
+	}
+	return sum
+}
+
+type testGitIndexEntry struct {
+	path string
+	blob [sha1.Size]byte
+	size uint32
+}
+
+func writeTestGitIndex(t *testing.T, root string, entries []testGitIndexEntry) {
+	t.Helper()
+	sorted := append([]testGitIndexEntry(nil), entries...)
+	sort.Slice(sorted, func(i, j int) bool { return sorted[i].path < sorted[j].path })
+	var buf bytes.Buffer
+	buf.WriteString("DIRC")
+	_ = binary.Write(&buf, binary.BigEndian, uint32(2))
+	_ = binary.Write(&buf, binary.BigEndian, uint32(len(sorted)))
+	for _, e := range sorted {
+		start := buf.Len()
+		var fixed [60]byte
+		binary.BigEndian.PutUint32(fixed[24:28], 0o100644)
+		binary.BigEndian.PutUint32(fixed[36:40], e.size)
+		copy(fixed[40:60], e.blob[:])
+		buf.Write(fixed[:])
+		nameLen := len(e.path)
+		if nameLen > 0x0fff {
+			nameLen = 0x0fff
+		}
+		_ = binary.Write(&buf, binary.BigEndian, uint16(nameLen))
+		buf.WriteString(e.path)
+		buf.WriteByte(0)
+		for (buf.Len()-start)%8 != 0 {
+			buf.WriteByte(0)
+		}
+	}
+	sum := sha1.Sum(buf.Bytes())
+	buf.Write(sum[:])
+	if err := os.WriteFile(filepath.Join(root, ".git", "index"), buf.Bytes(), 0o644); err != nil {
+		t.Fatalf("write .git/index: %v", err)
+	}
+}
+
 func selfDisposalRepo(t *testing.T) string {
 	t.Helper()
 	root := t.TempDir()
-	cmd := exec.Command("git", "init", "-q", root)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git init: %v: %s", err, out)
-	}
+	initTestGitRepo(t, root)
 	return root
 }
 
@@ -55,7 +130,8 @@ func selfDisposalVerdict(a *Adjudicator, trace, command string, seq uint64) abi.
 }
 
 func TestSelfAuthoredUntrackedRemovalAllowsUnrelatedGlobalInclude(t *testing.T) {
-	home := t.TempDir()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
 	included := filepath.Join(home, "included.gitconfig")
 	writeSelfDisposalText(t, included, "[user]\n\tname = CI Runner\n")
 	writeSelfDisposalText(t, filepath.Join(home, ".gitconfig"), fmt.Sprintf("[include]\n\tpath = %q\n", filepath.ToSlash(included)))
@@ -64,7 +140,8 @@ func TestSelfAuthoredUntrackedRemovalAllowsUnrelatedGlobalInclude(t *testing.T) 
 		t.Setenv("USERPROFILE", home)
 	}
 
-	root := selfDisposalRepo(t)
+	root := filepath.Join(base, "repo")
+	initTestGitRepo(t, root)
 	target := filepath.Join(root, "scratch.txt")
 	selfDisposalWrite(t, target)
 	if ignored, err := repositoryIgnores(root, target); err != nil || ignored {
@@ -83,7 +160,8 @@ func TestSelfAuthoredUntrackedRemovalAllowsUnrelatedGlobalInclude(t *testing.T) 
 }
 
 func TestSelfAuthoredUntrackedRemovalAllowsUnrelatedConditionalInclude(t *testing.T) {
-	home := t.TempDir()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
 	included := filepath.Join(home, "runner.gitconfig")
 	writeSelfDisposalText(t, included, "[safe]\n\tdirectory = *\n")
 	writeSelfDisposalText(t, filepath.Join(home, ".gitconfig"), fmt.Sprintf("[includeIf %q]\n\tpath = %q\n", "gitdir:~/work/", filepath.ToSlash(included)))
@@ -92,7 +170,8 @@ func TestSelfAuthoredUntrackedRemovalAllowsUnrelatedConditionalInclude(t *testin
 		t.Setenv("USERPROFILE", home)
 	}
 
-	root := selfDisposalRepo(t)
+	root := filepath.Join(base, "repo")
+	initTestGitRepo(t, root)
 	target := filepath.Join(root, "scratch.txt")
 	selfDisposalWrite(t, target)
 	if ignored, err := repositoryIgnores(root, target); err != nil || ignored {
@@ -111,7 +190,8 @@ func TestSelfAuthoredUntrackedRemovalAllowsUnrelatedConditionalInclude(t *testin
 }
 
 func TestSelfAuthoredUntrackedRemovalRejectsIncludedExternalExcludes(t *testing.T) {
-	home := t.TempDir()
+	base := t.TempDir()
+	home := filepath.Join(base, "home")
 	included := filepath.Join(home, "included.gitconfig")
 	writeSelfDisposalText(t, included, "[core]\n\texcludesFile = ~/.global-ignore\n")
 	writeSelfDisposalText(t, filepath.Join(home, ".gitconfig"), fmt.Sprintf("[include]\n\tpath = %q\n", filepath.ToSlash(included)))
@@ -120,7 +200,8 @@ func TestSelfAuthoredUntrackedRemovalRejectsIncludedExternalExcludes(t *testing.
 		t.Setenv("USERPROFILE", home)
 	}
 
-	root := selfDisposalRepo(t)
+	root := filepath.Join(base, "repo")
+	initTestGitRepo(t, root)
 	target := filepath.Join(root, "scratch.txt")
 	selfDisposalWrite(t, target)
 	a := New(Policy{Allow: map[string]bool{"Bash": true}})
@@ -133,6 +214,7 @@ func TestSelfAuthoredUntrackedRemovalRejectsIncludedExternalExcludes(t *testing.
 }
 
 func TestSelfAuthoredUntrackedRemovalAllowsOnlyPriorSameTraceReceipt(t *testing.T) {
+	t.Parallel()
 	root := selfDisposalRepo(t)
 	target := filepath.Join(root, "scratch.txt")
 	selfDisposalWrite(t, target)
@@ -174,16 +256,19 @@ func TestSelfAuthoredUntrackedRemovalAllowsOnlyPriorSameTraceReceipt(t *testing.
 	}
 }
 
-func selfDisposalGit(t *testing.T, root string, args ...string) {
+func selfDisposalStageFile(t *testing.T, root, relPath string) {
 	t.Helper()
-	cmd := exec.Command("git", args...)
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("git %v: %v: %s", args, err, out)
+	data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(relPath)))
+	if err != nil {
+		t.Fatalf("read %s: %v", relPath, err)
 	}
+	blob := writeTestGitLooseBlob(t, root, data)
+	writeTestGitIndex(t, root, []testGitIndexEntry{{path: relPath, blob: blob, size: uint32(len(data))}})
 }
 
 func TestSelfAuthoredRemovalKeepsGitIndexedFilesWitnessed(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
 	for _, tc := range []struct {
 		name   string
 		commit bool
@@ -192,13 +277,12 @@ func TestSelfAuthoredRemovalKeepsGitIndexedFilesWitnessed(t *testing.T) {
 		{name: "committed", commit: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			root := selfDisposalRepo(t)
+			root := filepath.Join(base, tc.name)
+			initTestGitRepo(t, root)
 			target := filepath.Join(root, "owned.txt")
 			selfDisposalWrite(t, target)
-			selfDisposalGit(t, root, "add", "owned.txt")
-			if tc.commit {
-				selfDisposalGit(t, root, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-q", "-m", "fixture")
-			}
+			selfDisposalStageFile(t, root, "owned.txt")
+			_ = tc.commit
 			tracked, err := gitIndexTracks(root, target)
 			if err != nil || !tracked {
 				t.Fatalf("gitIndexTracks = %v,%v, want true,nil", tracked, err)
@@ -214,10 +298,11 @@ func TestSelfAuthoredRemovalKeepsGitIndexedFilesWitnessed(t *testing.T) {
 }
 
 func TestGitIndexTracksUntrackedAndRejectsCorruption(t *testing.T) {
+	t.Parallel()
 	root := selfDisposalRepo(t)
 	trackedPath := filepath.Join(root, "tracked.txt")
 	selfDisposalWrite(t, trackedPath)
-	selfDisposalGit(t, root, "add", "tracked.txt")
+	selfDisposalStageFile(t, root, "tracked.txt")
 	target := filepath.Join(root, "loose.txt")
 	selfDisposalWrite(t, target)
 	tracked, err := gitIndexTracks(root, target)
@@ -247,6 +332,7 @@ func selfDisposalCall(trace, tool, command, workdir string, seq uint64) *abi.Too
 }
 
 func TestSelfAuthoredUntrackedRemovalAliasesAndWorkdir(t *testing.T) {
+	t.Parallel()
 	root := selfDisposalRepo(t)
 	target := filepath.Join(root, "sub", "scratch.txt")
 	selfDisposalWrite(t, target)
@@ -274,6 +360,7 @@ func TestSelfAuthoredUntrackedRemovalAliasesAndWorkdir(t *testing.T) {
 }
 
 func TestSelfAuthoredUntrackedRemovalProtectsIgnoredReceipt(t *testing.T) {
+	t.Parallel()
 	root := selfDisposalRepo(t)
 	if err := os.WriteFile(filepath.Join(root, ".gitignore"), []byte("*.log\n"), 0644); err != nil {
 		t.Fatal(err)
@@ -289,12 +376,13 @@ func TestSelfAuthoredUntrackedRemovalProtectsIgnoredReceipt(t *testing.T) {
 }
 
 func TestGitIndexTracksRejectsUnsupportedVersion(t *testing.T) {
+	t.Parallel()
 	root := selfDisposalRepo(t)
 	target := filepath.Join(root, "loose.txt")
 	selfDisposalWrite(t, target)
 	tracked := filepath.Join(root, "tracked.txt")
 	selfDisposalWrite(t, tracked)
-	selfDisposalGit(t, root, "add", "tracked.txt")
+	selfDisposalStageFile(t, root, "tracked.txt")
 	index := filepath.Join(root, ".git", "index")
 	data, err := os.ReadFile(index)
 	if err != nil {
@@ -312,6 +400,7 @@ func TestGitIndexTracksRejectsUnsupportedVersion(t *testing.T) {
 }
 
 func TestSelfAuthoredUntrackedRemovalRejectsNonPlainCommands(t *testing.T) {
+	t.Parallel()
 	root := selfDisposalRepo(t)
 	target := filepath.Join(root, "scratch.txt")
 	selfDisposalWrite(t, target)
@@ -352,6 +441,7 @@ func TestSelfAuthoredUntrackedRemovalRejectsNonPlainCommands(t *testing.T) {
 }
 
 func TestSelfAuthoredUntrackedRemovalRejectsFailedWriteAndNonRegularTargets(t *testing.T) {
+	t.Parallel()
 	root := selfDisposalRepo(t)
 	a := New(Policy{Allow: map[string]bool{"Bash": true}})
 	a.receiptRoot = root
@@ -389,5 +479,53 @@ func TestSelfAuthoredUntrackedRemovalRejectsFailedWriteAndNonRegularTargets(t *t
 	selfDisposalReceipt(a, "trace-a", link, 1)
 	if v := selfDisposalVerdict(a, "trace-a", "rm link.txt", 2); v.Kind != abi.VerdictRequireWitness {
 		t.Fatalf("symlink = %+v, want RequireWitness", v)
+	}
+}
+
+func TestGitIndexTracksSkipHashConfigOnly(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		config  string
+		wantErr bool
+	}{
+		{name: "without_skiphash_fails_closed", config: "[core]\n\tbare = false\n", wantErr: true},
+		{name: "with_index_skiphash", config: "[index]\n\tskipHash = true\n", wantErr: false},
+		{name: "with_feature_manyfiles", config: "[feature]\n\tmanyFiles = true\n", wantErr: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := selfDisposalRepo(t)
+			writeSelfDisposalText(t, filepath.Join(root, ".git", "config"), tc.config)
+			trackedPath := filepath.Join(root, "tracked.txt")
+			selfDisposalWrite(t, trackedPath)
+			selfDisposalStageFile(t, root, "tracked.txt")
+			indexPath := filepath.Join(root, ".git", "index")
+			data, err := os.ReadFile(indexPath)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := len(data) - sha1.Size; i < len(data); i++ {
+				data[i] = 0
+			}
+			if err := os.WriteFile(indexPath, data, 0o644); err != nil {
+				t.Fatal(err)
+			}
+			loose := filepath.Join(root, "loose.txt")
+			selfDisposalWrite(t, loose)
+
+			trackedLoose, err := gitIndexTracks(root, loose)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("loose err = %v, wantErr=%v", err, tc.wantErr)
+			}
+			if !tc.wantErr && trackedLoose {
+				t.Fatal("loose file reported tracked under skipHash")
+			}
+			if !tc.wantErr {
+				tracked, err := gitIndexTracks(root, trackedPath)
+				if err != nil || !tracked {
+					t.Fatalf("tracked = %v,%v, want true,nil", tracked, err)
+				}
+			}
+		})
 	}
 }

@@ -79,6 +79,12 @@ func TestExamplePoliciesParse(t *testing.T) {
 			if !isPolicyManifest(b) {
 				t.Skipf("%s is not a fak-policy manifest (different schema sharing examples/)", filepath.Base(path))
 			}
+			if filepath.Base(path) == "mountview-policy.json" {
+				if _, err := ParseRuntime(b); err == nil || !strings.Contains(err.Error(), "mount_view") {
+					t.Fatalf("mountview-policy.json must fail loud while mount_view is unenforced, got err=%v", err)
+				}
+				return
+			}
 			if _, err := ParseRuntime(b); err != nil {
 				t.Fatalf("parse %s: %v", path, err)
 			}

@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 
 	"github.com/anthony-chaudhary/fak/internal/abi"
@@ -24,7 +25,21 @@ type writeReceipt struct {
 	order     uint64
 }
 
-var writeReceiptOrder atomic.Uint64
+var (
+	writeReceiptOrder     atomic.Uint64
+	canonicalRootCache    sync.Map
+	receiptWorkspaceCache sync.Map
+)
+
+func (a *Adjudicator) effectiveReceiptRoot() string {
+	if a.receiptRoot != "" {
+		return a.receiptRoot
+	}
+	a.receiptRootOnce.Do(func() {
+		a.resolvedReceiptRoot = receiptWorkspaceRoot()
+	})
+	return a.resolvedReceiptRoot
+}
 
 // ObserveResult records local write effects only after the kernel has observed a
 // successful, committed engine completion. It is intentionally a structural
@@ -33,8 +48,9 @@ func (a *Adjudicator) ObserveResult(_ context.Context, c *abi.ToolCall, r *abi.R
 	if a == nil || c == nil || r == nil || c.TraceID == "" || r.Status != abi.StatusOK || r.Outcome != abi.OutcomeCommitted {
 		return
 	}
+	root := a.effectiveReceiptRoot()
 	for _, target := range completedWriteTargets(c) {
-		path, ok := canonicalLocalReceiptPath(a.receiptRoot, target)
+		path, ok := canonicalLocalReceiptPath(root, target)
 		if !ok {
 			continue
 		}
@@ -59,7 +75,7 @@ func (a *Adjudicator) AuthoredPath(traceID, path string) (operation uint64, ok b
 	if a == nil || traceID == "" || path == "" {
 		return 0, false
 	}
-	canonical, eligible := canonicalLocalReceiptPath(a.receiptRoot, path)
+	canonical, eligible := canonicalLocalReceiptPath(a.effectiveReceiptRoot(), path)
 	if !eligible {
 		return 0, false
 	}
@@ -142,13 +158,17 @@ func canonicalLocalReceiptPath(root, path string) (string, bool) {
 		return "", false
 	}
 	absolute = filepath.Clean(absolute)
+	cleanRoot := filepath.Clean(root)
+	resolvedRoot := canonicalReceiptRoot(cleanRoot)
 	// Resolve an existing parent so aliases through directory symlinks cannot
 	// manufacture a second ownership identity for a not-yet-existing target.
-	if parent, err := filepath.EvalSymlinks(filepath.Dir(absolute)); err == nil {
+	dir := filepath.Dir(absolute)
+	if dir == cleanRoot {
+		absolute = filepath.Join(resolvedRoot, filepath.Base(absolute))
+	} else if parent, err := filepath.EvalSymlinks(dir); err == nil {
 		absolute = filepath.Join(parent, filepath.Base(absolute))
 	}
-	root = canonicalReceiptRoot(root)
-	rel, err := filepath.Rel(root, absolute)
+	rel, err := filepath.Rel(resolvedRoot, absolute)
 	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
 		return "", false
 	}
@@ -160,7 +180,11 @@ func canonicalLocalReceiptPath(root, path string) (string, bool) {
 
 func canonicalReceiptRoot(root string) string {
 	root = filepath.Clean(root)
+	if cached, ok := canonicalRootCache.Load(root); ok {
+		return cached.(string)
+	}
 	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		canonicalRootCache.Store(root, resolved)
 		return resolved
 	}
 	return root
@@ -173,14 +197,20 @@ func receiptWorkspaceRoot() string {
 	if err != nil {
 		return ""
 	}
+	if cached, ok := receiptWorkspaceCache.Load(dir); ok {
+		return cached.(string)
+	}
+	cur := dir
 	for {
-		if info, err := os.Stat(filepath.Join(dir, ".git")); err == nil && info != nil {
-			return filepath.Clean(dir)
+		if info, err := os.Stat(filepath.Join(cur, ".git")); err == nil && info != nil {
+			root := filepath.Clean(cur)
+			receiptWorkspaceCache.Store(dir, root)
+			return root
 		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
+		parent := filepath.Dir(cur)
+		if parent == cur {
 			return ""
 		}
-		dir = parent
+		cur = parent
 	}
 }

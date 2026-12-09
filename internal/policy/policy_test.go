@@ -111,6 +111,31 @@ func TestParseFromDumpBytes(t *testing.T) {
 	}
 }
 
+func TestMountViewRejectedAtLoadUntilEnforced(t *testing.T) {
+	raw := []byte(`{"version":"fak-policy/v1","mount_view":[{"path":"src","mode":"ro"}]}`)
+	for _, fn := range []struct {
+		name string
+		err  error
+	}{
+		{"Parse", func() error { _, err := Parse(raw); return err }()},
+		{"ParseRuntime", func() error { _, err := ParseRuntime(raw); return err }()},
+		{"ToPolicy", func() error {
+			_, err := (Manifest{MountView: []MountRule{{Path: "src", Mode: "ro"}}}).ToPolicy()
+			return err
+		}()},
+	} {
+		if fn.err == nil {
+			t.Fatalf("%s accepted non-empty mount_view, want validation error", fn.name)
+		}
+		if !strings.Contains(fn.err.Error(), "mount_view") || !strings.Contains(fn.err.Error(), "not enforced") {
+			t.Fatalf("%s error = %q, want clear explanation that mount_view is not enforced", fn.name, fn.err)
+		}
+	}
+	if _, err := Parse([]byte(`{"version":"fak-policy/v1","mount_view":[]}`)); err != nil {
+		t.Fatalf("empty mount_view should load cleanly: %v", err)
+	}
+}
+
 func TestUnknownDenyReasonRejected(t *testing.T) {
 	_, err := Parse([]byte(`{"deny":{"rm_rf":"NUKE_EVERYTHING"}}`))
 	if err == nil {

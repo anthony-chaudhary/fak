@@ -38,9 +38,16 @@ type interpreterEvalSpec struct {
 // architest (TestInlineEvalFloorWiredInCommandWrites); rename only with that gate's constant.
 var interpreterEvalFlags = []interpreterEvalSpec{
 	{"python3", []string{"-c"}},
+	{"python3.*", []string{"-c"}},
 	{"python", []string{"-c"}},
 	{"node", []string{"-e", "--eval", "-p", "--print"}},
 	{"ruby", []string{"-e", "--eval"}},
+	{"perl", []string{"-e", "-E"}},
+	{"php", []string{"-r"}},
+	{"lua", []string{"-e"}},
+	{"bun", []string{"-e", "--eval", "-p", "--print"}},
+	{"deno", []string{"eval"}},
+	{"pwsh", []string{"-c", "-Command"}},
 }
 
 // DefaultPolicy returns the production capability floor. It ships in the

@@ -56,7 +56,7 @@ func shellCommandArgs(arg, cmd string) string {
 }
 func TestExecCommandReadOnlyAdmission(t *testing.T) {
 	a := New(Policy{})
-	workdir := a.receiptRoot
+	workdir := a.effectiveReceiptRoot()
 	if workdir == "" {
 		t.Fatal("test requires a workspace root")
 	}

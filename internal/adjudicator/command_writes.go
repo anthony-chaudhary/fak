@@ -1118,7 +1118,7 @@ func isShellSep(b byte) bool {
 // same class the perl/php/lua interpreters are for interpreterEvalFlags — named, not yet
 // closed — and the direct-write and shell-redirect floors still catch its common forms.
 var inlineWriteIntentTokens = []string{
-	"write",
+	"write", "file_put_contents",
 	"truncate", "unlink", "rmtree", "rmdir", "mkdir", "makedirs", "appendfile",
 	".remove(", "os.remove", ".rename(", "os.rename", ".replace(", "shutil",
 	"symlink", "chmod", "chown",
@@ -1129,6 +1129,7 @@ var inlineWriteIntentTokens = []string{
 	",'a", ", 'a", ",\"a", ", \"a",
 	",'x", ", 'x", ",\"x", ", \"x",
 	",'r+", ", 'r+", ",\"r+", ", \"r+",
+	",'>", ", '>", ",\">", ", \">",
 }
 
 // inlineEvalWriteIntent reports whether an interpreter inline-program command (already known
@@ -1152,15 +1153,43 @@ func inlineEvalWriteIntent(lc string) bool {
 // the interpreter and the eval flag (`ruby -rjson -e …`) do not let an inline self-edit
 // slip — the porous-prefix gap a fixed `<interp> <flag> ` table leaves open.
 func interpreterEvalMatch(lc string, spec interpreterEvalSpec) bool {
-	if !namesWord(lc, spec.interp) {
+	if !namesInterpreterWord(lc, spec.interp) {
 		return false
 	}
 	for _, f := range spec.flags {
-		if namesFlagToken(lc, f) {
+		if namesFlagToken(lc, strings.ToLower(f)) {
 			return true
 		}
 	}
 	return false
+}
+
+func namesInterpreterWord(lc, interp string) bool {
+	if !strings.HasSuffix(interp, ".*") {
+		return namesWord(lc, interp)
+	}
+	prefix := strings.TrimSuffix(interp, ".*") + "."
+	for from := 0; ; {
+		i := strings.Index(lc[from:], prefix)
+		if i < 0 {
+			return false
+		}
+		at := from + i
+		leftOK := at == 0 || lc[at-1] == ' ' || lc[at-1] == '\t' || isShellSep(lc[at-1])
+		end := at + len(prefix)
+		digits := 0
+		for end < len(lc) && ((lc[end] >= '0' && lc[end] <= '9') || lc[end] == '.') {
+			if lc[end] >= '0' && lc[end] <= '9' {
+				digits++
+			}
+			end++
+		}
+		rightOK := digits > 0 && end < len(lc) && (lc[end] == ' ' || lc[end] == '\t')
+		if leftOK && rightOK {
+			return true
+		}
+		from = at + 1
+	}
 }
 
 // namesWord reports whether tok appears in lc as a whole word: a left boundary of string

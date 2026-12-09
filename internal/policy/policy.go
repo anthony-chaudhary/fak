@@ -652,6 +652,9 @@ func (m Manifest) ToRuntime() (Runtime, error) {
 	if err := m.validateVersion(); err != nil {
 		return Runtime{}, err
 	}
+	if len(m.MountView) > 0 {
+		return Runtime{}, fmt.Errorf("policy: mount_view is not enforced at runtime yet; remove mount_view rules to fail loud")
+	}
 	var prof Profile
 	if m.Profile != "" {
 		p, err := ParseProfile(m.Profile)

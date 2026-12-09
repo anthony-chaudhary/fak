@@ -86,15 +86,17 @@ type policyState struct {
 // Adjudicator is the reference monitor. Construct with New; the default instance
 // registers itself in init().
 type Adjudicator struct {
-	state             atomic.Pointer[policyState]
-	authored          sync.Map
-	testAuthored      sync.Map
-	testAuthoredCount atomic.Int64
-	devEdit           atomic.Pointer[devEditAttestationState]
-	missionContract   atomic.Pointer[MissionContract]
-	receiptRoot       string
-	recovery          *RecoveryAuditLedger
-	circuitBreaker    atomic.Pointer[circuitBreakerTracker]
+	state               atomic.Pointer[policyState]
+	authored            sync.Map
+	testAuthored        sync.Map
+	testAuthoredCount   atomic.Int64
+	devEdit             atomic.Pointer[devEditAttestationState]
+	missionContract     atomic.Pointer[MissionContract]
+	receiptRoot         string
+	receiptRootOnce     sync.Once
+	resolvedReceiptRoot string
+	recovery            *RecoveryAuditLedger
+	circuitBreaker      atomic.Pointer[circuitBreakerTracker]
 }
 
 // New builds an adjudicator with the given policy.
@@ -103,8 +105,7 @@ func New(p Policy) *Adjudicator {
 	p.Deny = normalizeDenyMap(p.Deny, p.AdvisoryReasons)           // case-insensitive explicit Deny (#14512)
 	p.Profile = sanitizeProfile(p.Profile)                         // a profile may only narrow the floor
 	a := &Adjudicator{
-		receiptRoot: receiptWorkspaceRoot(),
-		recovery:    NewRecoveryAuditLedger(),
+		recovery: NewRecoveryAuditLedger(),
 	}
 	a.circuitBreaker.Store(newCircuitBreakerTracker(DefaultCircuitBreakerThreshold))
 	a.state.Store(&policyState{

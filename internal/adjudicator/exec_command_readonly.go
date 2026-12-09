@@ -109,7 +109,7 @@ func (a *Adjudicator) execCommandWorkdir(args map[string]any) (string, error) {
 	if !ok || strings.TrimSpace(workdir) == "" {
 		return "", fmt.Errorf("missing declared workdir")
 	}
-	root := filepath.Clean(a.receiptRoot)
+	root := filepath.Clean(a.effectiveReceiptRoot())
 	if root == "." || root == "" {
 		return "", fmt.Errorf("workspace root is unavailable")
 	}
