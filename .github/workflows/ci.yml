@@ -1742,10 +1742,10 @@ jobs:
       # gives them: any unrelated landing can red a live-tree ratchet); the nightly
       # whole-repo coverage-shard run keeps them hard. TestTestSuitePolicy is
       # already covered by the step above.
-      - name: live-tree ratchets skipped by ci-fast (advisory on push; god-file cap · enum floor · lane trees · verb page · git gather)
+      - name: live-tree ratchets skipped by ci-fast (advisory on push; god-file cap · enum floor · lane trees · verb page · git gather · tokencache · conceptcatalog)
         continue-on-error: true
         run: |
-          go test -count=1 -run '^(TestLiveTreeUnderCeiling|TestTreeEnumExhaustivenessNotGrowing|TestLiveInternalGoPackagesResolveToExplicitLaneTrees|TestCheckedInPageIsFresh|TestLiveGitGatherIsWellFormed)$'             ./internal/godfileceiling ./internal/enumlint ./internal/devindex ./cmd/verbsdoc ./internal/flowmetrics
+          go test -count=1 -run '^(TestLiveTreeUnderCeiling|TestTreeEnumExhaustivenessNotGrowing|TestLiveInternalGoPackagesResolveToExplicitLaneTrees|TestCheckedInPageIsFresh|TestLiveGitGatherIsWellFormed|TestDogfoodRealTreeNetTrue|TestRegenerateFromGitTreeClearsTheFreshnessGate|TestRegenerateFromMergedMatchesCheckedInWhenUnchanged|TestCheckFreshDetectsHeadlineFamilyAndNoop)$' ./internal/godfileceiling ./internal/enumlint ./internal/devindex ./cmd/verbsdoc ./internal/flowmetrics ./internal/tokencache ./internal/conceptcatalog
 
       # Public-copy leak gate: the machine backstop for the redact-needle floor.
       # The local pre-commit hook (tools/githooks/pre-commit) only fires on a clone
