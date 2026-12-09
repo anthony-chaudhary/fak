@@ -33,6 +33,7 @@ type ExpertResidencyOptions struct {
 	// HotBytes is the byte budget of the resident hot-set (decode) ring.
 	HotBytes       int64
 	TransientBytes int64
+	ScanResistant  bool
 }
 
 const (
@@ -62,8 +63,8 @@ type ResidencyBacking interface {
 
 type ExpertResidencyPolicy struct {
 	opts      ExpertResidencyOptions
-	resident  *expertLRURing
-	transient *expertLRURing
+	resident  expertRing
+	transient expertRing
 	backing   ResidencyBacking
 	advisor   ExpertResidencyAdvisor
 	stats     ExpertResidencyStats
@@ -80,8 +81,8 @@ func NewExpertResidencyPolicy(opts ExpertResidencyOptions, backing ResidencyBack
 	}
 	return &ExpertResidencyPolicy{
 		opts:      opts,
-		resident:  newExpertLRURing(opts.HotBytes),
-		transient: newExpertLRURing(opts.TransientBytes),
+		resident:  newExpertRing(opts.HotBytes, opts.ScanResistant),
+		transient: newExpertRing(opts.TransientBytes, opts.ScanResistant),
 		backing:   backing,
 	}, nil
 }
@@ -184,7 +185,7 @@ func (p *ExpertResidencyPolicy) WarmStart(accesses []ExpertAccess) int {
 		if !ok {
 			continue
 		}
-		if p.resident.used+d.Bytes > p.resident.budget {
+		if p.resident.usedBytes()+d.Bytes > p.resident.budgetBytes() {
 			break
 		}
 		p.promote(r.key, d)
@@ -201,8 +202,8 @@ func (p *ExpertResidencyPolicy) Stats() ExpertResidencyStats {
 	s := p.stats
 	s.ResidentEntries = p.resident.len()
 	s.TransientEntries = p.transient.len()
-	s.ResidentBytes = p.resident.used
-	s.TransientBytes = p.transient.used
+	s.ResidentBytes = p.resident.usedBytes()
+	s.TransientBytes = p.transient.usedBytes()
 	return s
 }
 
@@ -255,6 +256,25 @@ func (p *ExpertResidencyPolicy) stageTransient(key expertResidencyKey, d ExpertD
 	}
 }
 
+type expertRing interface {
+	len() int
+	has(key expertResidencyKey) bool
+	get(key expertResidencyKey) (ExpertDescriptor, bool)
+	touch(key expertResidencyKey) (ExpertDescriptor, bool)
+	remove(key expertResidencyKey) (ExpertDescriptor, bool)
+	insert(key expertResidencyKey, d ExpertDescriptor) []expertResidencyKey
+	evictsOnInsert(bytes int64) (victim expertResidencyKey, ok bool)
+	usedBytes() int64
+	budgetBytes() int64
+}
+
+func newExpertRing(budget int64, scanResistant bool) expertRing {
+	if scanResistant {
+		return newExpertScanRing(budget)
+	}
+	return newExpertLRURing(budget)
+}
+
 type expertLRUNode struct {
 	key  expertResidencyKey
 	desc ExpertDescriptor
@@ -282,6 +302,10 @@ func newExpertLRURing(budget int64) *expertLRURing {
 }
 
 func (r *expertLRURing) len() int { return len(r.index) }
+
+func (r *expertLRURing) usedBytes() int64 { return r.used }
+
+func (r *expertLRURing) budgetBytes() int64 { return r.budget }
 
 func (r *expertLRURing) has(key expertResidencyKey) bool {
 	_, ok := r.index[key]

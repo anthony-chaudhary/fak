@@ -35,7 +35,7 @@ func (p *ExpertResidencyPolicy) WarmStartFromAdvisor() int {
 		if !ok {
 			continue
 		}
-		if p.resident.used+d.Bytes > p.resident.budget {
+		if p.resident.usedBytes()+d.Bytes > p.resident.budgetBytes() {
 			break
 		}
 		p.promote(key, d)

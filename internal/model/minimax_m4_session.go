@@ -149,13 +149,27 @@ func (s *MFlashKVStore) Close() error {
 }
 
 type msa2KVCache struct {
-	C          [][]float32
-	Craw       [][]float32
-	IndexK     [][]float32
-	IndexKraw  [][]float32
-	IndexKComp [][]float32
-	Lookahead  [][]float32
-	FlashKV    *MFlashKVStore
+	C            [][]float32
+	Craw         [][]float32
+	IndexK       [][]float32
+	IndexKraw    [][]float32
+	IndexKComp   [][]float32
+	Lookahead    [][]float32
+	FlashKV      *MFlashKVStore
+	AsyncFlashKV *AsyncMFlashKV
+}
+
+func (c *msa2KVCache) prefetchSelectedBlocks(layer int, blocks []int) {
+	if c == nil || len(blocks) == 0 {
+		return
+	}
+	if c.AsyncFlashKV != nil {
+		c.AsyncFlashKV.PrefetchAsync(layer, blocks)
+		return
+	}
+	if c.FlashKV != nil {
+		_ = c.FlashKV.Prefetch(layer, blocks)
+	}
 }
 
 func newMSA2KVCache(cfg Config) *msa2KVCache {
@@ -487,9 +501,7 @@ func (m *Model) minimaxM4SelectCachedKeys(msa2 *msa2KVCache, layer, pos int, idx
 	}
 
 	blocks := msa2SelectBlocks(blockScores, pos, blockSize, cfg.IndexTopKBlocks, cfg.IndexLocalBlocks, cfg.IndexInitBlocks)
-	if msa2.FlashKV != nil && len(blocks) > 0 {
-		_ = msa2.FlashKV.Prefetch(layer, blocks)
-	}
+	msa2.prefetchSelectedBlocks(layer, blocks)
 	keyPos := iotaInts(nKeys)
 	return msaSelectedKeyPositions(keyPos, pos, blockSize, blocks)
 }

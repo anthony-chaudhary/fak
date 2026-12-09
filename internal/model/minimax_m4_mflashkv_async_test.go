@@ -199,3 +199,53 @@ func BenchmarkMiniMaxM4MFlashKVAsync(b *testing.B) {
 		}
 	}
 }
+
+func TestMiniMaxM4MSA2PrefetchUsesAsyncWhenAttached(t *testing.T) {
+	const (
+		blockTokens = 16
+		headDim     = 64
+	)
+	path := filepath.Join(t.TempDir(), "msa2_prefetch.bin")
+	store, err := NewMFlashKVStore(path, 2, blockTokens, headDim, 1)
+	if err != nil {
+		t.Fatalf("NewMFlashKVStore: %v", err)
+	}
+	defer store.Close()
+	kv := make([]float32, blockTokens*headDim)
+	for i := range kv {
+		kv[i] = float32(i) * 0.01
+	}
+	page, _ := PackMSA2FP8Block(kv, blockTokens, headDim)
+	if err := store.PutBlock(1, 3, page); err != nil {
+		t.Fatalf("PutBlock: %v", err)
+	}
+
+	asyncKV, err := NewAsyncMFlashKV(store, 8)
+	if err != nil {
+		t.Fatalf("NewAsyncMFlashKV: %v", err)
+	}
+	defer asyncKV.Close()
+
+	cache := &msa2KVCache{FlashKV: store, AsyncFlashKV: asyncKV}
+	cache.prefetchSelectedBlocks(1, []int{3})
+	got, err := asyncKV.WaitAndGetBlock(1, 3)
+	if err != nil {
+		t.Fatalf("WaitAndGetBlock: %v", err)
+	}
+	if !bytes.Equal(got, page) {
+		t.Fatalf("async prefetched payload mismatch")
+	}
+	if st := asyncKV.Stats(); st.WaitMisses != 0 {
+		t.Fatalf("WaitMisses = %d, want 0 after async prefetch", st.WaitMisses)
+	}
+	if st := store.Stats(); st.SSDReads != 1 {
+		t.Fatalf("store SSDReads = %d, want 1 (async worker only)", st.SSDReads)
+	}
+
+	syncOnly := &msa2KVCache{FlashKV: store}
+	syncOnly.prefetchSelectedBlocks(1, []int{3})
+	if st := store.Stats(); st.SSDReads != 2 {
+		t.Fatalf("sync fallback SSDReads = %d, want 2", st.SSDReads)
+	}
+	syncOnly.prefetchSelectedBlocks(1, nil)
+}

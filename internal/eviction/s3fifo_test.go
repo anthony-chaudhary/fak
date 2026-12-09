@@ -1,4 +1,4 @@
-package radixkv
+package eviction
 
 import (
 	"errors"

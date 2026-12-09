@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"math"
 	"sync"
+
+	"github.com/anthony-chaudhary/fak/internal/eviction"
 )
 
 type KVBlockPacker interface {
@@ -123,6 +125,7 @@ type AsyncMFlashKVStats struct {
 type asyncLRUEntry struct {
 	key  uint64
 	data []byte
+	elem *list.Element
 }
 
 type asyncInflight struct {
@@ -145,7 +148,8 @@ type AsyncMFlashKV struct {
 
 	mu       sync.Mutex
 	lru      *list.List
-	hot      map[uint64]*list.Element
+	policy   *eviction.S3FIFOPolicy
+	hot      map[uint64]*asyncLRUEntry
 	inflight map[uint64]*asyncInflight
 	queue    []asyncPrefetchReq
 	notify   chan struct{}
@@ -155,6 +159,14 @@ type AsyncMFlashKV struct {
 }
 
 func NewAsyncKVPrefetcher(store AsyncKVBlockStore, maxHotBlocks int) (*AsyncMFlashKV, error) {
+	return newAsyncKVPrefetcher(store, maxHotBlocks, false)
+}
+
+func NewScanResistantAsyncKVPrefetcher(store AsyncKVBlockStore, maxHotBlocks int) (*AsyncMFlashKV, error) {
+	return newAsyncKVPrefetcher(store, maxHotBlocks, true)
+}
+
+func newAsyncKVPrefetcher(store AsyncKVBlockStore, maxHotBlocks int, scanResistant bool) (*AsyncMFlashKV, error) {
 	if store == nil {
 		return nil, fmt.Errorf("async mflashkv: nil store")
 	}
@@ -165,9 +177,12 @@ func NewAsyncKVPrefetcher(store AsyncKVBlockStore, maxHotBlocks int) (*AsyncMFla
 		store:        store,
 		maxHotBlocks: maxHotBlocks,
 		lru:          list.New(),
-		hot:          make(map[uint64]*list.Element, maxHotBlocks),
+		hot:          make(map[uint64]*asyncLRUEntry, maxHotBlocks),
 		inflight:     make(map[uint64]*asyncInflight),
 		notify:       make(chan struct{}, 1),
+	}
+	if scanResistant {
+		a.policy, _ = eviction.NewDeterministicS3FIFOPolicy(uint64(maxHotBlocks), false)
 	}
 	a.wg.Add(1)
 	go a.worker()
@@ -223,13 +238,23 @@ func (a *AsyncMFlashKV) worker() {
 }
 
 func (a *AsyncMFlashKV) insertHotLocked(key uint64, data []byte) {
-	if elem, ok := a.hot[key]; ok {
-		elem.Value.(*asyncLRUEntry).data = data
-		a.lru.MoveToFront(elem)
+	if ent, ok := a.hot[key]; ok {
+		ent.data = data
+		a.touchHotLocked(ent)
 		return
 	}
-	elem := a.lru.PushFront(&asyncLRUEntry{key: key, data: data})
-	a.hot[key] = elem
+	ent := &asyncLRUEntry{key: key, data: data}
+	a.hot[key] = ent
+	if a.policy != nil {
+		for _, victim := range a.policy.Add(key, 1) {
+			if _, ok := a.hot[victim]; ok {
+				delete(a.hot, victim)
+				a.stats.Evictions++
+			}
+		}
+		return
+	}
+	ent.elem = a.lru.PushFront(ent)
 	for a.lru.Len() > a.maxHotBlocks {
 		back := a.lru.Back()
 		if back == nil {
@@ -239,6 +264,14 @@ func (a *AsyncMFlashKV) insertHotLocked(key uint64, data []byte) {
 		delete(a.hot, back.Value.(*asyncLRUEntry).key)
 		a.stats.Evictions++
 	}
+}
+
+func (a *AsyncMFlashKV) touchHotLocked(ent *asyncLRUEntry) {
+	if a.policy != nil {
+		a.policy.Access(ent.key)
+		return
+	}
+	a.lru.MoveToFront(ent.elem)
 }
 
 func (a *AsyncMFlashKV) PrefetchAsync(layer int, blockIDs []int) {
@@ -278,10 +311,10 @@ func (a *AsyncMFlashKV) PrefetchAsync(layer int, blockIDs []int) {
 func (a *AsyncMFlashKV) WaitAndGetBlock(layer, blockID int) ([]byte, error) {
 	k := mflashKey(layer, blockID)
 	a.mu.Lock()
-	if elem, ok := a.hot[k]; ok {
-		a.lru.MoveToFront(elem)
+	if ent, ok := a.hot[k]; ok {
+		a.touchHotLocked(ent)
 		a.stats.WaitHits++
-		data := elem.Value.(*asyncLRUEntry).data
+		data := ent.data
 		a.mu.Unlock()
 		return data, nil
 	}
@@ -293,9 +326,9 @@ func (a *AsyncMFlashKV) WaitAndGetBlock(layer, blockID int) ([]byte, error) {
 		}
 		a.mu.Lock()
 		a.stats.WaitHits++
-		if elem, ok := a.hot[k]; ok {
-			a.lru.MoveToFront(elem)
-			data := elem.Value.(*asyncLRUEntry).data
+		if ent, ok := a.hot[k]; ok {
+			a.touchHotLocked(ent)
+			data := ent.data
 			a.mu.Unlock()
 			return data, nil
 		}
@@ -321,7 +354,7 @@ func (a *AsyncMFlashKV) WaitAndGetBlock(layer, blockID int) ([]byte, error) {
 func (a *AsyncMFlashKV) HotLen() int {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return a.lru.Len()
+	return len(a.hot)
 }
 
 func (a *AsyncMFlashKV) Stats() AsyncMFlashKVStats {

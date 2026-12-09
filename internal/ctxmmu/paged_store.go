@@ -5,11 +5,14 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"math"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+
+	"github.com/anthony-chaudhary/fak/internal/eviction"
 )
 
 const (
@@ -40,6 +43,8 @@ type pagedEntry struct {
 	size    int64
 	element *list.Element
 	pinned  int
+	id      uint64
+	weight  uint32
 }
 
 type PagedStore struct {
@@ -49,6 +54,12 @@ type PagedStore struct {
 	bytes      int64
 	maxBytes   int64
 	maxEntries int
+
+	scan         *eviction.S3FIFOPolicy
+	scanByID     map[uint64]*pagedEntry
+	scanNextID   uint64
+	scanFloor    int64
+	scanPinnedWt uint64
 
 	hits    int64
 	misses  int64
@@ -72,6 +83,14 @@ func NewPagedStore(maxBytes int64, maxEntries int) *PagedStore {
 	}
 }
 
+func NewScanResistantPagedStore(maxBytes int64, maxEntries int) *PagedStore {
+	s := NewPagedStore(maxBytes, maxEntries)
+	s.scan, _ = eviction.NewDeterministicS3FIFOPolicy(uint64(s.maxBytes), true)
+	s.scanByID = make(map[uint64]*pagedEntry)
+	s.scanFloor = (s.maxBytes + int64(s.maxEntries) - 1) / int64(s.maxEntries)
+	return s
+}
+
 // Stage saves a copy of body into in-memory staging keyed by digest.
 func (s *PagedStore) Stage(digest string, body []byte) {
 	if s == nil || len(body) == 0 {
@@ -79,6 +98,9 @@ func (s *PagedStore) Stage(digest string, body []byte) {
 	}
 	clean := cleanDigest(digest)
 	if clean == "" {
+		return
+	}
+	if s.scan != nil && int64(len(body)) > math.MaxUint32 {
 		return
 	}
 
@@ -90,6 +112,10 @@ func (s *PagedStore) Stage(digest string, body []byte) {
 		s.bytes += int64(len(owned)) - existing.size
 		existing.body = owned
 		existing.size = int64(len(owned))
+		if s.scan != nil {
+			s.scanResizeLocked(existing)
+			return
+		}
 		s.lru.MoveToFront(existing.element)
 		s.evictExcessLocked()
 		return
@@ -100,11 +126,15 @@ func (s *PagedStore) Stage(digest string, body []byte) {
 		body:   owned,
 		size:   int64(len(owned)),
 	}
-	entry.element = s.lru.PushFront(entry)
 	s.entries[clean] = entry
 	s.bytes += entry.size
 	s.staged++
 
+	if s.scan != nil {
+		s.scanAddLocked(entry)
+		return
+	}
+	entry.element = s.lru.PushFront(entry)
 	s.evictExcessLocked()
 }
 
@@ -138,7 +168,13 @@ func (s *PagedStore) Get(digest string) ([]byte, bool) {
 		}
 	}
 
-	s.lru.MoveToFront(entry.element)
+	if s.scan != nil {
+		if entry.pinned == 0 {
+			s.scan.Access(entry.id)
+		}
+	} else {
+		s.lru.MoveToFront(entry.element)
+	}
 	atomic.AddInt64(&s.hits, 1)
 	out := append([]byte(nil), entry.body...)
 	return out, true
@@ -156,6 +192,9 @@ func (s *PagedStore) Pin(digest string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if entry, ok := s.entries[clean]; ok {
+		if s.scan != nil && entry.pinned == 0 {
+			s.scanPinLocked(entry)
+		}
 		entry.pinned++
 	}
 }
@@ -174,7 +213,11 @@ func (s *PagedStore) Unpin(digest string) {
 	if entry, ok := s.entries[clean]; ok && entry.pinned > 0 {
 		entry.pinned--
 		if entry.pinned == 0 {
-			s.evictExcessLocked()
+			if s.scan != nil {
+				s.scanUnpinLocked(entry)
+			} else {
+				s.evictExcessLocked()
+			}
 		}
 	}
 }
@@ -195,14 +238,85 @@ func (s *PagedStore) Remove(digest string) {
 
 func (s *PagedStore) removeLocked(clean string) {
 	if entry, ok := s.entries[clean]; ok {
-		s.lru.Remove(entry.element)
+		if s.scan != nil {
+			s.scanDropLocked(entry)
+		} else {
+			s.lru.Remove(entry.element)
+		}
 		s.bytes -= entry.size
 		delete(s.entries, clean)
 		s.evicted++
 	}
 }
 
+func (s *PagedStore) scanWeight(size int64) uint32 {
+	return uint32(max(size, s.scanFloor, 1))
+}
+
+func (s *PagedStore) scanAddLocked(e *pagedEntry) {
+	s.scanNextID++
+	e.id = s.scanNextID
+	e.weight = s.scanWeight(e.size)
+	s.scanByID[e.id] = e
+	s.scanEvictLocked(s.scan.Add(e.id, e.weight))
+}
+
+func (s *PagedStore) scanResizeLocked(e *pagedEntry) {
+	w := s.scanWeight(e.size)
+	if e.pinned > 0 {
+		s.scanPinnedWt = s.scanPinnedWt - uint64(e.weight) + uint64(w)
+		e.weight = w
+		s.scanCapacityLocked()
+		return
+	}
+	e.weight = w
+	s.scanEvictLocked(s.scan.Add(e.id, w))
+}
+
+func (s *PagedStore) scanPinLocked(e *pagedEntry) {
+	s.scan.Remove(e.id)
+	s.scanPinnedWt += uint64(e.weight)
+	s.scanCapacityLocked()
+}
+
+func (s *PagedStore) scanUnpinLocked(e *pagedEntry) {
+	s.scanPinnedWt -= uint64(e.weight)
+	s.scanCapacityLocked()
+	s.scanEvictLocked(s.scan.Add(e.id, e.weight))
+}
+
+func (s *PagedStore) scanDropLocked(e *pagedEntry) {
+	delete(s.scanByID, e.id)
+	if e.pinned == 0 {
+		s.scan.Remove(e.id)
+		return
+	}
+	s.scanPinnedWt -= uint64(e.weight)
+	s.scanCapacityLocked()
+}
+
+func (s *PagedStore) scanCapacityLocked() {
+	capacity := max(s.maxBytes-int64(s.scanPinnedWt), 1)
+	s.scanEvictLocked(s.scan.SetCapacity(uint64(capacity)))
+}
+
+func (s *PagedStore) scanEvictLocked(ids []uint64) {
+	for _, id := range ids {
+		e, ok := s.scanByID[id]
+		if !ok {
+			continue
+		}
+		delete(s.scanByID, id)
+		delete(s.entries, e.digest)
+		s.bytes -= e.size
+		s.evicted++
+	}
+}
+
 func (s *PagedStore) evictExcessLocked() {
+	if s.scan != nil {
+		return
+	}
 	for (s.maxBytes > 0 && s.bytes > s.maxBytes) || (s.maxEntries > 0 && len(s.entries) > s.maxEntries) {
 		// Find oldest unpinned entry from the back of the LRU
 		var candidate *list.Element
@@ -265,6 +379,11 @@ func (s *PagedStore) Clear() {
 	s.entries = make(map[string]*pagedEntry)
 	s.lru.Init()
 	s.bytes = 0
+	if s.scan != nil {
+		s.scanByID = make(map[uint64]*pagedEntry)
+		s.scanPinnedWt = 0
+		s.scan, _ = eviction.NewDeterministicS3FIFOPolicy(uint64(s.maxBytes), true)
+	}
 }
 
 var (
