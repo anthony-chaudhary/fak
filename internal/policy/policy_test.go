@@ -484,8 +484,8 @@ func TestEvaluateAgainstTiersEnforcesArgRulesAndSelfModifyGlobs(t *testing.T) {
 		},
 	}
 
-	for _, usePermRuleset := range []string{"", "1"} {
-		t.Setenv("FAK_POLICY_PERM_RULESET", usePermRuleset)
+	for _, usePermRuleset := range []string{"", "0", "1"} {
+		t.Setenv(PermRulesetEnv, usePermRuleset)
 
 		if dec := m.EvaluateAgainstTiers("write_file", map[string]any{"path": "./out/ok.txt"}); !dec.Allowed {
 			t.Fatalf("perm_ruleset=%q: expected allowed path, got %+v", usePermRuleset, dec)
@@ -498,10 +498,32 @@ func TestEvaluateAgainstTiersEnforcesArgRulesAndSelfModifyGlobs(t *testing.T) {
 		}
 	}
 
-	t.Setenv("FAK_POLICY_PERM_RULESET", "1")
+	t.Setenv(PermRulesetEnv, "")
 	bad := Manifest{Allow: []string{"read_file"}, Deny: map[string]string{"x": "NOPE_NOT_A_REASON"}}
 	if dec := bad.EvaluateAgainstTiers("read_file", `{}`); dec.Allowed {
 		t.Fatalf("expected invalid manifest to fail closed, got %+v", dec)
+	}
+}
+
+func TestEvaluateAgainstTiersPermRulesetDefaultOn(t *testing.T) {
+	m := Manifest{
+		Allow: []string{"read_file"},
+		Deny: map[string]string{
+			"read_file:/restricted/*": "POLICY_BLOCK",
+		},
+	}
+	t.Setenv(PermRulesetEnv, "")
+	if dec := m.EvaluateAgainstTiers("read_file", map[string]any{"path": "/restricted/data.txt"}); dec.Allowed || dec.Tier != TierFrozenCore || dec.Reason != "denied by permission ruleset" {
+		t.Fatalf("default-on ruleset: expected FrozenCore ruleset deny, got %+v", dec)
+	}
+	if dec := m.EvaluateAgainstTiers("read_file", map[string]any{"path": "/public/data.txt"}); !dec.Allowed {
+		t.Fatalf("default-on ruleset: expected non-matching path allowed, got %+v", dec)
+	}
+	for _, off := range []string{"0", "off", "false"} {
+		t.Setenv(PermRulesetEnv, off)
+		if dec := m.EvaluateAgainstTiers("read_file", map[string]any{"path": "/restricted/data.txt"}); !dec.Allowed {
+			t.Fatalf("opt-out %q: expected permission ruleset bypassed, got %+v", off, dec)
+		}
 	}
 }
 

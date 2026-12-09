@@ -534,6 +534,18 @@ func (m Manifest) NewTieredEvaluator() *TieredEvaluator {
 	return eval
 }
 
+// PermRulesetEnv controls permission ruleset enforcement in EvaluateAgainstTiers (default on; 0/off/false opts out).
+const PermRulesetEnv = "FAK_POLICY_PERM_RULESET"
+
+func permRulesetEnabled() bool {
+	switch strings.ToLower(strings.TrimSpace(os.Getenv(PermRulesetEnv))) {
+	case "0", "off", "false":
+		return false
+	default:
+		return true
+	}
+}
+
 // EvaluateAgainstTiers evaluates a tool invocation against the two-tier decoupled safety floor model
 // using this manifest's allowed tools on the convenience surface.
 func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
@@ -552,7 +564,7 @@ func (m Manifest) EvaluateAgainstTiers(tool string, args any) TierDecision {
 	if target == "" {
 		target = details.raw
 	}
-	if os.Getenv("FAK_POLICY_PERM_RULESET") == "1" {
+	if permRulesetEnabled() {
 		rs := buildTierPermissionRuleset(m)
 		if action, matched := rs.Evaluate(tool, target); matched && action == "deny" {
 			return TierDecision{Allowed: false, Tier: TierFrozenCore, Reason: "denied by permission ruleset"}

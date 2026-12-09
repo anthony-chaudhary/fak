@@ -277,7 +277,7 @@ func LoadPreset(name string) (Runtime, error) {
 		return Runtime{}, fmt.Errorf("policy: unknown preset %q; valid rungs (ascending write agency): %s",
 			name, presetValidRungsStr)
 	}
-	if os.Getenv(AdvisoryEnv) != "" || os.Getenv(AutoRepairEnv) != "" || os.Getenv("FAK_POLICY_PERM_RULESET") != "" {
+	if os.Getenv(AdvisoryEnv) != "" || os.Getenv(AutoRepairEnv) != "" || os.Getenv(PermRulesetEnv) != "" {
 		b, err := PresetManifest(name)
 		if err != nil {
 			return Runtime{}, err

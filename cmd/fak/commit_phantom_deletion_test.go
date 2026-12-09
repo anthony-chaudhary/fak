@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -287,12 +289,63 @@ func TestCommitAllowRecentDeletionFlag(t *testing.T) {
 		{name: "AllowRecentDeletion", flag: "--allow-recent-deletion"},
 		{name: "ForceDeletionAlias", flag: "--force-deletion"},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		t.Run(tc.name+"RequiresReason", func(t *testing.T) {
 			repo, peerFile, _ := setupDisjointMergeRepo(t, true)
 
 			called := false
 			withCommitFn(t, func(_ context.Context, o safecommit.Options) (safecommit.Result, error) {
 				called = true
+				return safecommit.Result{SHA: "abcdef123456", Paths: o.Paths, Committed: true}, nil
+			})
+
+			var stdout, stderr bytes.Buffer
+			code := runCommit(&stdout, &stderr, []string{
+				"--dir", repo,
+				"--path", peerFile,
+				"-m", "chore: delete peer file without reason (fak commit)",
+				tc.flag,
+				"--json",
+			})
+			if code != safecommit.ExitRefused {
+				t.Fatalf("exit code = %d, want %d; stdout=%s stderr=%s", code, safecommit.ExitRefused, stdout.String(), stderr.String())
+			}
+			if called {
+				t.Fatalf("expected commitFn not to be called when %s lacks --waiver-reason", tc.flag)
+			}
+			var res safecommit.Result
+			if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+				t.Fatalf("json decode failed: %v; stdout=%q", err, stdout.String())
+			}
+			if res.Reason != ReasonWaiverReasonRequired {
+				t.Fatalf("res.Reason = %q, want %q", res.Reason, ReasonWaiverReasonRequired)
+			}
+		})
+
+		t.Run(tc.name+"WithReasonRecordsWaiver", func(t *testing.T) {
+			repo, peerFile, _ := setupDisjointMergeRepo(t, true)
+			reason := "intentional cleanup of retired file"
+
+			prevGate, prevLookup, prevRun := commitBuildCheckGate, commitWaiverHookLookup, commitWaiverHookRun
+			t.Cleanup(func() {
+				commitBuildCheckGate, commitWaiverHookLookup, commitWaiverHookRun = prevGate, prevLookup, prevRun
+			})
+			commitBuildCheckGate = func(io.Writer, string, []string) (safecommit.BuildCheckOutcome, string) {
+				return safecommit.BuildCheckPassed, ""
+			}
+			commitWaiverHookLookup = func(string) (string, error) { return "waiver-hook", nil }
+			var hookCalls [][]string
+			commitWaiverHookRun = func(_ context.Context, _ string, argv []string, _ io.Writer) error {
+				hookCalls = append(hookCalls, append([]string(nil), argv...))
+				return nil
+			}
+			t.Setenv("FAK_COMMIT_BUILD_CHECK", "")
+			t.Setenv(commitWaiverHookEnv, "")
+
+			var capturedMsg string
+			called := false
+			withCommitFn(t, func(_ context.Context, o safecommit.Options) (safecommit.Result, error) {
+				called = true
+				capturedMsg = o.Message
 				return safecommit.Result{
 					SHA:       "abcdef123456",
 					Paths:     o.Paths,
@@ -306,18 +359,31 @@ func TestCommitAllowRecentDeletionFlag(t *testing.T) {
 				"--dir", repo,
 				"--path", peerFile,
 				"-m", "chore: intentionally delete peer file (fak commit)",
-				"--no-build-check",
 				tc.flag,
+				"--waiver-reason", reason,
 				"--json",
 			})
 			if code != 0 {
 				t.Fatalf("exit code = %d, want 0; stdout=%s stderr=%s", code, stdout.String(), stderr.String())
 			}
 			if !called {
-				t.Fatalf("expected commitFn to be called when %s is set", tc.flag)
+				t.Fatalf("expected commitFn to be called when %s and --waiver-reason are set", tc.flag)
 			}
 			if !strings.Contains(stderr.String(), "advisory") || !strings.Contains(stderr.String(), "--allow-recent-deletion") {
 				t.Fatalf("expected advisory on stderr, got: %s", stderr.String())
+			}
+			if !strings.Contains(capturedMsg, "Verification-Waiver: allow-recent-deletion") {
+				t.Fatalf("expected allow-recent-deletion trailer in commit message, got: %q", capturedMsg)
+			}
+			if !strings.Contains(capturedMsg, "Waiver-Reason: "+reason) {
+				t.Fatalf("expected Waiver-Reason trailer in commit message, got: %q", capturedMsg)
+			}
+			if len(hookCalls) != 1 {
+				t.Fatalf("expected recordCommitWaiver hook to run once without --no-build-check, got %d calls: %v", len(hookCalls), hookCalls)
+			}
+			joined := strings.Join(hookCalls[0], " ")
+			if !strings.Contains(joined, "--waiver allow-recent-deletion") || !strings.Contains(joined, "--deferred reason="+reason) {
+				t.Fatalf("unexpected waiver hook argv: %v", hookCalls[0])
 			}
 
 			var res safecommit.Result
@@ -329,13 +395,161 @@ func TestCommitAllowRecentDeletionFlag(t *testing.T) {
 			}
 			recorded := false
 			for _, note := range res.ScoreNotes {
-				if strings.Contains(note, "--allow-recent-deletion") {
+				if strings.Contains(note, "--allow-recent-deletion") && strings.Contains(note, reason) {
 					recorded = true
 					break
 				}
 			}
 			if !recorded {
-				t.Fatalf("expected JSON score_notes to record bypass, got %v", res.ScoreNotes)
+				t.Fatalf("expected JSON score_notes to record bypass and reason, got %v", res.ScoreNotes)
+			}
+		})
+	}
+
+	t.Run("AllowRecentDeletionWaiverHookFailureFailsClosed", func(t *testing.T) {
+		repo, peerFile, _ := setupDisjointMergeRepo(t, true)
+		prevGate, prevLookup, prevRun := commitBuildCheckGate, commitWaiverHookLookup, commitWaiverHookRun
+		t.Cleanup(func() {
+			commitBuildCheckGate, commitWaiverHookLookup, commitWaiverHookRun = prevGate, prevLookup, prevRun
+		})
+		commitBuildCheckGate = func(io.Writer, string, []string) (safecommit.BuildCheckOutcome, string) {
+			return safecommit.BuildCheckPassed, ""
+		}
+		commitWaiverHookLookup = func(string) (string, error) { return "waiver-hook", nil }
+		commitWaiverHookRun = func(_ context.Context, _ string, _ []string, _ io.Writer) error {
+			return errors.New("waiver log write failed")
+		}
+		t.Setenv(commitWaiverHookEnv, "")
+		withCommitFn(t, func(_ context.Context, o safecommit.Options) (safecommit.Result, error) {
+			return safecommit.Result{SHA: "abcdef123456", Paths: o.Paths, Committed: true, Verified: true}, nil
+		})
+
+		var stdout, stderr bytes.Buffer
+		code := runCommit(&stdout, &stderr, []string{
+			"--dir", repo,
+			"--path", peerFile,
+			"-m", "chore: delete retired peer file (fak commit)\n\nWaiver-Reason: retired duplicate fixture",
+			"--allow-recent-deletion",
+		})
+		if code != safecommit.ExitPostCommitFailure {
+			t.Fatalf("exit code = %d, want %d; stderr=%s", code, safecommit.ExitPostCommitFailure, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), ReasonVerificationWaiverUnrecorded) {
+			t.Fatalf("expected %s in stderr, got: %s", ReasonVerificationWaiverUnrecorded, stderr.String())
+		}
+	})
+}
+
+func TestCommitForbidsNoBuildCheckOnSecuritySeams(t *testing.T) {
+	seams := []string{
+		"internal/adjudicator/reversibility.go",
+		"internal/policy/policy.go",
+		"internal/gitgate/gate.go",
+		"internal/kernel/kernel.go",
+		"internal/normgate/gate.go",
+		".githooks/pre-commit",
+	}
+	for _, seamPath := range seams {
+		t.Run("Flag_"+seamPath, func(t *testing.T) {
+			called := false
+			withCommitFn(t, func(_ context.Context, o safecommit.Options) (safecommit.Result, error) {
+				called = true
+				return safecommit.Result{SHA: "abcdef123456", Paths: o.Paths, Committed: true}, nil
+			})
+			t.Setenv("FAK_COMMIT_BUILD_CHECK", "")
+
+			var stdout, stderr bytes.Buffer
+			code := runCommit(&stdout, &stderr, []string{
+				"--dir", t.TempDir(),
+				"--path", seamPath,
+				"-m", "fix(security): edit critical seam (fak security)",
+				"--no-build-check",
+				"--json",
+			})
+			if code != safecommit.ExitRefused {
+				t.Fatalf("path %s: exit code = %d, want %d; stdout=%s stderr=%s", seamPath, code, safecommit.ExitRefused, stdout.String(), stderr.String())
+			}
+			if called {
+				t.Fatalf("path %s: expected commitFn not to run under --no-build-check", seamPath)
+			}
+			var res safecommit.Result
+			if err := json.Unmarshal(stdout.Bytes(), &res); err != nil {
+				t.Fatalf("json decode failed: %v; stdout=%q", err, stdout.String())
+			}
+			if res.Reason != ReasonSecuritySeamBuildWaiverForbidden {
+				t.Fatalf("res.Reason = %q, want %q", res.Reason, ReasonSecuritySeamBuildWaiverForbidden)
+			}
+		})
+	}
+
+	t.Run("EnvOffOnSecuritySeam", func(t *testing.T) {
+		called := false
+		withCommitFn(t, func(_ context.Context, o safecommit.Options) (safecommit.Result, error) {
+			called = true
+			return safecommit.Result{SHA: "abcdef123456", Paths: o.Paths, Committed: true}, nil
+		})
+		t.Setenv("FAK_COMMIT_BUILD_CHECK", "off")
+
+		var stdout, stderr bytes.Buffer
+		code := runCommit(&stdout, &stderr, []string{
+			"--dir", t.TempDir(),
+			"--path", "internal/policy/policy.go",
+			"-m", "fix(policy): update floor (fak policy)",
+		})
+		if code != safecommit.ExitRefused {
+			t.Fatalf("exit code = %d, want %d; stderr=%s", code, safecommit.ExitRefused, stderr.String())
+		}
+		if called {
+			t.Fatal("expected commitFn not to run when FAK_COMMIT_BUILD_CHECK=off on security seam")
+		}
+		if !strings.Contains(stderr.String(), ReasonSecuritySeamBuildWaiverForbidden) {
+			t.Fatalf("expected %s in stderr, got: %s", ReasonSecuritySeamBuildWaiverForbidden, stderr.String())
+		}
+	})
+
+	t.Run("TrailerWaiverOnSecuritySeam", func(t *testing.T) {
+		called := false
+		withCommitFn(t, func(_ context.Context, o safecommit.Options) (safecommit.Result, error) {
+			called = true
+			return safecommit.Result{SHA: "abcdef123456", Paths: o.Paths, Committed: true}, nil
+		})
+		t.Setenv("FAK_COMMIT_BUILD_CHECK", "")
+
+		var stdout, stderr bytes.Buffer
+		code := runCommit(&stdout, &stderr, []string{
+			"--dir", t.TempDir(),
+			"--path", "internal/adjudicator/reversibility.go",
+			"-m", "fix(adjudicator): edit seam (fak adjudicator)\n\nVerification-Waiver: no-build-check",
+		})
+		if code != safecommit.ExitRefused {
+			t.Fatalf("exit code = %d, want %d; stderr=%s", code, safecommit.ExitRefused, stderr.String())
+		}
+		if called {
+			t.Fatal("expected commitFn not to run when message embeds Verification-Waiver: no-build-check on security seam")
+		}
+	})
+
+	for _, broadPath := range []string{"internal", "."} {
+		t.Run("BroadDir_"+broadPath, func(t *testing.T) {
+			called := false
+			withCommitFn(t, func(_ context.Context, o safecommit.Options) (safecommit.Result, error) {
+				called = true
+				return safecommit.Result{SHA: "abcdef123456", Paths: o.Paths, Committed: true}, nil
+			})
+			t.Setenv("FAK_COMMIT_BUILD_CHECK", "")
+
+			var stdout, stderr bytes.Buffer
+			code := runCommit(&stdout, &stderr, []string{
+				"--dir", t.TempDir(),
+				"--path", broadPath,
+				"-m", "chore: broad path commit (fak commit)",
+				"--no-build-check",
+			})
+			if code != safecommit.ExitRefused {
+				t.Fatalf("path %s: exit code = %d, want %d; stderr=%s", broadPath, code, safecommit.ExitRefused, stderr.String())
+			}
+			if called {
+				t.Fatalf("path %s: expected commitFn not to run under --no-build-check", broadPath)
 			}
 		})
 	}

@@ -7,8 +7,10 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -27,7 +29,23 @@ import (
 )
 
 // ReasonPhantomDeletionRisk indicates that a requested or staged deletion targets files introduced by a recent disjoint integrate merge.
-const ReasonPhantomDeletionRisk = patchcommit.ReasonPhantomDeletionRisk
+const (
+	ReasonPhantomDeletionRisk              = patchcommit.ReasonPhantomDeletionRisk
+	ReasonWaiverReasonRequired             = "WAIVER_REASON_REQUIRED"
+	ReasonSecuritySeamBuildWaiverForbidden = "SECURITY_SEAM_BUILD_WAIVER_FORBIDDEN"
+
+	waiverAllowRecentDeletion = "allow-recent-deletion"
+	waiverReasonTrailerKey    = "Waiver-Reason"
+)
+
+var criticalSecuritySeamPrefixes = []string{
+	"internal/adjudicator",
+	"internal/policy",
+	"internal/gitgate",
+	"internal/kernel",
+	"internal/normgate",
+	".githooks",
+}
 
 // commitFn is the seam the CLI shim calls; it defaults to the real safecommit.Commit and
 // is overridden in tests so runCommit is exercised without a real git or repo.
@@ -128,8 +146,11 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 	buildCheckTimeout := fs.Duration("build-check-timeout", defaultValidateTimeout, "maximum duration for prospective validation (default 4m); controls prospective validation, not advisory-lock waiting or earlier build/materialization phases")
 	allowBuildCheckTimeout := fs.Bool("allow-build-check-timeout", os.Getenv("FAK_COMMIT_BUILD_CHECK") == "allow-timeout", "land the commit even when the build gate TIMES OUT instead of refusing BUILD_CHECK_TIMEOUT (exit 3): an explicit opt-in to fail open on an unchecked tree, reported as build_check.failed_open in --json and docked in the score (#6006)")
 	var allowRecentDeletion bool
-	fs.BoolVar(&allowRecentDeletion, "allow-recent-deletion", false, "override PHANTOM_DELETION_RISK when intentionally deleting paths added or modified in a recent disjoint integrate merge")
+	fs.BoolVar(&allowRecentDeletion, "allow-recent-deletion", false, "override PHANTOM_DELETION_RISK when intentionally deleting paths added or modified in a recent disjoint integrate merge (requires --waiver-reason)")
 	fs.BoolVar(&allowRecentDeletion, "force-deletion", false, "alias for --allow-recent-deletion")
+	var deletionWaiverReason string
+	fs.StringVar(&deletionWaiverReason, "waiver-reason", "", "explicit justification required with --allow-recent-deletion")
+	fs.StringVar(&deletionWaiverReason, "allow-recent-deletion-reason", "", "alias for --waiver-reason")
 	reviewModel := fs.String("review-model", envOrDefault("FAK_REVIEW_MODEL", ""), "optional scout model id, or comma-separated model ids, that must pass/refute this diff before commit; a multi-model quorum blocks on any refute")
 	reviewMinModels := fs.Int("review-min-models", envIntOrDefault("FAK_REVIEW_MIN_MODELS", 0), "minimum usable review verdicts required when --review-model names multiple models (default: 2, or 1 for a single model)")
 	reviewObjective := fs.String("review-objective", envOrDefault("FAK_REVIEW_OBJECTIVE", ""), "objective given to --review-model (default: FAK_GOAL_OBJECTIVE, then first commit-message line)")
@@ -232,8 +253,16 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 	// If a deleted path was added or modified in the immediate parent merge commit
 	// (specifically a disjoint integrate merge) within recent turns, refuse the commit
 	// with a typed structured error and instruct the operator to run recovery.
+	var resolvedDeletionReason string
 	if allowRecentDeletion {
-		fmt.Fprintln(stderr, "fak commit: advisory: --allow-recent-deletion specified; bypassing PHANTOM_DELETION_RISK guard for intentional deletion")
+		resolvedDeletionReason = resolveDeletionWaiverReason(deletionWaiverReason, message)
+		if resolvedDeletionReason == "" {
+			detail := "--allow-recent-deletion requires an explicit non-empty --waiver-reason (or Waiver-Reason: trailer)"
+			return refuseCommitPolicyGate(stdout, stderr, "fak commit", paths, ReasonWaiverReasonRequired, detail, *asJSON)
+		}
+		fmt.Fprintf(stderr, "fak commit: advisory: --allow-recent-deletion specified (reason: %s); bypassing PHANTOM_DELETION_RISK guard for intentional deletion\n", resolvedDeletionReason)
+		message = withVerificationWaiverTrailer(message, waiverAllowRecentDeletion)
+		message = withCommitTrailer(message, waiverReasonTrailerKey, resolvedDeletionReason)
 	} else if riskDetail, fired, _ := patchcommit.CheckPhantomDeletionRisk(context.Background(), root, paths, nil); fired {
 		res := safecommit.ScoreResult(safecommit.Result{
 			Paths:  append([]string(nil), paths...),
@@ -289,9 +318,9 @@ func runCommit(stdout, stderr io.Writer, argv []string) int {
 	}
 	res = finalizeCommitEvidence(stderr, root, res, buildCheck, buildCheckOutcome, *push, *requireIssue)
 	if allowRecentDeletion {
-		res.ScoreNotes = append(res.ScoreNotes, "phantom deletion guard bypassed via --allow-recent-deletion")
+		res.ScoreNotes = append(res.ScoreNotes, fmt.Sprintf("phantom deletion guard bypassed via --allow-recent-deletion (reason: %s)", resolvedDeletionReason))
 	}
-	waiverErr := recordCommitWaiver(stderr, "fak commit", root, res, waiver)
+	waiverErr := recordCommitWaivers(stderr, "fak commit", root, res, waiver, allowRecentDeletion, resolvedDeletionReason)
 
 	if code := emitJSONOrRenderPrefixed(stdout, stderr, "fak commit", *asJSON, res, func(w io.Writer) {
 		renderCommitResult(w, res)
@@ -382,6 +411,12 @@ func handleCommitLaneBusy(stdout, stderr io.Writer, root string, paths []string,
 func runCommitBuildGate(stdout, stderr io.Writer, root string, paths []string, message string, buildCheckTimeout time.Duration, noBuildCheck, allowBuildCheckTimeout, asJSON bool) (safecommit.BuildCheckOutcome, safecommit.BuildCheckResult, string, string, int) {
 	buildCheckOutcome, buildCheckDetail := safecommit.BuildCheckDisabled, ""
 	buildCheckOff := os.Getenv("FAK_COMMIT_BUILD_CHECK") == "off"
+	if noBuildCheck || buildCheckOff || messageHasNoBuildCheckWaiver(message) {
+		if hits := securitySeamPaths(paths); len(hits) > 0 {
+			detail := fmt.Sprintf("Verification-Waiver: no-build-check is forbidden for critical security seam paths (%s); remove --no-build-check / FAK_COMMIT_BUILD_CHECK=off and run prospective build validation", strings.Join(hits, ", "))
+			return safecommit.BuildCheckDisabled, safecommit.BuildCheckResult{Outcome: safecommit.BuildCheckDisabled, Detail: detail}, "", message, refuseCommitPolicyGate(stdout, stderr, "fak commit", paths, ReasonSecuritySeamBuildWaiverForbidden, detail, asJSON)
+		}
+	}
 	if !noBuildCheck && !buildCheckOff {
 		buildCheckOutcome, buildCheckDetail = executeCommitBuildCheck(stderr, root, paths, buildCheckTimeout)
 	} else {
@@ -633,8 +668,11 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 	noBuildCheck := fs.Bool("no-build-check", false, "record the rollup without prospective compile/test verification; recorded work is not eligible to mark intents done")
 	allowBuildCheckTimeout := fs.Bool("allow-build-check-timeout", os.Getenv("FAK_COMMIT_BUILD_CHECK") == "allow-timeout", "record the rollup when prospective validation times out; the unchecked receipt cannot mark intents done")
 	var allowRecentDeletion bool
-	fs.BoolVar(&allowRecentDeletion, "allow-recent-deletion", false, "override PHANTOM_DELETION_RISK when intentionally deleting paths added or modified in a recent disjoint integrate merge")
+	fs.BoolVar(&allowRecentDeletion, "allow-recent-deletion", false, "override PHANTOM_DELETION_RISK when intentionally deleting paths added or modified in a recent disjoint integrate merge (requires --waiver-reason)")
 	fs.BoolVar(&allowRecentDeletion, "force-deletion", false, "alias for --allow-recent-deletion")
+	var deletionWaiverReason string
+	fs.StringVar(&deletionWaiverReason, "waiver-reason", "", "explicit justification required with --allow-recent-deletion")
+	fs.StringVar(&deletionWaiverReason, "allow-recent-deletion-reason", "", "alias for --waiver-reason")
 	buildCheckTimeout := fs.Duration("build-check-timeout", defaultValidateTimeout, "maximum duration for prospective validation (default 4m); controls prospective validation, not advisory-lock waiting or earlier build/materialization phases")
 	noRollup := fs.Bool("no-rollup", false, "disable batching and drain at most one compatible intent")
 	dryRun := fs.Bool("dry-run", false, "plan only; do not commit or update queue state")
@@ -692,8 +730,31 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 		return safecommit.ExitRefused
 	}
 
+	drainMessage := plan.Subject
+	var resolvedDeletionReason string
 	if allowRecentDeletion {
-		fmt.Fprintln(stderr, "fak commit drain: advisory: --allow-recent-deletion specified; bypassing PHANTOM_DELETION_RISK guard for intentional deletion")
+		resolvedDeletionReason = resolveDeletionWaiverReason(deletionWaiverReason, drainMessage)
+		if resolvedDeletionReason == "" {
+			detail := "--allow-recent-deletion requires an explicit non-empty --waiver-reason (or Waiver-Reason: trailer)"
+			commitRes := safecommit.ScoreResult(safecommit.Result{
+				Paths:  plan.UnionPaths,
+				Reason: ReasonWaiverReasonRequired,
+				Detail: detail,
+			})
+			res.Commit = &commitRes
+			if *asJSON {
+				if err := writeIndentedJSON(stdout, res); err != nil {
+					fmt.Fprintf(stderr, "fak commit drain: %v\n", err)
+					return 1
+				}
+			} else {
+				renderCommitDrainResult(stdout, res)
+			}
+			return safecommit.ExitRefused
+		}
+		fmt.Fprintf(stderr, "fak commit drain: advisory: --allow-recent-deletion specified (reason: %s); bypassing PHANTOM_DELETION_RISK guard for intentional deletion\n", resolvedDeletionReason)
+		drainMessage = withVerificationWaiverTrailer(drainMessage, waiverAllowRecentDeletion)
+		drainMessage = withCommitTrailer(drainMessage, waiverReasonTrailerKey, resolvedDeletionReason)
 	} else if riskDetail, fired, _ := patchcommit.CheckPhantomDeletionRisk(context.Background(), root, plan.UnionPaths, nil); fired {
 		commitRes := safecommit.Result{
 			Paths:  plan.UnionPaths,
@@ -720,6 +781,26 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 
 	buildCheckOutcome, buildCheckDetail := safecommit.BuildCheckDisabled, ""
 	buildCheckOff := os.Getenv("FAK_COMMIT_BUILD_CHECK") == "off"
+	if *noBuildCheck || buildCheckOff || messageHasNoBuildCheckWaiver(drainMessage) {
+		if hits := securitySeamPaths(plan.UnionPaths); len(hits) > 0 {
+			detail := fmt.Sprintf("Verification-Waiver: no-build-check is forbidden for critical security seam paths (%s); remove --no-build-check / FAK_COMMIT_BUILD_CHECK=off and run prospective build validation", strings.Join(hits, ", "))
+			commitRes := safecommit.ScoreResult(safecommit.Result{
+				Paths:  plan.UnionPaths,
+				Reason: ReasonSecuritySeamBuildWaiverForbidden,
+				Detail: detail,
+			})
+			res.Commit = &commitRes
+			if *asJSON {
+				if err := writeIndentedJSON(stdout, res); err != nil {
+					fmt.Fprintf(stderr, "fak commit drain: %v\n", err)
+					return 1
+				}
+			} else {
+				renderCommitDrainResult(stdout, res)
+			}
+			return safecommit.ExitRefused
+		}
+	}
 	if !*noBuildCheck && !buildCheckOff {
 		buildCheckOutcome, buildCheckDetail = executeCommitBuildCheck(stderr, root, plan.UnionPaths, *buildCheckTimeout)
 	}
@@ -752,7 +833,7 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 	commitRes, err := commitFn(context.Background(), safecommit.Options{
 		Dir:     root,
 		Paths:   plan.UnionPaths,
-		Message: withVerificationWaiverTrailer(plan.Subject, waiver),
+		Message: withVerificationWaiverTrailer(drainMessage, waiver),
 		Trunk:   *trunk,
 		SignOff: !*noSignoff || signoff,
 		Push:    *push,
@@ -775,11 +856,11 @@ func runCommitDrain(stdout, stderr io.Writer, argv []string) int {
 	})
 	commitRes = safecommit.ScoreResult(commitRes)
 	if allowRecentDeletion {
-		commitRes.ScoreNotes = append(commitRes.ScoreNotes, "phantom deletion guard bypassed via --allow-recent-deletion")
+		commitRes.ScoreNotes = append(commitRes.ScoreNotes, fmt.Sprintf("phantom deletion guard bypassed via --allow-recent-deletion (reason: %s)", resolvedDeletionReason))
 	}
 	res.Commit = &commitRes
 	res.Pathset = &pathset
-	waiverErr := recordCommitWaiver(stderr, "fak commit drain", root, commitRes, waiver)
+	waiverErr := recordCommitWaivers(stderr, "fak commit drain", root, commitRes, waiver, allowRecentDeletion, resolvedDeletionReason)
 
 	if commitDrainMayMarkDone(commitRes, pathset.OK) {
 		states := commitDrainDoneStates(plan.IntentIDs)
@@ -1046,7 +1127,7 @@ func commitExitCode(res safecommit.Result) int {
 	switch res.Reason {
 	case "":
 		return 0
-	case ReasonPhantomDeletionRisk:
+	case ReasonPhantomDeletionRisk, ReasonWaiverReasonRequired, ReasonSecuritySeamBuildWaiverForbidden:
 		return safecommit.ExitRefused
 	case safecommit.ReasonNoPath, safecommit.ReasonEmptyMessage:
 		return 2
@@ -1174,4 +1255,116 @@ func short(sha string) string {
 		return sha[:12]
 	}
 	return sha
+}
+
+func resolveDeletionWaiverReason(flagVal, message string) string {
+	if r := strings.TrimSpace(flagVal); r != "" {
+		return r
+	}
+	prefix := strings.ToLower(waiverReasonTrailerKey) + ":"
+	for _, line := range strings.Split(strings.ReplaceAll(message, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+			if val := strings.TrimSpace(trimmed[len(prefix):]); val != "" {
+				return val
+			}
+		}
+	}
+	return ""
+}
+
+func withCommitTrailer(message, key, value string) string {
+	value = strings.TrimSpace(value)
+	if key == "" || value == "" {
+		return message
+	}
+	line := key + ": " + value
+	trimmed := strings.TrimRight(message, " \t\r\n")
+	paras := strings.Split(strings.ReplaceAll(trimmed, "\r\n", "\n"), "\n\n")
+	last := paras[len(paras)-1]
+	if len(paras) > 1 && isTrailerBlock(last) {
+		for _, l := range strings.Split(last, "\n") {
+			if strings.EqualFold(strings.TrimSpace(l), line) {
+				return message
+			}
+		}
+		return trimmed + "\n" + line + "\n"
+	}
+	return trimmed + "\n\n" + line + "\n"
+}
+
+func recordCommitWaivers(stderr io.Writer, verb, root string, res safecommit.Result, buildWaiver string, allowRecentDeletion bool, deletionReason string) error {
+	if buildWaiver != "" {
+		if err := recordCommitWaiver(stderr, verb, root, res, buildWaiver); err != nil {
+			return err
+		}
+	}
+	if allowRecentDeletion {
+		if err := recordCommitWaiver(stderr, verb, root, res, waiverAllowRecentDeletion, "reason="+deletionReason); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func messageHasNoBuildCheckWaiver(message string) bool {
+	prefix := strings.ToLower(verificationWaiverTrailerKey) + ":"
+	for _, line := range strings.Split(strings.ReplaceAll(message, "\r\n", "\n"), "\n") {
+		trimmed := strings.TrimSpace(line)
+		if strings.HasPrefix(strings.ToLower(trimmed), prefix) {
+			val := strings.ToLower(strings.TrimSpace(trimmed[len(prefix):]))
+			if val == waiverNoBuildCheck || val == waiverBuildCheckOff {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func securitySeamPaths(paths []string) []string {
+	seen := make(map[string]struct{})
+	var hits []string
+	for _, raw := range paths {
+		norm := strings.TrimPrefix(path.Clean(filepath.ToSlash(strings.TrimSpace(raw))), "./")
+		if norm == "" {
+			continue
+		}
+		if intersectsCriticalSecuritySeam(norm) {
+			if _, ok := seen[norm]; !ok {
+				seen[norm] = struct{}{}
+				hits = append(hits, norm)
+			}
+		}
+	}
+	sort.Strings(hits)
+	return hits
+}
+
+func intersectsCriticalSecuritySeam(norm string) bool {
+	for _, seam := range criticalSecuritySeamPrefixes {
+		if norm == seam || strings.HasPrefix(norm, seam+"/") {
+			return true
+		}
+		if norm == "." || strings.HasPrefix(seam, norm+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func refuseCommitPolicyGate(stdout, stderr io.Writer, verb string, paths []string, reason, detail string, asJSON bool) int {
+	res := safecommit.ScoreResult(safecommit.Result{
+		Paths:  append([]string(nil), paths...),
+		Reason: reason,
+		Detail: detail,
+	})
+	if asJSON {
+		if err := writeIndentedJSON(stdout, res); err != nil {
+			fmt.Fprintf(stderr, "%s: %v\n", verb, err)
+			return 1
+		}
+		return safecommit.ExitRefused
+	}
+	fmt.Fprintf(stderr, "%s: %s\n  %s\n", verb, res.Reason, res.Detail)
+	return safecommit.ExitRefused
 }
