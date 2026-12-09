@@ -11,7 +11,10 @@ import (
 	"testing"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/cachevalueledger"
+	"github.com/anthony-chaudhary/fak/internal/fleetmetrics"
 	"github.com/anthony-chaudhary/fak/internal/guardsessions"
+	"github.com/anthony-chaudhary/fak/internal/providercost"
 	"github.com/anthony-chaudhary/fak/internal/sessionjournal"
 	"github.com/anthony-chaudhary/fak/internal/sessionregistry"
 )
@@ -316,4 +319,193 @@ func TestFleetMetricsCacheRepoPulseStatKeyed(t *testing.T) {
 			t.Fatalf("duplicate delete did not drop duplicate counter to 0")
 		}
 	})
+}
+
+func TestFleetMetricsCacheTTLForCommitThroughputAndLiveInventory(t *testing.T) {
+	dir := t.TempDir()
+	guardDir := filepath.Join(dir, "guard")
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	if err := guardsessions.Record(guardDir, guardsessions.NewRow("trace-1", "claude", 1111, dir, "", "", t0)); err != nil {
+		t.Fatalf("record guard session 1: %v", err)
+	}
+
+	origMeasure := fleetMeasureCommitThroughput
+	measureCalls := 0
+	currentCommits := 3
+	fleetMeasureCommitThroughput = func(root string, now time.Time) fleetmetrics.CommitThroughput {
+		measureCalls++
+		return fleetmetrics.CommitThroughput{
+			Measured:       true,
+			Window:         fleetmetrics.CommitWindow,
+			Current:        currentCommits,
+			Previous:       2,
+			LatestCommitAt: now.Add(-time.Minute),
+		}
+	}
+	t.Cleanup(func() { fleetMeasureCommitThroughput = origMeasure })
+
+	origAlive := fleetMetricsAlivePIDs
+	aliveCalls := 0
+	aliveSet := map[int]bool{1111: true}
+	fleetMetricsAlivePIDs = func() (map[int]bool, bool) {
+		aliveCalls++
+		return aliveSet, true
+	}
+	t.Cleanup(func() { fleetMetricsAlivePIDs = origAlive })
+
+	cache := newFleetMetricsCache()
+	src := fleetTestSources(t)
+	src.guardRegistryDir = guardDir
+	src.cache = cache
+
+	out1 := src.render(t0)
+	if measureCalls != 1 || cache.commitMeasures != 1 {
+		t.Fatalf("first render commit measures=%d/%d, want 1", measureCalls, cache.commitMeasures)
+	}
+	if aliveCalls != 1 || cache.liveReads != 1 {
+		t.Fatalf("first render live reads=%d/%d, want 1", aliveCalls, cache.liveReads)
+	}
+	if !strings.Contains(out1, "fak_fleet_sessions 1\n") {
+		t.Fatalf("first render missing fak_fleet_sessions 1")
+	}
+
+	currentCommits = 9
+	aliveSet = map[int]bool{1111: true, 2222: true}
+	if err := guardsessions.Record(guardDir, guardsessions.NewRow("trace-2", "claude", 2222, dir, "", "", t0.Add(5*time.Second))); err != nil {
+		t.Fatalf("record guard session 2: %v", err)
+	}
+
+	out2 := src.render(t0.Add(14 * time.Second))
+	if measureCalls != 1 || cache.commitMeasures != 1 {
+		t.Fatalf("within-TTL render re-measured commitThroughput: calls=%d/%d", measureCalls, cache.commitMeasures)
+	}
+	if aliveCalls != 1 || cache.liveReads != 1 {
+		t.Fatalf("within-TTL render re-computed liveInventory: calls=%d/%d", aliveCalls, cache.liveReads)
+	}
+	if !strings.Contains(out2, "fak_fleet_sessions 1\n") {
+		t.Fatalf("within-TTL render did not serve cached liveInventory")
+	}
+
+	out3 := src.render(t0.Add(15 * time.Second))
+	if measureCalls != 2 || cache.commitMeasures != 2 {
+		t.Fatalf("expired-TTL render did not refresh commitThroughput: calls=%d/%d", measureCalls, cache.commitMeasures)
+	}
+	if aliveCalls != 2 || cache.liveReads != 2 {
+		t.Fatalf("expired-TTL render did not refresh liveInventory: calls=%d/%d", aliveCalls, cache.liveReads)
+	}
+	if !strings.Contains(out3, "fak_fleet_sessions 2\n") {
+		t.Fatalf("expired-TTL render missing refreshed fak_fleet_sessions 2")
+	}
+}
+
+func TestFleetMetricsCacheProviderCostAndCacheValueStatKeyed(t *testing.T) {
+	dir := t.TempDir()
+	costPath := filepath.Join(dir, "provider-cost.jsonl")
+	cacheValPath := filepath.Join(dir, "cache-value.jsonl")
+	t0 := time.Date(2026, 12, 8, 12, 0, 0, 0, time.UTC)
+
+	appendProviderCost := func(rowID, sessionID string, micro int64) {
+		t.Helper()
+		amount := providercost.MicroUSD(micro)
+		row := providercost.Row{
+			Schema:         providercost.Schema,
+			Provider:       "anthropic",
+			ProviderRowID:  rowID,
+			SessionID:      sessionID,
+			IntervalStart:  t0.Format(time.RFC3339),
+			IntervalEnd:    t0.Add(time.Minute).Format(time.RFC3339),
+			BilledMicroUSD: &amount,
+			Currency:       "USD",
+			ExportID:       "exp-1",
+			ExportedAt:     t0.Format(time.RFC3339),
+			Source:         "billing-export",
+		}
+		b, err := json.Marshal(row)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(costPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.Write(append(b, '\n')); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	appendCacheValue := func(sessionID string, prompt, reused uint64) {
+		t.Helper()
+		line, err := cachevalueledger.AppendLedgerLine(cachevalueledger.Row{
+			Schema:       cachevalueledger.Schema,
+			Date:         "2026-12-08",
+			SessionType:  "serve",
+			Context:      "test",
+			SessionID:    sessionID,
+			PID:          1000,
+			UnixMillis:   t0.UnixMilli(),
+			Turns:        4,
+			PromptTokens: prompt,
+			ReusedTokens: reused,
+			ReuseRatio:   float64(reused) / float64(prompt),
+			GeneratedAt:  t0.Format(time.RFC3339),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		f, err := os.OpenFile(cacheValPath, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+		if _, err := f.WriteString(line + "\n"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	appendProviderCost("row-1", "sess-1", 5000)
+	appendCacheValue("sess-1", 10000, 6000)
+
+	origMeasure := fleetMeasureCommitThroughput
+	fleetMeasureCommitThroughput = func(root string, now time.Time) fleetmetrics.CommitThroughput {
+		return fleetmetrics.CommitThroughput{Measured: true, Window: fleetmetrics.CommitWindow}
+	}
+	t.Cleanup(func() { fleetMeasureCommitThroughput = origMeasure })
+
+	cache := newFleetMetricsCache()
+	src := fleetTestSources(t)
+	src.providerCostLedger = costPath
+	src.cacheValueLedger = cacheValPath
+	src.cache = cache
+
+	out1 := src.render(t0)
+	if cache.providerCostReads != 1 || cache.cacheValueReads != 1 {
+		t.Fatalf("first render reads: providerCost=%d cacheValue=%d, want 1/1", cache.providerCostReads, cache.cacheValueReads)
+	}
+	if !strings.Contains(out1, `fak_fleet_goal_provider_cost_rows_total{attribution="all"} 1`) {
+		t.Fatalf("first render missing provider cost total=1")
+	}
+	if !strings.Contains(out1, `fak_fleet_goal_cache_value_rows_total{attribution="missing"} 1`) {
+		t.Fatalf("first render missing cache value rows=1")
+	}
+
+	_ = src.render(t0.Add(20 * time.Second))
+	if cache.providerCostReads != 1 || cache.cacheValueReads != 1 {
+		t.Fatalf("unchanged files re-read: providerCost=%d cacheValue=%d, want 1/1", cache.providerCostReads, cache.cacheValueReads)
+	}
+
+	appendProviderCost("row-2", "sess-2", 7000)
+	appendCacheValue("sess-2", 12000, 8000)
+
+	out3 := src.render(t0.Add(40 * time.Second))
+	if cache.providerCostReads != 2 || cache.cacheValueReads != 2 {
+		t.Fatalf("modified files not re-read: providerCost=%d cacheValue=%d, want 2/2", cache.providerCostReads, cache.cacheValueReads)
+	}
+	if !strings.Contains(out3, `fak_fleet_goal_provider_cost_rows_total{attribution="all"} 2`) {
+		t.Fatalf("third render missing provider cost total=2")
+	}
+	if !strings.Contains(out3, `fak_fleet_goal_cache_value_rows_total{attribution="missing"} 2`) {
+		t.Fatalf("third render missing cache value rows=2")
+	}
 }

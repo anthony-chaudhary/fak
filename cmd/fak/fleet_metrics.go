@@ -177,7 +177,13 @@ func (s fleetMetricsSources) render(now time.Time) string {
 
 	inv, byID, readable := s.liveInventory(now)
 	renderFleetLiveExposition(w, inv, byID, s.maxSessions)
-	writeFleetCommitThroughputMetrics(w, fleetmetrics.MeasureCommitThroughput(repoRoot(), now), inv.Count)
+	var ct fleetmetrics.CommitThroughput
+	if s.cache != nil {
+		ct = s.cache.commitThroughput(repoRoot(), now)
+	} else {
+		ct = fleetMeasureCommitThroughput(repoRoot(), now)
+	}
+	writeFleetCommitThroughputMetrics(w, ct, inv.Count)
 
 	var usageFold fleetUsageFold
 	var dupDropped int
@@ -193,13 +199,21 @@ func (s fleetMetricsSources) render(now time.Time) string {
 	renderFleetRunExposition(w, registrations)
 	var costReport providercost.Report
 	if s.providerCostLedger != "" {
-		if rows, err := providercost.Read(s.providerCostLedger); err == nil {
+		if s.cache != nil {
+			if rows, ok := s.cache.providerCost(s.providerCostLedger); ok {
+				costReport = providercost.Fold(rows, registrations)
+			}
+		} else if rows, err := providercost.Read(s.providerCostLedger); err == nil {
 			costReport = providercost.Fold(rows, registrations)
 		}
 	}
 	cacheRows := []cachevalueledger.Row{}
 	if s.cacheValueLedger != "" {
-		cacheRows = cachevalueledger.ReadLedgerFile(s.cacheValueLedger)
+		if s.cache != nil {
+			cacheRows = s.cache.cacheValueRows(s.cacheValueLedger)
+		} else {
+			cacheRows = cachevalueledger.ReadLedgerFile(s.cacheValueLedger)
+		}
 	}
 	renderFleetGoalExposition(w, registrations, usageFold, costReport, cacheRows, s.goalCoverageThreshold)
 	if s.cache != nil {
@@ -676,6 +690,13 @@ func (s fleetMetricsSources) usagePath() string {
 // flips fak_fleet_registry_readable to 0, so a dashboard can tell "no sessions" from
 // "could not look".
 func (s fleetMetricsSources) liveInventory(now time.Time) (sessionInventory, map[string]session.Descriptor, bool) {
+	if s.cache != nil {
+		return s.cache.liveInventory(s, now)
+	}
+	return s.computeLiveInventory(now)
+}
+
+func (s fleetMetricsSources) computeLiveInventory(now time.Time) (sessionInventory, map[string]session.Descriptor, bool) {
 	path := strings.TrimSpace(s.registryPath)
 	if path == "" {
 		path = defaultSessionRegistryPath()

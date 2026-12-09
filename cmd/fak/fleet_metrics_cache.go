@@ -7,13 +7,29 @@ import (
 	"sync"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/cachevalueledger"
+	"github.com/anthony-chaudhary/fak/internal/fleetmetrics"
 	"github.com/anthony-chaudhary/fak/internal/gatewayusageledger"
 	"github.com/anthony-chaudhary/fak/internal/guardsessions"
 	"github.com/anthony-chaudhary/fak/internal/pathutil"
+	"github.com/anthony-chaudhary/fak/internal/providercost"
+	"github.com/anthony-chaudhary/fak/internal/session"
 	"github.com/anthony-chaudhary/fak/internal/sessionjournal"
 	"github.com/anthony-chaudhary/fak/internal/sessionregistry"
 	"github.com/anthony-chaudhary/fak/internal/usagelog"
 )
+
+const defaultFleetMetricsTTL = 15 * time.Second
+
+var fleetMeasureCommitThroughput = fleetmetrics.MeasureCommitThroughput
+
+type liveInventoryKey struct {
+	registryPath     string
+	guardRegistryDir string
+	fleet            bool
+	remote           string
+	staleWindow      time.Duration
+}
 
 type fleetFileStat struct {
 	path    string
@@ -48,7 +64,33 @@ type cachedRepoPulseFile struct {
 }
 
 type fleetMetricsCache struct {
-	mu sync.Mutex
+	mu  sync.Mutex
+	ttl time.Duration
+
+	commitValid    bool
+	commitRoot     string
+	commitAt       time.Time
+	commitResult   fleetmetrics.CommitThroughput
+	commitMeasures int
+
+	liveValid    bool
+	liveKey      liveInventoryKey
+	liveAt       time.Time
+	liveInv      sessionInventory
+	liveByID     map[string]session.Descriptor
+	liveReadable bool
+	liveReads    int
+
+	providerCostValid bool
+	providerCostStat  fleetFileStat
+	providerCostData  []providercost.Row
+	providerCostOK    bool
+	providerCostReads int
+
+	cacheValueValid bool
+	cacheValueStat  fleetFileStat
+	cacheValueData  []cachevalueledger.Row
+	cacheValueReads int
 
 	journalPath   string
 	journalFolder *sessionjournal.IncrementalFolder
@@ -88,7 +130,112 @@ type fleetMetricsCache struct {
 }
 
 func newFleetMetricsCache() *fleetMetricsCache {
-	return &fleetMetricsCache{}
+	return &fleetMetricsCache{ttl: defaultFleetMetricsTTL}
+}
+
+func (c *fleetMetricsCache) ttlDuration() time.Duration {
+	if c.ttl > 0 {
+		return c.ttl
+	}
+	return defaultFleetMetricsTTL
+}
+
+func (c *fleetMetricsCache) commitThroughput(root string, now time.Time) fleetmetrics.CommitThroughput {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.commitValid && c.commitRoot == root {
+		if age := now.Sub(c.commitAt); age >= 0 && age < c.ttlDuration() {
+			return c.commitResult
+		}
+	}
+	res := fleetMeasureCommitThroughput(root, now)
+	c.commitValid = true
+	c.commitRoot = root
+	c.commitAt = now
+	c.commitResult = res
+	c.commitMeasures++
+	return res
+}
+
+func (c *fleetMetricsCache) liveInventory(s fleetMetricsSources, now time.Time) (sessionInventory, map[string]session.Descriptor, bool) {
+	key := liveInventoryKey{
+		registryPath:     strings.TrimSpace(s.registryPath),
+		guardRegistryDir: strings.TrimSpace(s.guardRegistryDir),
+		fleet:            s.fleet,
+		remote:           strings.TrimSpace(s.remote),
+		staleWindow:      s.staleWindow,
+	}
+	c.mu.Lock()
+	if c.liveValid && c.liveKey == key {
+		if age := now.Sub(c.liveAt); age >= 0 && age < c.ttlDuration() {
+			inv, byID, readable := c.liveInv, c.liveByID, c.liveReadable
+			c.mu.Unlock()
+			return inv, byID, readable
+		}
+	}
+	c.mu.Unlock()
+
+	inv, byID, readable := s.computeLiveInventory(now)
+
+	c.mu.Lock()
+	c.liveValid = true
+	c.liveKey = key
+	c.liveAt = now
+	c.liveInv = inv
+	c.liveByID = byID
+	c.liveReadable = readable
+	c.liveReads++
+	c.mu.Unlock()
+	return inv, byID, readable
+}
+
+func (c *fleetMetricsCache) providerCost(path string) ([]providercost.Row, bool) {
+	if path == "" {
+		return nil, false
+	}
+	st, statErr := statFleetFile(path)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if statErr == nil && c.providerCostValid && c.providerCostStat == st {
+		return c.providerCostData, c.providerCostOK
+	}
+	rows, err := providercost.Read(path)
+	c.providerCostReads++
+	if err != nil {
+		c.providerCostData = nil
+		c.providerCostOK = false
+		c.providerCostStat = st
+		c.providerCostValid = statErr == nil
+		return nil, false
+	}
+	c.providerCostData = rows
+	c.providerCostOK = true
+	c.providerCostStat = st
+	c.providerCostValid = statErr == nil
+	return rows, true
+}
+
+func (c *fleetMetricsCache) cacheValueRows(path string) []cachevalueledger.Row {
+	if path == "" {
+		return nil
+	}
+	st, statErr := statFleetFile(path)
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if statErr == nil && c.cacheValueValid && c.cacheValueStat == st {
+		return c.cacheValueData
+	}
+	rows := cachevalueledger.ReadLedgerFile(path)
+	c.cacheValueReads++
+	c.cacheValueData = rows
+	c.cacheValueStat = st
+	c.cacheValueValid = statErr == nil
+	return rows
 }
 
 func (c *fleetMetricsCache) registrationInventory(s fleetMetricsSources) ([]sessionregistry.Record, bool) {
