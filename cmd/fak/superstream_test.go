@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 	"github.com/anthony-chaudhary/fak/internal/superstream"
 )
 
@@ -105,7 +106,9 @@ func writeStepResultFile(t *testing.T, path string, result superstream.StepResul
 // back: progress survives process boundaries instead of reading 0 completed.
 func TestSuperstreamStepApplyPersistsStatus(t *testing.T) {
 	dir := t.TempDir()
-	t.Chdir(dir) // the registry is cwd-relative: keep it out of the package tree
+	t.Chdir(dir)
+	t.Setenv(runtimestate.LedgerRootEnv, dir)
+	t.Setenv(runtimestate.WorkspaceRootEnv, "")
 	specPath := filepath.Join(dir, "stream.json")
 	writeStreamSpecFile(t, specPath, superstream.StreamSpec{
 		ID:     "stream-persist",
@@ -190,7 +193,10 @@ func TestSuperstreamStepApplyPersistsStatus(t *testing.T) {
 }
 
 func TestSuperstreamStatusAllEmptyRegistry(t *testing.T) {
-	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv(runtimestate.LedgerRootEnv, dir)
+	t.Setenv(runtimestate.WorkspaceRootEnv, "")
 	var stdout, stderr bytes.Buffer
 	code := runSuperstream(&stdout, &stderr, []string{"status", "--all"})
 	if code != 0 {
@@ -223,6 +229,8 @@ func TestSuperstreamStepApplySampleSpecStateless(t *testing.T) {
 func TestSuperstreamStatusAllDirSweepAndResultFlags(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
+	t.Setenv(runtimestate.LedgerRootEnv, dir)
+	t.Setenv(runtimestate.WorkspaceRootEnv, "")
 
 	specsDir := filepath.Join(dir, "specs")
 	if err := os.MkdirAll(specsDir, 0o755); err != nil {

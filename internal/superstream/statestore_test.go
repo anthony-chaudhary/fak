@@ -2,12 +2,21 @@ package superstream
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
+
+func setTestRuntimeRoot(t *testing.T, dir string) {
+	t.Helper()
+	t.Setenv(runtimestate.LedgerRootEnv, dir)
+	t.Setenv(runtimestate.WorkspaceRootEnv, "")
+}
 
 func writeSpecFile(t *testing.T, dir, name string, spec StreamSpec) string {
 	t.Helper()
@@ -244,7 +253,9 @@ func TestLoadStateCorruptRefused(t *testing.T) {
 }
 
 func TestRegistryServesWithoutSpecFiles(t *testing.T) {
-	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	setTestRuntimeRoot(t, dir)
 
 	spec := StreamSpec{
 		ID:     "stream-served",
@@ -292,7 +303,9 @@ func TestRegistryServesWithoutSpecFiles(t *testing.T) {
 }
 
 func TestLoadRegistryMissingIsEmpty(t *testing.T) {
-	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	setTestRuntimeRoot(t, dir)
 	entries, err := LoadRegistry()
 	if err != nil {
 		t.Fatalf("LoadRegistry: %v", err)
@@ -303,7 +316,9 @@ func TestLoadRegistryMissingIsEmpty(t *testing.T) {
 }
 
 func TestUpsertRegistryReplacesByID(t *testing.T) {
-	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	setTestRuntimeRoot(t, dir)
 	now := time.Now()
 
 	base := RegistrySummary{StreamID: "stream-a", SpecPath: "a.json", TotalItems: 3, Completed: 0}
@@ -340,7 +355,9 @@ func TestUpsertRegistryReplacesByID(t *testing.T) {
 }
 
 func TestLoadRegistryCorruptRefused(t *testing.T) {
-	t.Chdir(t.TempDir())
+	dir := t.TempDir()
+	t.Chdir(dir)
+	setTestRuntimeRoot(t, dir)
 	if err := os.MkdirAll(filepath.Dir(RegistryFilePath()), 0o755); err != nil {
 		t.Fatalf("mkdir: %v", err)
 	}
@@ -349,5 +366,57 @@ func TestLoadRegistryCorruptRefused(t *testing.T) {
 	}
 	if _, err := LoadRegistry(); err == nil {
 		t.Fatal("LoadRegistry accepted a foreign schema")
+	}
+}
+
+func TestRegistryFilePathUsesRuntimeState(t *testing.T) {
+	cwdDir := t.TempDir()
+	rootDir := t.TempDir()
+	t.Chdir(cwdDir)
+	setTestRuntimeRoot(t, rootDir)
+
+	want := filepath.Join(rootDir, ".fak", "superstream", "registry.json")
+	if got := RegistryFilePath(); got != want {
+		t.Fatalf("RegistryFilePath() = %q, want %q", got, want)
+	}
+	now := time.Now()
+	if err := SaveRegistry([]RegistrySummary{{StreamID: "s-rt", SpecPath: "s.json", TotalItems: 1}}, now); err != nil {
+		t.Fatalf("SaveRegistry: %v", err)
+	}
+	if _, err := os.Stat(want); err != nil {
+		t.Fatalf("expected registry at %s: %v", want, err)
+	}
+	if _, err := os.Stat(filepath.Join(cwdDir, ".fak")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected cwd .fak write in %s: %v", cwdDir, err)
+	}
+	entries, err := LoadRegistry()
+	if err != nil {
+		t.Fatalf("LoadRegistry: %v", err)
+	}
+	if len(entries) != 1 || entries[0].StreamID != "s-rt" {
+		t.Fatalf("LoadRegistry = %+v, want single s-rt entry", entries)
+	}
+}
+
+func TestRegistryFailsClosedWithoutRuntimeRoot(t *testing.T) {
+	cwdDir := t.TempDir()
+	t.Chdir(cwdDir)
+	t.Setenv(runtimestate.LedgerRootEnv, "")
+	t.Setenv(runtimestate.WorkspaceRootEnv, "")
+
+	if got := RegistryFilePath(); got != "" {
+		t.Fatalf("RegistryFilePath() = %q, want empty when unresolved", got)
+	}
+	if _, err := LoadRegistry(); !errors.Is(err, runtimestate.ErrUnresolved) {
+		t.Fatalf("LoadRegistry err = %v, want ErrUnresolved", err)
+	}
+	if err := SaveRegistry([]RegistrySummary{{StreamID: "s-fail"}}, time.Now()); !errors.Is(err, runtimestate.ErrUnresolved) {
+		t.Fatalf("SaveRegistry err = %v, want ErrUnresolved", err)
+	}
+	if err := UpsertRegistryEntry(RegistrySummary{StreamID: "s-fail"}, time.Now()); !errors.Is(err, runtimestate.ErrUnresolved) {
+		t.Fatalf("UpsertRegistryEntry err = %v, want ErrUnresolved", err)
+	}
+	if _, err := os.Stat(filepath.Join(cwdDir, ".fak")); !os.IsNotExist(err) {
+		t.Fatalf("unexpected cwd .fak creation in %s: %v", cwdDir, err)
 	}
 }

@@ -25,6 +25,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
 
 // StateSchema and RegistrySchema version the two durable documents.
@@ -57,9 +59,19 @@ func StateFilePath(specPath string) string {
 	return filepath.Join(dir, stem+".state.json")
 }
 
-// RegistryFilePath is the cwd-relative location of the served registry.
+// registryFilePath resolves the served registry path through runtimestate.
+func registryFilePath() (string, error) {
+	return runtimestate.Join(filepath.Join(".fak", "superstream", "registry.json"))
+}
+
+// RegistryFilePath is the resolved location of the served registry, or ""
+// when the runtime state root cannot be resolved.
 func RegistryFilePath() string {
-	return filepath.Join(".fak", "superstream", "registry.json")
+	p, err := registryFilePath()
+	if err != nil {
+		return ""
+	}
+	return p
 }
 
 // SaveState persists state next to specPath atomically (temp file in the same
@@ -253,7 +265,11 @@ func SummaryFor(specPath string, norm StreamSpec, state StreamState, now time.Ti
 // LoadRegistry serves the registry snapshot in one file read. A missing
 // registry is a valid empty answer (nil, nil), not an error: no streams yet.
 func LoadRegistry() ([]RegistrySummary, error) {
-	raw, err := os.ReadFile(RegistryFilePath())
+	path, err := registryFilePath()
+	if err != nil {
+		return nil, fmt.Errorf("resolve registry path: %w", err)
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		if os.IsNotExist(err) {
 			return nil, nil
@@ -262,10 +278,10 @@ func LoadRegistry() ([]RegistrySummary, error) {
 	}
 	var env registryEnvelope
 	if err := json.Unmarshal(raw, &env); err != nil {
-		return nil, fmt.Errorf("parse registry %s: %w", RegistryFilePath(), err)
+		return nil, fmt.Errorf("parse registry %s: %w", path, err)
 	}
 	if env.Schema != RegistrySchema {
-		return nil, fmt.Errorf("registry %s: unsupported schema %q (want %q)", RegistryFilePath(), env.Schema, RegistrySchema)
+		return nil, fmt.Errorf("registry %s: unsupported schema %q (want %q)", path, env.Schema, RegistrySchema)
 	}
 	return env.Streams, nil
 }
@@ -283,7 +299,11 @@ func SaveRegistry(streams []RegistrySummary, now time.Time) error {
 	if err != nil {
 		return fmt.Errorf("encode registry: %w", err)
 	}
-	if err := writeFileAtomic(RegistryFilePath(), append(payload, '\n')); err != nil {
+	path, err := registryFilePath()
+	if err != nil {
+		return fmt.Errorf("resolve registry path: %w", err)
+	}
+	if err := writeFileAtomic(path, append(payload, '\n')); err != nil {
 		return fmt.Errorf("write registry: %w", err)
 	}
 	return nil
