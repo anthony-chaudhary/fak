@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
 
 // DefaultSessionCheckpointDir is the default workspace directory for session checkpoints.
@@ -39,6 +41,17 @@ type SessionCheckpoint struct {
 	Status    string    `json:"status"`
 }
 
+// defaultSessionCheckpointDir resolves the default checkpoint directory via
+// runtimestate.Join. It returns a wrapped error rather than a cwd-relative
+// fallback when the runtime root cannot be resolved.
+func defaultSessionCheckpointDir() (string, error) {
+	dir, err := runtimestate.Join(DefaultSessionCheckpointDir)
+	if err != nil {
+		return "", fmt.Errorf("session checkpoint: resolve default dir: %w", err)
+	}
+	return dir, nil
+}
+
 // SaveSessionCheckpoint writes a session checkpoint to a JSON file in dir named
 // <session_id>.json, stamped with SessionCheckpointVersion. The write is crash-safe: the
 // file is replaced atomically and fsynced (publishSessionCheckpoint), so a crash or a
@@ -48,7 +61,11 @@ func SaveSessionCheckpoint(dir string, cp SessionCheckpoint) error {
 		return errors.New("session checkpoint: session_id is required")
 	}
 	if strings.TrimSpace(dir) == "" {
-		dir = DefaultSessionCheckpointDir
+		resolved, err := defaultSessionCheckpointDir()
+		if err != nil {
+			return err
+		}
+		dir = resolved
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("session checkpoint: create dir %s: %w", dir, err)
@@ -83,19 +100,26 @@ func SaveSessionCheckpoint(dir string, cp SessionCheckpoint) error {
 }
 
 // LoadSessionCheckpoint reads a session checkpoint from either an explicit file path or
-// a session ID resolved within defaultDir (or DefaultSessionCheckpointDir if empty). A
+// a session ID resolved within defaultDir (resolved via defaultSessionCheckpointDir if empty). A
 // checkpoint with an unknown version is refused with ErrUnsupportedSessionCheckpointVersion.
 func LoadSessionCheckpoint(pathOrID string, defaultDir string) (*SessionCheckpoint, error) {
 	pathOrID = strings.TrimSpace(pathOrID)
 	if pathOrID == "" {
 		return nil, errors.New("session checkpoint: path or session ID is required")
 	}
-	if defaultDir == "" {
-		defaultDir = DefaultSessionCheckpointDir
-	}
-
 	targetPath := pathOrID
 	fi, err := os.Stat(targetPath)
+	if err == nil && !fi.IsDir() {
+		// explicit existing file: use as-is
+	} else {
+		if strings.TrimSpace(defaultDir) == "" {
+			resolved, err := defaultSessionCheckpointDir()
+			if err != nil {
+				return nil, err
+			}
+			defaultDir = resolved
+		}
+	}
 	if err != nil || fi.IsDir() {
 		cand1 := filepath.Join(defaultDir, pathOrID)
 		if fi1, err1 := os.Stat(cand1); err1 == nil && !fi1.IsDir() {
