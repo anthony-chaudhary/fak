@@ -12,7 +12,12 @@ import (
 	"text/tabwriter"
 
 	"github.com/anthony-chaudhary/fak/internal/dispatchtick"
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
+
+func dispatchEpilogueDefaultRunsDir() (string, error) {
+	return runtimestate.Join(dispatchtick.RunsDirName)
+}
 
 func dispatchEpilogueUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage: fak dispatch epilogue <subcommand> [flags]")
@@ -132,7 +137,12 @@ func runDispatchEpilogueSubmit(stdout, stderr io.Writer, argv []string) int {
 
 	actualRunsDir := *runsDir
 	if actualRunsDir == "" {
-		actualRunsDir = filepath.Join(".", dispatchtick.RunsDirName)
+		var err error
+		actualRunsDir, err = dispatchEpilogueDefaultRunsDir()
+		if err != nil {
+			fmt.Fprintf(stderr, "fak dispatch epilogue: %v\n", err)
+			return 1
+		}
 	}
 
 	rec, err := dispatchtick.SubmitEpilogue(actualRunsDir, dispatchtick.EpilogueRecord{
@@ -177,7 +187,12 @@ func runDispatchEpilogueList(stdout, stderr io.Writer, argv []string) int {
 
 	actualRunsDir := *runsDir
 	if actualRunsDir == "" {
-		actualRunsDir = filepath.Join(".", dispatchtick.RunsDirName)
+		var err error
+		actualRunsDir, err = dispatchEpilogueDefaultRunsDir()
+		if err != nil {
+			fmt.Fprintf(stderr, "fak dispatch epilogue: %v\n", err)
+			return 1
+		}
 	}
 
 	recs, err := dispatchtick.ListEpilogues(actualRunsDir, dispatchtick.EpilogueStatus(*status))
@@ -239,7 +254,16 @@ func runDispatchEpilogueDrain(stdout, stderr io.Writer, argv []string) int {
 	}
 	actualRunsDir := *runsDir
 	if actualRunsDir == "" {
-		actualRunsDir = filepath.Join(root, dispatchtick.RunsDirName)
+		if *workspace != "" {
+			actualRunsDir = filepath.Join(root, dispatchtick.RunsDirName)
+		} else {
+			var err error
+			actualRunsDir, err = dispatchEpilogueDefaultRunsDir()
+			if err != nil {
+				fmt.Fprintf(stderr, "fak dispatch epilogue drain: %v\n", err)
+				return 1
+			}
+		}
 	}
 
 	res, err := dispatchtick.DrainEpilogues(root, actualRunsDir, dispatchtick.EpilogueDrainOptions{
@@ -279,7 +303,12 @@ func runDispatchEpilogueStatus(stdout, stderr io.Writer, argv []string) int {
 
 	actualRunsDir := *runsDir
 	if actualRunsDir == "" {
-		actualRunsDir = filepath.Join(".", dispatchtick.RunsDirName)
+		var err error
+		actualRunsDir, err = dispatchEpilogueDefaultRunsDir()
+		if err != nil {
+			fmt.Fprintf(stderr, "fak dispatch epilogue: %v\n", err)
+			return 1
+		}
 	}
 
 	recs, err := dispatchtick.ListEpilogues(actualRunsDir, "")
