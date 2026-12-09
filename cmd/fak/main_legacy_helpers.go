@@ -538,19 +538,28 @@ func must(err error) {
 
 // embeddedGGUFTokenizer builds a tokenizer straight from the GGUF's own
 // tokenizer.ggml.* metadata, mirroring cmd/simpledemo's embedded path. It lets
-// `fak serve --gguf` serve real in-kernel chat without a separate tokenizer.json.
-// Returns an error (not a panic) when the checkpoint embeds no usable BPE tokenizer,
+// `fak serve --gguf` and `fak run` serve real in-kernel chat without a separate
+// tokenizer.json, supporting both byte-level BPE and score-based llama SPM.
+// Returns an error (not a panic) when the checkpoint embeds no usable tokenizer,
 // so the caller can fall back to the MockPlanner instead of aborting startup.
 func embeddedGGUFTokenizer(ggufPath string) (*tokenizer.Tokenizer, error) {
 	f, err := ggufload.Open(ggufPath)
 	if err != nil {
 		return nil, err
 	}
-	gt, ok := f.GGMLTokenizer()
-	if !ok {
-		return nil, fmt.Errorf("no embedded BPE tokenizer in %s", filepath.Base(ggufPath))
+	if gt, ok := f.GGMLTokenizer(); ok {
+		return tokenizer.FromGGML(gt.Tokens, gt.Merges, gt.TokenTypes, gt.Pre)
 	}
-	return tokenizer.FromGGML(gt.Tokens, gt.Merges, gt.TokenTypes, gt.Pre)
+	if sp, ok := f.GGMLSPMTokenizer(); ok {
+		return tokenizer.FromGGMLSPM(sp.Tokens, sp.Scores, sp.TokenTypes, tokenizer.SPMOptions{
+			BOS:            sp.BOS,
+			EOS:            sp.EOS,
+			AddBOS:         sp.AddBOS,
+			AddEOS:         sp.AddEOS,
+			AddSpacePrefix: sp.AddSpacePrefix,
+		})
+	}
+	return nil, fmt.Errorf("no embedded BPE or SPM tokenizer in %s", filepath.Base(ggufPath))
 }
 
 func cmdNewModel(argv []string) {
