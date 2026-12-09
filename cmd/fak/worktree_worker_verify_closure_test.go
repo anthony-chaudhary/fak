@@ -33,3 +33,16 @@ func TestWorktreeWorkerVerifyClosureGlobsReachLandOptions(t *testing.T) {
 		})
 	}
 }
+
+func TestWorktreeWorkerPrepareOptions(t *testing.T) {
+	got := worktreeWorkerPrepareOptions(false, []string{" cmd/fak ", "cmd/fak"}, []string{" internal/workerworktree/prepare.go ", ""})
+	if got.NoSparse {
+		t.Fatalf("expected NoSparse=false")
+	}
+	if !reflect.DeepEqual(got.SparseCone, []string{"cmd/fak"}) {
+		t.Fatalf("SparseCone = %q, want [cmd/fak]", got.SparseCone)
+	}
+	if !reflect.DeepEqual(got.Paths, []string{"internal/workerworktree/prepare.go"}) {
+		t.Fatalf("Paths = %q, want [internal/workerworktree/prepare.go]", got.Paths)
+	}
+}

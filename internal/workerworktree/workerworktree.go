@@ -210,7 +210,9 @@ type Result struct {
 	// SymptomVerdict is the closed fix(*) symptom-witness token: SYMPTOM_CONFIRMED,
 	// a SYMPTOM_ABSTAIN_* advisory (the land proceeds), or the refusal subtype
 	// under Code SYMPTOM_UNWITNESSED. Empty when no symptom witness ran.
-	SymptomVerdict   string                 `json:"symptom_verdict,omitempty"`
+	SymptomVerdict string   `json:"symptom_verdict,omitempty"`
+	SparseMode     string   `json:"sparse_mode,omitempty"`
+	SparseCone     []string `json:"sparse_cone,omitempty"`
 	SymptomAdvisory  string                 `json:"symptom_advisory,omitempty"`
 	SymptomWitness   string                 `json:"symptom_witness,omitempty"`
 	WitnessSnapshots []WitnessSnapshotEvent `json:"witness_snapshots,omitempty"`
@@ -803,6 +805,12 @@ func prepareTargetWithOptions(root, lane, key, baseSHA, wtRoot string, git GitRu
 		res.Reason = "could not persist worktree owner/pool metadata — fail open"
 		res.Detail = metadataErr.Error() + cleanupDetail
 		return res
+	}
+	if opts.sparseEnabled() {
+		res.SparseMode = resolveSparseMode(opts)
+		if len(opts.SparseCone) > 0 {
+			res.SparseCone = append([]string(nil), opts.SparseCone...)
+		}
 	}
 	if res.Reused && !res.pooled && isGitWorktreeBackend(backend) {
 		return confirmReusedWorktree(root, res, git)

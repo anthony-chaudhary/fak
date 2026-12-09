@@ -52,6 +52,7 @@ fak worktree <subcommand>
   worker <op>   Per-worker git worktree isolation (#3182). Ops:
       prepare --lane <l> --key <k> [--base-sha S] [--wt-root D]
               [--lease-id ID] [--owner-pid PID] [--capacity-reason WHY]
+              [--path P ...] [--sparse-cone D ...] [--no-sparse]
               [--sandbox-compatible] [--preserve-existing]
                    Create ONE worker's DETACHED worktree pinned at trunk HEAD
                    (or --base-sha), stamped with owner PID, lease, and timestamp.
@@ -233,9 +234,11 @@ func worktreeWorkerPrepare(argv []string) {
 	wipCap := fs.Int("wip-cap", -1, "maximum active worker worktrees before bounded auto-reap and admission refusal (-1 uses "+workerworktree.ActiveWorktreeWIPCapEnv+" / default 32; 0 disables)")
 	message := fs.String("message", "", "intended signed commit message retained for lifecycle recovery")
 	sandboxCompatible := fs.Bool("sandbox-compatible", false, "localize worktree gitdir pointer for strict host sandboxes")
-	noSparse := fs.Bool("no-sparse", false, "disable automatic sparse checkout when .worktreeinclude exists")
+	noSparse := fs.Bool("no-sparse", false, "disable automatic sparse checkout when .worktreeinclude exists or --path is supplied")
+	var sparseCone repeatedString
+	fs.Var(&sparseCone, "sparse-cone", "explicit cone-mode sparse checkout directory (repeatable; overrides auto-derived closure from --path)")
 	var paths repeatedString
-	fs.Var(&paths, "path", "explicit intended land path (repeatable; required with --message for LAND_READY inventory)")
+	fs.Var(&paths, "path", "explicit intended path (repeatable; auto-derives minimal --sparse-cone closure unless overridden, and required with --message for LAND_READY inventory)")
 	wtRoot := fs.String("wt-root", "", "parent dir for the worktree (default: FLEET_WORKER_WORKTREE_ROOT or per-OS scratch)")
 	root := fs.String("root", "", "repo root (default: discover from cwd)")
 	prepareBudget := fs.Duration("prepare-budget", workerworktree.DefaultPrepareBudget(), "wall-clock budget for one prepare's materialize→verify→stamp sequence (default 2m, or "+workerworktree.PrepareBudgetEnv+"); a loaded Windows host materializing a ~30k-file checkout can need more — raise per invocation, never remove the bound")
@@ -244,7 +247,8 @@ func worktreeWorkerPrepare(argv []string) {
 	// Refuse a malformed intent before any side effect: refusing it after
 	// materialization leaked a stamped worktree whose default owner (this
 	// process) was about to exit.
-	if (strings.TrimSpace(*message) == "") != (len(paths) == 0) {
+	if (*preserveExisting && (strings.TrimSpace(*message) == "") != (len(paths) == 0)) ||
+		(!*preserveExisting && strings.TrimSpace(*message) != "" && len(paths) == 0) {
 		worktreeWorkerEmit(workerworktree.Result{OK: false, Reason: "--message and at least one --path must be supplied together"})
 		os.Exit(1)
 	}
@@ -298,7 +302,8 @@ func worktreeWorkerPrepare(argv []string) {
 			owner, *leaseHolder, *leaseGeneration, admittedPaths, *baseSHA, *reserveBytes)
 		res = workerworktree.PreparePreservingBounded(repoRoot, *lane, *key, *baseSHA, *wtRoot, owner, *prepareBudget, preservingGate, workerworktree.PreservingIntent{Message: *message, Paths: paths, AdmittedPaths: admittedPaths})
 	} else {
-		res = workerworktree.PrepareOwnedBoundedWithOptions(repoRoot, *lane, *key, strings.TrimSpace(*baseSHA), strings.TrimSpace(*wtRoot), owner, *prepareBudget, workerworktree.PrepareOptions{NoSparse: *noSparse})
+		prepOpts := worktreeWorkerPrepareOptions(*noSparse, sparseCone, paths)
+		res = workerworktree.PrepareOwnedBoundedWithOptions(repoRoot, *lane, *key, strings.TrimSpace(*baseSHA), strings.TrimSpace(*wtRoot), owner, *prepareBudget, prepOpts)
 	}
 	prospectiveCount := len(capacityCensus.Paths)
 	if res.OK && !res.Reused {
@@ -322,7 +327,7 @@ func worktreeWorkerPrepare(argv []string) {
 	out := worktreePrepareOut{Result: res, Capacity: capacity, SandboxCompatible: *sandboxCompatible, PreserveExisting: *preserveExisting}
 	if res.OK && res.Path != "" {
 		hasInclude := false
-		if !*noSparse {
+		if !*noSparse && res.SparseMode == "" {
 			if fi, err := os.Stat(filepath.Join(repoRoot, ".worktreeinclude")); err == nil && !fi.IsDir() {
 				hasInclude = true
 			} else if fi, err := os.Stat(filepath.Join(res.Path, ".worktreeinclude")); err == nil && !fi.IsDir() {

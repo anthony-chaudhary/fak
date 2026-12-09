@@ -558,3 +558,11 @@ func worktreeWorkerWriteCapacityHuman(w io.Writer, advisory workerworktree.Capac
 			recommendation.Path, recommendation.Basis, recommendation.Action)
 	}
 }
+
+func worktreeWorkerPrepareOptions(noSparse bool, sparseCone, paths []string) workerworktree.PrepareOptions {
+	return workerworktree.PrepareOptions{
+		NoSparse:   noSparse,
+		SparseCone: normalizeWorkerLandStrings(sparseCone),
+		Paths:      normalizeWorkerLandStrings(paths),
+	}
+}

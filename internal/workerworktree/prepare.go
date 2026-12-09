@@ -27,6 +27,9 @@ type PrepareOptions struct {
 	// SparseCone specifies directory prefixes for cone-mode sparse checkout
 	// (`git sparse-checkout init --cone` + `set`) after `worktree add --no-checkout`.
 	SparseCone []string
+	// Paths specifies target repo-relative files or directories used to
+	// auto-derive minimal SparseCone directories when SparseCone is unset.
+	Paths []string
 }
 
 func (o PrepareOptions) sparseEnabled() bool {
@@ -34,7 +37,15 @@ func (o PrepareOptions) sparseEnabled() bool {
 }
 
 func resolvePrepareOptions(root string, opts PrepareOptions) PrepareOptions {
-	if !opts.NoSparse && len(opts.SparseCone) == 0 && !opts.Sparse && hasWorktreeInclude(root) {
+	if opts.NoSparse {
+		return opts
+	}
+	if len(opts.SparseCone) == 0 && !opts.Sparse && len(opts.Paths) > 0 {
+		if cone, err := ResolveSparseConeClosure(root, opts.Paths); err == nil && len(cone) > 0 {
+			opts.SparseCone = cone
+		}
+	}
+	if len(opts.SparseCone) == 0 && !opts.Sparse && hasWorktreeInclude(root) {
 		opts.Sparse = true
 	}
 	return opts
