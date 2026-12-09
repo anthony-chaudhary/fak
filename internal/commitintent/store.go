@@ -10,6 +10,8 @@ import (
 	"runtime"
 	"syscall"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
 
 const (
@@ -26,14 +28,21 @@ type Store struct {
 }
 
 func DefaultQueueDir(repoRoot string) string {
-	if repoRoot == "" {
-		return filepath.Join(".fak", StoreDirName)
+	if stringsTrim(repoRoot) == "" {
+		p, err := runtimestate.Join(filepath.Join(".fak", StoreDirName))
+		if err != nil {
+			return ""
+		}
+		return p
 	}
 	return filepath.Join(repoRoot, ".fak", StoreDirName)
 }
 
 func (s Store) Load() (Queue, error) {
 	dir := s.dir()
+	if stringsTrim(dir) == "" {
+		return Queue{}, errors.New("commitintent: queue directory is required")
+	}
 	raw, err := os.ReadFile(filepath.Join(dir, StoreQueueFile))
 	if errors.Is(err, fs.ErrNotExist) {
 		return NewQueue(), nil
@@ -136,6 +145,9 @@ func ValidateQueue(q Queue) error {
 
 func (s Store) save(q Queue) error {
 	dir := s.dir()
+	if stringsTrim(dir) == "" {
+		return errors.New("commitintent: queue directory is required")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
@@ -148,6 +160,9 @@ func (s Store) save(q Queue) error {
 
 func (s Store) withLock(fn func() error) error {
 	dir := s.dir()
+	if stringsTrim(dir) == "" {
+		return errors.New("commitintent: queue directory is required")
+	}
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
