@@ -327,7 +327,7 @@ func (r *armRunner) commitOneToolResult(ctx context.Context, turn int, res toolE
 		}
 		endRun = r.noteRepeatedFailureTrip(tool, content)
 	}
-	r.messages = append(r.messages, Message{Role: RoleTool, ToolCallID: tc.ID, Name: tool, Content: r.settleToolResultContent(content)})
+	r.messages = append(r.messages, Message{Role: RoleTool, ToolCallID: tc.ID, Name: tool, Content: r.settleToolResultContentForTool(tool, content)})
 	r.cfg.emitProgress(ProgressEvent{
 		Kind: ProgressResultAdmitted, Turn: turn + 1, CallID: tc.ID, Tool: tool,
 		Taint: admittedTaint(ev, content), Summary: progressResultSummary(tool, content),

@@ -24,6 +24,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/journal"
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 	"github.com/anthony-chaudhary/fak/internal/systools"
+	"github.com/anthony-chaudhary/fak/internal/toolbound"
 	"github.com/anthony-chaudhary/fak/pkg/fakclient"
 	"github.com/anthony-chaudhary/fak/pkg/gatewayauth"
 )
@@ -59,6 +60,10 @@ type agentFlags struct {
 	bashCommandTimeoutSet bool
 	sysTools              *bool
 	mcpTools              *bool
+	procTools             *bool
+	toolOutputBound       *bool
+	toolOutputMaxBytes    *int
+	toolOutputMaxLines    *int
 	progressiveTools      *bool
 	subagents             *bool
 	swarm                 *bool
@@ -114,6 +119,10 @@ func newAgentFlagSet() (*flag.FlagSet, *agentFlags) {
 	af.bashCommandTimeout = fs.Duration("bash-command-timeout", 2*time.Minute, "hard timeout for each bounded native Bash command (positive, maximum 10m)")
 	af.sysTools = fs.Bool("sys-tools", true, "arm safe read-only system and web utility tools (get_time, fetch_web, web_search); use --sys-tools=false to disable")
 	af.mcpTools = fs.Bool("mcp-tools", true, "arm native fak MCP features (fak_read, fak_tools_search, fak_adjudicate, fak_syscall); use --mcp-tools=false to disable")
+	af.procTools = fs.Bool("proc-tools", true, "arm bounded process triage and reap tools (fak_proc_triage, fak_proc_reap); use --proc-tools=false to disable")
+	af.toolOutputBound = fs.Bool("tool-output-bound", true, "bound oversized tool outputs at settlement with spill files; use --tool-output-bound=false to disable")
+	af.toolOutputMaxBytes = fs.Int("tool-output-max-bytes", 32768, "maximum settled tool output bytes before spilling to disk")
+	af.toolOutputMaxLines = fs.Int("tool-output-max-lines", 250, "maximum settled tool output lines before spilling to disk")
 	af.progressiveTools = fs.Bool("progressive-tools", true, "enable progressive tool discovery and on-demand schema loading (hot core at turn 0; cold tools fault in via fak_tools_search/fak_tool_load or direct call)")
 	af.subagents = fs.Bool("subagents", true, "arm kernel-mediated child subagent task tools (task_spawn, task_wait, task_status, task_cancel); enabled by default")
 	af.swarm = fs.Bool("swarm", true, "arm first-class board-coordinated swarm tool (swarm) backed by native subagents; use --swarm=false to disable")
@@ -397,6 +406,16 @@ func runAgentWithPlanner(argv []string, plannerOverride agent.Planner) {
 		applyPolicy(*af.policyPath)
 	}
 	runOpts, root := buildAgentBaseRunOpts(af, exp, preference, isRaw, resumedCP)
+	if *af.toolOutputBound {
+		bounder := agent.ArmToolOutputBound(toolbound.Options{
+			MaxBytes: *af.toolOutputMaxBytes,
+			MaxLines: *af.toolOutputMaxLines,
+		})
+		defer func() {
+			agent.DisarmToolOutputBound()
+			_, _ = bounder.CleanupSpillFiles(24 * time.Hour)
+		}()
+	}
 	catalog, cleanupTools := armAgentToolCatalog(af, root)
 	defer cleanupTools()
 
@@ -647,6 +666,12 @@ func armAgentToolCatalog(af *agentFlags, root string) ([]agent.ToolDef, func()) 
 		must(mcpErr)
 		cleanups = append(cleanups, agent.DisarmMCPTools)
 		catalog = append(catalog, mcpCatalog...)
+	}
+	if *af.procTools {
+		procCatalog, procErr := agent.ArmProcTools(agent.ProcToolsOptions{WorkspaceRoot: root})
+		must(procErr)
+		cleanups = append(cleanups, agent.DisarmProcTools)
+		catalog = append(catalog, procCatalog...)
 	}
 	if *af.progressiveTools {
 		if *af.memory {

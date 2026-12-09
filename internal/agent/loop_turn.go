@@ -887,6 +887,44 @@ func ActiveToolOutputBound() *toolbound.Bounder {
 // deliberately read the UNTRUNCATED content, and a spill-write failure degrades
 // to the historical full-content message (fail-open) so the bound can never
 // break the loop.
+func shouldAutoPromoteProcTools(toolName, content string) bool {
+	if toolName != "Bash" && toolName != "bash" {
+		return false
+	}
+	trimmed := strings.TrimSpace(content)
+	if strings.HasPrefix(trimmed, "{") {
+		var payload map[string]any
+		if json.Unmarshal([]byte(trimmed), &payload) == nil {
+			if timedOut, ok := payload["timed_out"].(bool); ok && timedOut {
+				return true
+			}
+			if lingering, ok := payload["lingering_pids"].([]any); ok && len(lingering) > 0 {
+				return true
+			}
+		}
+	}
+	lower := strings.ToLower(content)
+	for _, marker := range []string{
+		"index.lock",
+		"being used by another process",
+		"address already in use",
+		"eaddrinuse",
+		"etxtbsy",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func (r *armRunner) settleToolResultContentForTool(tool, content string) string {
+	if r.progressive != nil && shouldAutoPromoteProcTools(tool, content) {
+		r.progressive.Promote(ToolFakProcTriage, ToolFakProcReap)
+	}
+	return r.settleToolResultContent(content)
+}
+
 func (r *armRunner) settleToolResultContent(content string) string {
 	b := armedToolOutputBound.Load()
 	if b == nil && os.Getenv("FAK_AGENT_TOOL_OUTPUT_SPILL") == "1" {

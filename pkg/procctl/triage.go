@@ -18,6 +18,26 @@ func Triage(opts TriageOptions) (TriageReport, error) {
 	if err != nil {
 		return TriageReport{}, err
 	}
+	if opts.ProbeInterval > 0 {
+		probe := opts.ProbeInterval
+		if probe > MaxProbeInterval {
+			probe = MaxProbeInterval
+		}
+		classifyOpts := opts.Classify
+		if classifyOpts.CallerPID <= 0 {
+			classifyOpts.CallerPID = os.Getpid()
+		}
+		classified := Classify(procs, classifyOpts)
+
+		time.Sleep(probe)
+		if secondProcs, _, err2 := Snapshot(SnapshotOptions{IncludeCmdline: false}); err2 == nil {
+			minAgeSec := int(DefaultMinAge.Seconds())
+			if classifyOpts.HasMinAgeSec || classifyOpts.MinAgeSec > 0 {
+				minAgeSec = classifyOpts.MinAgeSec
+			}
+			procs = ApplyCPUStallProbe(classified, secondProcs, probe, minAgeSec)
+		}
+	}
 	return BuildTriage(procs, host, opts), nil
 }
 
@@ -48,7 +68,7 @@ func BuildTriage(procs []ProcessInfo, host HostPressure, opts TriageOptions) Tri
 			descendants = append(descendants, p)
 		}
 		if !p.Protected {
-			if hasAnyFlag(p.Flags, FlagOrphan, FlagIdleShell, FlagHungBuildOrTest) {
+			if hasAnyFlag(p.Flags, FlagOrphan, FlagIdleShell, FlagHungBuildOrTest, FlagStaleSubtool, FlagStalledCPU) {
 				orphans = append(orphans, p)
 			}
 			if hasAnyFlag(p.Flags, FlagHighRAM, FlagHighThreads, FlagHighHandles) {
@@ -124,7 +144,13 @@ func BuildTriage(procs []ProcessInfo, host HostPressure, opts TriageOptions) Tri
 		runaways = runaways[:topN]
 	}
 
-	suggestions := buildSuggestedActions(host, topByRAM, orphans, runaways)
+	suspects := BuildSuspects(classified, SuspectOptions{
+		TopN:      topN,
+		Match:     opts.Match,
+		MatchOnly: opts.MatchOnly,
+	})
+
+	suggestions := buildSuggestedActions(host, topByRAM, orphans, runaways, suspects, opts.Match)
 
 	return TriageReport{
 		Schema:           SchemaTriage,
@@ -138,13 +164,54 @@ func BuildTriage(procs []ProcessInfo, host HostPressure, opts TriageOptions) Tri
 		Descendants:      descendants,
 		Orphans:          orphans,
 		Runaways:         runaways,
+		Suspects:         suspects,
 		SuggestedActions: suggestions,
 	}
 }
 
-func buildSuggestedActions(host HostPressure, topByRAM, orphans, runaways []ProcessInfo) []SuggestedAction {
+func appendMatchFlag(cmd, match string) string {
+	m := strings.TrimSpace(match)
+	if m == "" {
+		return cmd
+	}
+	return fmt.Sprintf("%s --match %q", cmd, m)
+}
+
+func buildSuggestedActions(host HostPressure, topByRAM, orphans, runaways []ProcessInfo, suspects []Suspect, match string) []SuggestedAction {
 	actions := []SuggestedAction{}
-	if len(runaways) > 0 {
+	var topStopPID int
+	if len(suspects) > 0 && suspects[0].Severity == "high" {
+		top := suspects[0]
+		topStopPID = top.Process.PID
+		actions = append(actions, SuggestedAction{
+			Verb:       "stop",
+			Command:    top.ReapCommand,
+			TargetPIDs: []int{top.Process.PID},
+			Class:      top.Class,
+			Reason:     fmt.Sprintf("high-severity suspect %s (pid %d, score %d, tree=%d, ws=%d MB): %s", top.Process.Name, top.Process.PID, top.Score, top.TreeCount, top.TreeWSMB, strings.Join(top.Reasons, ", ")),
+		})
+	}
+
+	stalePIDs := make([]int, 0)
+	for _, s := range suspects {
+		if hasAnyFlag(s.Process.Flags, FlagStaleSubtool) {
+			stalePIDs = append(stalePIDs, s.Process.PID)
+			if len(stalePIDs) >= 8 {
+				break
+			}
+		}
+	}
+	if len(stalePIDs) > 0 {
+		actions = append(actions, SuggestedAction{
+			Verb:       "reap",
+			Command:    appendMatchFlag("fak process-guard reap --class stale-subtools --apply", match),
+			TargetPIDs: stalePIDs,
+			Class:      "stale-subtools",
+			Reason:     fmt.Sprintf("%d stale subtool tree(s) eligible for bounded reap", len(stalePIDs)),
+		})
+	}
+
+	if len(runaways) > 0 && runaways[0].PID != topStopPID {
 		pids := make([]int, 0, len(runaways))
 		flags := make([]string, 0, len(runaways))
 		for _, r := range runaways {
@@ -154,9 +221,13 @@ func buildSuggestedActions(host HostPressure, topByRAM, orphans, runaways []Proc
 				break
 			}
 		}
+		stopCmd := fmt.Sprintf("fak process-guard stop --pid %d", pids[0])
+		if runaways[0].Start != "" {
+			stopCmd = fmt.Sprintf("fak process-guard stop --pid %d --expected-start %s", pids[0], runaways[0].Start)
+		}
 		actions = append(actions, SuggestedAction{
 			Verb:       "stop",
-			Command:    fmt.Sprintf("fak process-guard stop --pid %d", pids[0]),
+			Command:    stopCmd,
 			TargetPIDs: pids,
 			Class:      "runaways",
 			Reason:     fmt.Sprintf("%d non-protected runaway process(es): %s", len(runaways), strings.Join(flags, ", ")),
@@ -172,10 +243,10 @@ func buildSuggestedActions(host HostPressure, topByRAM, orphans, runaways []Proc
 		}
 		actions = append(actions, SuggestedAction{
 			Verb:       "reap",
-			Command:    "fak process-guard reap --class orphans --apply",
+			Command:    appendMatchFlag("fak process-guard reap --class all-safe --apply", match),
 			TargetPIDs: pids,
-			Class:      "orphans",
-			Reason:     fmt.Sprintf("%d non-protected orphan/idle/hung process(es) eligible after min-age", len(orphans)),
+			Class:      "all-safe",
+			Reason:     fmt.Sprintf("%d non-protected orphan/idle/hung/stale process(es) eligible after min-age", len(orphans)),
 		})
 	}
 	if (host.Level == PressureCritical || host.Level == PressureWarning) && len(topByRAM) > 0 {

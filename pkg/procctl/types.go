@@ -40,6 +40,8 @@ const (
 	FlagIdleShell       = "IDLE_SHELL"
 	FlagHungBuildOrTest = "HUNG_BUILD_OR_TEST"
 	FlagAgentProcess    = "AGENT_PROCESS"
+	FlagStaleSubtool    = "STALE_SUBTOOL"
+	FlagStalledCPU      = "STALLED_CPU"
 )
 
 const (
@@ -58,6 +60,7 @@ const (
 	DefaultReapBudget  = 16
 	DefaultMinAge      = 5 * time.Minute
 	DefaultGrace       = 2 * time.Second
+	MaxProbeInterval   = 2 * time.Second
 )
 
 // HostPressure summarizes physical and commit memory headroom.
@@ -111,6 +114,9 @@ type TriageOptions struct {
 	TopN           int
 	IncludeCmdline bool
 	SkipCmdline    bool
+	ProbeInterval  time.Duration
+	Match          string
+	MatchOnly      bool
 	Classify       ClassifyOptions
 }
 
@@ -138,6 +144,21 @@ type SuggestedAction struct {
 	Reason     string `json:"reason"`
 }
 
+// Suspect represents a ranked non-protected process tree root eligible for review or reap.
+type Suspect struct {
+	Process      ProcessInfo `json:"process"`
+	Score        int         `json:"score"`
+	Severity     string      `json:"severity"`
+	Class        string      `json:"class"`
+	Reasons      []string    `json:"reasons"`
+	TreeCount    int         `json:"tree_count"`
+	TreeWSMB     int         `json:"tree_ws_mb"`
+	SafeToReap   bool        `json:"safe_to_reap"`
+	ScopeMatched bool        `json:"scope_matched,omitempty"`
+	ReapCommand  string      `json:"reap_command"`
+	ReapTarget   TargetSpec  `json:"reap_target"`
+}
+
 // TriageReport is the schema-versioned triage payload.
 type TriageReport struct {
 	Schema           string            `json:"schema"`
@@ -151,6 +172,7 @@ type TriageReport struct {
 	Descendants      []ProcessInfo     `json:"descendants"`
 	Orphans          []ProcessInfo     `json:"orphans"`
 	Runaways         []ProcessInfo     `json:"runaways"`
+	Suspects         []Suspect         `json:"suspects"`
 	SuggestedActions []SuggestedAction `json:"suggested_actions"`
 }
 

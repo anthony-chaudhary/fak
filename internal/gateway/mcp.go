@@ -543,6 +543,14 @@ func (s *Server) callTool(ctx context.Context, params json.RawMessage) (any, *rp
 		return s.callLeaseWriteTool(ctx, leaseOpRenew, p.Arguments)
 	case "fak_lease_release":
 		return s.callLeaseWriteTool(ctx, leaseOpRelease, p.Arguments)
+	case "fak_proc_triage":
+		return mcpDecodeCall[ProcTriageRequest](p.Arguments, "fak_proc_triage", func(req ProcTriageRequest) (any, error) {
+			return s.callProcTriage(req)
+		})
+	case "fak_proc_reap":
+		return mcpDecodeCall[ProcReapRequest](p.Arguments, "fak_proc_reap", func(req ProcReapRequest) (any, error) {
+			return s.callProcReap(req)
+		})
 	case "view_image", "functions.view_image":
 		if !s.supportsVision() {
 			return nil, &rpcError{Code: rpcInvalidParams, Message: "view_image is not allowed because active model does not support image inputs"}
@@ -993,7 +1001,8 @@ func toolDescriptors() []map[string]any {
 	tj := trajqueryToolDescriptor()
 	tj["annotations"] = readOnlyToolAnnotations().toMap()
 	tools = append(tools, tj)
-	return append(tools, leaseToolDescriptors()...)
+	tools = append(tools, leaseToolDescriptors()...)
+	return append(tools, procToolDescriptors()...)
 }
 
 func contextIntrospectionToolDescriptors() []map[string]any {

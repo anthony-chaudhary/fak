@@ -110,14 +110,16 @@ type ThawOptions struct {
 
 // ReapOptions configures Reap (DryRun is default unless Apply is true).
 type ReapOptions struct {
-	CallerPID   int
-	Classes     []string
-	Budget      int
-	MinAge      time.Duration
-	Apply       bool
-	DryRun      bool
-	AllowHostUI bool
-	Grace       time.Duration
+	CallerPID     int
+	Classes       []string
+	Budget        int
+	MinAge        time.Duration
+	Apply         bool
+	DryRun        bool
+	AllowHostUI   bool
+	Grace         time.Duration
+	Match         string
+	ProbeInterval time.Duration
 }
 
 // Stop safely terminates target processes (and optionally their start-time-fenced subtrees).
@@ -577,9 +579,26 @@ func (o Ops) Reap(opts ReapOptions) (ActionReport, error) {
 		MinAgeSec:    minAgeSec,
 		HasMinAgeSec: true,
 	})
+	if opts.ProbeInterval > 0 {
+		probe := opts.ProbeInterval
+		if probe > MaxProbeInterval {
+			probe = MaxProbeInterval
+		}
+		ops.Sleep(probe)
+		if secondProcs, _, err2 := ops.Snapshot(SnapshotOptions{IncludeCmdline: false}); err2 == nil {
+			classified = ApplyCPUStallProbe(classified, secondProcs, probe, minAgeSec)
+		}
+	}
 	byPID := indexByPID(classified)
+	children := buildChildPIDMap(byPID)
+	matchLower := strings.ToLower(strings.TrimSpace(opts.Match))
 
-	candidates := make([]ProcessInfo, 0)
+	type reapCandidate struct {
+		proc      ProcessInfo
+		treeCount int
+		treeWSMB  int
+	}
+	candidates := make([]reapCandidate, 0)
 	for _, p := range classified {
 		if p.Protected {
 			if p.ProtectedReason != RefusalProtectedHostUI || !opts.AllowHostUI {
@@ -589,24 +608,38 @@ func (o Ops) Reap(opts ReapOptions) (ActionReport, error) {
 		if minAgeSec > 0 && p.AgeSec < minAgeSec {
 			continue
 		}
-		if matchesReapClass(p, classes) {
-			candidates = append(candidates, p)
+		if !matchesReapClass(p, classes) {
+			continue
 		}
+		if matchLower != "" && !matchesScopeWithChildren(p, matchLower, byPID, children) {
+			continue
+		}
+		tc, tw, _ := inspectSuspectTree(p, byPID, children, matchLower)
+		candidates = append(candidates, reapCandidate{proc: p, treeCount: tc, treeWSMB: tw})
 	}
 
 	sort.Slice(candidates, func(i, j int) bool {
-		if candidates[i].WSMB != candidates[j].WSMB {
-			return candidates[i].WSMB > candidates[j].WSMB
+		if candidates[i].treeWSMB != candidates[j].treeWSMB {
+			return candidates[i].treeWSMB > candidates[j].treeWSMB
 		}
-		return candidates[i].PID < candidates[j].PID
+		if candidates[i].treeCount != candidates[j].treeCount {
+			return candidates[i].treeCount > candidates[j].treeCount
+		}
+		return candidates[i].proc.PID < candidates[j].proc.PID
 	})
 
 	outcomes := make([]ActionOutcome, 0, len(candidates))
 	allOK := true
 	totalReclaimed := 0
+	reapedPIDs := map[int]bool{}
+	attempted := 0
 
-	for i, cand := range candidates {
-		if i >= budget {
+	for _, c := range candidates {
+		cand := c.proc
+		if reapedPIDs[cand.PID] {
+			continue
+		}
+		if attempted >= budget {
 			allOK = false
 			outcomes = append(outcomes, ActionOutcome{
 				PID:          cand.PID,
@@ -619,13 +652,19 @@ func (o Ops) Reap(opts ReapOptions) (ActionReport, error) {
 				Detail:       fmt.Sprintf("reap budget %d exceeded", budget),
 				AffectedPIDs: []int{},
 			})
+			attempted++
 			continue
 		}
+		attempted++
 		tgt := TargetSpec{PID: cand.PID, ExpectedStart: cand.Start, Name: cand.Name}
 		outcome := ops.stopOne(tgt, byPID, true, grace, dryRun, opts.AllowHostUI)
 		outcome.Action = "reap"
 		if !outcome.OK {
 			allOK = false
+		} else {
+			for _, pid := range outcome.AffectedPIDs {
+				reapedPIDs[pid] = true
+			}
 		}
 		totalReclaimed += outcome.ReclaimedWSMB
 		outcomes = append(outcomes, outcome)
@@ -759,6 +798,11 @@ func expandReapClasses(raw []string) map[string]bool {
 				set["runaways"] = true
 				set["idle-shells"] = true
 				set["builds-tests"] = true
+				set["stale-subtools"] = true
+				continue
+			}
+			if c == "subtools" {
+				set["stale-subtools"] = true
 				continue
 			}
 			set[c] = true
@@ -778,6 +822,12 @@ func matchesReapClass(p ProcessInfo, classes map[string]bool) bool {
 		return true
 	}
 	if classes["builds-tests"] && hasAnyFlag(p.Flags, FlagHungBuildOrTest) {
+		return true
+	}
+	if classes["stale-subtools"] && hasAnyFlag(p.Flags, FlagStaleSubtool) {
+		return true
+	}
+	if classes["stalled"] && hasAnyFlag(p.Flags, FlagStalledCPU) {
 		return true
 	}
 	if classes["descendants"] && p.Relation == RelationDescendant {

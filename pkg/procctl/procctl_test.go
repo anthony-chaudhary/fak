@@ -160,7 +160,7 @@ func TestBuildTriageAndTreeNonNilSlices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, field := range []string{`"protected_pids":[]`, `"top_by_ram":[]`, `"top_by_threads":[]`, `"descendants":[]`, `"orphans":[]`, `"runaways":[]`, `"suggested_actions":[]`} {
+	for _, field := range []string{`"protected_pids":[]`, `"top_by_ram":[]`, `"top_by_threads":[]`, `"descendants":[]`, `"orphans":[]`, `"runaways":[]`, `"suspects":[]`, `"suggested_actions":[]`} {
 		if !strings.Contains(string(raw), field) {
 			t.Fatalf("JSON missing non-nil empty slice %s:\n%s", field, raw)
 		}

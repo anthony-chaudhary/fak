@@ -63,6 +63,10 @@ func classifyAgentTool(name string) (category string, readOnly bool, tags []stri
 		return "memory", true, []string{"memory", "notes"}
 	case "agent_inspect":
 		return "session", true, []string{"session", "inspect"}
+	case "fak_proc_triage":
+		return "process", true, []string{"process", "pid", "stale", "hung", "orphan", "zombie", "subtool", "triage", "suspects", "runaway"}
+	case "fak_proc_reap":
+		return "process", false, []string{"process", "pid", "reap", "kill", "stop", "freeze", "thaw", "stale", "hung", "orphan", "subtool"}
 	case "task_status", "task_wait":
 		return "task", true, []string{"task", "subagent"}
 	case "task_spawn", "task_cancel", "swarm":

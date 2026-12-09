@@ -36,6 +36,11 @@ type BashResult struct {
 	TimedOut        bool   `json:"timed_out,omitempty"`
 	StdoutTruncated bool   `json:"stdout_truncated,omitempty"`
 	StderrTruncated bool   `json:"stderr_truncated,omitempty"`
+	DurationMS      int64  `json:"duration_ms,omitempty"`
+	TimeoutMS       int64  `json:"timeout_ms,omitempty"`
+	ReapedPIDs      []int  `json:"reaped_pids,omitempty"`
+	LingeringPIDs   []int  `json:"lingering_pids,omitempty"`
+	RecoveryHint    string `json:"recovery_hint,omitempty"`
 }
 
 type boundedBuffer struct {
@@ -106,12 +111,6 @@ func (t *Toolset) bash(ctx context.Context, body []byte) ([]byte, bool) {
 			return okJSON(res), false
 		}
 	}
-	timeout := t.limits.MaxCommandTime
-	if a.TimeoutMS > 0 && time.Duration(a.TimeoutMS)*time.Millisecond < timeout {
-		timeout = time.Duration(a.TimeoutMS) * time.Millisecond
-	}
-	runCtx, cancel := context.WithTimeout(ctx, timeout)
-	defer cancel()
 	gotmpDir := t.ensureGoTmpDir()
 	execCommand := a.Command
 	var cmdWarning string
@@ -127,8 +126,6 @@ func (t *Toolset) bash(ctx context.Context, body []byte) ([]byte, bool) {
 	}
 	command := t.rewriteCommandForContainment(execCommand, cwd, gotmpDir)
 	name, args := shellCommand(command)
-	cmd := exec.CommandContext(runCtx, name, args...)
-	cmd.Dir = cwd
 	// #14450: the child starts from the allowlisted minimal host environment, so
 	// gateway key variable names never reach it; writable Go paths are injected
 	// explicitly rather than widening the inherited environment.
@@ -137,6 +134,14 @@ func (t *Toolset) bash(ctx context.Context, body []byte) ([]byte, bool) {
 		childEnv = enforceGoCacheEnv(childEnv, t.ensureWindowsGoCacheDir())
 		childEnv = enforceLocalAppDataEnv(childEnv, t.ensureWindowsLocalAppDataDir())
 	}
+	timeout := t.limits.MaxCommandTime
+	if a.TimeoutMS > 0 && time.Duration(a.TimeoutMS)*time.Millisecond < timeout {
+		timeout = time.Duration(a.TimeoutMS) * time.Millisecond
+	}
+	runCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	cmd := exec.CommandContext(runCtx, name, args...)
+	cmd.Dir = cwd
 	cmd.Env = noCwdExecutableEnv(childEnv)
 	if isGitCommand(a.Command) {
 		cmd.Env = gitHardenedEnv(cmd.Env)
@@ -153,10 +158,15 @@ func (t *Toolset) bash(ctx context.Context, body []byte) ([]byte, bool) {
 	cmd.Stdout = &stdout
 	cmd.Stderr = &stderr
 	configureProcessTree(cmd)
+	start := time.Now()
 	err := cmd.Start()
+	var reaped, lingering []int
 	if err == nil {
+		pt := attachProcessTree(cmd)
 		err = cmd.Wait()
+		reaped, lingering = pt.Cleanup()
 	}
+	durationMS := time.Since(start).Milliseconds()
 	t.containmentCleanup(gotmpDir)
 	timedOut := errors.Is(runCtx.Err(), context.DeadlineExceeded)
 	exitCode := 0
@@ -167,7 +177,32 @@ func (t *Toolset) bash(ctx context.Context, body []byte) ([]byte, bool) {
 			exitCode = ee.ExitCode()
 		}
 	}
-	out := okJSON(BashResult{Stdout: stdout.String(), Stderr: stderr.String(), ExitCode: exitCode, TimedOut: timedOut, StdoutTruncated: stdout.truncated, StderrTruncated: stderr.truncated})
+	var timeoutMS int64
+	if timedOut {
+		timeoutMS = timeout.Milliseconds()
+	}
+	var recoveryHint string
+	if timedOut || len(lingering) > 0 || hasLockContentionHint(stderr.String()) {
+		recoveryHint = "Process timed out, left lingering descendants, or hit lock contention; inspect with fak_proc_triage and clean up with fak_proc_reap."
+	}
+	res := BashResult{
+		Stdout:          stdout.String(),
+		Stderr:          stderr.String(),
+		ExitCode:        exitCode,
+		TimedOut:        timedOut,
+		StdoutTruncated: stdout.truncated,
+		StderrTruncated: stderr.truncated,
+		DurationMS:      durationMS,
+		TimeoutMS:       timeoutMS,
+		RecoveryHint:    recoveryHint,
+	}
+	if len(reaped) > 0 {
+		res.ReapedPIDs = reaped
+	}
+	if len(lingering) > 0 {
+		res.LingeringPIDs = lingering
+	}
+	out := okJSON(res)
 	if runCtx.Err() != nil && !timedOut && errors.Is(runCtx.Err(), context.Canceled) {
 		return refuse(CodeCanceled, runCtx.Err().Error()).JSON(), true
 	}
@@ -179,6 +214,27 @@ func shellCommand(command string) (string, []string) {
 		return "cmd.exe", []string{"/d", "/s", "/c", command}
 	}
 	return "/bin/sh", []string{"-c", command}
+}
+
+func hasLockContentionHint(stderr string) bool {
+	if stderr == "" {
+		return false
+	}
+	lower := strings.ToLower(stderr)
+	for _, needle := range []string{
+		"index.lock",
+		"another git process",
+		"being used by another process",
+		"text file busy",
+		"could not acquire lock",
+		"waiting for lock",
+		"lock file",
+	} {
+		if strings.Contains(lower, needle) {
+			return true
+		}
+	}
+	return false
 }
 
 // An allowed command may be followed by read-only output filters joined with `|`.

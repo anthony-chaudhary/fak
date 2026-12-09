@@ -17,6 +17,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/dropin"
 	"github.com/anthony-chaudhary/fak/internal/policy"
 	"github.com/anthony-chaudhary/fak/internal/systools"
+	"github.com/anthony-chaudhary/fak/internal/toolbound"
 	"github.com/anthony-chaudhary/fak/pkg/fakclient"
 )
 
@@ -41,6 +42,10 @@ type chatFlags struct {
 	codeWorkspace         *string
 	sysTools              *bool
 	mcpTools              *bool
+	procTools             *bool
+	toolOutputBound       *bool
+	toolOutputMaxBytes    *int
+	toolOutputMaxLines    *int
 	skills                *bool
 	skillsDir             *string
 	workflow              *string
@@ -77,6 +82,10 @@ func newChatFlagSet() (*flag.FlagSet, *chatFlags) {
 	cf.codeWorkspace = fs.String("code-workspace", "", "override workspace root for code tools (default: current directory)")
 	cf.sysTools = fs.Bool("sys-tools", true, "arm safe read-only system and web utility tools (get_time, fetch_web, web_search); use --sys-tools=false to disable")
 	cf.mcpTools = fs.Bool("mcp-tools", true, "arm native fak MCP features")
+	cf.procTools = fs.Bool("proc-tools", true, "arm bounded process triage and reap tools (fak_proc_triage, fak_proc_reap); use --proc-tools=false to disable")
+	cf.toolOutputBound = fs.Bool("tool-output-bound", true, "bound oversized tool outputs at settlement with spill files; use --tool-output-bound=false to disable")
+	cf.toolOutputMaxBytes = fs.Int("tool-output-max-bytes", 32768, "maximum settled tool output bytes before spilling to disk")
+	cf.toolOutputMaxLines = fs.Int("tool-output-max-lines", 250, "maximum settled tool output lines before spilling to disk")
 	cf.skills = fs.Bool("skills", true, "enable Agent Skills discovery and dynamic faulting")
 	cf.skillsDir = fs.String("skills-dir", "", "optional custom directory to search for SKILL.md definitions")
 	cf.workflow = fs.String("workflow", "", "name of workflow to execute (e.g. fleet-wave)")
@@ -225,6 +234,16 @@ func cmdChat(argv []string) {
 	if !validChatCompletionTokenField(*cf.completionTokenField) || (*cf.completionTokenField != "" && *cf.provider != "openai" && *cf.provider != "xai") {
 		must(fmt.Errorf("fak chat: unsupported completion token field or provider"))
 	}
+	if *cf.toolOutputBound {
+		bounder := agent.ArmToolOutputBound(toolbound.Options{
+			MaxBytes: *cf.toolOutputMaxBytes,
+			MaxLines: *cf.toolOutputMaxLines,
+		})
+		defer func() {
+			agent.DisarmToolOutputBound()
+			_, _ = bounder.CleanupSpillFiles(24 * time.Hour)
+		}()
+	}
 	root, receiptTools, toolOpts, cleanup := armChatToolCatalog(cf, *cf.policyPath != "")
 	defer cleanup()
 	runOpts = append(runOpts, toolOpts...)
@@ -363,6 +382,14 @@ func armChatToolCatalog(cf *chatFlags, hasPolicyPath bool) (string, nativeAgentT
 		catalog = append(catalog, mcpCatalog...)
 		hasCustomCatalog = true
 		receiptTools.MCP = true
+	}
+	if *cf.procTools && *cf.tools != "demo" && *cf.tools != "none" {
+		procCatalog, procErr := agent.ArmProcTools(agent.ProcToolsOptions{WorkspaceRoot: root})
+		must(procErr)
+		cleanups = append(cleanups, agent.DisarmProcTools)
+		catalog = append(catalog, procCatalog...)
+		hasCustomCatalog = true
+		receiptTools.Process = true
 	}
 	var opts []agent.RunOption
 	if hasCustomCatalog {

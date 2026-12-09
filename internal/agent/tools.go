@@ -244,6 +244,9 @@ func metaFor(tool string) map[string]string {
 	if m, ok := sessionToolMeta(tool); ok {
 		return m
 	}
+	if m, ok := procToolMeta(tool); ok {
+		return m
+	}
 	if m, ok := progressiveToolMeta(tool); ok {
 		return m
 	}
@@ -395,6 +398,9 @@ func configuredAgentPolicy() adjudicator.Policy {
 		allow[name] = true
 	}
 	for _, name := range sessionToolAllow() {
+		allow[name] = true
+	}
+	for _, name := range procToolAllow() {
 		allow[name] = true
 	}
 	for _, name := range progressiveToolAllow() {

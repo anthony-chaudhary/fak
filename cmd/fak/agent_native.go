@@ -29,11 +29,12 @@ type nativeAgentCalls struct {
 }
 
 type nativeAgentToolCapabilities struct {
-	System bool `json:"system"`
-	MCP    bool `json:"mcp"`
-	Skills bool `json:"skills"`
-	Memory bool `json:"memory"`
-	Swarm  bool `json:"swarm,omitempty"`
+	System  bool `json:"system"`
+	MCP     bool `json:"mcp"`
+	Skills  bool `json:"skills"`
+	Memory  bool `json:"memory"`
+	Process bool `json:"process,omitempty"`
+	Swarm   bool `json:"swarm,omitempty"`
 }
 
 type nativeAgentEnforcement struct {

@@ -42,6 +42,8 @@ func runProcessGuard(stdout, stderr io.Writer, args []string) int {
 		return runProcessGuardScanReport(stdout, stderr, mode, args)
 	case "triage":
 		return runProcessGuardTriage(stdout, stderr, args)
+	case "suspects", "bad":
+		return runProcessGuardSuspects(stdout, stderr, args)
 	case "tree":
 		return runProcessGuardTree(stdout, stderr, args)
 	case "stop":
@@ -53,7 +55,7 @@ func runProcessGuard(stdout, stderr io.Writer, args []string) int {
 	case "reap":
 		return runProcessGuardReap(stdout, stderr, args)
 	default:
-		fmt.Fprintf(stderr, "fak process-guard: unknown mode %q (want scan|report|triage|tree|stop|freeze|thaw|reap)\n", mode)
+		fmt.Fprintf(stderr, "fak process-guard: unknown mode %q (want scan|report|triage|suspects|tree|stop|freeze|thaw|reap)\n", mode)
 		return 2
 	}
 }
@@ -208,16 +210,29 @@ func runProcessGuardTriage(stdout, stderr io.Writer, args []string) int {
 	highRAM := fs.Int("ram-mb", procctl.DefaultHighRAMMB, "HIGH_RAM threshold in MB")
 	highThreads := fs.Int("threads", procctl.DefaultHighThreads, "HIGH_THREADS threshold")
 	highHandles := fs.Int("handles", procctl.DefaultHighHandles, "HIGH_HANDLES threshold")
+	match := fs.String("match", "", "case-insensitive substring to scope/prioritize suspects by name or cmdline")
+	minAge := fs.Duration("min-age", procctl.DefaultMinAge, "minimum process age before flagging idle/stale/stalled")
+	probe := fs.Duration("probe", 0, "optional CPU stall probe interval (0..2s)")
+	badOnly := fs.Bool("bad-only", false, "render compact suspects-only view")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	minAgeSec := 0
+	if *minAge > 0 {
+		minAgeSec = int(minAge.Seconds())
+	}
 	rep, err := procctlTriageFn(procctl.TriageOptions{
-		TopN: *topN,
+		TopN:          *topN,
+		ProbeInterval: *probe,
+		Match:         *match,
+		MatchOnly:     *match != "",
 		Classify: procctl.ClassifyOptions{
-			HighRAMMB:   *highRAM,
-			HighThreads: *highThreads,
-			HighHandles: *highHandles,
+			HighRAMMB:    *highRAM,
+			HighThreads:  *highThreads,
+			HighHandles:  *highHandles,
+			MinAgeSec:    minAgeSec,
+			HasMinAgeSec: true,
 		},
 	})
 	if err != nil {
@@ -227,7 +242,47 @@ func runProcessGuardTriage(stdout, stderr io.Writer, args []string) int {
 	if *asJSON {
 		return encodeJSONOrFail(stdout, stderr, rep, "fak process-guard triage")
 	}
+	if *badOnly {
+		renderProcctlSuspects(stdout, rep)
+		return 0
+	}
 	renderProcctlTriage(stdout, rep)
+	return 0
+}
+
+func runProcessGuardSuspects(stdout, stderr io.Writer, args []string) int {
+	fs := flag.NewFlagSet("process-guard suspects", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	match := fs.String("match", "", "case-insensitive substring to scope suspects by name or cmdline")
+	minAge := fs.Duration("min-age", procctl.DefaultMinAge, "minimum process age before flagging idle/stale/stalled")
+	probe := fs.Duration("probe", 0, "optional CPU stall probe interval (0..2s)")
+	topN := fs.Int("top", procctl.DefaultTopN, "top N suspects to display")
+	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	minAgeSec := 0
+	if *minAge > 0 {
+		minAgeSec = int(minAge.Seconds())
+	}
+	rep, err := procctlTriageFn(procctl.TriageOptions{
+		TopN:          *topN,
+		ProbeInterval: *probe,
+		Match:         *match,
+		MatchOnly:     *match != "",
+		Classify: procctl.ClassifyOptions{
+			MinAgeSec:    minAgeSec,
+			HasMinAgeSec: true,
+		},
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "fak process-guard suspects: %v\n", err)
+		return 1
+	}
+	if *asJSON {
+		return encodeJSONOrFail(stdout, stderr, rep, "fak process-guard suspects")
+	}
+	renderProcctlSuspects(stdout, rep)
 	return 0
 }
 
@@ -370,10 +425,12 @@ func runProcessGuardReap(stdout, stderr io.Writer, args []string) int {
 	fs := flag.NewFlagSet("process-guard reap", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	var classes multiFlag
-	fs.Var(&classes, "class", "reap class: orphans|runaways|descendants|idle-shells|builds-tests|all-safe (repeatable)")
+	fs.Var(&classes, "class", "reap class: orphans|runaways|descendants|idle-shells|builds-tests|stale-subtools|stalled|all-safe (repeatable)")
 	budget := fs.Int("budget", procctl.DefaultReapBudget, "maximum processes to reap")
 	minAge := fs.Duration("min-age", procctl.DefaultMinAge, "minimum process age before reaping")
 	grace := fs.Duration("grace", procctl.DefaultGrace, "graceful interrupt wait before terminate")
+	match := fs.String("match", "", "case-insensitive substring to scope reap candidates by name or cmdline")
+	probe := fs.Duration("probe", 0, "optional CPU stall probe interval (0..2s)")
 	apply := fs.Bool("apply", false, "DESTRUCTIVE: enact terminations (default: dry-run)")
 	allowHostUI := fs.Bool("allow-host-ui", false, "allow reaping PROTECTED_HOST_UI processes")
 	asJSON := fs.Bool("json", false, "emit machine-readable JSON")
@@ -381,12 +438,14 @@ func runProcessGuardReap(stdout, stderr io.Writer, args []string) int {
 		return 2
 	}
 	rep, err := procctlOpsFn().Reap(procctl.ReapOptions{
-		Classes:     classes,
-		Budget:      *budget,
-		MinAge:      *minAge,
-		Grace:       *grace,
-		Apply:       *apply,
-		AllowHostUI: *allowHostUI,
+		Classes:       classes,
+		Budget:        *budget,
+		MinAge:        *minAge,
+		Grace:         *grace,
+		Match:         *match,
+		ProbeInterval: *probe,
+		Apply:         *apply,
+		AllowHostUI:   *allowHostUI,
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "fak process-guard reap: %v\n", err)
@@ -468,10 +527,37 @@ func emitProcctlAction(stdout, stderr io.Writer, verb string, rep procctl.Action
 	return 0
 }
 
+func renderProcctlSuspectLine(w io.Writer, s procctl.Suspect) {
+	fmt.Fprintf(w, "  [%s] score=%d pid=%d ppid=%d %s class=%s age=%ds tree=%d ws=%dMB reasons=%s :: %s\n",
+		s.Severity, s.Score, s.Process.PID, s.Process.PPID, s.Process.Name, s.Class,
+		s.Process.AgeSec, s.TreeCount, s.TreeWSMB, strings.Join(s.Reasons, ","), s.ReapCommand)
+}
+
+func renderProcctlSuspects(w io.Writer, rep procctl.TriageReport) {
+	fmt.Fprintf(w, "proc-suspects: host=%s avail=%d/%dMB (%.1f%% used) suspects=%d\n",
+		rep.Host.Level, rep.Host.AvailPhysicalMB, rep.Host.TotalPhysicalMB, rep.Host.UsedPct, len(rep.Suspects))
+	if len(rep.Suspects) == 0 {
+		fmt.Fprintln(w, "  (none)")
+	} else {
+		for _, s := range rep.Suspects {
+			renderProcctlSuspectLine(w, s)
+		}
+	}
+	for _, a := range rep.SuggestedActions {
+		fmt.Fprintf(w, "next: %s (%s)\n", a.Command, a.Reason)
+	}
+}
+
 func renderProcctlTriage(w io.Writer, rep procctl.TriageReport) {
 	fmt.Fprintf(w, "proc-triage: host=%s avail=%d/%dMB (%.1f%% used) total=%d protected=%d\n",
 		rep.Host.Level, rep.Host.AvailPhysicalMB, rep.Host.TotalPhysicalMB, rep.Host.UsedPct,
 		rep.TotalProcesses, len(rep.ProtectedPIDs))
+	if len(rep.Suspects) > 0 {
+		fmt.Fprintln(w, "suspects:")
+		for _, s := range rep.Suspects {
+			renderProcctlSuspectLine(w, s)
+		}
+	}
 	if len(rep.Runaways) > 0 {
 		fmt.Fprintln(w, "runaways:")
 		for _, p := range rep.Runaways {

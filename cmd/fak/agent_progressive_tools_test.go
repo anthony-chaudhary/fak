@@ -98,6 +98,13 @@ func buildFullTestAgentCatalog(t *testing.T, root string) []agent.ToolDef {
 	t.Cleanup(agent.DisarmTodoTools)
 	catalog = append(catalog, todoCat...)
 
+	procCat, err := agent.ArmProcTools(agent.ProcToolsOptions{WorkspaceRoot: root})
+	if err != nil {
+		t.Fatalf("ArmProcTools: %v", err)
+	}
+	t.Cleanup(agent.DisarmProcTools)
+	catalog = append(catalog, procCat...)
+
 	return catalog
 }
 
