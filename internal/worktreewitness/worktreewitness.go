@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/worktreeprune"
+	"github.com/anthony-chaudhary/fak/internal/worktreesparse"
 )
 
 // DefaultRef is the remote-tracking trunk tip ref pinned by default.
@@ -25,6 +26,9 @@ type Config struct {
 	Command       []string
 	ArchiveDir    string
 	ScratchParent string
+	Sparse        bool
+	NoSparse      bool
+	SparseCone    []string
 }
 
 // Result contains execution status, exit code, and revision metadata from a witness run.
@@ -87,7 +91,25 @@ func Run(cfg Config, gitRun Runner, cmdRun Runner) (res Result, err error) {
 	defer os.RemoveAll(parent)
 	wt := filepath.Join(parent, "wt")
 
-	if out, code, err := gitRun(top, "git", "-C", top, "worktree", "add", "--detach", wt, sha); err != nil || code != 0 {
+	useSparse := !cfg.NoSparse && (cfg.Sparse || len(cfg.SparseCone) > 0 || worktreesparse.HasWorktreeInclude(top))
+	if useSparse {
+		sparseRun := func(dir string, args []string) (int, string) {
+			fullArgs := append([]string{"-C", dir}, args...)
+			out, code, rerr := gitRun(dir, "git", fullArgs...)
+			if rerr != nil && code == 0 {
+				return 1, rerr.Error()
+			}
+			return code, out
+		}
+		opts := worktreesparse.Options{
+			Sparse:     cfg.Sparse,
+			NoSparse:   cfg.NoSparse,
+			SparseCone: cfg.SparseCone,
+		}
+		if _, merr := worktreesparse.MaterializeDetached(wt, top, sha, sparseRun, opts); merr != nil {
+			return res, fmt.Errorf("worktreewitness: worktree add %s: %w", ShortSHA(sha), merr)
+		}
+	} else if out, code, err := gitRun(top, "git", "-C", top, "worktree", "add", "--detach", wt, sha); err != nil || code != 0 {
 		return res, fmt.Errorf("worktreewitness: worktree add %s: code=%d err=%v: %s", ShortSHA(sha), code, err, out)
 	}
 	defer func() {

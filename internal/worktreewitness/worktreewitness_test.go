@@ -308,6 +308,57 @@ func TestShortSHA(t *testing.T) {
 	}
 }
 
+func TestRun_SparseIncludeAndCone(t *testing.T) {
+	t.Run("uses sparse-checkout when .worktreeinclude exists", func(t *testing.T) {
+		top := t.TempDir()
+		writeFile(t, filepath.Join(top, ".worktreeinclude"), "*.go\n/go.mod\n")
+		git := &fakeGit{sha: "abcdef0123456789", top: top}
+		cmd := &fakeCmd{code: 0, out: "ok"}
+		cfg := baseCfg()
+		cfg.Repo = top
+		res, err := Run(cfg, git.run, cmd.run)
+		if err != nil || !res.Green {
+			t.Fatalf("Run err=%v res=%+v", err, res)
+		}
+		if !containsCall(git.calls, "--no-checkout") || !containsCall(git.calls, "sparse-checkout init --no-cone") {
+			t.Fatalf("expected sparse checkout calls, got %v", git.calls)
+		}
+	})
+
+	t.Run("NoSparse bypasses .worktreeinclude", func(t *testing.T) {
+		top := t.TempDir()
+		writeFile(t, filepath.Join(top, ".worktreeinclude"), "*.go\n")
+		git := &fakeGit{sha: "abcdef0123456789", top: top}
+		cmd := &fakeCmd{code: 0, out: "ok"}
+		cfg := baseCfg()
+		cfg.Repo = top
+		cfg.NoSparse = true
+		res, err := Run(cfg, git.run, cmd.run)
+		if err != nil || !res.Green {
+			t.Fatalf("Run err=%v res=%+v", err, res)
+		}
+		if containsCall(git.calls, "sparse-checkout") {
+			t.Fatalf("expected no sparse-checkout calls when NoSparse=true, got %v", git.calls)
+		}
+	})
+
+	t.Run("SparseCone enables cone and sparse-index", func(t *testing.T) {
+		top := t.TempDir()
+		git := &fakeGit{sha: "abcdef0123456789", top: top}
+		cmd := &fakeCmd{code: 0, out: "ok"}
+		cfg := baseCfg()
+		cfg.Repo = top
+		cfg.SparseCone = []string{"cmd/fak"}
+		res, err := Run(cfg, git.run, cmd.run)
+		if err != nil || !res.Green {
+			t.Fatalf("Run err=%v res=%+v", err, res)
+		}
+		if !containsCall(git.calls, "sparse-checkout init --cone --sparse-index") || !containsCall(git.calls, "sparse-checkout set --cone cmd/fak") {
+			t.Fatalf("expected cone sparse-index calls, got %v", git.calls)
+		}
+	})
+}
+
 func containsCall(calls []string, want string) bool { return callIndex(calls, want) >= 0 }
 
 func callIndex(calls []string, want string) int {
