@@ -5,14 +5,15 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for the report! A one-line bug with a command to reproduce it
-        is a great issue — you don't need to fill in more than that.
+        Thanks for the report! Describe what happened and how to reproduce it,
+        and fill in the required triage fields below (problem frame, risk
+        assessment, witness context, and process cause) — short answers are fine.
   - type: textarea
     id: what-happened
     attributes:
       label: What happened
       description: What did you run, and what did you see?
-      placeholder: "Example: `fak serve --addr 127.0.0.1:8080 --base-url http://localhost:11434/v1 --model qwen2.5:1.5b` started, but every tool call came back DENY even though the tool is on my policy's allow-list."
+      placeholder: "Example: `fak serve --addr 127.0.0.1:8080 --base-url http://localhost:11434/v1 --model qwen3.8:4b` started, but every tool call came back DENY even though the tool is on my policy's allow-list."
     validations:
       required: true
   - type: textarea
@@ -151,7 +152,7 @@ body:
     attributes:
       label: Version / environment
       description: Output of `fak --version` (or the commit SHA), plus OS if relevant.
-      placeholder: "Example: fak 0.41.0, Windows 11 / WSL2"
+      placeholder: "Example: fak <version> (or commit SHA), Linux / macOS / Windows"
     validations:
       required: false
   - type: dropdown

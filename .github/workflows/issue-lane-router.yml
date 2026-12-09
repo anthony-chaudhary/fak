@@ -70,8 +70,8 @@ jobs:
     timeout-minutes: 45
     env:
       GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      # Cover the FULL open backlog (>1000 today) so the tail is never silently unlabeled.
-      ISSUE_LIMIT: "3000"
+      # Cover the FULL open backlog (5000 headroom above the >3000 open backlog) so the tail is never silently unlabeled.
+      ISSUE_LIMIT: "5000"
       # Max class:* label writes a scheduled reconcile may apply in one run.
       DELTA_CAP: "200"
       ALLOW_BULK: ${{ github.event.inputs.allow_bulk || 'false' }}
