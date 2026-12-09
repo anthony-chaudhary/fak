@@ -37,6 +37,8 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+
+	"github.com/anthony-chaudhary/fak/internal/worktreesparse"
 )
 
 // Runner runs a command and returns combined output + whether it succeeded. ok=false means
@@ -574,7 +576,19 @@ func PrepareOrigin(ctx context.Context, run Runner, repoRoot, ref, dir string) (
 	if !validCommit(ref) {
 		_, _ = run(ctx, repoRoot, "git", "fetch", "origin", "--quiet")
 	}
-	if out, ok := run(ctx, repoRoot, "git", "worktree", "add", "--detach", dir, ref); !ok {
+	if worktreesparse.HasWorktreeInclude(repoRoot) {
+		sparseRun := func(runDir string, args []string) (int, string) {
+			out, ok := run(ctx, runDir, "git", args...)
+			if !ok {
+				return 1, out
+			}
+			return 0, out
+		}
+		if _, err := worktreesparse.MaterializeDetached(dir, repoRoot, ref, sparseRun, worktreesparse.Options{}); err != nil {
+			cleanupOriginWorktree(ctx, run, repoRoot, dir)
+			return "", noop, fmt.Errorf("prepare-origin: git worktree add %s @ %s failed: %s", dir, ref, trim(err.Error()))
+		}
+	} else if out, ok := run(ctx, repoRoot, "git", "worktree", "add", "--detach", dir, ref); !ok {
 		// Git may have materialized part of the directory/admin entry before returning
 		// failure. The path was proven absent above, so removing that partial result
 		// cannot touch a pre-existing checkout.

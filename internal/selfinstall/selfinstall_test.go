@@ -1036,3 +1036,44 @@ func TestCandidateCacheDirUsesCloneSharedGitCommonDir(t *testing.T) {
 		}
 	}
 }
+
+func TestPrepareOriginUsesSparseWhenWorktreeIncludePresent(t *testing.T) {
+	repo := t.TempDir()
+	if err := os.WriteFile(filepath.Join(repo, ".worktreeinclude"), []byte("*.go\n/go.mod\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(t.TempDir(), "origin-wt")
+	var ran [][]string
+	run := func(_ context.Context, _ string, name string, args ...string) (string, bool) {
+		ran = append(ran, append([]string{name}, args...))
+		if name == "git" {
+			for i := 0; i < len(args)-1; i++ {
+				if args[i] == "--no-checkout" && i+1 < len(args) {
+					_ = os.MkdirAll(args[i+1], 0o755)
+				}
+			}
+		}
+		return "", true
+	}
+	gotDir, cleanup, err := PrepareOrigin(context.Background(), run, repo, "0123456789abcdef0123456789abcdef01234567", dir)
+	if err != nil {
+		t.Fatalf("PrepareOrigin: %v", err)
+	}
+	defer cleanup()
+	if gotDir != dir {
+		t.Fatalf("gotDir = %q, want %q", gotDir, dir)
+	}
+	hasNoCheckout, hasSparseInit := false, false
+	for _, c := range ran {
+		joined := strings.Join(c, " ")
+		if strings.Contains(joined, "worktree add --detach --no-checkout") {
+			hasNoCheckout = true
+		}
+		if strings.Contains(joined, "sparse-checkout init --no-cone") {
+			hasSparseInit = true
+		}
+	}
+	if !hasNoCheckout || !hasSparseInit {
+		t.Fatalf("expected --no-checkout + sparse-checkout init, got %v", ran)
+	}
+}

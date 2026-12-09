@@ -41,6 +41,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/rsiloop"
 	"github.com/anthony-chaudhary/fak/internal/shipgate"
 	"github.com/anthony-chaudhary/fak/internal/windowgate"
+	"github.com/anthony-chaudhary/fak/internal/worktreesparse"
 )
 
 // WorktreeCandidate is the one recalibration the worktree arm measures: the
@@ -387,6 +388,17 @@ func repoTopAndRel(repoArg string) (top, moduleRel string, err error) {
 	return top, filepath.ToSlash(rel), nil
 }
 
+func dojocalGitRunner(dir string, args []string) (int, string) {
+	fullArgs := append([]string{"-C", dir}, args...)
+	cmd := windowgate.Command("git", fullArgs...)
+	windowgate.ConfigureBackgroundCommand(cmd)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return 1, string(out) + " " + err.Error()
+	}
+	return 0, string(out)
+}
+
 // withWorktree creates a fresh detached worktree at ref, runs fn against it, and
 // always tears it down. main is never modified.
 func withWorktree(cfg WorktreeConfig, ref string, fn func(wtPaths) error) error {
@@ -400,10 +412,9 @@ func withWorktree(cfg WorktreeConfig, ref string, fn func(wtPaths) error) error 
 	}
 	defer os.RemoveAll(parent)
 	wt := filepath.Join(parent, "wt")
-	add := windowgate.Command("git", "-C", top, "worktree", "add", "--detach", wt, ref)
-	windowgate.ConfigureBackgroundCommand(add)
-	if out, err := add.CombinedOutput(); err != nil {
-		return fmt.Errorf("worktree add %s: %v: %s", ref, err, out)
+	if _, err := worktreesparse.MaterializeDetached(wt, top, ref, dojocalGitRunner, worktreesparse.Options{}); err != nil {
+		shipgate.RemoveWorktree(top, wt)
+		return fmt.Errorf("worktree add %s: %w", ref, err)
 	}
 	defer shipgate.RemoveWorktree(top, wt)
 	module := wt
@@ -687,48 +698,11 @@ func resolveWorktreeIncludePath(worktreeDir string) string {
 // using the provided patterns, or by reading .worktreeinclude from worktreeDir
 // (or parent repository) if patterns is empty.
 func ApplyWorktreeInclude(worktreeDir string, patterns []string) error {
-	var effectivePatterns []string
-	for _, p := range patterns {
-		p = strings.TrimSpace(p)
-		if p == "" || strings.HasPrefix(p, "#") {
-			continue
-		}
-		effectivePatterns = append(effectivePatterns, p)
-	}
-
+	includeRoot := ""
 	if len(patterns) == 0 {
-		includePath := resolveWorktreeIncludePath(worktreeDir)
-		if includePath != "" {
-			data, err := os.ReadFile(includePath)
-			if err != nil {
-				return fmt.Errorf("read .worktreeinclude: %w", err)
-			}
-			for _, line := range strings.Split(string(data), "\n") {
-				line = strings.TrimSpace(line)
-				if line == "" || strings.HasPrefix(line, "#") {
-					continue
-				}
-				effectivePatterns = append(effectivePatterns, line)
-			}
+		if includePath := resolveWorktreeIncludePath(worktreeDir); includePath != "" {
+			includeRoot = filepath.Dir(includePath)
 		}
 	}
-
-	if len(effectivePatterns) == 0 {
-		return nil
-	}
-
-	cmdInit := windowgate.Command("git", "-C", worktreeDir, "sparse-checkout", "init", "--no-cone")
-	windowgate.ConfigureBackgroundCommand(cmdInit)
-	if out, err := cmdInit.CombinedOutput(); err != nil {
-		return fmt.Errorf("git sparse-checkout init: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-
-	args := append([]string{"-C", worktreeDir, "sparse-checkout", "set"}, effectivePatterns...)
-	cmdSet := windowgate.Command("git", args...)
-	windowgate.ConfigureBackgroundCommand(cmdSet)
-	if out, err := cmdSet.CombinedOutput(); err != nil {
-		return fmt.Errorf("git sparse-checkout set: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-
-	return nil
+	return worktreesparse.ApplyIncludePatterns(worktreeDir, includeRoot, patterns, dojocalGitRunner)
 }
