@@ -57,6 +57,8 @@ func cmdAudit(args []string) {
 		cmdAuditRSL(args[1:])
 	case "usage":
 		cmdAuditUsage(args[1:])
+	case "hunt":
+		cmdAuditHunt(args[1:])
 	case "-h", "--help", "help":
 		auditUsage()
 	default:
@@ -74,6 +76,7 @@ func auditUsage() {
 	fmt.Fprintln(os.Stderr, "       fak audit replay [--json] <journal.jsonl> (re-drive recorded decisions; assert every identical call replayed to one verdict)")
 	fmt.Fprintln(os.Stderr, "       fak audit rsl <rsl.jsonl>          (replay a git Reference State Log; exit 1 on a tampered chain or non-fast-forward gap)")
 	fmt.Fprintln(os.Stderr, "       fak audit usage [--since DUR] [--json] [--root DIR ...] (cross-session usage rollup over every durable journal/ledger)")
+	fmt.Fprintln(os.Stderr, "       fak audit hunt [--json] [--strict] [--severity SEV] [--category CAT] [--transcripts PATH] [--commits N] [--fail-on SEV] [--include-downgraded] [--max-findings N] [PATH ...]")
 }
 
 // cmdAuditVerify re-reads a decision journal and validates its hash chain. A clean
