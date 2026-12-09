@@ -181,9 +181,17 @@ var inkling2FlagRegistry = map[string]inkling2FlagEntry{
 		status:    inkling2FlagArchDefault,
 		rationale: "Uses grouped MoE dispatch for prefill/batch when threshold is met; =0 forces sorted path.",
 	},
-	"FAK_INKLING2_PREFILL_LRU_STAGE": {
+	"FAK_INKLING2_PREFILL_EXPERT_MASS": {
 		status:    inkling2FlagOptInGated,
-		rationale: "Opt-in (=1) bulk-DMA wave staging of LRU/mapped-host MoE experts during prefill pending G4 ABBA.",
+		rationale: "Opt-in prefill expert-mass pruning helper (accessor not yet wired into the forward): a (0,1) cumulative routing-weight mass threshold; unset, invalid or >=1 means no pruning.",
+	},
+	"FAK_INKLING2_PREFILL_LOOP_KEEP": {
+		status:    inkling2FlagOptInGated,
+		rationale: "Opt-in prefill loop-keep token-masking helper (accessor not yet wired into the forward): a (0,1) kept-token fraction; unset, invalid or >=1 keeps every token.",
+	},
+	"FAK_INKLING2_PREFILL_LRU_STAGE": {
+		status:    inkling2FlagAutoDefault,
+		rationale: "Bulk-DMA wave staging of LRU MoE experts during prefill: automatic for demand-paged experts (the unstaged paths cannot run them); =1 forces it for any LRU pool, =0 opts out.",
 	},
 	"FAK_INKLING2_RAM_BUDGET_BYTES": {
 		status:    inkling2FlagAutoDefault,

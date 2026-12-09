@@ -2,6 +2,7 @@ package ggufload
 
 import (
 	"math"
+	"strings"
 	"testing"
 	"unsafe"
 
@@ -176,16 +177,51 @@ func (d *lruStageTestDev) Ink2PExpertSorted(stack compute.Tensor, expertRows, ne
 
 func TestInkling2PrefillLRUStageEnvFlag(t *testing.T) {
 	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "")
-	if inkling2PrefillLRUStage() {
-		t.Fatalf("expected default OFF")
+	if !inkling2PrefillLRUStage(true) {
+		t.Fatalf("unset: demand-paged experts must stage by default")
+	}
+	if inkling2PrefillLRUStage(false) {
+		t.Fatalf("unset: resident LRU experts keep the unstaged path")
 	}
 	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "1")
-	if !inkling2PrefillLRUStage() {
-		t.Fatalf("expected ON for 1")
+	if !inkling2PrefillLRUStage(false) {
+		t.Fatalf("1 must force staging even without demand paging")
 	}
 	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "0")
-	if inkling2PrefillLRUStage() {
-		t.Fatalf("expected OFF for 0")
+	if inkling2PrefillLRUStage(true) {
+		t.Fatalf("0 must opt out even for demand-paged experts")
+	}
+}
+
+func TestInkling2PrefillLRUStageResolution(t *testing.T) {
+	env := func(m map[string]string) func(string) (string, bool) {
+		return func(k string) (string, bool) { v, ok := m[k]; return v, ok }
+	}
+	const key = "FAK_INKLING2_PREFILL_LRU_STAGE"
+	cases := []struct {
+		name        string
+		env         map[string]string
+		demandPaged bool
+		want        bool
+	}{
+		{"unset demand-paged stages", map[string]string{}, true, true},
+		{"unset resident stays unstaged", map[string]string{}, false, false},
+		{"empty demand-paged stages", map[string]string{key: ""}, true, true},
+		{"unknown value follows demand paging", map[string]string{key: "maybe"}, true, true},
+		{"1 forces on", map[string]string{key: "1"}, false, true},
+		{"only 1 forces on; true follows demand paging", map[string]string{key: " TRUE "}, false, false},
+		{"0 opts out", map[string]string{key: "0"}, true, false},
+		{"false opts out", map[string]string{key: " FALSE "}, true, false},
+		{"off opts out", map[string]string{key: "off"}, true, false},
+		{"no opts out", map[string]string{key: "no"}, true, false},
+	}
+	for _, tc := range cases {
+		if got := inkling2PrefillLRUStageFor(env(tc.env), tc.demandPaged); got != tc.want {
+			t.Errorf("%s: got %v want %v", tc.name, got, tc.want)
+		}
+	}
+	if !inkling2PrefillLRUStageFor(nil, true) || inkling2PrefillLRUStageFor(nil, false) {
+		t.Errorf("nil lookup must follow demand paging")
 	}
 }
 
@@ -367,6 +403,44 @@ func TestInkling2PrefillLRUStageExpertsParity(t *testing.T) {
 	if dev.copyCalls == 0 {
 		t.Fatalf("expected DMA copy calls for missed experts")
 	}
+
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "")
+	dev.groupedRuns = 0
+	dev.groupedArgs = nil
+	ePaged := *e
+	ePaged.demandPaged = true
+	yAutoT, _ := dev.Ink2Alloc(npairs * rows)
+	pAuto := &ink2Prefill{
+		s:         s,
+		pd:        dev,
+		T:         T,
+		grouped:   true,
+		scr:       compute.Ink2At(scrT, 0),
+		scrFloats: 1 << 16,
+	}
+	var bAuto ink2Bucket
+	pAuto.experts(&ePaged, compute.Ink2At(idsT, 0), compute.Ink2At(xT, 0), k, cols, compute.Ink2At(yAutoT, 0), rows, &bAuto)
+	if s.err != nil {
+		t.Fatalf("demand-paged prefill with unset env failed: %v", s.err)
+	}
+	if dev.groupedRuns == 0 {
+		t.Fatalf("demand-paged prefill with unset env did not take the staged path")
+	}
+	auto, _ := dev.Ink2Read(compute.Ink2At(yAutoT, 0), npairs*rows)
+	for i := range want {
+		if math.Float32bits(auto[i]) != math.Float32bits(want[i]) {
+			t.Fatalf("auto-staged parity mismatch at %d: got %v want %v", i, auto[i], want[i])
+		}
+	}
+
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "0")
+	pOff := &ink2Prefill{s: s, pd: dev, T: T, grouped: true, scr: compute.Ink2At(scrT, 0), scrFloats: 1 << 16}
+	var bOff ink2Bucket
+	pOff.experts(&ePaged, compute.Ink2At(idsT, 0), compute.Ink2At(xT, 0), k, cols, compute.Ink2At(yAutoT, 0), rows, &bOff)
+	if s.err == nil || !strings.Contains(s.err.Error(), "demand-paged experts require staged LRU execution") {
+		t.Fatalf("opt-out on demand-paged experts: err = %v, want the staged-LRU refusal", s.err)
+	}
+	s.err = nil
 }
 
 func TestInkling2PrefillLRUStageMoERowsReuseParity(t *testing.T) {
@@ -523,6 +597,27 @@ func TestInkling2PrefillLRUStageMoERowsReuseParity(t *testing.T) {
 		}
 		if dev.groupedArgs[i+1].stack.Buf() != dnVRAM.Buf() || !dev.groupedArgs[i+1].bucketed {
 			t.Fatalf("wave %d down expected dnVRAM with bucketed=true", i/2)
+		}
+	}
+
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "")
+	paged := *layer
+	paged.gateUp.demandPaged = true
+	paged.down.demandPaged = true
+	dev.groupedRuns = 0
+	dev.groupedArgs = nil
+	pAuto := &ink2Prefill{s: s, pd: dev, T: T, grouped: true, scr: compute.Ink2At(scrT, 0), scrFloats: 1 << 16}
+	autoDownRef, _ := pAuto.moeRows(&paged, compute.Ink2At(xT, 0))
+	if s.err != nil {
+		t.Fatalf("demand-paged moeRows with unset env failed: %v", s.err)
+	}
+	if dev.groupedRuns == 0 {
+		t.Fatalf("demand-paged moeRows with unset env did not take the staged path")
+	}
+	autoDown, _ := dev.Ink2Read(autoDownRef, npairs*hidden)
+	for i := range wantDown {
+		if math.Float32bits(autoDown[i]) != math.Float32bits(wantDown[i]) {
+			t.Fatalf("auto-staged down mismatch at %d: got %v want %v", i, autoDown[i], wantDown[i])
 		}
 	}
 }
@@ -712,6 +807,26 @@ func TestInkling2PrefillPairwiseVerifyUsesLRUBatch(t *testing.T) {
 	}
 	if dev.matVecPtrCalls != 2 || dev.matVecCalls != 0 {
 		t.Fatalf("expected 2 matVecPtrCalls and 0 matVecCalls, got %d/%d", dev.matVecPtrCalls, dev.matVecCalls)
+	}
+
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "")
+	paged := *layer
+	paged.gateUp.demandPaged = true
+	paged.down.demandPaged = true
+	dev.matVecCalls, dev.matVecPtrCalls = 0, 0
+	pAuto := &ink2Prefill{s: s, pd: dev, vd: dev, T: T, fewRows: true, grouped: false, scr: compute.Ink2At(scrT, 0), scrFloats: 1 << 16}
+	autoDownRef, _ := pAuto.moeRows(&paged, compute.Ink2At(xT, 0))
+	if s.err != nil {
+		t.Fatalf("demand-paged pairwise moeRows with unset env failed: %v", s.err)
+	}
+	if dev.matVecPtrCalls != 2 || dev.matVecCalls != 0 {
+		t.Fatalf("demand-paged unset env: expected 2 matVecPtrCalls and 0 matVecCalls, got %d/%d", dev.matVecPtrCalls, dev.matVecCalls)
+	}
+	autoDown, _ := dev.Ink2Read(autoDownRef, T*k*hidden)
+	for i := range wantDown {
+		if math.Float32bits(autoDown[i]) != math.Float32bits(wantDown[i]) {
+			t.Fatalf("auto pairwise down mismatch at %d: got %08x want %08x", i, math.Float32bits(autoDown[i]), math.Float32bits(wantDown[i]))
+		}
 	}
 }
 

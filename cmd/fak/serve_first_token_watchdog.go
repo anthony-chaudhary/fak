@@ -9,7 +9,18 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/compute"
+	"github.com/anthony-chaudhary/fak/internal/ggufload"
 )
+
+const firstTokenWatchdogSourceExpertLRU agent.FirstTokenWatchdogSource = "expert-lru default"
+
+// inkling2ExpertsHostBound reports a non-Metal Inkling-2 serve whose routed experts read from host memory.
+func (rt *serveRuntime) inkling2ExpertsHostBound() bool {
+	if rt == nil || rt.inkling2MaxPromptTokens <= 0 || rt.inkling2Metal {
+		return false
+	}
+	return rt.inkling2HostBoundExperts || ggufload.Inkling2ExpertLRUExplicitOn()
+}
 
 // serveChatDecodesOnCPU reports whether the served chat is the in-kernel planner decoding on
 // the CPU backend: a pure in-kernel chat (model + tokenizer loaded, no proxy upstream) with
@@ -105,6 +116,9 @@ func (rt *serveRuntime) resolveServeFirstTokenWatchdog(sf *serveFlags) time.Dura
 		} else {
 			source = firstTokenWatchdogSourceCUDAContext
 		}
+	}
+	if source != firstTokenWatchdogSourceEnv && rt.inkling2ExpertsHostBound() && window < agent.CPUBackendFirstTokenWatchdogTimeout {
+		window, source = agent.CPUBackendFirstTokenWatchdogTimeout, firstTokenWatchdogSourceExpertLRU
 	}
 	rt.addStartupMessage(newServeStartupMessage("serve", "first-token-watchdog", "info",
 		fmt.Sprintf("buffered first-token watchdog window %s (source: %s)", window, source)))

@@ -19,7 +19,7 @@ func (p *ink2Prefill) experts(e *ink2Experts, ids, x ink2Ref, xDiv, xStride int,
 		return
 	}
 	npairs := p.T * s.hp.ExpertsUsed
-	if p.grouped && inkling2PrefillLRUStage() && e.pool != nil {
+	if p.grouped && e.pool != nil && inkling2PrefillLRUStage(e.demandPaged) {
 		if p.expertsLRUStaged(e, ids, x, xDiv, xStride, y, rows) {
 			return
 		}
@@ -71,21 +71,27 @@ func (p *ink2Prefill) moeRows(l *ink2Layer, x ink2Ref) (ink2Ref, ink2Ref) {
 	}
 	npairs := p.T * k
 	pairwise := (p.verify || p.fewRows) && !p.grouped
-	if !pairwise && p.grouped && inkling2PrefillLRUStage() {
+	demandPaged := l.gateUp.demandPaged || l.down.demandPaged
+	if !pairwise && p.grouped && inkling2PrefillLRUStage(demandPaged) {
 		if down, ok := p.moeRowsLRUStaged(l, x, ids); ok {
 			return down, wts
 		}
 	}
 	usePairwiseLRU := false
-	if pairwise && s.err == nil && s.ptrDev != nil && l.gateUp.pool != nil && l.gateUp.devPtrs != nil && l.down.devPtrs != nil && inkling2PrefillLRUStage() {
+	var batchErr error
+	if pairwise && s.err == nil && s.ptrDev != nil && l.gateUp.pool != nil && l.gateUp.devPtrs != nil && l.down.devPtrs != nil && inkling2PrefillLRUStage(demandPaged) {
 		if hostIDs, rerr := s.dev.Ink2ReadInts(ids, npairs); rerr != nil {
 			p.fail(rerr)
-		} else if berr := l.gateUp.pool.applyBatch(hostIDs); berr == nil {
+		} else if batchErr = l.gateUp.pool.applyBatch(hostIDs); batchErr == nil {
 			usePairwiseLRU = true
 		}
 	}
-	if pairwise && !usePairwiseLRU && (l.gateUp.demandPaged || l.down.demandPaged) {
-		p.fail(fmt.Errorf("inkling2 prefill: demand-paged pairwise MoE requires pointer-table LRU"))
+	if pairwise && !usePairwiseLRU && demandPaged {
+		if batchErr != nil {
+			p.fail(fmt.Errorf("inkling2 prefill: demand-paged pairwise MoE requires pointer-table LRU: %w", batchErr))
+		} else {
+			p.fail(fmt.Errorf("inkling2 prefill: demand-paged pairwise MoE requires pointer-table LRU"))
+		}
 		return p.tmp(npairs * hp.Hidden), wts
 	}
 	gu := p.tmp(npairs * 2 * width)

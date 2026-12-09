@@ -1146,6 +1146,9 @@ func (rt *serveRuntime) loadInkling2LoopModel(sf *serveFlags) bool {
 			m = l.Model
 			placement = l.Placement
 		}
+		if p, ok := ggufload.Inkling2DevicePlacementOf(m); ok && p.MappedHostStacks > 0 {
+			rt.inkling2HostBoundExperts = true
+		}
 		served := *sf.model
 		if served == "mock" || served == "" {
 			served = serveInkling2LoopDefaultModelID

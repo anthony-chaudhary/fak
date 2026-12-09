@@ -26,7 +26,24 @@ func inkling2BatchedPrefill() bool { return os.Getenv("FAK_INKLING2_BATCHED_PREF
 // through the decode expert GEMV instead.
 func inkling2GroupedExperts() bool { return os.Getenv("FAK_INKLING2_PREFILL_GROUPED") != "0" }
 
-func inkling2PrefillLRUStage() bool { return os.Getenv("FAK_INKLING2_PREFILL_LRU_STAGE") == "1" }
+// inkling2PrefillLRUStage tries staged LRU prefill for demand-paged experts; =1 forces it, =0 opts out.
+func inkling2PrefillLRUStage(demandPaged bool) bool {
+	return inkling2PrefillLRUStageFor(os.LookupEnv, demandPaged)
+}
+
+func inkling2PrefillLRUStageFor(lookup func(string) (string, bool), demandPaged bool) bool {
+	if lookup != nil {
+		if v, ok := lookup("FAK_INKLING2_PREFILL_LRU_STAGE"); ok {
+			switch strings.ToLower(strings.TrimSpace(v)) {
+			case "1":
+				return true
+			case "0", "false", "off", "no":
+				return false
+			}
+		}
+	}
+	return demandPaged
+}
 
 // inkling2PrefillControlBatch reports whether a prefill visit runs its Q/K/V
 // controllers as one grid per stage; FAK_INKLING2_PREFILL_CTRL_BATCH=1 opts in.

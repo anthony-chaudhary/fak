@@ -101,6 +101,8 @@ type serveRuntime struct {
 	inkling2Metal bool
 	// inkling2MaxPromptTokens is that model's served window, which bounds the longest prefill.
 	inkling2MaxPromptTokens int
+	// inkling2HostBoundExperts marks a device bind whose routed experts read from host memory.
+	inkling2HostBoundExperts bool
 	// inkling2ServeStatus supplies the solved Inkling-2 envelope and autotune counters to /v1/serve/status and /metrics.
 	inkling2ServeStatus func() gateway.ServeStatusSnapshot
 	// inkling2SetInflight binds the gateway's active HTTP request counter to the batch engine.

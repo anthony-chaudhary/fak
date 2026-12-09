@@ -54,6 +54,11 @@ func inkling2ExpertLRUEnabled(lookup func(string) (string, bool)) bool {
 	return inkling2ExpertLRUModeFor(lookup) != inkling2ExpertLRUOff
 }
 
+// Inkling2ExpertLRUExplicitOn reports whether FAK_INKLING2_EXPERT_LRU is explicitly on; auto does not count.
+func Inkling2ExpertLRUExplicitOn() bool {
+	return inkling2ExpertLRUModeFor(os.LookupEnv) == inkling2ExpertLRUOn
+}
+
 func inkling2LRUDemandHostEnabled(lookup func(string) (string, bool)) bool {
 	if lookup == nil {
 		return true
