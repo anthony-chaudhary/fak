@@ -47,7 +47,7 @@ Partition the candidate issue set into ordered, collision-free waves where no tw
 
 ```bash
 # Plan safe waves with pairwise tree-disjoint boundaries and lease verification
-go run ./cmd/fak issue-orchestrator \
+fak issue-orchestrator \
   --workspace . \
   --from-issues _scratch/issues.json \
   --wave-size 4 \
@@ -64,7 +64,7 @@ Launch detached OpenCode worker processes for the target wave using first-class 
 
 ```bash
 # Dispatch Wave 1 with high reasoning effort and detached worktree isolation
-go run ./cmd/fak issue-orchestrator \
+fak issue-orchestrator \
   --workspace . \
   --from-issues _scratch/issues.json \
   --spawn-opencode \
@@ -77,7 +77,7 @@ go run ./cmd/fak issue-orchestrator \
 
 For private platform components in `fak-private`, specify the companion workspace root:
 ```bash
-go run ./cmd/fak issue-orchestrator \
+fak issue-orchestrator \
   --workspace ../fak-private \
   --from-issues _scratch/issues.json \
   --spawn-opencode \
@@ -108,7 +108,7 @@ Reconcile wave outcomes against the 4-state harvest protocol:
 
 ```bash
 # Execute automated wave harvest and receipt generation
-go run ./cmd/fak issue-orchestrator \
+fak issue-orchestrator \
   --workspace . \
   --harvest \
   --json
@@ -133,15 +133,15 @@ go vet ./internal/<changed-pkg>/...
 Verify this skill definition using the project gates:
 
 ```bash
-# 1. Structural admission and anti-slop verification:
-python tools/skill_slop_scorecard.py .claude/skills/opencode-wave/SKILL.md --corpus .claude/skills
+# 1. Skill effectiveness and structural scorecard verification:
+fak score skill-effectiveness --json
 
 # 2. Frontmatter portability check:
-go run ./cmd/fak skill lint --check
+fak skill lint --check
 
 # 3. Synchronize cross-harness adapter for OpenCode (.agents/skills/opencode-wave/SKILL.md):
-go run ./cmd/fak-project-assets sync --json
+fak-run fak-project-assets sync --json
 
 # 4. Verify zero unexplained parity gaps across harnesses:
-go run ./cmd/fak-project-assets parity --json
+fak-run fak-project-assets parity --json
 ```

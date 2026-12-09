@@ -123,7 +123,7 @@ Run the declared witness command:
 # Example witness commands:
 go test -v ./internal/<pkg>/...
 fak validate --mine <path1> <path2>
-python tools/<validator>.py --check
+fak-dev buildcheck --vet
 # Live hardware sub-component witnesses:
 make mac-perf
 make cuda-accept
@@ -184,17 +184,17 @@ the step-tracking operation; there is no separate todo tool to call.
 Verify this skill definition using the project gates:
 
 ```bash
-# 1. Structural admission and anti-slop verification:
-python tools/skill_slop_scorecard.py .claude/skills/goal/SKILL.md --corpus .claude/skills
+# 1. Skill effectiveness and structural scorecard verification:
+fak score skill-effectiveness --json
 
 # 2. Frontmatter portability check:
-go run ./cmd/fak skill lint --check
+fak skill lint --check
 
 # 3. Synchronize cross-harness adapter for OpenCode (.agents/skills/goal/SKILL.md):
-go run ./cmd/fak-project-assets sync --json
+fak-run fak-project-assets sync --json
 
 # 4. Verify zero unexplained parity gaps across harnesses:
-go run ./cmd/fak-project-assets parity --json
+fak-run fak-project-assets parity --json
 ```
 
 Exit code 0 across all checks verifies full portability, compliance with the Agent Skills standard, and zero-gap availability in OpenCode.

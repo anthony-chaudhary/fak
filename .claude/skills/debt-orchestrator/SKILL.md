@@ -234,15 +234,15 @@ Workers return compact receipts. The coordinator independently verifies delivere
 Verify this skill definition using the project gates:
 
 ```bash
-# 1. Structural admission and anti-slop verification:
-python tools/skill_slop_scorecard.py .claude/skills/debt-orchestrator/SKILL.md --corpus .claude/skills
+# 1. Skill effectiveness and structural scorecard verification:
+fak score skill-effectiveness --json
 
 # 2. Frontmatter portability check:
-go run ./cmd/fak skill lint --check
+fak skill lint --check
 
 # 3. Synchronize cross-harness adapter for OpenCode (.agents/skills/debt-orchestrator/SKILL.md):
-go run ./cmd/fak-project-assets sync --json
+fak-run fak-project-assets sync --json
 
 # 4. Verify zero unexplained parity gaps across harnesses:
-go run ./cmd/fak-project-assets parity --json
+fak-run fak-project-assets parity --json
 ```
