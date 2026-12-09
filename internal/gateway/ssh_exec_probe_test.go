@@ -96,6 +96,14 @@ func TestSSHExecProbeCodexAliasesKeepRefusalBoundaries(t *testing.T) {
 	base.AllowPrefix = nil
 	base.Posture = adjudicator.PostureFailClosed
 	outside := t.TempDir()
+	cleanRoot := filepath.Clean(root)
+	if rel, err := filepath.Rel(cleanRoot, filepath.Clean(outside)); err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) && !filepath.IsAbs(rel) {
+		parent := filepath.Dir(cleanRoot)
+		if parent == cleanRoot {
+			t.Fatalf("cannot derive outside workdir from workspace root %q", root)
+		}
+		outside = parent
+	}
 	for _, tool := range []string{"functions.exec_command", "exec_command"} {
 		for _, tc := range []struct {
 			name, command, workdir string
