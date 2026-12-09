@@ -115,7 +115,7 @@ func (bs *BatchSession) Qwen35IndependentDecodeCohortLimit() int {
 	if !ok || !proof.Qwen35IndependentDecodeCohortOwned(stores, states) {
 		return 0
 	}
-	return 8
+	return compute.Qwen35IndependentDecodeBatchMaxLanes
 }
 
 func qwen35IndependentDecodePointer(v any) bool {
@@ -127,7 +127,7 @@ func qwen35IndependentDecodePointer(v any) bool {
 }
 
 func (bs *BatchSession) qwen35HybridQ4KBatchOK(batch int) bool {
-	if bs == nil || bs.M == nil || batch < 2 || batch > 8 ||
+	if bs == nil || bs.M == nil || batch < 2 || batch > compute.Qwen35IndependentDecodeBatchMaxLanes ||
 		!bs.M.Cfg.IsQwen35Hybrid() || bs.M.Cfg.BlockTopology != PreNorm || bs.M.Cfg.IsMoE() {
 		return false
 	}
@@ -317,7 +317,7 @@ func (bs *BatchSession) qwen35DecodeBatchRequests(ids []int) ([]compute.Qwen35Se
 }
 
 func stepBatchQwen35HybridQ4KIndependent(bs *BatchSession, ids []int) ([][]float32, bool) {
-	if bs == nil || bs.M == nil || len(ids) < 2 || len(ids) > 8 || len(ids) != len(bs.Seqs) {
+	if bs == nil || bs.M == nil || len(ids) < 2 || len(ids) > compute.Qwen35IndependentDecodeBatchMaxLanes || len(ids) != len(bs.Seqs) {
 		return nil, false
 	}
 	diagT0 := time.Now()

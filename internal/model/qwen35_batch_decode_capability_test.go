@@ -27,7 +27,7 @@ func TestQwen35IndependentDecodeCohortLimit(t *testing.T) {
 		t.Run(fmt.Sprintf("width_%d", n), func(t *testing.T) {
 			bs, be, _ := newPortableQwen35Batch(t, n)
 			allocs, reads, hosts := len(be.classes), be.readCalls, be.hostCalls
-			want := 8
+			want := compute.Qwen35IndependentDecodeBatchMaxLanes
 			if n == 1 {
 				want = 0
 			}
@@ -346,7 +346,7 @@ func TestQwen35IndependentDecodeBatchCapabilityDispatch(t *testing.T) {
 			if name == "singleton" {
 				lanes = 1
 			} else if name == "oversized" {
-				lanes = 9
+				lanes = compute.Qwen35IndependentDecodeBatchMaxLanes + 1
 			}
 			bs, be, ids := newPortableQwen35Batch(t, lanes)
 			var other *portableQwen35BatchBackend

@@ -267,3 +267,45 @@ func TestCUDAQwen35DecodeBatchScratchCallerWiring(t *testing.T) {
 		t.Fatalf("CUDA caller storage wiring: local=%t passed=%t prepared=%t deferred_reset=%t", localOwner, sharedAcrossLayers, prepared, resetOnReturn)
 	}
 }
+
+// fak-test:runtime fast est=50ms lane=default
+func TestCUDAQwen35DecodeBatchScratchWideCohortTiling(t *testing.T) {
+	if cudaDecodeBatchMaxLanes != 64 || cudaDecodeBatchGDNTileLanes != 8 {
+		t.Fatalf("max=%d tile=%d, want 64/8", cudaDecodeBatchMaxLanes, cudaDecodeBatchGDNTileLanes)
+	}
+	if got := cudaDecodeBatchGDNScratchRows(0); got != 0 {
+		t.Fatalf("scratchRows(0)=%d, want 0", got)
+	}
+	for _, lanes := range []int{2, 4, 8, 9, 16, 32, 64} {
+		t.Run(fmt.Sprintf("lanes-%d", lanes), func(t *testing.T) {
+			scratchRows := cudaDecodeBatchGDNScratchRows(lanes)
+			wantScratch := min(lanes, cudaDecodeBatchGDNTileLanes)
+			if scratchRows != wantScratch {
+				t.Fatalf("scratchRows(%d)=%d, want %d", lanes, scratchRows, wantScratch)
+			}
+			allocs := qwen35GDNAllocations("gdn-batch-", "-", scratchRows, lanes, 8, 4, 8, 2, 16)
+			if len(allocs) != qwen35DecodeBatchScratchEntries {
+				t.Fatalf("len(allocs)=%d, want %d", len(allocs), qwen35DecodeBatchScratchEntries)
+			}
+			for i := 0; i < 8; i++ {
+				if allocs[i].shape[0] != wantScratch {
+					t.Fatalf("allocs[%d] rows=%d, want %d", i, allocs[i].shape[0], wantScratch)
+				}
+			}
+			if allocs[8].shape[0] != lanes {
+				t.Fatalf("output rows=%d, want %d", allocs[8].shape[0], lanes)
+			}
+			values := make([]Tensor, len(allocs))
+			owners := make([]*byte, len(allocs))
+			for i, a := range allocs {
+				values[i] = Tensor{Dtype: F32, Layout: RowMajor, Shape: a.shape}
+				owners[i] = new(byte)
+				*owners[i] = byte(i)
+			}
+			got := candidateCUDAQwen35DecodeBatchScratchRequest(allocs, values, owners)
+			if want := cudaQwen35ScratchFixtureLayers * (lanes + 8); got != want {
+				t.Fatalf("checksum=%d, want %d", got, want)
+			}
+		})
+	}
+}

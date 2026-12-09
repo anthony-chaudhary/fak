@@ -75,13 +75,6 @@ func (c *cudaBackend) cudaQwen35LaneRowView(parent *cudaBuf, row, width int) Ten
 	return makeTensor(c, F32, RowMajor, []int{1, width}, nil, view)
 }
 
-// Qwen35IndependentDecodeBatch advances 2..8 independent one-token Qwen3.5/3.8 lanes in one
-// device step. Every projection (GDN in/out, attention Q/K/V/O, SwiGLU, head) runs once over
-// the [lanes, width] activation panel, so each weight byte streams once per step instead of
-// once per lane. Conv/recurrent state, RoPE position, KV append, and attention stay per lane.
-// Pure validation failures are declines the model can replay serially. Paged
-// ownership preparation is already non-replayable, before the first state/KV write;
-// subsequent failures poison every lane's state and report Mutated=true.
 func (c *cudaBackend) validateCUDADecodeBatchLanes(req Qwen35IndependentDecodeBatchRequest, first Qwen35SequencePrefillRequest, pagedBatch bool, paged []*cudaQwen35PagedSequence) ([]*cudaKV, error) {
 	lanes := len(req.Lanes)
 	kvs := make([]*cudaKV, lanes)
@@ -550,7 +543,8 @@ func (c *cudaBackend) qwen35BatchGDNLocked(x Tensor, layer Qwen35SequenceLayer, 
 	keyDim := first.NumKeyHeads * first.KeyHeadDim
 	valueDim := first.NumValueHeads * first.ValueHeadDim
 	convDim := 2*keyDim + valueDim
-	allocations := qwen35GDNAllocations("gdn-batch-", "-", lanes, lanes, first.Hidden, keyDim, valueDim, first.NumValueHeads, convDim)
+	scratchRows := cudaDecodeBatchGDNScratchRows(lanes)
+	allocations := qwen35GDNAllocations("gdn-batch-", "-", scratchRows, lanes, first.Hidden, keyDim, valueDim, first.NumValueHeads, convDim)
 	tensors, buffers := scratch.prepare(len(allocations))
 	defer scratch.reset()
 	for _, allocation := range allocations {
@@ -573,15 +567,22 @@ func (c *cudaBackend) qwen35BatchGDNLocked(x Tensor, layer Qwen35SequenceLayer, 
 	bPtr, bScale, bQ8 := c.qwen35GDNQ8Args(layer.GDNInB)
 	aPtr, aScale, aQ8 := c.qwen35GDNQ8Args(layer.GDNInA)
 	outPtr, outScale, outQ8 := c.qwen35GDNQ8Args(layer.GDNOut)
-	status := int(C.fcuda_qwen35_gdn_decode_lanes_f32(c.cf(x), C.int(lanes), qkvPtr, qkvScale, qkvQ8, zPtr, zScale, zQ8, bPtr, bScale, bQ8, aPtr, aScale, aQ8, c.cf(layer.GDNConv), c.cf(layer.GDNALog), c.cf(layer.GDNDTBias), c.cf(layer.GDNNorm), outPtr, outScale, outQ8, &convStates[0], &recurrentStates[0], c.cf(tensors[8]), c.cf(tensors[0]), c.cf(tensors[1]), c.cf(tensors[2]), c.cf(tensors[3]), c.cf(tensors[4]), c.cf(tensors[5]), c.cf(tensors[6]), c.cf(tensors[7]), C.int(first.Hidden), C.int(first.NumKeyHeads), C.int(first.NumValueHeads), C.int(first.KeyHeadDim), C.int(first.ValueHeadDim), C.int(first.ConvKernel), C.float(first.RMSNormEpsilon)))
-	if status != 0 {
-		for _, b := range buffers {
-			atomic.StoreUint32(&b.invalid, 1)
+	xBase := unsafe.Pointer(c.cf(x))
+	outBase := unsafe.Pointer(c.cf(tensors[8]))
+	for offset := 0; offset < lanes; offset += cudaDecodeBatchGDNTileLanes {
+		chunk := min(cudaDecodeBatchGDNTileLanes, lanes-offset)
+		tileX := (*C.float)(offsetF(xBase, offset*first.Hidden))
+		tileOut := (*C.float)(offsetF(outBase, offset*first.Hidden))
+		status := int(C.fcuda_qwen35_gdn_decode_lanes_f32(tileX, C.int(chunk), qkvPtr, qkvScale, qkvQ8, zPtr, zScale, zQ8, bPtr, bScale, bQ8, aPtr, aScale, aQ8, c.cf(layer.GDNConv), c.cf(layer.GDNALog), c.cf(layer.GDNDTBias), c.cf(layer.GDNNorm), outPtr, outScale, outQ8, &convStates[offset], &recurrentStates[offset], tileOut, c.cf(tensors[0]), c.cf(tensors[1]), c.cf(tensors[2]), c.cf(tensors[3]), c.cf(tensors[4]), c.cf(tensors[5]), c.cf(tensors[6]), c.cf(tensors[7]), C.int(first.Hidden), C.int(first.NumKeyHeads), C.int(first.NumValueHeads), C.int(first.KeyHeadDim), C.int(first.ValueHeadDim), C.int(first.ConvKernel), C.float(first.RMSNormEpsilon)))
+		if status != 0 {
+			for _, b := range buffers {
+				atomic.StoreUint32(&b.invalid, 1)
+			}
+			c.releaseTransientBuffers(buffers)
+			kernelErr := &Qwen35GDNKernelError{Stage: qwen35GDNKernelStage(status), Code: status}
+			c.faultLatch.ObserveError(kernelErr, "qwen35-batch-gdn")
+			return Tensor{}, nil, &Qwen35SequenceError{Stage: "batch-gdn", Layer: layerIndex, Cause: kernelErr}
 		}
-		c.releaseTransientBuffers(buffers)
-		kernelErr := &Qwen35GDNKernelError{Stage: qwen35GDNKernelStage(status), Code: status}
-		c.faultLatch.ObserveError(kernelErr, "qwen35-batch-gdn")
-		return Tensor{}, nil, &Qwen35SequenceError{Stage: "batch-gdn", Layer: layerIndex, Cause: kernelErr}
 	}
 	atomic.AddUint64(&c.fenceGen, 1)
 	output, outputBuffer := tensors[8], buffers[8]

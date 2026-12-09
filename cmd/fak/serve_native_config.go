@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -14,6 +15,43 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 	"github.com/anthony-chaudhary/fak/internal/modelengine"
 )
+
+const (
+	defaultCUDACoalesceGap     = 2 * time.Millisecond
+	defaultCUDACoalesceMaxWait = 10 * time.Millisecond
+	serveCoalesceGapEnv        = "FAK_SERVE_COALESCE_GAP_MS"
+)
+
+func resolveServeCoalesceWindow(backend string, genericDenseCohort bool) (time.Duration, time.Duration) {
+	if raw := strings.TrimSpace(os.Getenv(serveCoalesceGapEnv)); raw != "" {
+		var gap time.Duration
+		if ms, err := strconv.Atoi(raw); err == nil {
+			if ms <= 0 {
+				return 0, 0
+			}
+			gap = time.Duration(ms) * time.Millisecond
+		} else if parsed, err := time.ParseDuration(raw); err == nil {
+			if parsed <= 0 {
+				return 0, 0
+			}
+			gap = parsed
+		} else {
+			return 0, 0
+		}
+		if gap > cohortbatch.MaxDuration {
+			gap = cohortbatch.MaxDuration
+		}
+		maxWait := min(max(cohortbatch.DefaultMaxWait, gap), cohortbatch.MaxDuration)
+		return gap, maxWait
+	}
+	if genericDenseCohort {
+		return cohortbatch.DefaultGap, cohortbatch.DefaultMaxWait
+	}
+	if backend == kvBackendCUDA {
+		return defaultCUDACoalesceGap, defaultCUDACoalesceMaxWait
+	}
+	return 0, 0
+}
 
 var (
 	configureNativePrefixProfile         = model.SetPrefixProfilePath
@@ -103,9 +141,10 @@ func serveNativeControlConfig(sf *serveFlags) nativeControlConfig {
 	// validator accepted. An unset tier (flag and env both empty) then takes
 	// the serve default for this run's KV storage owner: the explicit f32
 	// enum on the CUDA store, the exact f32 zero value everywhere else.
+	backendName := serveRequestedKVBackendName(sf)
 	prec, _ := resolveKVPrecisionValue(*sf.kvPrecision)
 	if prec == "" {
-		prec = defaultServeKVPrecisionForBackend(serveRequestedKVBackendName(sf))
+		prec = defaultServeKVPrecisionForBackend(backendName)
 		if prec != "" {
 			// Publish the default like an explicit tier so the fit-estimator seam
 			// (serve_model_fit.go) charges the density the engine will realize.
@@ -117,11 +156,7 @@ func serveNativeControlConfig(sf *serveFlags) nativeControlConfig {
 		compactBudget = *sf.nativeCompactHistoryBudget
 	}
 	genericDenseCohort := sf.nativeGenericDenseCohort != nil && *sf.nativeGenericDenseCohort
-	coalesceGap, coalesceMaxWait := time.Duration(0), time.Duration(0)
-	if genericDenseCohort {
-		coalesceGap = cohortbatch.DefaultGap
-		coalesceMaxWait = cohortbatch.DefaultMaxWait
-	}
+	coalesceGap, coalesceMaxWait := resolveServeCoalesceWindow(backendName, genericDenseCohort)
 	return nativeControlConfig{
 		Planner: agent.InKernelPlannerConfig{
 			QwenQ4KPrefillChunkTokens: *sf.nativeQwenQ4KPrefillChunk,

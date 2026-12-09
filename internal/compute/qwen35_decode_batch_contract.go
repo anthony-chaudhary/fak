@@ -6,7 +6,10 @@ import (
 	"reflect"
 )
 
-const Qwen35IndependentDecodeBatchPath = "qwen35/vulkan-independent-decode-batch-v1"
+const (
+	Qwen35IndependentDecodeBatchPath     = "qwen35/vulkan-independent-decode-batch-v1"
+	Qwen35IndependentDecodeBatchMaxLanes = 64
+)
 
 // Qwen35IndependentDecodeBatchRequest advances independent one-token lanes.
 // Each lane owns its KV and recurrent state; immutable resident weights must be
@@ -63,8 +66,8 @@ func validateQwen35IndependentDecodeBatchContract(req Qwen35IndependentDecodeBat
 	if req.Path != Qwen35IndependentDecodeBatchPath {
 		return &Qwen35IndependentDecodeBatchError{Stage: "request", Cause: errors.New("wrong capability path")}
 	}
-	if len(req.Lanes) < 2 || len(req.Lanes) > 8 {
-		return &Qwen35IndependentDecodeBatchError{Stage: "request", Cause: errors.New("lane count must be in [2,8]")}
+	if len(req.Lanes) < 2 || len(req.Lanes) > Qwen35IndependentDecodeBatchMaxLanes {
+		return &Qwen35IndependentDecodeBatchError{Stage: "request", Cause: fmt.Errorf("lane count must be in [2,%d]", Qwen35IndependentDecodeBatchMaxLanes)}
 	}
 	first := req.Lanes[0]
 	kvOwners := make([]any, 0, len(req.Lanes))

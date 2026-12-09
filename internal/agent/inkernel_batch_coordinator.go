@@ -14,7 +14,11 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-const inKernelDecodeCohortMax = 8
+const inKernelDecodeCohortMax = 64
+
+type denseDecodeBatchCapable interface {
+	DenseDecodeBatchSupported() bool
+}
 
 type inKernelCoalesceKind uint8
 
@@ -192,11 +196,17 @@ func (p *InKernelPlanner) coalescesQwenDecode() bool {
 // model.BatchDecodeFastPathOK into the decode cohort coalescer when both
 // BatchDecode and CoalesceGenericDense are enabled.
 func (p *InKernelPlanner) coalescesGenericDenseDecode() bool {
-	if p == nil || !p.batchDecode || !p.coalesceGenericDense || p.m == nil || p.backend != nil {
+	if p == nil || !p.batchDecode || !p.coalesceGenericDense || p.m == nil {
 		return false
 	}
 	if p.denseGPULayers > 0 && p.denseGPULayers < p.m.Cfg.NumLayers {
 		return false
+	}
+	if p.backend != nil {
+		cap, ok := p.backend.(denseDecodeBatchCapable)
+		if !ok || (reflect.ValueOf(cap).Kind() == reflect.Pointer && reflect.ValueOf(cap).IsNil()) || !cap.DenseDecodeBatchSupported() {
+			return false
+		}
 	}
 	return model.BatchDecodeFastPathOK(p.m.Cfg, p.quant)
 }

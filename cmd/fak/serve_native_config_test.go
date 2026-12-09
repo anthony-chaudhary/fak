@@ -7,8 +7,10 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	"github.com/anthony-chaudhary/fak/internal/cohortbatch"
 	"github.com/anthony-chaudhary/fak/internal/compute"
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
@@ -333,4 +335,40 @@ func TestValidateServeKVPrecisionQ4_0(t *testing.T) {
 			t.Fatalf("validateServeKVPrecision(q3_0) = %v, want error mentioning q4_0", err)
 		}
 	})
+}
+
+// fak-test:runtime fast est=20ms lane=default
+func TestServeNativeCUDACoalesceGapDefaultAndOverride(t *testing.T) {
+	cases := []struct {
+		name        string
+		args        []string
+		backendEnv  string
+		gapEnv      string
+		wantGap     time.Duration
+		wantMaxWait time.Duration
+	}{
+		{"cuda-flag-default", []string{"--backend", "cuda"}, "", "", defaultCUDACoalesceGap, defaultCUDACoalesceMaxWait},
+		{"cuda-env-default", nil, "cuda", "", defaultCUDACoalesceGap, defaultCUDACoalesceMaxWait},
+		{"cuda-env-zero-disables", []string{"--backend", "cuda"}, "", "0", 0, 0},
+		{"cuda-env-ms-override", []string{"--backend", "cuda"}, "", "5", 5 * time.Millisecond, cohortbatch.DefaultMaxWait},
+		{"cuda-env-duration-override", []string{"--backend", "cuda"}, "", "3ms", 3 * time.Millisecond, cohortbatch.DefaultMaxWait},
+		{"cuda-env-clamped-max", []string{"--backend", "cuda"}, "", "500", cohortbatch.MaxDuration, cohortbatch.MaxDuration},
+		{"cpu-default-zero", []string{"--backend", "cpu"}, "", "", 0, 0},
+		{"generic-dense-cohort-default", []string{"--native-generic-dense-cohort"}, "", "", cohortbatch.DefaultGap, cohortbatch.DefaultMaxWait},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("FAK_BACKEND", tc.backendEnv)
+			t.Setenv("FAK_UP_KV_PRECISION", "")
+			t.Setenv(serveCoalesceGapEnv, tc.gapEnv)
+			fs, sf := newServeFlagSet()
+			if err := fs.Parse(tc.args); err != nil {
+				t.Fatal(err)
+			}
+			cfg := serveNativePlannerConfig(sf)
+			if cfg.CoalesceGap != tc.wantGap || cfg.CoalesceMaxWait != tc.wantMaxWait {
+				t.Fatalf("CoalesceGap=%s CoalesceMaxWait=%s, want %s/%s", cfg.CoalesceGap, cfg.CoalesceMaxWait, tc.wantGap, tc.wantMaxWait)
+			}
+		})
+	}
 }

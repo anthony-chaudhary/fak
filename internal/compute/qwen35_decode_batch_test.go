@@ -67,3 +67,29 @@ func TestQwen35IndependentDecodeBatchContractRejectsMixedGDNGeometry(t *testing.
 		t.Fatalf("mixed GDN geometry error=%v", err)
 	}
 }
+
+// fak-test:runtime fast est=20ms lane=default
+func TestQwen35IndependentDecodeBatchContractWideCohorts(t *testing.T) {
+	for _, n := range []int{16, 32, Qwen35IndependentDecodeBatchMaxLanes} {
+		lanes := make([]Qwen35SequencePrefillRequest, n)
+		for i := range lanes {
+			lanes[i] = independentDecodeLane()
+		}
+		if err := validateQwen35IndependentDecodeBatchContract(Qwen35IndependentDecodeBatchRequest{
+			Path:  Qwen35IndependentDecodeBatchPath,
+			Lanes: lanes,
+		}); err != nil {
+			t.Fatalf("valid %d-lane contract rejected: %v", n, err)
+		}
+	}
+	over := make([]Qwen35SequencePrefillRequest, Qwen35IndependentDecodeBatchMaxLanes+1)
+	for i := range over {
+		over[i] = independentDecodeLane()
+	}
+	if err := validateQwen35IndependentDecodeBatchContract(Qwen35IndependentDecodeBatchRequest{
+		Path:  Qwen35IndependentDecodeBatchPath,
+		Lanes: over,
+	}); err == nil {
+		t.Fatalf("expected %d-lane contract refusal", len(over))
+	}
+}
