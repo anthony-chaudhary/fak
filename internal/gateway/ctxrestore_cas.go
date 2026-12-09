@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/ctxplan"
+	"github.com/anthony-chaudhary/fak/internal/runtimestate"
 )
 
 const (
@@ -24,7 +25,11 @@ func ctxRestoreCASDir() string {
 	case "off", "0", "none":
 		return ""
 	case "":
-		return ctxRestoreCASDirRel
+		resolved, err := runtimestate.Join(ctxRestoreCASDirRel)
+		if err != nil {
+			return ""
+		}
+		return resolved
 	}
 	return dir
 }

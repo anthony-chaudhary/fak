@@ -442,3 +442,47 @@ func TestRestoreDurableCASOffEnv(t *testing.T) {
 		t.Fatalf("with the CAS off, a restart-lost media entry err = %v, want ErrRestoreMiss", err)
 	}
 }
+
+func TestCtxRestoreCASDirExplicitOverride(t *testing.T) {
+	want := filepath.Join(t.TempDir(), "custom-cas")
+	t.Setenv(ctxRestoreCASEnvDir, want)
+	if got := ctxRestoreCASDir(); got != want {
+		t.Fatalf("ctxRestoreCASDir()=%q want %q", got, want)
+	}
+}
+
+func TestCtxRestoreCASDirDisabledValues(t *testing.T) {
+	for _, v := range []string{"off", "0", "none", "OFF", " None "} {
+		t.Setenv(ctxRestoreCASEnvDir, v)
+		if got := ctxRestoreCASDir(); got != "" {
+			t.Fatalf("env=%q: ctxRestoreCASDir()=%q want empty", v, got)
+		}
+	}
+}
+
+func TestCtxRestoreCASDirDefaultUsesRuntimeState(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv(ctxRestoreCASEnvDir, "")
+	t.Setenv("FAK_LEDGER_ROOT", root)
+	got := ctxRestoreCASDir()
+	want := filepath.Join(root, filepath.FromSlash(ctxRestoreCASDirRel))
+	if got != want {
+		t.Fatalf("ctxRestoreCASDir()=%q want %q", got, want)
+	}
+}
+
+func TestCtxRestoreCASDirUnresolvedFailsClosed(t *testing.T) {
+	cwd := t.TempDir()
+	t.Chdir(cwd)
+	t.Setenv(ctxRestoreCASEnvDir, "")
+	t.Setenv("FAK_LEDGER_ROOT", "")
+	t.Setenv("FAK_WORKSPACE_ROOT", "")
+	if got := ctxRestoreCASDir(); got != "" {
+		t.Fatalf("ctxRestoreCASDir()=%q want empty when unresolved", got)
+	}
+	payload := []byte("unresolved-cas-payload")
+	persistRestoreCAS(ctxplan.Digest(payload), payload)
+	if _, err := os.Stat(filepath.Join(cwd, ".fak")); !os.IsNotExist(err) {
+		t.Fatalf("expected no .fak write in unresolved cwd, err=%v", err)
+	}
+}
