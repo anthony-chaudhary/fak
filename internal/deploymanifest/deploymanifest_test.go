@@ -298,3 +298,20 @@ func TestFakTomlObservabilityApplianceProfile(t *testing.T) {
 		t.Errorf("override ApplianceProfile=false failed")
 	}
 }
+
+func TestDescriptorsHaveValidDurability(t *testing.T) {
+	ds := Descriptors()
+	if len(ds) == 0 {
+		t.Fatal("Descriptors() returned empty slice")
+	}
+	seen := map[string]bool{}
+	for _, d := range ds {
+		if !d.Durability.Valid() {
+			t.Errorf("descriptor %s has invalid durability %q", d.Key.Dotted(), d.Durability)
+		}
+		seen[d.Key.Dotted()] = true
+	}
+	if !seen["auth.require_key_env"] || !seen["audit.journal"] {
+		t.Fatalf("expected auth.require_key_env and audit.journal in Descriptors()")
+	}
+}

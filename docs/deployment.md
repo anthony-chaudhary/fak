@@ -60,6 +60,8 @@ Across all envelopes, `/healthz` proves process readiness, not model quality, po
 fitness, capacity, or high availability. Before production traffic, continue through the
 [deployment checklist](fak/deployment-guide.md#production-checklist), including policy,
 TLS, authentication, secrets, observability, backup, and rollback ownership.
+To classify which parts of a deployment are ephemeral, rebuildable, declarative,
+identity-preserved, or stateful-durable, see [state durability taxonomy](state-durability-taxonomy.md).
 
 ## Decision recap
 

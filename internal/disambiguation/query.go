@@ -682,6 +682,90 @@ var publicEntries = []Entry{
 		Sources:   []SourceWitness{{Kind: SourceKindGoSource, Locator: "internal/hooks/commitstamp.go", Revision: "ownership-source/1", CheckedAt: "2026-08-17T00:00:00Z", Probe: "fak-disambiguation-ownership-source", Reference: &PublicReference{Kind: ReferenceKindGoSymbol, Name: "CommitLintReport"}}},
 		Freshness: Freshness{Verdict: FreshnessFresh, ReasonCode: "SOURCE_CURRENT", CheckedAt: "2026-08-17T00:00:00Z", Probe: "ownership-source/1"}, Lifecycle: Lifecycle{Class: LifecycleCurrent, Rollout: RolloutOn},
 	},
+	{
+		Schema:     EntrySchemaVersion,
+		Identity:   Identity{CanonicalTerm: "state durability class", Aliases: []string{"durability class"}},
+		Definition: "A six-rung classification (ephemeral, derived-rebuildable, declarative-config, soft-stateful, identity-preserved, stateful-durable) of what happens to a component's state across replace or upgrade.",
+		Contrasts: []Contrast{
+			{CanonicalTerm: "process persistence", Explanation: "State durability governs whether data survives replace or upgrade; process persistence governs whether an OS supervisor restarts the process.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+		},
+		Scope: Scope{Kind: "deploy", Value: "state-durability"}, Owner: Owner{Leaf: "deploykit", Lane: "deploykit"},
+		Sources:   []SourceWitness{{Kind: SourceKindGoSource, Locator: "pkg/deploykit/durability.go", Revision: "lifecycle-source/1", CheckedAt: "2026-12-08T00:00:00Z", Probe: "fak-disambiguation-lifecycle-source", Reference: &PublicReference{Kind: ReferenceKindGoSymbol, Name: "DurabilityClass"}}},
+		Freshness: Freshness{Verdict: FreshnessFresh, ReasonCode: "SOURCE_CURRENT", CheckedAt: "2026-12-08T00:00:00Z", Probe: "lifecycle-source/1"}, Lifecycle: Lifecycle{Class: LifecycleCurrent, Rollout: RolloutOn},
+	},
+	{
+		Schema:     EntrySchemaVersion,
+		Identity:   Identity{CanonicalTerm: "process persistence", Aliases: []string{"process liveness"}},
+		Definition: "Whether a deployable runs as a oneshot command, an ephemeral-process, or a supervised-resident daemon; orthogonal to whether its state is durable.",
+		Contrasts: []Contrast{
+			{CanonicalTerm: "state durability class", Explanation: "Process persistence governs crash/reboot restart behavior; state durability governs whether state survives replacement or requires migration.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+		},
+		Scope: Scope{Kind: "deploy", Value: "process-persistence"}, Owner: Owner{Leaf: "deploykit", Lane: "deploykit"},
+		Sources:   []SourceWitness{{Kind: SourceKindGoSource, Locator: "pkg/deploykit/durability.go", Revision: "lifecycle-source/1", CheckedAt: "2026-12-08T00:00:00Z", Probe: "fak-disambiguation-lifecycle-source", Reference: &PublicReference{Kind: ReferenceKindGoSymbol, Name: "ProcessPersistence"}}},
+		Freshness: Freshness{Verdict: FreshnessFresh, ReasonCode: "SOURCE_CURRENT", CheckedAt: "2026-12-08T00:00:00Z", Probe: "lifecycle-source/1"}, Lifecycle: Lifecycle{Class: LifecycleCurrent, Rollout: RolloutOn},
+	},
+	{
+		Schema:     EntrySchemaVersion,
+		Identity:   Identity{CanonicalTerm: "ephemeral state", Aliases: []string{}},
+		Definition: "Purely transient runtime state (in-memory traces, KV cache, spot compute) that can be discarded and recreated without migration.",
+		Contrasts: []Contrast{
+			{CanonicalTerm: "derived-rebuildable state", Explanation: "Ephemeral state is discarded outright; derived-rebuildable state is deterministically regenerated from committed sources.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+			{CanonicalTerm: "soft-stateful state", Explanation: "Ephemeral state can be dropped on any restart; soft-stateful operational journals and cursors should be preserved across routine swaps.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+			{CanonicalTerm: "stateful-durable state", Explanation: "Ephemeral state is disposable; stateful-durable state is authoritative truth requiring gated stateful migration.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+		},
+		Scope: Scope{Kind: "deploy", Value: "ephemeral-state"}, Owner: Owner{Leaf: "deploykit", Lane: "deploykit"},
+		Sources:   []SourceWitness{{Kind: SourceKindGoSource, Locator: "pkg/deploykit/durability.go", Revision: "lifecycle-source/1", CheckedAt: "2026-12-08T00:00:00Z", Probe: "fak-disambiguation-lifecycle-source", Reference: &PublicReference{Kind: ReferenceKindGoSymbol, Name: "DurabilityEphemeral"}}},
+		Freshness: Freshness{Verdict: FreshnessFresh, ReasonCode: "SOURCE_CURRENT", CheckedAt: "2026-12-08T00:00:00Z", Probe: "lifecycle-source/1"}, Lifecycle: Lifecycle{Class: LifecycleCurrent, Rollout: RolloutOn},
+	},
+	{
+		Schema:     EntrySchemaVersion,
+		Identity:   Identity{CanonicalTerm: "derived-rebuildable state", Aliases: []string{}},
+		Definition: "Materialized artifacts (binaries, model briefs, indexes) deterministically rebuilt from committed sources rather than migrated.",
+		Contrasts: []Contrast{
+			{CanonicalTerm: "ephemeral state", Explanation: "Derived-rebuildable artifacts regenerate from a named source stamp; ephemeral state has no source to rebuild from.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+			{CanonicalTerm: "stateful-durable state", Explanation: "Derived-rebuildable artifacts can be replaced from trunk; stateful-durable data cannot be rebuilt from git.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+		},
+		Scope: Scope{Kind: "deploy", Value: "derived-rebuildable-state"}, Owner: Owner{Leaf: "deploykit", Lane: "deploykit"},
+		Sources:   []SourceWitness{{Kind: SourceKindGoSource, Locator: "pkg/deploykit/durability.go", Revision: "lifecycle-source/1", CheckedAt: "2026-12-08T00:00:00Z", Probe: "fak-disambiguation-lifecycle-source", Reference: &PublicReference{Kind: ReferenceKindGoSymbol, Name: "DurabilityDerivedRebuildable"}}},
+		Freshness: Freshness{Verdict: FreshnessFresh, ReasonCode: "SOURCE_CURRENT", CheckedAt: "2026-12-08T00:00:00Z", Probe: "lifecycle-source/1"}, Lifecycle: Lifecycle{Class: LifecycleCurrent, Rollout: RolloutOn},
+	},
+	{
+		Schema:     EntrySchemaVersion,
+		Identity:   Identity{CanonicalTerm: "soft-stateful state", Aliases: []string{}},
+		Definition: "Local operational state (attempt journals, live tuning overrides, cadence cursors, TSDB) preserved across routine swaps without full schema migration.",
+		Contrasts: []Contrast{
+			{CanonicalTerm: "ephemeral state", Explanation: "Soft-stateful operational journals should be preserved across routine swaps; ephemeral state is freely discarded.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+			{CanonicalTerm: "stateful-durable state", Explanation: "Soft-stateful state is operational continuity; stateful-durable state is authoritative ledger or billing truth requiring migration gates.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+		},
+		Scope: Scope{Kind: "deploy", Value: "soft-stateful-state"}, Owner: Owner{Leaf: "deploykit", Lane: "deploykit"},
+		Sources:   []SourceWitness{{Kind: SourceKindGoSource, Locator: "pkg/deploykit/durability.go", Revision: "lifecycle-source/1", CheckedAt: "2026-12-08T00:00:00Z", Probe: "fak-disambiguation-lifecycle-source", Reference: &PublicReference{Kind: ReferenceKindGoSymbol, Name: "DurabilitySoftStateful"}}},
+		Freshness: Freshness{Verdict: FreshnessFresh, ReasonCode: "SOURCE_CURRENT", CheckedAt: "2026-12-08T00:00:00Z", Probe: "lifecycle-source/1"}, Lifecycle: Lifecycle{Class: LifecycleCurrent, Rollout: RolloutOn},
+	},
+	{
+		Schema:     EntrySchemaVersion,
+		Identity:   Identity{CanonicalTerm: "identity-preserved state", Aliases: []string{}},
+		Definition: "Cryptographic keys, machine identity, tunnel credentials, and preserved subvolumes that must survive reimage or swap.",
+		Contrasts: []Contrast{
+			{CanonicalTerm: "stateful-durable state", Explanation: "Identity-preserved state protects host keys and credentials across swap; stateful-durable state requires explicit schema or data migration.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+		},
+		Scope: Scope{Kind: "deploy", Value: "identity-preserved-state"}, Owner: Owner{Leaf: "deploykit", Lane: "deploykit"},
+		Sources:   []SourceWitness{{Kind: SourceKindGoSource, Locator: "pkg/deploykit/durability.go", Revision: "lifecycle-source/1", CheckedAt: "2026-12-08T00:00:00Z", Probe: "fak-disambiguation-lifecycle-source", Reference: &PublicReference{Kind: ReferenceKindGoSymbol, Name: "DurabilityIdentityPreserved"}}},
+		Freshness: Freshness{Verdict: FreshnessFresh, ReasonCode: "SOURCE_CURRENT", CheckedAt: "2026-12-08T00:00:00Z", Probe: "lifecycle-source/1"}, Lifecycle: Lifecycle{Class: LifecycleCurrent, Rollout: RolloutOn},
+	},
+	{
+		Schema:     EntrySchemaVersion,
+		Identity:   Identity{CanonicalTerm: "stateful-durable state", Aliases: []string{}},
+		Definition: "Authoritative transactional or financial state (credit ledgers, tenant keystores, fulfillment records) gated by stateful-migrate.",
+		Contrasts: []Contrast{
+			{CanonicalTerm: "ephemeral state", Explanation: "Stateful-durable state requires gated migration; ephemeral state is disposable.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+			{CanonicalTerm: "derived-rebuildable state", Explanation: "Stateful-durable state cannot be rebuilt from git; derived-rebuildable artifacts regenerate deterministically.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+			{CanonicalTerm: "soft-stateful state", Explanation: "Stateful-durable state is authoritative transactional truth; soft-stateful state is operational continuity.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+			{CanonicalTerm: "identity-preserved state", Explanation: "Stateful-durable state requires migration gating; identity-preserved state protects host keys and credentials across swap.", RequiredPair: boolPointer(true), ForbiddenConflation: boolPointer(true)},
+		},
+		Scope: Scope{Kind: "deploy", Value: "stateful-durable-state"}, Owner: Owner{Leaf: "deploykit", Lane: "deploykit"},
+		Sources:   []SourceWitness{{Kind: SourceKindGoSource, Locator: "pkg/deploykit/durability.go", Revision: "lifecycle-source/1", CheckedAt: "2026-12-08T00:00:00Z", Probe: "fak-disambiguation-lifecycle-source", Reference: &PublicReference{Kind: ReferenceKindGoSymbol, Name: "DurabilityStatefulDurable"}}},
+		Freshness: Freshness{Verdict: FreshnessFresh, ReasonCode: "SOURCE_CURRENT", CheckedAt: "2026-12-08T00:00:00Z", Probe: "lifecycle-source/1"}, Lifecycle: Lifecycle{Class: LifecycleCurrent, Rollout: RolloutOn},
+	},
 }
 
 var publicIndex = sync.OnceValue(func() *Index { return mustNewIndex(publicEntries) })

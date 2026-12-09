@@ -33,20 +33,22 @@ type Receipt struct {
 	RestartRequired bool            `json:"restart_required"`
 	NextCommand     string          `json:"next_command"`
 	Detail          string          `json:"detail,omitempty"`
+	Durability      *DurabilitySpec `json:"durability,omitempty"`
 	TotalMS         int64           `json:"total_ms"`
 	StageMS         StageMS         `json:"stage_ms"`
 }
 
 // ReceiptTarget is one installed file's row in a deploy receipt.
 type ReceiptTarget struct {
-	Role                    string `json:"role"`
-	Path                    string `json:"path"`
-	CompatibilityGroup      string `json:"compatibility_group,omitempty"`
-	DesiredArtifactDigest   string `json:"desired_artifact_digest,omitempty"`
-	InstalledArtifactDigest string `json:"installed_artifact_digest,omitempty"`
-	Acquisition             string `json:"acquisition,omitempty"`
-	Activation              string `json:"activation,omitempty"`
-	Rollback                string `json:"rollback,omitempty"`
+	Role                    string          `json:"role"`
+	Path                    string          `json:"path"`
+	Durability              DurabilityClass `json:"durability,omitempty"`
+	CompatibilityGroup      string          `json:"compatibility_group,omitempty"`
+	DesiredArtifactDigest   string          `json:"desired_artifact_digest,omitempty"`
+	InstalledArtifactDigest string          `json:"installed_artifact_digest,omitempty"`
+	Acquisition             string          `json:"acquisition,omitempty"`
+	Activation              string          `json:"activation,omitempty"`
+	Rollback                string          `json:"rollback,omitempty"`
 }
 
 // StageMS is a fixed-shape per-stage timing object, so consumers always see

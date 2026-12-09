@@ -11,9 +11,11 @@ const LifecycleSourceSelfTestSchemaVersion = "fak-disambiguation-lifecycle-sourc
 type LadderKind string
 
 const (
-	LadderLifecycle  LadderKind = "lifecycle"
-	LadderActivation LadderKind = "activation"
-	LadderMaturity   LadderKind = "maturity"
+	LadderLifecycle   LadderKind = "lifecycle"
+	LadderActivation  LadderKind = "activation"
+	LadderMaturity    LadderKind = "maturity"
+	LadderDurability  LadderKind = "durability"
+	LadderPersistence LadderKind = "persistence"
 )
 
 var ErrLadderSpelling = errors.New("incompatible ladder spelling")
@@ -22,9 +24,11 @@ var ladderDefinitions = map[LadderKind]struct {
 	canonical string
 	accepted  map[string]bool
 }{
-	LadderLifecycle:  {"index lifecycle class", map[string]bool{"current": true, "versioned": true, "research": true, "archived": true}},
-	LadderActivation: {"activation posture", map[string]bool{"off": true, "shadow": true, "on": true}},
-	LadderMaturity:   {"capability maturity rung", map[string]bool{"proposed": true, "prototyped": true, "tested": true, "dogfooded": true, "default": true}},
+	LadderLifecycle:   {"index lifecycle class", map[string]bool{"current": true, "versioned": true, "research": true, "archived": true}},
+	LadderActivation:  {"activation posture", map[string]bool{"off": true, "shadow": true, "on": true}},
+	LadderMaturity:    {"capability maturity rung", map[string]bool{"proposed": true, "prototyped": true, "tested": true, "dogfooded": true, "default": true}},
+	LadderDurability:  {"state durability class", map[string]bool{"ephemeral": true, "derived-rebuildable": true, "declarative-config": true, "soft-stateful": true, "identity-preserved": true, "stateful-durable": true}},
+	LadderPersistence: {"process persistence", map[string]bool{"oneshot": true, "ephemeral-process": true, "supervised-resident": true}},
 }
 
 type LifecycleLadderResolution struct {
@@ -51,7 +55,7 @@ func ResolveLadderSpelling(kind LadderKind, spelling string) (QueryResponse, err
 
 func RunLifecycleSourceSelfTest() (LifecycleSourceSelfTestReport, error) {
 	report := LifecycleSourceSelfTestReport{Schema: LifecycleSourceSelfTestSchemaVersion, IndexVersion: PublicIndexVersion}
-	order := []LadderKind{LadderLifecycle, LadderActivation, LadderMaturity}
+	order := []LadderKind{LadderLifecycle, LadderActivation, LadderMaturity, LadderDurability, LadderPersistence}
 	for _, kind := range order {
 		definition := ladderDefinitions[kind]
 		resolved, err := Query(definition.canonical)
@@ -68,7 +72,13 @@ func RunLifecycleSourceSelfTest() (LifecycleSourceSelfTestReport, error) {
 	_, errLifecycle := ResolveLadderSpelling(LadderLifecycle, "shadow")
 	_, errActivation := ResolveLadderSpelling(LadderActivation, "archived")
 	_, errMaturity := ResolveLadderSpelling(LadderMaturity, "benchmarked")
-	report.IncompatibleSpellingsRejected = errors.Is(errLifecycle, ErrLadderSpelling) && errors.Is(errActivation, ErrLadderSpelling) && errors.Is(errMaturity, ErrLadderSpelling)
+	_, errDurability := ResolveLadderSpelling(LadderDurability, "supervised-resident")
+	_, errPersistence := ResolveLadderSpelling(LadderPersistence, "stateful-durable")
+	report.IncompatibleSpellingsRejected = errors.Is(errLifecycle, ErrLadderSpelling) &&
+		errors.Is(errActivation, ErrLadderSpelling) &&
+		errors.Is(errMaturity, ErrLadderSpelling) &&
+		errors.Is(errDurability, ErrLadderSpelling) &&
+		errors.Is(errPersistence, ErrLadderSpelling)
 	if !report.IncompatibleSpellingsRejected {
 		return report, errors.New("incompatible ladder spellings accepted")
 	}

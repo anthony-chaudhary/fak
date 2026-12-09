@@ -105,6 +105,7 @@ func fullReceipt() Receipt {
 	r.Targets = []ReceiptTarget{{
 		Role:                    "primary",
 		Path:                    "C:/fak/bin/fak-server.exe",
+		Durability:              DurabilityDerivedRebuildable,
 		CompatibilityGroup:      "server",
 		DesiredArtifactDigest:   "sha256:aa",
 		InstalledArtifactDigest: "sha256:bb",
@@ -119,6 +120,14 @@ func fullReceipt() Receipt {
 	r.RestartRequired = true
 	r.NextCommand = "retry-cmd"
 	r.Detail = "probe failed; restored prior slot"
+	r.Durability = &DurabilitySpec{
+		Class:             DurabilitySoftStateful,
+		Persistence:       PersistenceSupervisedResident,
+		UpgradeStrategy:   UpgradeDrainAndSwap,
+		MigrationRequired: true,
+		RebuildFrom:       "origin/main",
+		StateSurfaces:     []StateSurface{{Name: "journal", Class: DurabilitySoftStateful, PathOrKind: "journal.jsonl", RebuildFrom: "none", Notes: "append-only"}},
+	}
 	r.TotalMS = 4321
 	for i, st := range Stages() {
 		_ = r.StageMS.Set(st, int64(100+i))
@@ -126,7 +135,7 @@ func fullReceipt() Receipt {
 	return r
 }
 
-const fullReceiptJSON = `{"schema":"fak.deploy.receipt/v1","schema_version":1,"correlation_id":"corr-0001","deployable":"router","status":"rolled_back","stage":"rollback","old_revision":"1111111","new_revision":"2222222","targets":[{"role":"primary","path":"C:/fak/bin/fak-server.exe","compatibility_group":"server","desired_artifact_digest":"sha256:aa","installed_artifact_digest":"sha256:bb","acquisition":"build","activation":"service-restart","rollback":"restored"}],"attempted":1,"changed":1,"rollback_status":"succeeded","rollback_errors":["probe readyz: 503"],"restart_required":true,"next_command":"retry-cmd","detail":"probe failed; restored prior slot","total_ms":4321,"stage_ms":{"resolve":100,"acquire":101,"verify":102,"preflight":103,"drain":104,"stage":105,"swap":106,"activate":107,"probe":108,"commit":109,"rollback":110,"receipt":111}}`
+const fullReceiptJSON = `{"schema":"fak.deploy.receipt/v1","schema_version":1,"correlation_id":"corr-0001","deployable":"router","status":"rolled_back","stage":"rollback","old_revision":"1111111","new_revision":"2222222","targets":[{"role":"primary","path":"C:/fak/bin/fak-server.exe","durability":"derived-rebuildable","compatibility_group":"server","desired_artifact_digest":"sha256:aa","installed_artifact_digest":"sha256:bb","acquisition":"build","activation":"service-restart","rollback":"restored"}],"attempted":1,"changed":1,"rollback_status":"succeeded","rollback_errors":["probe readyz: 503"],"restart_required":true,"next_command":"retry-cmd","detail":"probe failed; restored prior slot","durability":{"class":"soft-stateful","persistence":"supervised-resident","upgrade_strategy":"drain-and-swap","migration_required":true,"rebuild_from":"origin/main","state_surfaces":[{"name":"journal","class":"soft-stateful","path_or_kind":"journal.jsonl","rebuild_from":"none","notes":"append-only"}]},"total_ms":4321,"stage_ms":{"resolve":100,"acquire":101,"verify":102,"preflight":103,"drain":104,"stage":105,"swap":106,"activate":107,"probe":108,"commit":109,"rollback":110,"receipt":111}}`
 
 func TestReceiptRoundTripStable(t *testing.T) {
 	r := fullReceipt()

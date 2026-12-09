@@ -21,21 +21,24 @@ description: "Canonical scoped terminology for fak, with query commands, ownersh
 - [compute fleet](#compute-fleet-dispatch-fleet) — `dispatch:fleet`
 - [compute kernel](#compute-kernel-computing-processor) — `computing:processor`
 - [context compaction](#context-compaction-runtime-codex-context) — `runtime:codex-context`
+- [derived-rebuildable state](#derived-rebuildable-state-deploy-derived-rebuildable-state) — `deploy:derived-rebuildable-state`
 - [disambiguation package](#disambiguation-package-package-internal-disambiguation) — `package:internal/disambiguation`
 - [dispatch lane](#dispatch-lane-dispatch-lane) — `dispatch:lane`
 - [dispatch loop](#dispatch-loop-dispatch-loop) — `dispatch:loop`
 - [dispatch ownership lane](#dispatch-ownership-lane-ownership-lane) — `ownership:lane`
 - [dispatch wave](#dispatch-wave-dispatch-wave) — `dispatch:wave`
 - [dispatch worker](#dispatch-worker-dispatch-worker) — `dispatch:worker`
+- [ephemeral state](#ephemeral-state-deploy-ephemeral-state) — `deploy:ephemeral-state`
 - [exported Go symbol candidate](#exported-go-symbol-candidate-disambiguation-go-symbol-candidate) — `disambiguation:go-symbol-candidate`
 - [fak CLI kernel](#fak-cli-kernel-cli-fak) — `cli:fak`
 - [fak commit stamp](#fak-commit-stamp-ownership-commit-stamp) — `ownership:commit-stamp`
 - [fak measurement arm](#fak-measurement-arm-claims-fak-arm) — `claims:fak-arm`
 - [fleet supervisor](#fleet-supervisor-dispatch-supervisor) — `dispatch:supervisor`
 - [hook gate class](#hook-gate-class-vocabulary-hook-gate-class) — `vocabulary:hook-gate-class`
+- [identity-preserved state](#identity-preserved-state-deploy-identity-preserved-state) — `deploy:identity-preserved-state`
 - [index lifecycle class](#index-lifecycle-class-disambiguation-entry-authority) — `disambiguation:entry-authority`
-- [kernel](#kernel-package-internal-disambiguation) — `package:internal/disambiguation`
 - [kernel](#kernel-cli-fak) — `cli:fak`
+- [kernel](#kernel-package-internal-disambiguation) — `package:internal/disambiguation`
 - [lane lease](#lane-lease-dispatch-lease) — `dispatch:lease`
 - [leaf identity](#leaf-identity-ownership-leaf) — `ownership:leaf`
 - [model KV cache](#model-kv-cache-cache-model-attention) — `cache:model-attention`
@@ -46,17 +49,21 @@ description: "Canonical scoped terminology for fak, with query commands, ownersh
 - [package capability token](#package-capability-token-disambiguation-capability-token) — `disambiguation:capability-token`
 - [policy declaration](#policy-declaration-policy-declaration) — `policy:declaration`
 - [policy posture verdict](#policy-posture-verdict-vocabulary-policy-verdict) — `vocabulary:policy-verdict`
+- [process persistence](#process-persistence-deploy-process-persistence) — `deploy:process-persistence`
 - [provider prompt cache](#provider-prompt-cache-cache-provider-prompt-prefix) — `cache:provider-prompt-prefix`
 - [radix prefix cache](#radix-prefix-cache-cache-radix-prefix-snapshots) — `cache:radix-prefix-snapshots`
 - [recovery checkpoint](#recovery-checkpoint-runtime-internal-session) — `runtime:internal/session`
-- [runtime](#runtime-runtime-guard-enforcement) — `runtime:guard-enforcement`
 - [runtime](#runtime-runtime-worker-execution) — `runtime:worker-execution`
+- [runtime](#runtime-runtime-agent-application) — `runtime:agent-application`
+- [runtime](#runtime-runtime-guard-enforcement) — `runtime:guard-enforcement`
 - [runtime](#runtime-runtime-model-serving) — `runtime:model-serving`
 - [runtime](#runtime-runtime-gateway-serving) — `runtime:gateway-serving`
-- [runtime](#runtime-runtime-agent-application) — `runtime:agent-application`
 - [session recovery](#session-recovery-runtime-internal-session) — `runtime:internal/session`
 - [session resume](#session-resume-runtime-internal-session) — `runtime:internal/session`
 - [simulated evidence](#simulated-evidence-claims-simulated) — `claims:simulated`
+- [soft-stateful state](#soft-stateful-state-deploy-soft-stateful-state) — `deploy:soft-stateful-state`
+- [state durability class](#state-durability-class-deploy-state-durability) — `deploy:state-durability`
+- [stateful-durable state](#stateful-durable-state-deploy-stateful-durable-state) — `deploy:stateful-durable-state`
 - [structural preflight](#structural-preflight-policy-structural-preflight) — `policy:structural-preflight`
 - [tool-result cache](#tool-result-cache-cache-tool-results) — `cache:tool-results`
 - [tuned baseline](#tuned-baseline-claims-tuned-baseline) — `claims:tuned-baseline`
@@ -285,6 +292,23 @@ A context-window event that replaces prior history so resident input falls while
 **Grounded by:**
 - `internal/session/compactaudit.go` (go-source, revision `session-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-session-source`)
 
+<a id="derived-rebuildable-state-deploy-derived-rebuildable-state"></a>
+## derived-rebuildable state
+
+**Scope:** `deploy:derived-rebuildable-state`  
+**Owner:** `deploykit / deploykit`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "derived-rebuildable state" --scope-kind "deploy" --scope-value "derived-rebuildable-state" --json`
+
+Materialized artifacts (binaries, model briefs, indexes) deterministically rebuilt from committed sources rather than migrated.
+
+**Do not confuse with:**
+- **ephemeral state:** Derived-rebuildable artifacts regenerate from a named source stamp; ephemeral state has no source to rebuild from.
+- **stateful-durable state:** Derived-rebuildable artifacts can be replaced from trunk; stateful-durable data cannot be rebuilt from git.
+
+**Grounded by:**
+- `pkg/deploykit/durability.go` (go-source, revision `lifecycle-source/1`, checked `2026-12-08T00:00:00Z`; probe `fak-disambiguation-lifecycle-source`)
+
 <a id="disambiguation-package-package-internal-disambiguation"></a>
 ## disambiguation package
 
@@ -390,6 +414,24 @@ One executing worker record with structured issue, lane, backend, and witnessed-
 
 **Grounded by:**
 - `internal/dispatchaudit/dispatchaudit.go` (go-source, revision `fleet-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-fleet-source`)
+
+<a id="ephemeral-state-deploy-ephemeral-state"></a>
+## ephemeral state
+
+**Scope:** `deploy:ephemeral-state`  
+**Owner:** `deploykit / deploykit`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "ephemeral state" --scope-kind "deploy" --scope-value "ephemeral-state" --json`
+
+Purely transient runtime state (in-memory traces, KV cache, spot compute) that can be discarded and recreated without migration.
+
+**Do not confuse with:**
+- **derived-rebuildable state:** Ephemeral state is discarded outright; derived-rebuildable state is deterministically regenerated from committed sources.
+- **soft-stateful state:** Ephemeral state can be dropped on any restart; soft-stateful operational journals and cursors should be preserved across routine swaps.
+- **stateful-durable state:** Ephemeral state is disposable; stateful-durable state is authoritative truth requiring gated stateful migration.
+
+**Grounded by:**
+- `pkg/deploykit/durability.go` (go-source, revision `lifecycle-source/1`, checked `2026-12-08T00:00:00Z`; probe `fak-disambiguation-lifecycle-source`)
 
 <a id="exported-go-symbol-candidate-disambiguation-go-symbol-candidate"></a>
 ## exported Go symbol candidate
@@ -500,6 +542,22 @@ A hook-runner classification declaring whether a gate mutates the index/worktree
 **Grounded by:**
 - `internal/hooks/gatescope.go` (go-source, revision `reason-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-reason-source`)
 
+<a id="identity-preserved-state-deploy-identity-preserved-state"></a>
+## identity-preserved state
+
+**Scope:** `deploy:identity-preserved-state`  
+**Owner:** `deploykit / deploykit`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "identity-preserved state" --scope-kind "deploy" --scope-value "identity-preserved-state" --json`
+
+Cryptographic keys, machine identity, tunnel credentials, and preserved subvolumes that must survive reimage or swap.
+
+**Do not confuse with:**
+- **stateful-durable state:** Identity-preserved state protects host keys and credentials across swap; stateful-durable state requires explicit schema or data migration.
+
+**Grounded by:**
+- `pkg/deploykit/durability.go` (go-source, revision `lifecycle-source/1`, checked `2026-12-08T00:00:00Z`; probe `fak-disambiguation-lifecycle-source`)
+
 <a id="index-lifecycle-class-disambiguation-entry-authority"></a>
 ## index lifecycle class
 
@@ -519,22 +577,6 @@ The authority status of a disambiguation entry: current, versioned, research, or
 **Grounded by:**
 - `internal/disambiguation/entry.go` (go-source, revision `lifecycle-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-lifecycle-source`)
 
-<a id="kernel-package-internal-disambiguation"></a>
-## kernel
-
-**Scope:** `package:internal/disambiguation`  
-**Owner:** `disambiguation / canon`  
-**Status:** `fresh` (lifecycle `current`, rollout `on`)  
-**Queryable identity:** `fak disambiguation query "kernel" --scope-kind "package" --scope-value "internal/disambiguation" --json`
-
-The internal/disambiguation Go package that validates and queries public terminology records.
-
-**Do not confuse with:**
-- **fak CLI kernel:** The package API is not the fak command-line product surface.
-
-**Grounded by:**
-- `internal/disambiguation/README.md` (document, revision `public-seed/1`, checked `2026-08-11T00:00:00Z`; probe `fak-disambiguation-seed`)
-
 <a id="kernel-cli-fak"></a>
 ## kernel
 
@@ -550,6 +592,22 @@ The fak command-line product surface for operating the agent kernel.
 
 **Grounded by:**
 - `README.md#how-it-works` (document, revision `public-seed/1`, checked `2026-08-11T00:00:00Z`; probe `fak-disambiguation-seed`)
+
+<a id="kernel-package-internal-disambiguation"></a>
+## kernel
+
+**Scope:** `package:internal/disambiguation`  
+**Owner:** `disambiguation / canon`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "kernel" --scope-kind "package" --scope-value "internal/disambiguation" --json`
+
+The internal/disambiguation Go package that validates and queries public terminology records.
+
+**Do not confuse with:**
+- **fak CLI kernel:** The package API is not the fak command-line product surface.
+
+**Grounded by:**
+- `internal/disambiguation/README.md` (document, revision `public-seed/1`, checked `2026-08-11T00:00:00Z`; probe `fak-disambiguation-seed`)
 
 <a id="lane-lease-dispatch-lease"></a>
 ## lane lease
@@ -738,6 +796,24 @@ The ALLOW or DENY result of folding compiled, environment, and organization auth
 **Grounded by:**
 - `internal/policy/orgprecedence.go` (go-source, revision `reason-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-reason-source`)
 
+<a id="process-persistence-deploy-process-persistence"></a>
+## process persistence
+
+**Scope:** `deploy:process-persistence`  
+**Owner:** `deploykit / deploykit`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "process persistence" --scope-kind "deploy" --scope-value "process-persistence" --json`
+
+Whether a deployable runs as a oneshot command, an ephemeral-process, or a supervised-resident daemon; orthogonal to whether its state is durable.
+
+**Aliases:** process liveness
+
+**Do not confuse with:**
+- **state durability class:** Process persistence governs crash/reboot restart behavior; state durability governs whether state survives replacement or requires migration.
+
+**Grounded by:**
+- `pkg/deploykit/durability.go` (go-source, revision `lifecycle-source/1`, checked `2026-12-08T00:00:00Z`; probe `fak-disambiguation-lifecycle-source`)
+
 <a id="provider-prompt-cache-cache-provider-prompt-prefix"></a>
 ## provider prompt cache
 
@@ -797,24 +873,6 @@ A typed snapshot of goal, pending turn, continuation, generation, and state revi
 **Grounded by:**
 - `internal/session/cumulative_envelope.go` (go-source, revision `session-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-session-source`)
 
-<a id="runtime-runtime-guard-enforcement"></a>
-## runtime
-
-**Scope:** `runtime:guard-enforcement`  
-**Owner:** `guard / guard`  
-**Status:** `fresh` (lifecycle `current`, rollout `on`)  
-**Queryable identity:** `fak disambiguation query "runtime" --scope-kind "runtime" --scope-value "guard-enforcement" --json`
-
-The wrapper process that launches a guest command under fak policy, hook, capability, and stop-gate enforcement.
-
-**Aliases:** guard enforcement runtime
-
-**Do not confuse with:**
-- **agent session:** The guard runtime enforces a launched process; an agent session is the durable execution identity and state pointers that may outlive one wrapper process.
-
-**Grounded by:**
-- `cmd/fak/guard.go` (go-source, revision `runtime-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-runtime-source`)
-
 <a id="runtime-runtime-worker-execution"></a>
 ## runtime
 
@@ -832,6 +890,42 @@ The dispatch worker process that selects a backend, optionally wraps it with fak
 
 **Grounded by:**
 - `cmd/dispatchworker/main.go` (go-source, revision `runtime-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-runtime-source`)
+
+<a id="runtime-runtime-agent-application"></a>
+## runtime
+
+**Scope:** `runtime:agent-application`  
+**Owner:** `agent / agent`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "runtime" --scope-kind "runtime" --scope-value "agent-application" --json`
+
+The host-side agent application loop that turns model completions into tool calls and final answers through the Planner seam.
+
+**Aliases:** agent application runtime
+
+**Do not confuse with:**
+- **agent kernel:** The agent application runtime drives the task loop; the agent kernel mediates its model and tool effects at the enforcement boundary.
+
+**Grounded by:**
+- `internal/agent/chat.go` (go-source, revision `runtime-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-runtime-source`)
+
+<a id="runtime-runtime-guard-enforcement"></a>
+## runtime
+
+**Scope:** `runtime:guard-enforcement`  
+**Owner:** `guard / guard`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "runtime" --scope-kind "runtime" --scope-value "guard-enforcement" --json`
+
+The wrapper process that launches a guest command under fak policy, hook, capability, and stop-gate enforcement.
+
+**Aliases:** guard enforcement runtime
+
+**Do not confuse with:**
+- **agent session:** The guard runtime enforces a launched process; an agent session is the durable execution identity and state pointers that may outlive one wrapper process.
+
+**Grounded by:**
+- `cmd/fak/guard.go` (go-source, revision `runtime-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-runtime-source`)
 
 <a id="runtime-runtime-model-serving"></a>
 ## runtime
@@ -868,24 +962,6 @@ The configured gateway server that exposes HTTP or MCP transport, authentication
 
 **Grounded by:**
 - `internal/gateway/gateway.go` (go-source, revision `runtime-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-runtime-source`)
-
-<a id="runtime-runtime-agent-application"></a>
-## runtime
-
-**Scope:** `runtime:agent-application`  
-**Owner:** `agent / agent`  
-**Status:** `fresh` (lifecycle `current`, rollout `on`)  
-**Queryable identity:** `fak disambiguation query "runtime" --scope-kind "runtime" --scope-value "agent-application" --json`
-
-The host-side agent application loop that turns model completions into tool calls and final answers through the Planner seam.
-
-**Aliases:** agent application runtime
-
-**Do not confuse with:**
-- **agent kernel:** The agent application runtime drives the task loop; the agent kernel mediates its model and tool effects at the enforcement boundary.
-
-**Grounded by:**
-- `internal/agent/chat.go` (go-source, revision `runtime-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-runtime-source`)
 
 <a id="session-recovery-runtime-internal-session"></a>
 ## session recovery
@@ -943,6 +1019,60 @@ Stand-in data explicitly labeled SIMULATED; it can test a path but cannot be nar
 
 **Grounded by:**
 - `internal/claimcheck/claimcheck.go` (go-source, revision `claims-source/1`, checked `2026-08-17T00:00:00Z`; probe `fak-disambiguation-claims-source`)
+
+<a id="soft-stateful-state-deploy-soft-stateful-state"></a>
+## soft-stateful state
+
+**Scope:** `deploy:soft-stateful-state`  
+**Owner:** `deploykit / deploykit`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "soft-stateful state" --scope-kind "deploy" --scope-value "soft-stateful-state" --json`
+
+Local operational state (attempt journals, live tuning overrides, cadence cursors, TSDB) preserved across routine swaps without full schema migration.
+
+**Do not confuse with:**
+- **ephemeral state:** Soft-stateful operational journals should be preserved across routine swaps; ephemeral state is freely discarded.
+- **stateful-durable state:** Soft-stateful state is operational continuity; stateful-durable state is authoritative ledger or billing truth requiring migration gates.
+
+**Grounded by:**
+- `pkg/deploykit/durability.go` (go-source, revision `lifecycle-source/1`, checked `2026-12-08T00:00:00Z`; probe `fak-disambiguation-lifecycle-source`)
+
+<a id="state-durability-class-deploy-state-durability"></a>
+## state durability class
+
+**Scope:** `deploy:state-durability`  
+**Owner:** `deploykit / deploykit`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "state durability class" --scope-kind "deploy" --scope-value "state-durability" --json`
+
+A six-rung classification (ephemeral, derived-rebuildable, declarative-config, soft-stateful, identity-preserved, stateful-durable) of what happens to a component's state across replace or upgrade.
+
+**Aliases:** durability class
+
+**Do not confuse with:**
+- **process persistence:** State durability governs whether data survives replace or upgrade; process persistence governs whether an OS supervisor restarts the process.
+
+**Grounded by:**
+- `pkg/deploykit/durability.go` (go-source, revision `lifecycle-source/1`, checked `2026-12-08T00:00:00Z`; probe `fak-disambiguation-lifecycle-source`)
+
+<a id="stateful-durable-state-deploy-stateful-durable-state"></a>
+## stateful-durable state
+
+**Scope:** `deploy:stateful-durable-state`  
+**Owner:** `deploykit / deploykit`  
+**Status:** `fresh` (lifecycle `current`, rollout `on`)  
+**Queryable identity:** `fak disambiguation query "stateful-durable state" --scope-kind "deploy" --scope-value "stateful-durable-state" --json`
+
+Authoritative transactional or financial state (credit ledgers, tenant keystores, fulfillment records) gated by stateful-migrate.
+
+**Do not confuse with:**
+- **ephemeral state:** Stateful-durable state requires gated migration; ephemeral state is disposable.
+- **derived-rebuildable state:** Stateful-durable state cannot be rebuilt from git; derived-rebuildable artifacts regenerate deterministically.
+- **soft-stateful state:** Stateful-durable state is authoritative transactional truth; soft-stateful state is operational continuity.
+- **identity-preserved state:** Stateful-durable state requires migration gating; identity-preserved state protects host keys and credentials across swap.
+
+**Grounded by:**
+- `pkg/deploykit/durability.go` (go-source, revision `lifecycle-source/1`, checked `2026-12-08T00:00:00Z`; probe `fak-disambiguation-lifecycle-source`)
 
 <a id="structural-preflight-policy-structural-preflight"></a>
 ## structural preflight

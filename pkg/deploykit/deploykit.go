@@ -40,6 +40,8 @@ type Deployable struct {
 	Probes []Probe `json:"probes,omitempty"`
 	// Rollback bounds how many prior generations are kept for rollback.
 	Rollback RollbackPolicy `json:"rollback"`
+	// Durability classifies the state and persistence contract of this deployable.
+	Durability *DurabilitySpec `json:"durability,omitempty"`
 }
 
 // Source is the artifact source of a deployable. Kind is an opaque tag here
@@ -50,8 +52,9 @@ type Source struct {
 
 // Target is one installed file a deployable replaces.
 type Target struct {
-	Path string `json:"path"`
-	Role string `json:"role"`
+	Path       string          `json:"path"`
+	Role       string          `json:"role"`
+	Durability DurabilityClass `json:"durability,omitempty"`
 }
 
 // Probe names one post-activation check. The probe facade interprets it.

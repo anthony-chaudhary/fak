@@ -7,7 +7,7 @@ func TestRunLifecycleSourceSelfTest(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(report.Ladders) != 3 || !report.IncompatibleSpellingsRejected {
+	if len(report.Ladders) != 5 || !report.IncompatibleSpellingsRejected {
 		t.Fatalf("report=%#v", report)
 	}
 	for _, ladder := range report.Ladders {

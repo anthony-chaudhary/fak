@@ -15,6 +15,7 @@ routes) and `cmd/fak serve`.
 |---|---|
 | `artifact` | Build-or-fetch a candidate, verify bytes against a pinned digest, store it in an immutable generation+digest slot |
 | `coherence` | Count-run decode check that catches fluent-looking garbage from a mismatched kernel set |
+| `durability.go` | Fail-closed 6-rung `DurabilityClass`, orthogonal `ProcessPersistence` and `UpgradeStrategy`, composite `StateSurface`s, and ceiling validation |
 | `probe` | Mount/verify the health, readiness, identity, and drain routes a deployed endpoint must serve |
 | `stamp` | Parse `version --json` provenance identity from a candidate |
 | `swap` | Atomic file swap, content-addressed prior-slot save/list/prune, single-flight lock |

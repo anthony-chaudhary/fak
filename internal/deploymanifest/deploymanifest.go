@@ -36,6 +36,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/anthony-chaudhary/fak/pkg/deploykit"
 )
 
 // Reason is a closed-vocabulary refusal reason. The loader never returns a
@@ -207,10 +209,11 @@ func (k Key) Dotted() string { return k.Section + "." + k.Name }
 // parser key must have one, so customization never degenerates into a mystery
 // knob whose default or purpose lives only in source code.
 type Descriptor struct {
-	Key         Key    `json:"key"`
-	Default     any    `json:"default"`
-	Description string `json:"description"`
-	Secret      bool   `json:"secret"`
+	Key         Key                       `json:"key"`
+	Default     any                       `json:"default"`
+	Description string                    `json:"description"`
+	Secret      bool                      `json:"secret"`
+	Durability  deploykit.DurabilityClass `json:"durability,omitempty"`
 }
 
 var keyDescriptions = map[string]string{
@@ -257,9 +260,30 @@ func Descriptors() []Descriptor {
 	defaults := Defaults()
 	out := make([]Descriptor, 0, len(knownSections))
 	for _, key := range KnownKeys() {
-		out = append(out, Descriptor{Key: key, Default: defaults.Value(key), Description: keyDescriptions[key.Dotted()]})
+		out = append(out, Descriptor{
+			Key:         key,
+			Default:     defaults.Value(key),
+			Description: keyDescriptions[key.Dotted()],
+			Durability:  keyDurability(key),
+		})
 	}
 	return out
+}
+
+func keyDurability(key Key) deploykit.DurabilityClass {
+	switch key.Section {
+	case "runtimes":
+		return deploykit.DurabilityDerivedRebuildable
+	case "audit":
+		return deploykit.DurabilitySoftStateful
+	case "auth":
+		if key.Name == "require_key_env" {
+			return deploykit.DurabilityIdentityPreserved
+		}
+		return deploykit.DurabilityDeclarativeConfig
+	default:
+		return deploykit.DurabilityDeclarativeConfig
+	}
 }
 
 // Value projects one typed manifest field by its closed-vocabulary key.
