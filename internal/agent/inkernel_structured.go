@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/anthony-chaudhary/fak/internal/grammar"
@@ -454,7 +455,13 @@ type nativeStructuredConstraint struct {
 	// forcedTool marks the planner's own mask over a forced tool envelope,
 	// which is lifted into a tool call and falls back rather than refuses.
 	forcedTool bool
+
+	maskCalls   int
+	maskNsTotal int64
+	maskNanos   []int64
 }
+
+const nativeStructuredMaskSampleCap = 4096
 
 func nativeStructuredConstraintFromContext(ctx context.Context) *nativeStructuredConstraint {
 	constraint, _ := ctx.Value(nativeStructuredConstraintContextKey{}).(*nativeStructuredConstraint)
@@ -672,6 +679,7 @@ func (c *nativeStructuredConstraint) fork() *nativeStructuredConstraint {
 	fork := *c
 	fork.history = append([]int(nil), c.history...)
 	fork.maskBuffer = nil
+	fork.maskNanos = append([]int64(nil), c.maskNanos...)
 	if c.budget != nil {
 		fork.budget = c.budget.clone()
 	}
@@ -682,6 +690,9 @@ func (c *nativeStructuredConstraint) reset() {
 	c.history = c.history[:0]
 	c.phase = c.initial
 	c.closed = false
+	c.maskCalls = 0
+	c.maskNsTotal = 0
+	c.maskNanos = c.maskNanos[:0]
 	if c.budget != nil {
 		c.budget.emitted = 0
 	}
@@ -798,6 +809,10 @@ func (c *nativeStructuredConstraint) maskLogits(logits []float32, stops map[int]
 // applyMask keeps resource-aware masks fail-closed before native selection.
 // Existing masks retain their original LogitMask behavior.
 func (c *nativeStructuredConstraint) applyMask() error {
+	start := time.Now()
+	defer func() {
+		c.recordMaskNanos(time.Since(start).Nanoseconds())
+	}()
 	if checked, ok := c.mask.(interface{ MaskLogitsChecked([]int, []float32) error }); ok {
 		if err := checked.MaskLogitsChecked(c.history, c.maskBuffer); err != nil {
 			return fmt.Errorf("%w: %w", ErrNativeStructuredNoToken, err)
@@ -806,6 +821,43 @@ func (c *nativeStructuredConstraint) applyMask() error {
 	}
 	c.mask.MaskLogits(c.history, c.maskBuffer)
 	return nil
+}
+
+func (c *nativeStructuredConstraint) recordMaskNanos(ns int64) {
+	if ns < 0 {
+		ns = 0
+	}
+	c.maskCalls++
+	c.maskNsTotal += ns
+	if len(c.maskNanos) < nativeStructuredMaskSampleCap {
+		c.maskNanos = append(c.maskNanos, ns)
+		return
+	}
+	h := uint64(c.maskCalls) + 0x9e3779b97f4a7c15
+	h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9
+	h = (h ^ (h >> 27)) * 0x94d049bb133111eb
+	h = h ^ (h >> 31)
+	if idx := int(h % uint64(c.maskCalls)); idx < nativeStructuredMaskSampleCap {
+		c.maskNanos[idx] = ns
+	}
+}
+
+func (c *nativeStructuredConstraint) timingSummary() *StructuredMaskTiming {
+	if c == nil || c.maskCalls == 0 {
+		return nil
+	}
+	out := &StructuredMaskTiming{
+		MaskCalls:   c.maskCalls,
+		MaskNsTotal: c.maskNsTotal,
+	}
+	if len(c.maskNanos) > 0 {
+		samples := append([]int64(nil), c.maskNanos...)
+		slices.Sort(samples)
+		n := len(samples)
+		out.MaskNsP50 = samples[(n-1)*50/100]
+		out.MaskNsP99 = samples[(n-1)*99/100]
+	}
+	return out
 }
 
 func (c *nativeStructuredConstraint) accept(token int, effective []float32) error {

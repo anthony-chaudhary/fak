@@ -1151,6 +1151,9 @@ func (p *InKernelPlanner) buildNativeCompletion(
 		comp.Timings = nil
 		comp.NativeDecode = &NativeDecodeSummary{Path: NativeDecodePathSpeculative}
 	}
+	if structured != nil && comp.NativeDecode != nil {
+		comp.NativeDecode.StructuredMask = structured.timingSummary()
+	}
 	if sp.NativeInferenceReceipt {
 		accounting := p.nativeCacheAccountingFor(nativeCacheAccountingFacts{
 			promptTokens:    promptTok,
