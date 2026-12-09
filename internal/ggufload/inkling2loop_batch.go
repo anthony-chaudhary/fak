@@ -93,6 +93,14 @@ type inkling2Batch struct {
 // device graph (FAK_INKLING2_BATCH_GRAPH=0 runs every step eagerly).
 func inkling2BatchGraph() bool { return os.Getenv("FAK_INKLING2_BATCH_GRAPH") != "0" }
 
+// inkling2BatchGraphAllowed refuses capture under expert LRU pools: their mid-forward id readback fails capture (status 1906).
+func inkling2BatchGraphAllowed(s *inkling2Resident, lookup func(string) (string, bool)) bool {
+	if len(s.layerPools) > 0 {
+		return false
+	}
+	return inkling2BatchGraph() && inkling2DefaultOn(s.be, "FAK_INKLING2_GRAPH", lookup)
+}
+
 // inkling2BatchSeqOps returns the backend's sequence-batched state ops, or nil to loop
 // them per sequence (no such ops, or FAK_INKLING2_BATCH_SEQOPS=0 for an A/B).
 func inkling2BatchSeqOps(be any, lookup func(string) (string, bool)) compute.Inkling2BatchDevice {
@@ -563,7 +571,7 @@ func (b *inkling2Batch) begin(C, ctx int) error {
 	}
 	b.scoreStride = 2 * hp.Heads * maxCap
 	b.syncHotReloadGraphGen()
-	b.graph = inkling2BatchGraph() && inkling2DefaultOn(s.be, "FAK_INKLING2_GRAPH", os.LookupEnv)
+	b.graph = inkling2BatchGraphAllowed(s, os.LookupEnv)
 	sameGraph := b.graphReady && b.graph &&
 		b.graphC == C && b.graphCtx == ctx &&
 		b.graphScoreStride == b.scoreStride &&

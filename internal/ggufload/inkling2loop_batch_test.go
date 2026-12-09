@@ -652,6 +652,19 @@ func TestInkling2BatchKeepPrefillArenasFallback(t *testing.T) {
 	}
 }
 
+func TestInkling2BatchGraphRefusedWithExpertLRUPools(t *testing.T) {
+	t.Setenv("FAK_INKLING2_BATCH_GRAPH", "1")
+	on := func(string) (string, bool) { return "1", true }
+	pooled := &inkling2Resident{layerPools: []*ink2LayerLRUPool{{}}}
+	if inkling2BatchGraphAllowed(pooled, on) {
+		t.Fatal("batch graph allowed with expert LRU pools; pool readback inside capture fails with status 1906")
+	}
+	t.Setenv("FAK_INKLING2_BATCH_GRAPH", "0")
+	if inkling2BatchGraphAllowed(&inkling2Resident{}, on) {
+		t.Fatal("batch graph allowed with FAK_INKLING2_BATCH_GRAPH=0")
+	}
+}
+
 func TestInkling2BatchGraphStabilityAcrossPureDecode(t *testing.T) {
 	t.Setenv("FAK_INKLING2_COHORT_PREFILL", "1")
 	t.Setenv("FAK_INKLING2_GRAPH", "1")
