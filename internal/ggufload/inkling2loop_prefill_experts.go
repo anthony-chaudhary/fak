@@ -45,10 +45,25 @@ func (p *ink2Prefill) experts(e *ink2Experts, ids, x ink2Ref, xDiv, xStride int,
 	b.filled = false
 	ok, err := p.pd.Ink2PExpertSorted(e.stack, rows, nexp, ids, x, xDiv, xStride, y, npairs, e.scale, scratch,
 		p.tmp(npairs), p.tmp(npairs*xStride), p.tmp(npairs*rows))
-	if err == nil && !ok {
-		err = fmt.Errorf("inkling2 prefill: expert dtype %s has no indexed kernel", e.stack.Dtype)
+	if err != nil || ok {
+		p.fail(err)
+		return
 	}
-	p.fail(err)
+	div := max(xDiv, 1)
+	var scaleFn func() error
+	if e.scale.T.Buf() != nil {
+		scaleFn = func() error { return s.dev.Ink2ExpertScale(y, ids, e.scale, npairs, rows) }
+	}
+	p.fail(runHostRoutedExpertPairs(
+		e.stack.Dtype,
+		len(e.views),
+		e.demandPaged,
+		func() ([]int32, error) { return s.dev.Ink2ReadInts(ids, npairs) },
+		func(eid, pairIdx int) error {
+			return s.dev.Ink2MatVec(e.views[eid], at(x, (pairIdx/div)*xStride), at(y, pairIdx*rows))
+		},
+		scaleFn,
+	))
 }
 
 func (p *ink2Prefill) moe(l *ink2Layer, x ink2Ref) ink2Ref {
@@ -646,10 +661,27 @@ func (p *ink2Prefill) pairExperts(e *ink2Experts, ids, x ink2Ref, xStride int, y
 	}
 	if err == nil && !ok {
 		if e.demandPaged {
-			err = fmt.Errorf("inkling2 verify: demand-paged experts require pointer-table kernel")
-		} else {
-			err = fmt.Errorf("inkling2 verify: expert dtype %s has no indexed kernel", e.stack.Dtype)
+			p.fail(fmt.Errorf("inkling2 verify: demand-paged experts require pointer-table kernel"))
+			return
 		}
+		if len(e.views) > 0 {
+			var scaleFn func() error
+			if e.scale.T.Buf() != nil {
+				scaleFn = func() error { return s.dev.Ink2ExpertScale(y, ids, e.scale, npairs, rows) }
+			}
+			p.fail(runHostRoutedExpertPairs(
+				e.stack.Dtype,
+				len(e.views),
+				e.demandPaged,
+				func() ([]int32, error) { return s.dev.Ink2ReadInts(ids, npairs) },
+				func(eid, pairIdx int) error {
+					return s.dev.Ink2MatVec(e.views[eid], at(x, pairIdx*xStride), at(y, pairIdx*rows))
+				},
+				scaleFn,
+			))
+			return
+		}
+		err = fmt.Errorf("inkling2 verify: expert dtype %s has no indexed kernel", e.stack.Dtype)
 	}
 	p.fail(err)
 }

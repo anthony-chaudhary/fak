@@ -71,6 +71,8 @@ func (c *cudaBackend) Ink2PMatMul(w Tensor, x, y Ink2Ref, T int) error {
 		return ink2Status("prefill matmul q6_k", C.fcuda_q6k_matmul_checked_f32((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), P))
 	case Q3_K:
 		return ink2Status("prefill matmul q3_k", C.fcuda_q3k_matmul_f32((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), P))
+	case Q2_K:
+		return ink2Status("prefill matmul q2_k", C.fcuda_q2k_matmul_f32((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), P))
 	case IQ4_XS:
 		return ink2Status("prefill matmul iq4_xs", C.fcuda_iq4xs_matmul_f32((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), P))
 	case IQ2_XXS, IQ2_XS, IQ1_M, IQ4_NL, IQ2_S, IQ3_XXS, IQ3_S:
@@ -275,6 +277,25 @@ func (c *cudaBackend) Ink2PExpertGrouped(stack Tensor, expertRows, nexp int, ids
 	if !ok || len(stack.Shape) != 2 {
 		return false, nil
 	}
+	if stack.Dtype == Q8_0 {
+		if stack.Quant == nil || stack.Quant.Block != 32 || stack.Shape[1]%32 != 0 {
+			return false, nil
+		}
+		cudaMu.Lock()
+		defer cudaMu.Unlock()
+		b := c.cudaBufForSubmit(stack)
+		if b.scales == nil {
+			return false, nil
+		}
+		offsets, order, tileList, ntiles, err := c.ink2pBucketOnce(ids, npairs, nexp, scratch, bucketed)
+		if err != nil {
+			return true, err
+		}
+		tiles := int(C.fcuda_ink2p_max_tiles(C.int(npairs), C.int(nexp)))
+		return true, ink2Status("prefill expert q8_0", C.fcuda_ink2p_expert_q8((*C.int8_t)(b.ptr), (*C.float)(b.scales),
+			c.ink2I(offsets), c.ink2I(order), c.ink2I(tileList), c.ink2I(ntiles), C.int(tiles),
+			c.ink2F(x), C.int(xDiv), C.int(xStride), c.ink2F(y), C.int(expertRows), C.int(stack.Shape[1]), c.ink2F(scale)))
+	}
 	if stack.Dtype != NVFP4 {
 		cudaMu.Lock()
 		defer cudaMu.Unlock()
@@ -406,6 +427,11 @@ func (c *cudaBackend) Ink2PExpertSorted(stack Tensor, expertRows, nexp int, ids,
 		if scales == nil {
 			scales = unsafe.Add(b.ptr, out*in/2)
 		}
+	} else if stack.Dtype == Q8_0 {
+		if stack.Quant == nil || stack.Quant.Block != 32 || b.scales == nil || in%32 != 0 {
+			return false, nil
+		}
+		scales = b.scales
 	}
 	_, order, _, _, err := c.ink2pBucket(ids, npairs, nexp, scratch)
 	if err != nil {

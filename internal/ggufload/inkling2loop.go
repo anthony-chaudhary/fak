@@ -74,7 +74,7 @@ func inkling2RowBytes(t TensorType, cols int) (int, error) {
 // host reference decodes; anything else refuses instead of guessing.
 func inkling2HostType(t TensorType) bool {
 	switch t {
-	case TensorF32, TensorF16, TensorBF16, TensorQ8_0, TensorQ3_K, TensorQ4_K, TensorQ5_K, TensorQ6_K,
+	case TensorF32, TensorF16, TensorBF16, TensorQ8_0, TensorQ2_K, TensorQ3_K, TensorQ4_K, TensorQ5_K, TensorQ6_K,
 		TensorIQ2_XXS, TensorIQ2_XS, TensorIQ2_S, TensorIQ1_M, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_NL, TensorIQ4_XS,
 		TensorQ2_0, TensorQ2_0G64, TensorNVFP4:
 		return true

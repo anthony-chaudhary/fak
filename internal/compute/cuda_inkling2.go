@@ -110,6 +110,8 @@ func (c *cudaBackend) Ink2MatVec(w Tensor, x, y Ink2Ref) error {
 		return ink2Status("matvec q6_k", C.fcuda_q6k_matmul_checked_f32((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), 1))
 	case Q3_K:
 		return ink2Status("matvec q3_k", C.fcuda_q3k_matmul_f32((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), 1))
+	case Q2_K:
+		return ink2Status("matvec q2_k", C.fcuda_q2k_matmul_f32((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), 1))
 	case IQ4_XS:
 		return ink2Status("matvec iq4_xs", C.fcuda_iq4xs_matmul_f32((*C.uint8_t)(wb.ptr), xp, yp, C.int(out), C.int(in), 1))
 	case IQ2_XXS, IQ2_XS, IQ1_M, IQ4_NL, IQ2_S, IQ3_XXS, IQ3_S:
@@ -139,7 +141,7 @@ func (c *cudaBackend) Ink2MatVecQ8(w Tensor, x, gate, q Ink2Ref, quantize bool, 
 //
 //enumlint:exempt the expert kernel only has format ids for these dtypes; every other dtype is absent from the table and takes the dense path, so the map is partial by design
 var ink2ExpertFormat = map[Dtype]C.int{NVFP4: 0, IQ2_XS: 1, IQ2_S: 2, IQ3_XXS: 3, IQ3_S: 4, IQ4_NL: 5, Q3_K: 6, IQ4_XS: 7,
-	IQ2_XXS: 8, IQ1_M: 9}
+	IQ2_XXS: 8, IQ1_M: 9, Q4_K: 12, Q5_K: 13, Q6_K: 14, Q2_K: 15, Q8_0: 16}
 
 // ink2PExpertMMQ reports whether the grouped-prefill MMQ v2 kernel
 // (fcuda_ink2p_expert_iq_v2) decodes dt; other indexed formats take the float
@@ -167,6 +169,11 @@ func (c *cudaBackend) Ink2ExpertMatVec(stack Tensor, expertRows int, ids, x Ink2
 		if scales == nil {
 			scales = unsafe.Add(b.ptr, out*in/2)
 		}
+	} else if stack.Dtype == Q8_0 {
+		if stack.Quant == nil || stack.Quant.Block != 32 || b.scales == nil || in%32 != 0 {
+			return false, nil
+		}
+		scales = b.scales
 	}
 	sw, beta, lb := 0, 0.0, 0.0
 	if situ != nil {
@@ -238,6 +245,9 @@ func (c *cudaBackend) Ink2ExpertMatVecPtrs(stack Tensor, devPtrs unsafe.Pointer,
 	if !device && (devPtrs == nil || stack.Dtype == NVFP4) {
 		return false, nil
 	}
+	if stack.Dtype == Q8_0 && (!device || devPtrs != nil) {
+		return false, nil
+	}
 	cudaMu.Lock()
 	defer cudaMu.Unlock()
 	out, in := stack.Shape[0], stack.Shape[1]
@@ -250,6 +260,11 @@ func (c *cudaBackend) Ink2ExpertMatVecPtrs(stack Tensor, devPtrs unsafe.Pointer,
 			if scales == nil {
 				scales = unsafe.Add(b.ptr, out*in/2)
 			}
+		} else if stack.Dtype == Q8_0 {
+			if stack.Quant == nil || stack.Quant.Block != 32 || b.scales == nil || in%32 != 0 {
+				return false, nil
+			}
+			scales = b.scales
 		}
 	}
 	sw, beta, lb := 0, 0.0, 0.0

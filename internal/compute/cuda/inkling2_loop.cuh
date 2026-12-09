@@ -1455,13 +1455,14 @@ static __device__ __forceinline__ float ink2_stage(const float *x, int i, int si
 // llama.cpp (MIT) super-blocks exactly as k_iq2xxs_gemv / k_iq1m_gemv in iq_gemv.cuh;
 // 10 (Q2_0) and 11 (IQ1_S) are reserved for their own kernels.
 enum { INK2_NVFP4 = 0, INK2_IQ2XS, INK2_IQ2S, INK2_IQ3XXS, INK2_IQ3S, INK2_IQ4NL, INK2_Q3K, INK2_IQ4XS,
-       INK2_IQ2XXS, INK2_IQ1M, INK2_Q20, INK2_IQ1S };
+       INK2_IQ2XXS, INK2_IQ1M, INK2_Q20, INK2_IQ1S, INK2_Q4K, INK2_Q5K, INK2_Q6K, INK2_Q2K, INK2_Q8_0 };
 
-// Super-block bytes of an indexed IQ/K-quant expert format (256 weights per block).
 template <int FMT> struct Ink2ExpertSB {
   static constexpr int SB = FMT == INK2_IQ2XS ? 74 : FMT == INK2_IQ2S ? 82 : FMT == INK2_IQ3XXS ? 98
                           : (FMT == INK2_IQ3S || FMT == INK2_Q3K) ? 110 : FMT == INK2_IQ4XS ? 136
-                          : FMT == INK2_IQ2XXS ? 66 : FMT == INK2_IQ1M ? 56 : 144;
+                          : FMT == INK2_IQ2XXS ? 66 : FMT == INK2_IQ1M ? 56
+                          : FMT == INK2_Q4K ? 144 : FMT == INK2_Q5K ? 176
+                          : FMT == INK2_Q6K ? 210 : FMT == INK2_Q2K ? 84 : 144;
 };
 
 template <int FMT>
@@ -1562,6 +1563,110 @@ __global__ void k_ink2_expert_iq(const unsigned char *W, const unsigned char *co
       for (int j = 0; j < 8; ++j) part = fmaf((float)q[j] + delta, xv[j], part);
       sum = fmaf(d, part, sum);
     }
+  } else if (FMT == INK2_Q4K) {
+    const int j = lane >> 3, l0 = (lane & 7) * 4;
+    const float *xrow0 = x + 64 * j + l0;
+    const float *xrow1 = xrow0 + 32;
+    for (int sb = 0; sb < nsb; ++sb) {
+      const unsigned char *blk = wrow + (size_t)sb * 144;
+      const float d = __half2float(*(const __half *)blk);
+      const float dm = __half2float(*(const __half *)(blk + 2));
+      unsigned char sc0, mn0, sc1, mn1;
+      getScaleMinK4_dev(2 * j, blk + 4, &sc0, &mn0);
+      getScaleMinK4_dev(2 * j + 1, blk + 4, &sc1, &mn1);
+      const float d1 = d * (float)sc0, m1 = dm * (float)mn0;
+      const float d2 = d * (float)sc1, m2 = dm * (float)mn1;
+      const unsigned char *q4 = blk + 16 + 32 * j + l0;
+      const float4 lo = *(const float4 *)(xrow0 + (size_t)sb * 256);
+      const float4 hi = *(const float4 *)(xrow1 + (size_t)sb * 256);
+      const float xl[4] = {lo.x, lo.y, lo.z, lo.w};
+      const float xh[4] = {hi.x, hi.y, hi.z, hi.w};
+#pragma unroll
+      for (int t = 0; t < 4; ++t) {
+        sum = fmaf(d1 * (float)(q4[t] & 0x0f) - m1, xl[t], sum);
+        sum = fmaf(d2 * (float)(q4[t] >> 4) - m2, xh[t], sum);
+      }
+    }
+  } else if (FMT == INK2_Q5K) {
+    const int j = lane >> 3, l0 = (lane & 7) * 4;
+    const unsigned char u1 = (unsigned char)(1u << (2 * j));
+    const unsigned char u2 = (unsigned char)(1u << (2 * j + 1));
+    const float *xrow0 = x + 64 * j + l0;
+    const float *xrow1 = xrow0 + 32;
+    for (int sb = 0; sb < nsb; ++sb) {
+      const unsigned char *blk = wrow + (size_t)sb * 176;
+      const float d = __half2float(*(const __half *)blk);
+      const float dm = __half2float(*(const __half *)(blk + 2));
+      unsigned char sc0, mn0, sc1, mn1;
+      getScaleMinK4_dev(2 * j, blk + 4, &sc0, &mn0);
+      getScaleMinK4_dev(2 * j + 1, blk + 4, &sc1, &mn1);
+      const float d1 = d * (float)sc0, m1 = dm * (float)mn0;
+      const float d2 = d * (float)sc1, m2 = dm * (float)mn1;
+      const unsigned char *qh4 = blk + 16 + l0;
+      const unsigned char *ql4 = blk + 48 + 32 * j + l0;
+      const float4 lo = *(const float4 *)(xrow0 + (size_t)sb * 256);
+      const float4 hi = *(const float4 *)(xrow1 + (size_t)sb * 256);
+      const float xl[4] = {lo.x, lo.y, lo.z, lo.w};
+      const float xh[4] = {hi.x, hi.y, hi.z, hi.w};
+#pragma unroll
+      for (int t = 0; t < 4; ++t) {
+        const int qlo = (int)(ql4[t] & 0x0f) + ((qh4[t] & u1) ? 16 : 0);
+        const int qhi = (int)(ql4[t] >> 4) + ((qh4[t] & u2) ? 16 : 0);
+        sum = fmaf(d1 * (float)qlo - m1, xl[t], sum);
+        sum = fmaf(d2 * (float)qhi - m2, xh[t], sum);
+      }
+    }
+  } else if (FMT == INK2_Q6K) {
+    const int h = lane >> 4, p = (lane >> 3) & 1, il = lane & 7, l0 = 4 * il, is = il >> 2;
+    const int sh0 = 2 * p, sh1 = 4 + 2 * p;
+    const float *xrow0 = x + 128 * h + 32 * p + l0;
+    const float *xrow1 = xrow0 + 64;
+    for (int sb = 0; sb < nsb; ++sb) {
+      const unsigned char *blk = wrow + (size_t)sb * 210;
+      const unsigned char *ql4 = blk + 64 * h + 32 * p + l0;
+      const unsigned char *qh4 = blk + 128 + 32 * h + l0;
+      const signed char *sc = (const signed char *)(blk + 192 + 8 * h);
+      const float d = __half2float(*(const __half *)(blk + 208));
+      const float s0 = d * (float)sc[is + 2 * p];
+      const float s1 = d * (float)sc[is + 4 + 2 * p];
+      const float4 lo = *(const float4 *)(xrow0 + (size_t)sb * 256);
+      const float4 hi = *(const float4 *)(xrow1 + (size_t)sb * 256);
+      const float xl[4] = {lo.x, lo.y, lo.z, lo.w};
+      const float xh[4] = {hi.x, hi.y, hi.z, hi.w};
+      float p0 = 0.f, p1 = 0.f;
+#pragma unroll
+      for (int t = 0; t < 4; ++t) {
+        const int qlo = (int)((ql4[t] & 0x0f) | (((qh4[t] >> sh0) & 3) << 4)) - 32;
+        const int qhi = (int)((ql4[t] >> 4) | (((qh4[t] >> sh1) & 3) << 4)) - 32;
+        p0 = fmaf((float)qlo, xl[t], p0);
+        p1 = fmaf((float)qhi, xh[t], p1);
+      }
+      sum = fmaf(s0, p0, sum);
+      sum = fmaf(s1, p1, sum);
+    }
+  } else if (FMT == INK2_Q2K) {
+    const int e0 = lane * 8, h = e0 >> 7, j = (e0 & 127) >> 5, sub = (e0 & 31) >> 4, l0 = e0 & 15;
+    const int scIdx = 8 * h + 2 * j + sub;
+    const int qsOff = 16 + 32 * h + sub * 16 + l0;
+    const int sh = 2 * j;
+    const float *xrow = x + e0;
+    for (int sb = 0; sb < nsb; ++sb) {
+      const unsigned char *blk = wrow + (size_t)sb * 84;
+      const unsigned char sc = blk[scIdx];
+      const float d = __half2float(*(const __half *)(blk + 80));
+      const float dm = __half2float(*(const __half *)(blk + 82));
+      const float dl = d * (float)(sc & 0x0f);
+      const float ml = dm * (float)(sc >> 4);
+      const unsigned char *qs = blk + qsOff;
+      const float *xs = xrow + (size_t)sb * 256;
+      const float4 a = *(const float4 *)xs;
+      const float4 b = *(const float4 *)(xs + 4);
+      const float xv[8] = {a.x, a.y, a.z, a.w, b.x, b.y, b.z, b.w};
+#pragma unroll
+      for (int t = 0; t < 8; ++t) {
+        sum = fmaf(dl * (float)((qs[t] >> sh) & 3) - ml, xv[t], sum);
+      }
+    }
   } else {
     const int ib32 = lane >> 2, l = lane & 3;
     const float *xrow = x + lane * 8;
@@ -1609,6 +1714,35 @@ __global__ void k_ink2_expert_iq(const unsigned char *W, const unsigned char *co
 #pragma unroll
   for (int delta = 16; delta > 0; delta >>= 1) sum += __shfl_down_sync(0xffffffff, sum, delta);
   if (lane == 0) Y[(size_t)slot * rows + o] = escale ? __fmul_rn(sum, escale[ids[slot]]) : sum;
+  }
+}
+
+__global__ void k_ink2_expert_q8(const signed char *W, const float *Wscale, const int *ids, const float *X,
+                                 int xStride, float *Y, int rows, int in, const float *escale, int situW,
+                                 double beta, double lb) {
+  ink2_pdl_enter();
+  extern __shared__ float xsh[];
+  const int lane = threadIdx.x & 31;
+  const int slot = blockIdx.y;
+  const float *xg = X + (size_t)slot * xStride;
+  for (int i = threadIdx.x; i < in; i += blockDim.x) xsh[i] = ink2_stage(xg, i, situW, beta, lb);
+  __syncthreads();
+  const int nblk = in >> 5;
+  const int eid = ids[slot];
+  const signed char *eptr = W + (size_t)eid * rows * (size_t)in;
+  const float *esptr = Wscale + (size_t)eid * rows * (size_t)nblk;
+  for (int rr = 0; rr < INK2_IQ_ROWS_PER_WARP; ++rr) {
+    const int o = (blockIdx.x * (blockDim.x >> 5) + (threadIdx.x >> 5)) * INK2_IQ_ROWS_PER_WARP + rr;
+    if (o >= rows) break;
+    const signed char *wrow = eptr + (size_t)o * (size_t)in;
+    const float *wsc = esptr + (size_t)o * (size_t)nblk;
+    float sum = 0.f;
+    for (int b = 0; b < nblk; ++b) {
+      sum = fmaf(wsc[b] * (float)wrow[(size_t)b * 32 + lane], xsh[(size_t)b * 32 + lane], sum);
+    }
+#pragma unroll
+    for (int delta = 16; delta > 0; delta >>= 1) sum += __shfl_down_sync(0xffffffff, sum, delta);
+    if (lane == 0) Y[(size_t)slot * rows + o] = escale ? __fmul_rn(sum, escale[eid]) : sum;
   }
 }
 
@@ -2449,6 +2583,27 @@ extern "C" int fcuda_ink2_expert_gemv_ptrs(int fmt, const uint8_t *W, const uint
     break;
   case INK2_IQ4XS:
     FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_IQ4XS><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
+    break;
+  case INK2_Q4K:
+    if ((in & 255) != 0) return (int)cudaErrorInvalidValue;
+    FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_Q4K><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
+    break;
+  case INK2_Q5K:
+    if ((in & 255) != 0) return (int)cudaErrorInvalidValue;
+    FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_Q5K><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
+    break;
+  case INK2_Q6K:
+    if ((in & 255) != 0) return (int)cudaErrorInvalidValue;
+    FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_Q6K><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
+    break;
+  case INK2_Q2K:
+    if ((in & 255) != 0) return (int)cudaErrorInvalidValue;
+    FCUDA_TS("k_ink2_expert_iq", iqgrid, k_ink2_expert_iq<INK2_Q2K><<<iqgrid, 256, in * sizeof(float), g_stream>>>(W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
+    break;
+  case INK2_Q8_0:
+    if (Wptrs || !scales || (in & 31) != 0) return (int)cudaErrorInvalidValue;
+    FCUDA_TS("k_ink2_expert_q8", iqgrid, k_ink2_expert_q8<<<iqgrid, 256, in * sizeof(float), g_stream>>>(
+        (const signed char *)W, (const float *)scales, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));
     break;
   default:
     return (int)cudaErrorInvalidValue;

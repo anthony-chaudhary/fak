@@ -902,12 +902,7 @@ func bindSlabHostExpertStack(
 
 	slotShape := []int{slotsPerLayer * q.rows, padK}
 	zeroRaw := make([]byte, slotsPerLayer*expertBytes)
-	var slotHost compute.Tensor
-	if q.typ == TensorQ3_K {
-		slotHost = compute.NewQ3K(be, slotShape, zeroRaw)
-	} else {
-		slotHost = compute.NewRawIQ(be, source.Dtype, slotShape, zeroRaw)
-	}
+	slotHost := emptyQuantExpertSlotTensor(be, q.typ, source.Dtype, slotShape, zeroRaw)
 	vramPool := be.Upload(slotHost, source.Dtype)
 	vc.tensors = append(vc.tensors, vramPool)
 
@@ -1196,12 +1191,7 @@ func PrewarmInkling2StandbyHostExperts(ggufPath string, be compute.Backend) erro
 
 			slotShape := []int{slotsPerLayer * q.rows, padK}
 			zeroRaw := make([]byte, slotsPerLayer*expertBytes)
-			var slotHost compute.Tensor
-			if q.typ == TensorQ3_K {
-				slotHost = compute.NewQ3K(be, slotShape, zeroRaw)
-			} else {
-				slotHost = compute.NewRawIQ(be, source.Dtype, slotShape, zeroRaw)
-			}
+			slotHost := emptyQuantExpertSlotTensor(be, q.typ, source.Dtype, slotShape, zeroRaw)
 			vramPool := be.Upload(slotHost, source.Dtype)
 			pre.tensors = append(pre.tensors, vramPool)
 			pre.vramSlotsBytes += int64(slotsPerLayer * expertBytes)

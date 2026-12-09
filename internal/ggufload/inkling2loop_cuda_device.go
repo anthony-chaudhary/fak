@@ -254,6 +254,8 @@ func prepareInkling2HostWeight(be compute.Backend, typ TensorType, raw []byte, r
 			}
 		}
 		return compute.NewQ8(be, shape, codes, scale, blk), compute.Q8_0, cols, nil
+	case TensorQ2_K:
+		return compute.NewQ2K(be, shape, raw), compute.Q2_K, cols, nil
 	case TensorQ3_K:
 		return compute.NewQ3K(be, shape, raw), compute.Q3_K, cols, nil
 	case TensorQ4_K:

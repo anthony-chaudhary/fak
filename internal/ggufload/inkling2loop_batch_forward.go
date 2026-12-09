@@ -395,9 +395,14 @@ func (b *inkling2Batch) expertMatVecC1(e *ink2Experts, ids, x ink2Ref, xStride i
 		return
 	}
 	for t, id := range got {
-		if s.err == nil {
-			s.fail(s.dev.Ink2MatVec(e.views[id], at(x, t*xStride), at(y, t*rows)))
+		if s.err != nil {
+			break
 		}
+		if id < 0 || int(id) >= len(e.views) {
+			s.fail(fmt.Errorf("inkling2 batch: routed expert id %d out of range [0,%d)", id, len(e.views)))
+			return
+		}
+		s.fail(s.dev.Ink2MatVec(e.views[id], at(x, t*xStride), at(y, t*rows)))
 	}
 	if e.scale.T.Buf() != nil && s.err == nil {
 		s.fail(s.dev.Ink2ExpertScale(y, ids, e.scale, hp.ExpertsUsed, rows))
@@ -537,7 +542,7 @@ func (b *inkling2Batch) step(tokens []int) ([]int, error) {
 	case s.err != nil:
 	case b.graphReady:
 		s.fail(s.dev.Ink2GraphLaunch())
-	case b.graph && b.warm && len(s.layerPools) == 0:
+	case b.graph && b.warm && !s.hostRouting && len(s.layerPools) == 0:
 		if err := s.dev.Ink2GraphBegin(); err != nil {
 			b.graph = false
 			b.graphReady = false

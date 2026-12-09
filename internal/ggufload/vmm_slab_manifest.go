@@ -245,6 +245,10 @@ func PrepareSlabTensorPayload(typ TensorType, raw []byte, rows, cols int) (Prepa
 		out.MainBytes = codes
 		out.ScaleBytes = scales
 		return out, nil
+	case TensorQ2_K:
+		out.Entry.Dtype = compute.Q2_K
+		out.MainBytes = raw
+		return out, nil
 	case TensorQ3_K:
 		out.Entry.Dtype = compute.Q3_K
 		out.MainBytes = raw

@@ -95,7 +95,7 @@ func inkling2BatchGraph() bool { return os.Getenv("FAK_INKLING2_BATCH_GRAPH") !=
 
 // inkling2BatchGraphAllowed refuses capture under expert LRU pools: their mid-forward id readback fails capture (status 1906).
 func inkling2BatchGraphAllowed(s *inkling2Resident, lookup func(string) (string, bool)) bool {
-	if len(s.layerPools) > 0 {
+	if s.hostRouting || len(s.layerPools) > 0 {
 		return false
 	}
 	return inkling2BatchGraph() && inkling2DefaultOn(s.be, "FAK_INKLING2_GRAPH", lookup)
@@ -174,10 +174,14 @@ func newInkling2BatchResident(m *Inkling2LoopModel, be compute.Backend) (*inklin
 	if err != nil {
 		return nil, err
 	}
-	if s.hostRouting {
-		s.close()
-		inkling2TrimIdle(be)
-		return nil, fmt.Errorf("inkling2 batch: an expert dtype has no indexed kernel")
+	for i := range s.layers {
+		for _, e := range []ink2Experts{s.layers[i].gateUp, s.layers[i].down} {
+			if !inkling2IndexedExpert(e.stack.Dtype) && (e.demandPaged || len(e.views) == 0) {
+				s.close()
+				inkling2TrimIdle(be)
+				return nil, fmt.Errorf("inkling2 batch: un-indexed expert dtype %s requires per-expert views", e.stack.Dtype)
+			}
+		}
 	}
 	s.graph = false
 	return s, nil

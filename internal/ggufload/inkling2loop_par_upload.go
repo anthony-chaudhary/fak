@@ -530,7 +530,7 @@ func inkling2SlabItemHeapCharge(it inkling2SlabUploadItem) int64 {
 		return 0
 	}
 	switch typ {
-	case TensorQ3_K, TensorQ4_K, TensorQ5_K, TensorQ6_K,
+	case TensorQ2_K, TensorQ3_K, TensorQ4_K, TensorQ5_K, TensorQ6_K,
 		TensorIQ2_XXS, TensorIQ2_XS, TensorIQ2_S, TensorIQ1_M, TensorIQ3_XXS, TensorIQ3_S, TensorIQ4_XS:
 		return 0
 	}

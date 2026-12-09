@@ -142,6 +142,9 @@ int fcuda_ink2p_expert_iq_v2(int fmt, const uint8_t *W, const int *offsets, cons
 int fcuda_ink2p_expert_iq(int fmt, const uint8_t *W, const int *offsets, const int *order, const int *tiles,
     const int *ntiles, int maxTiles, const float *X, int xDiv, int xStride, float *Y, int rows, int in,
     const float *escale);
+int fcuda_ink2p_expert_q8(const int8_t *W, const float *scales, const int *offsets, const int *order,
+    const int *tiles, const int *ntiles, int maxTiles, const float *X, int xDiv, int xStride, float *Y,
+    int rows, int in, const float *escale);
 /* fcuda_ink2p_expert_iq_v2 with caller-owned device scratch of at least
  * fcuda_ink2p_expert_iq_v2_scratch_bytes(maxTiles, in) bytes, so it never allocates. */
 size_t fcuda_ink2p_expert_iq_v2_scratch_bytes(int maxTiles, int in);

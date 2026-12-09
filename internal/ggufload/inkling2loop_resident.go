@@ -1193,14 +1193,18 @@ func newInkling2ResidentRingForLookup(m *Inkling2LoopModel, be compute.Backend, 
 		return nil, err
 	}
 
+	unindexedUnviewed := false
 	for i := range s.layers {
 		for _, e := range []ink2Experts{s.layers[i].gateUp, s.layers[i].down} {
 			if !inkling2IndexedExpert(e.stack.Dtype) {
 				s.hostRouting = true
+				if e.demandPaged || len(e.views) == 0 {
+					unindexedUnviewed = true
+				}
 			}
 		}
 	}
-	if s.hostRouting {
+	if unindexedUnviewed {
 		s.batched = false
 	}
 	if ctx != 0 {
@@ -1234,7 +1238,7 @@ func newInkling2ResidentRingForLookup(m *Inkling2LoopModel, be compute.Backend, 
 	}
 	if ctx == inkling2ResidentCtxAuto {
 		autoChunk := 0
-		if s.batched && !s.hostRouting {
+		if s.batched {
 			autoChunk = max(s.chunkMax, inkling2PrefillChunkBase)
 		}
 		fit := func(chunk int) int {
@@ -1258,7 +1262,7 @@ func newInkling2ResidentRingForLookup(m *Inkling2LoopModel, be compute.Backend, 
 	channels := 2*kvDim + 2*hp.Hidden
 	// a ring is addressed by its capacity, so it cannot be widened once the session
 	// holds positions: the wide chunk is decided, admitted and allocated here
-	wide := s.chunkMax > inkling2PrefillChunkBase && ctx > 0 && s.batched && !s.hostRouting
+	wide := s.chunkMax > inkling2PrefillChunkBase && ctx > 0 && s.batched
 	if wide && s.err != nil {
 		s.close()
 		return nil, s.err
@@ -1275,7 +1279,7 @@ func newInkling2ResidentRingForLookup(m *Inkling2LoopModel, be compute.Backend, 
 	kvBytes := int64(0)
 	if ctx > 0 {
 		prefillChunk := 0
-		if s.batched && !s.hostRouting {
+		if s.batched {
 			prefillChunk = s.chunkMax
 		}
 		other := inkling2ResidentOtherBytes(hp, arenaFloats, prefillChunk, s.maxPadK())
@@ -1340,7 +1344,6 @@ func newInkling2ResidentRingForLookup(m *Inkling2LoopModel, be compute.Backend, 
 	if len(s.layerPools) > 0 {
 		s.graph = false
 	}
-	s.batched = s.batched && !s.hostRouting
 	s.enablePipe(ctx)
 	s.makeResident(0, nil)
 	if s.err != nil {
@@ -1393,7 +1396,8 @@ func (s *inkling2Resident) packCtrl(c *ink2Ctrl, n int) {
 
 func inkling2IndexedExpert(dt compute.Dtype) bool {
 	switch dt {
-	case compute.NVFP4, compute.IQ2_XS, compute.IQ2_S, compute.IQ3_XXS, compute.IQ3_S, compute.IQ4_NL, compute.IQ4_XS, compute.Q3_K,
+	case compute.NVFP4, compute.IQ2_XS, compute.IQ2_S, compute.IQ3_XXS, compute.IQ3_S, compute.IQ4_NL, compute.IQ4_XS,
+		compute.Q2_K, compute.Q3_K, compute.Q4_K, compute.Q5_K, compute.Q6_K, compute.Q8_0,
 		compute.IQ2_XXS, compute.IQ1_M:
 		return true
 	}

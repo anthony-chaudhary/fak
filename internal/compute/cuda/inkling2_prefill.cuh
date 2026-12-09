@@ -870,6 +870,86 @@ static __device__ __forceinline__ void ink2p_iq_decode(const unsigned char *blk,
     o1 = e0 + 4;
     return;
   }
+  if (FMT == INK2_Q4K) {
+    const int j = lane >> 3, l0 = (lane & 7) * 4;
+    const float d = __half2float(*(const __half *)blk);
+    const float dm = __half2float(*(const __half *)(blk + 2));
+    unsigned char sc0, mn0, sc1, mn1;
+    getScaleMinK4_dev(2 * j, blk + 4, &sc0, &mn0);
+    getScaleMinK4_dev(2 * j + 1, blk + 4, &sc1, &mn1);
+    const float d1 = d * (float)sc0, m1 = dm * (float)mn0;
+    const float d2 = d * (float)sc1, m2 = dm * (float)mn1;
+    const unsigned char *q4 = blk + 16 + 32 * j + l0;
+#pragma unroll
+    for (int tt = 0; tt < 4; ++tt) {
+      w[tt] = d1 * (float)(q4[tt] & 0x0f) - m1;
+      w[4 + tt] = d2 * (float)(q4[tt] >> 4) - m2;
+    }
+    o0 = 64 * j + l0;
+    o1 = o0 + 32;
+    return;
+  }
+  if (FMT == INK2_Q5K) {
+    const int j = lane >> 3, l0 = (lane & 7) * 4;
+    const unsigned char u1 = (unsigned char)(1u << (2 * j));
+    const unsigned char u2 = (unsigned char)(1u << (2 * j + 1));
+    const float d = __half2float(*(const __half *)blk);
+    const float dm = __half2float(*(const __half *)(blk + 2));
+    unsigned char sc0, mn0, sc1, mn1;
+    getScaleMinK4_dev(2 * j, blk + 4, &sc0, &mn0);
+    getScaleMinK4_dev(2 * j + 1, blk + 4, &sc1, &mn1);
+    const float d1 = d * (float)sc0, m1 = dm * (float)mn0;
+    const float d2 = d * (float)sc1, m2 = dm * (float)mn1;
+    const unsigned char *qh4 = blk + 16 + l0;
+    const unsigned char *ql4 = blk + 48 + 32 * j + l0;
+#pragma unroll
+    for (int tt = 0; tt < 4; ++tt) {
+      const int qlo = (int)(ql4[tt] & 0x0f) + ((qh4[tt] & u1) ? 16 : 0);
+      const int qhi = (int)(ql4[tt] >> 4) + ((qh4[tt] & u2) ? 16 : 0);
+      w[tt] = d1 * (float)qlo - m1;
+      w[4 + tt] = d2 * (float)qhi - m2;
+    }
+    o0 = 64 * j + l0;
+    o1 = o0 + 32;
+    return;
+  }
+  if (FMT == INK2_Q6K) {
+    const int h = lane >> 4, p = (lane >> 3) & 1, il = lane & 7, l0 = 4 * il, is = il >> 2;
+    const int sh0 = 2 * p, sh1 = 4 + 2 * p;
+    const unsigned char *ql4 = blk + 64 * h + 32 * p + l0;
+    const unsigned char *qh4 = blk + 128 + 32 * h + l0;
+    const signed char *sc = (const signed char *)(blk + 192 + 8 * h);
+    const float d = __half2float(*(const __half *)(blk + 208));
+    const float s0 = d * (float)sc[is + 2 * p];
+    const float s1 = d * (float)sc[is + 4 + 2 * p];
+#pragma unroll
+    for (int tt = 0; tt < 4; ++tt) {
+      const int qlo = (int)((ql4[tt] & 0x0f) | (((qh4[tt] >> sh0) & 3) << 4)) - 32;
+      const int qhi = (int)((ql4[tt] >> 4) | (((qh4[tt] >> sh1) & 3) << 4)) - 32;
+      w[tt] = s0 * (float)qlo;
+      w[4 + tt] = s1 * (float)qhi;
+    }
+    o0 = 128 * h + 32 * p + l0;
+    o1 = o0 + 64;
+    return;
+  }
+  if (FMT == INK2_Q2K) {
+    const int e0 = lane * 8, h = e0 >> 7, j = (e0 & 127) >> 5, sub = (e0 & 31) >> 4, l0 = e0 & 15;
+    const unsigned char sc = blk[8 * h + 2 * j + sub];
+    const float d = __half2float(*(const __half *)(blk + 80));
+    const float dm = __half2float(*(const __half *)(blk + 82));
+    const float dl = d * (float)(sc & 0x0f);
+    const float ml = dm * (float)(sc >> 4);
+    const unsigned char *qs = blk + 16 + 32 * h + sub * 16 + l0;
+    const int sh = 2 * j;
+#pragma unroll
+    for (int tt = 0; tt < 8; ++tt) {
+      w[tt] = dl * (float)((qs[tt] >> sh) & 3) - ml;
+    }
+    o0 = e0;
+    o1 = e0 + 4;
+    return;
+  }
   if (FMT == INK2_IQ4NL || FMT == INK2_IQ4XS) {
     // IQ4_NL: 18-byte blocks (f16 d + 16 nibble bytes), 32 values each. IQ4_XS: one 136-byte
     // super-block (f16 d, u16 scales_h, scales_l[4], 128 nibble bytes); the 32-value block ib
@@ -1023,6 +1103,72 @@ __global__ void __launch_bounds__(INK2P_IQ_THREADS) k_ink2p_expert_iq(const unsi
           part = fmaf(w[r][6], b.z, part);
           part = fmaf(w[r][7], b.w, part);
           sum[r][p] = part;
+        }
+      }
+    }
+#pragma unroll
+    for (int r = 0; r < INK2P_IQ_RPW; ++r) {
+#pragma unroll
+      for (int p = 0; p < INK2P_IQ_HALF; ++p) {
+        if (p >= nh) break;
+        float v = sum[r][p];
+        for (int d = 16; d > 0; d >>= 1) v += __shfl_down_sync(0xffffffff, v, d);
+        const int o = o0 + r;
+        if (lane == 0 && o < rows) Y[(size_t)pairs[h0 + p] * rows + o] = escale ? __fmul_rn(v, es) : v;
+      }
+    }
+  }
+}
+
+__global__ void __launch_bounds__(INK2P_IQ_THREADS) k_ink2p_expert_q8(const signed char *W, const float *scales,
+                                                                      const int *offsets, const int *order,
+                                                                      const int *tiles, const int *ntiles,
+                                                                      const float *X, int xDiv, int xStride, float *Y,
+                                                                      int rows, int in, const float *escale) {
+  __shared__ __align__(16) float xs[INK2P_IQ_HALF][256];
+  __shared__ int pairs[INK2P_NV_PAIRS];
+  if ((int)blockIdx.y >= ntiles[0]) return;
+  const int e = tiles[2 * blockIdx.y], start = tiles[2 * blockIdx.y + 1];
+  const int np = min(INK2P_NV_PAIRS, offsets[e + 1] - start);
+  if (threadIdx.x < INK2P_NV_PAIRS) pairs[threadIdx.x] = threadIdx.x < np ? order[start + threadIdx.x] : -1;
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int o0 = (blockIdx.x * (blockDim.x >> 5) + warp) * INK2P_IQ_RPW;
+  const size_t ebase = (size_t)e * rows;
+  const int nblk = in >> 5;
+  const float es = escale ? escale[e] : 1.f;
+  for (int h0 = 0; h0 < np; h0 += INK2P_IQ_HALF) {
+    const int nh = min(INK2P_IQ_HALF, np - h0);
+    float sum[INK2P_IQ_RPW][INK2P_IQ_HALF];
+#pragma unroll
+    for (int r = 0; r < INK2P_IQ_RPW; ++r)
+#pragma unroll
+      for (int p = 0; p < INK2P_IQ_HALF; ++p) sum[r][p] = 0.f;
+    for (int k0 = 0; k0 < in; k0 += 256) {
+      const int chunk = min(256, in - k0);
+      const int nb = chunk >> 5;
+      __syncthreads();
+      for (int idx = threadIdx.x; idx < nh * chunk; idx += blockDim.x) {
+        const int p = idx / chunk, i = idx - p * chunk;
+        xs[p][i] = X[(size_t)(pairs[h0 + p] / xDiv) * xStride + k0 + i];
+      }
+      __syncthreads();
+      for (int sb = 0; sb < nb; ++sb) {
+        const int b = (k0 >> 5) + sb;
+        float w[INK2P_IQ_RPW];
+#pragma unroll
+        for (int r = 0; r < INK2P_IQ_RPW; ++r) {
+          const int o = min(o0 + r, rows - 1);
+          const size_t row = ebase + (size_t)o;
+          w[r] = scales[row * (size_t)nblk + b] * (float)W[row * (size_t)in + (size_t)b * 32 + lane];
+        }
+#pragma unroll
+        for (int p = 0; p < INK2P_IQ_HALF; ++p) {
+          if (p >= nh) break;
+          const float xv = xs[p][sb * 32 + lane];
+#pragma unroll
+          for (int r = 0; r < INK2P_IQ_RPW; ++r) {
+            sum[r][p] = fmaf(w[r], xv, sum[r][p]);
+          }
         }
       }
     }
@@ -1552,8 +1698,23 @@ extern "C" int fcuda_ink2p_expert_iq(int fmt, const uint8_t *W, const int *offse
   case INK2_Q3K: INK2P_IQ_LAUNCH(INK2_Q3K); break;
   case INK2_IQ2XXS: INK2P_IQ_LAUNCH(INK2_IQ2XXS); break;
   case INK2_IQ1M: INK2P_IQ_LAUNCH(INK2_IQ1M); break;
+  case INK2_Q4K: INK2P_IQ_LAUNCH(INK2_Q4K); break;
+  case INK2_Q5K: INK2P_IQ_LAUNCH(INK2_Q5K); break;
+  case INK2_Q6K: INK2P_IQ_LAUNCH(INK2_Q6K); break;
+  case INK2_Q2K: INK2P_IQ_LAUNCH(INK2_Q2K); break;
   default: return (int)cudaErrorInvalidValue;
   }
 #undef INK2P_IQ_LAUNCH
+  return ink2_last_error();
+}
+
+extern "C" int fcuda_ink2p_expert_q8(const int8_t *W, const float *scales, const int *offsets, const int *order,
+                                     const int *tiles, const int *ntiles, int maxTiles, const float *X, int xDiv,
+                                     int xStride, float *Y, int rows, int in, const float *escale) {
+  if (!W || !scales || (in & 31) != 0) return (int)cudaErrorInvalidValue;
+  const int rowsPerBlock = (INK2P_IQ_THREADS / 32) * INK2P_IQ_RPW;
+  const dim3 grid((rows + rowsPerBlock - 1) / rowsPerBlock, maxTiles);
+  FCUDA_TS("k_ink2p_expert_q8", grid, k_ink2p_expert_q8<<<grid, INK2P_IQ_THREADS, 0, g_stream>>>(
+      (const signed char *)W, scales, offsets, order, tiles, ntiles, X, xDiv, xStride, Y, rows, in, escale));
   return ink2_last_error();
 }

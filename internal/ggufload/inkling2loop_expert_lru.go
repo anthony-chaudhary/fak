@@ -634,12 +634,7 @@ func (s *inkling2DeviceSet) bindExpertLRUStack(
 
 	slotShape := []int{slotsPerLayer * q.rows, padK}
 	zeroRaw := make([]byte, slotsPerLayer*expertBytes)
-	var slotHost compute.Tensor
-	if q.typ == TensorQ3_K {
-		slotHost = compute.NewQ3K(s.be, slotShape, zeroRaw)
-	} else {
-		slotHost = compute.NewRawIQ(s.be, source.Dtype, slotShape, zeroRaw)
-	}
+	slotHost := emptyQuantExpertSlotTensor(s.be, q.typ, source.Dtype, slotShape, zeroRaw)
 	vramPool := s.be.Upload(slotHost, source.Dtype)
 	s.keep(vramPool)
 

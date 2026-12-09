@@ -18,14 +18,19 @@ func TestInkling2SlotLayerMapsLoopPassesToCoreLayers(t *testing.T) {
 }
 
 func TestInkling2IndexedExpertCoversCheckpointExpertTypes(t *testing.T) {
-	for _, dt := range []compute.Dtype{compute.NVFP4, compute.IQ2_XS, compute.IQ2_S, compute.IQ3_XXS, compute.IQ3_S, compute.IQ4_NL, compute.Q3_K,
-		compute.IQ2_XXS, compute.IQ1_M} {
+	for _, dt := range []compute.Dtype{
+		compute.NVFP4, compute.IQ2_XS, compute.IQ2_S, compute.IQ3_XXS, compute.IQ3_S,
+		compute.IQ4_NL, compute.IQ4_XS, compute.Q2_K, compute.Q3_K, compute.Q4_K,
+		compute.Q5_K, compute.Q6_K, compute.Q8_0, compute.IQ2_XXS, compute.IQ1_M,
+	} {
 		if !inkling2IndexedExpert(dt) {
 			t.Errorf("%s has no indexed expert kernel", dt)
 		}
 	}
-	if inkling2IndexedExpert(compute.Q8_0) {
-		t.Error("Q8_0 experts must take the host-routed fallback")
+	for _, dt := range []compute.Dtype{compute.F32, compute.Q2_0} {
+		if inkling2IndexedExpert(dt) {
+			t.Errorf("%s experts must take the host-routed fallback", dt)
+		}
 	}
 }
 
