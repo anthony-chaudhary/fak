@@ -168,6 +168,36 @@ var hotReloadCatalog = [cudaHRSlotCount]HotReloadSlotSpec{
 		DefaultParityTol: 1e-4,
 		WitnessScope:     "decode_step",
 	},
+	{
+		SlotID:           cudaHRSlotQ4KMMQPrefill,
+		Op:               cudaHROpNames[cudaHRSlotQ4KMMQPrefill],
+		DefaultSymbol:    defaultCUDAHotReloadSymbol(cudaHROpNames[cudaHRSlotQ4KMMQPrefill]),
+		ABISignature:     "void(const unsigned char*, const float*, float*, int, int, int)",
+		ModelFamilies:    []string{"dense", "qwen", "llama"},
+		Backends:         []string{"cuda"},
+		DefaultParityTol: 1e-4,
+		WitnessScope:     "prefill",
+	},
+	{
+		SlotID:           cudaHRSlotCascadeAttend,
+		Op:               cudaHROpNames[cudaHRSlotCascadeAttend],
+		DefaultSymbol:    defaultCUDAHotReloadSymbol(cudaHROpNames[cudaHRSlotCascadeAttend]),
+		ABISignature:     "void(const float*, const float*, const float*, const float*, const float*, const float*, const float*, const float*, float*, const float*, int, int, int, int, int, int, int, int, int, float, int, int, long long, long long, long long, long long, long long, long long, long long)",
+		ModelFamilies:    []string{"inkling2"},
+		Backends:         []string{"cuda"},
+		DefaultParityTol: 1e-4,
+		WitnessScope:     "attention",
+	},
+	{
+		SlotID:           cudaHRSlotQ80MMQPrefill,
+		Op:               cudaHROpNames[cudaHRSlotQ80MMQPrefill],
+		DefaultSymbol:    defaultCUDAHotReloadSymbol(cudaHROpNames[cudaHRSlotQ80MMQPrefill]),
+		ABISignature:     "void(const signed char*, const float*, const float*, float*, int, int, int, int)",
+		ModelFamilies:    []string{"dense", "qwen", "llama"},
+		Backends:         []string{"cuda"},
+		DefaultParityTol: 1e-4,
+		WitnessScope:     "prefill",
+	},
 }
 
 func cloneSlotSpec(s HotReloadSlotSpec) HotReloadSlotSpec {

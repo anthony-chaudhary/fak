@@ -2230,6 +2230,13 @@ extern "C" int fcuda_ink2_attend_cascade_seq(const float *q, const float *r, con
   if (headDim < 1 || headDim > 256 || relLen > 64 || kvHeads < 1 || heads < 1 || prefCap < 1 || sufCap < 1 ||
       C < 1 || C > 65535)
     return (int)cudaErrorInvalidValue;
+  const Ink2Seq sq = ink2_seq_strides(st);
+  if (fcuda_hotreload_try_cascade_attend(
+          q, r, sinks, relBias, prefKC, prefVC, sufKC, sufVC, out, meta,
+          heads, kvHeads, headDim, relLen, extent, window, prefLen, prefCap, sufCap,
+          scale, kvHalf, C, sq.q, sq.r, sq.sinks, sq.kc, sq.vc, sq.out, sq.meta)) {
+    return ink2_last_error();
+  }
   const int nSplits = (prefLen >= 512) ? INK2_CASCADE_SPLITS : 1;
   const size_t needElems = (size_t)C * heads * nSplits;
   if (needElems > g_cascade_part_cap) {
@@ -2244,7 +2251,6 @@ extern "C" int fcuda_ink2_attend_cascade_seq(const float *q, const float *r, con
     if (e != cudaSuccess) return (int)e;
     g_cascade_part_cap = needElems;
   }
-  const Ink2Seq sq = ink2_seq_strides(st);
   const dim3 blocks(heads, (C + INK2_CASCADE_BQ - 1) / INK2_CASCADE_BQ, nSplits);
   if (kvHalf) {
     FCUDA_TS("k_ink2_attend_cascade_split", blocks, k_ink2_attend_cascade_split<__half><<<blocks, INK2_CASCADE_WARPS * 32, 0, g_stream>>>(

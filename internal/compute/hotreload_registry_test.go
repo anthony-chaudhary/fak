@@ -49,9 +49,19 @@ func TestHotReloadSlotsForFamily(t *testing.T) {
 	for _, s := range ink2 {
 		ops = append(ops, s.Op)
 	}
-	for _, want := range []string{"rmsnorm", "add", "q8_0_gemv", "routed_expert_gemv"} {
+	for _, want := range []string{"rmsnorm", "add", "q8_0_gemv", "routed_expert_gemv", "cascade_attend"} {
 		if !slices.Contains(ops, want) {
 			t.Fatalf("inkling2 family missing %q in %v", want, ops)
+		}
+	}
+	dense := HotReloadSlotsForFamily("dense")
+	ops = ops[:0]
+	for _, s := range dense {
+		ops = append(ops, s.Op)
+	}
+	for _, want := range []string{"q4k_mmq_prefill", "q8_0_mmq_prefill"} {
+		if !slices.Contains(ops, want) {
+			t.Fatalf("dense family missing %q in %v", want, ops)
 		}
 	}
 	q35 := HotReloadSlotsForFamily("qwen35")
@@ -133,6 +143,40 @@ func TestCUDAHotReloadStatusIncludesRegistryMetadata(t *testing.T) {
 	for i, s := range slots {
 		if len(s.ModelFamilies) == 0 || s.WitnessScope == "" {
 			t.Fatalf("slot %d (%s) missing registry metadata: %+v", i, s.Op, s)
+		}
+	}
+}
+
+func TestHotReloadPrefillAndCascadeSlotsAndSM120Arch(t *testing.T) {
+	if got := nvrtcArchFlag("sm_120"); got != "--gpu-architecture=compute_120" {
+		t.Fatalf("nvrtcArchFlag(sm_120) = %q, want --gpu-architecture=compute_120", got)
+	}
+	if got := nvrtcArchFlag(" SM_120 "); got != "--gpu-architecture=compute_120" {
+		t.Fatalf("nvrtcArchFlag( SM_120 ) = %q, want --gpu-architecture=compute_120", got)
+	}
+	cases := []struct {
+		op    string
+		slot  int
+		scope string
+	}{
+		{"q4k_mmq_prefill", cudaHRSlotQ4KMMQPrefill, "prefill"},
+		{"cascade_attend", cudaHRSlotCascadeAttend, "attention"},
+		{"q8_0_mmq_prefill", cudaHRSlotQ80MMQPrefill, "prefill"},
+	}
+	for _, tc := range cases {
+		idx, canon, err := parseCUDAHotReloadSlot(tc.op)
+		if err != nil || idx != tc.slot || canon != tc.op {
+			t.Fatalf("parseCUDAHotReloadSlot(%q) = (%d,%q,%v)", tc.op, idx, canon, err)
+		}
+		spec, ok := hotReloadSlotSpec(tc.slot)
+		if !ok {
+			t.Fatalf("hotReloadSlotSpec(%d) not found", tc.slot)
+		}
+		if spec.Op != tc.op || spec.DefaultSymbol != "k_"+tc.op || spec.WitnessScope != tc.scope {
+			t.Fatalf("unexpected spec for %s: %+v", tc.op, spec)
+		}
+		if spec.ABISignature == "" || !slices.Contains(spec.Backends, "cuda") {
+			t.Fatalf("incomplete ABI/backend for %s: %+v", tc.op, spec)
 		}
 	}
 }

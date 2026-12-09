@@ -104,7 +104,10 @@ const (
 	cudaHRSlotQ4KMMVQ          = 12
 	cudaHRSlotQ6KLMHead        = 13
 	cudaHRSlotGDNSSMDecode     = 14
-	cudaHRSlotCount            = 15
+	cudaHRSlotQ4KMMQPrefill    = 15
+	cudaHRSlotCascadeAttend    = 16
+	cudaHRSlotQ80MMQPrefill    = 17
+	cudaHRSlotCount            = 18
 )
 
 var cudaHRSlotActiveMask atomic.Uint32
@@ -151,6 +154,9 @@ var cudaHROpNames = [cudaHRSlotCount]string{
 	"q4k_mmvq",
 	"q6k_lm_head",
 	"gdn_ssm_decode",
+	"q4k_mmq_prefill",
+	"cascade_attend",
+	"q8_0_mmq_prefill",
 }
 
 func parseCUDAHotReloadSlot(op string) (int, string, error) {
@@ -185,8 +191,14 @@ func parseCUDAHotReloadSlot(op string) (int, string, error) {
 		return cudaHRSlotQ6KLMHead, "q6k_lm_head", nil
 	case "gdn_ssm_decode":
 		return cudaHRSlotGDNSSMDecode, "gdn_ssm_decode", nil
+	case "q4k_mmq_prefill":
+		return cudaHRSlotQ4KMMQPrefill, "q4k_mmq_prefill", nil
+	case "cascade_attend":
+		return cudaHRSlotCascadeAttend, "cascade_attend", nil
+	case "q8_0_mmq_prefill":
+		return cudaHRSlotQ80MMQPrefill, "q8_0_mmq_prefill", nil
 	default:
-		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, flash_attention, gdn_decode, routed_expert_gemv, qknorm_rope_cache, ple_hash, q4k_mmvq, q6k_lm_head, or gdn_ssm_decode)", op)
+		return -1, "", fmt.Errorf("unsupported hot-reload op %q (use rmsnorm, swiglu, add, argmax, q4k_gemv, q8_0_gemv, rope, flash_attention, gdn_decode, routed_expert_gemv, qknorm_rope_cache, ple_hash, q4k_mmvq, q6k_lm_head, gdn_ssm_decode, q4k_mmq_prefill, cascade_attend, or q8_0_mmq_prefill)", op)
 	}
 }
 

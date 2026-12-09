@@ -643,6 +643,84 @@ static inline int fcuda_hotreload_try_gdn_ssm_decode(
   return 1;
 }
 
+static inline int fcuda_hotreload_try_q4k_mmq_prefill(
+    const unsigned char *Q4K, const float *X, float *Y, int out, int in, int P) {
+  if (__builtin_expect((g_hr_active_mask & (1u << FCUDA_HR_Q4K_MMQ_PREFILL)) == 0, 1)) return 0;
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_Q4K_MMQ_PREFILL];
+  if (!s->fn || !Q4K || !X || !Y || out <= 0 || in <= 0 || P <= 1 || P > 65535) return 0;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : 256u;
+  unsigned int warps = bdim >= 32u ? (bdim / 32u) : 1u;
+  unsigned int grid_x = ((unsigned int)out + warps - 1u) / warps;
+  void *params[] = {(void *)&Q4K, (void *)&X, (void *)&Y, &out, &in, &P};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, grid_x, (unsigned int)P, 1, bdim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    g_hr_launch_errors[FCUDA_HR_Q4K_MMQ_PREFILL]++;
+    if (!g_capture_open) {
+      fprintf(stderr, "fak-cuda: hotreload q4k_mmq_prefill launch failed (%d)\n", rc);
+    }
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_cascade_attend(
+    const float *q, const float *r, const float *sinks, const float *relBias,
+    const float *prefKC, const float *prefVC, const float *sufKC, const float *sufVC,
+    float *out, const float *meta, int heads, int kvHeads, int headDim, int relLen,
+    int extent, int window, int prefLen, int prefCap, int sufCap, float scale,
+    int kvHalf, int C, long long qStride, long long rStride, long long sinksStride,
+    long long kcStride, long long vcStride, long long outStride, long long metaStride) {
+  if (__builtin_expect((g_hr_active_mask & (1u << FCUDA_HR_CASCADE_ATTEND)) == 0, 1)) return 0;
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_CASCADE_ATTEND];
+  if (!s->fn || !q || !prefKC || !prefVC || !sufKC || !sufVC || !out || !meta ||
+      heads <= 0 || kvHeads <= 0 || headDim <= 0 || C <= 0 || C > 65535) return 0;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : 256u;
+  void *params[] = {(void *)&q, (void *)&r, (void *)&sinks, (void *)&relBias,
+                    (void *)&prefKC, (void *)&prefVC, (void *)&sufKC, (void *)&sufVC,
+                    (void *)&out, (void *)&meta, &heads, &kvHeads, &headDim, &relLen,
+                    &extent, &window, &prefLen, &prefCap, &sufCap, &scale, &kvHalf, &C,
+                    &qStride, &rStride, &sinksStride, &kcStride, &vcStride, &outStride, &metaStride};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, (unsigned int)heads, (unsigned int)C, 1, bdim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    g_hr_launch_errors[FCUDA_HR_CASCADE_ATTEND]++;
+    if (!g_capture_open) {
+      fprintf(stderr, "fak-cuda: hotreload cascade_attend launch failed (%d)\n", rc);
+    }
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
+static inline int fcuda_hotreload_try_q8_0_mmq_prefill(
+    const signed char *W, const float *Wscale, const float *X,
+    float *Y, int out, int in, int P, int block) {
+  if (__builtin_expect((g_hr_active_mask & (1u << FCUDA_HR_Q8_0_MMQ_PREFILL)) == 0, 1)) return 0;
+  fcuda_hr_slot *s = &g_hr_slots[FCUDA_HR_Q8_0_MMQ_PREFILL];
+  if (!s->fn || !W || !Wscale || !X || !Y || out <= 0 || in <= 0 || P <= 1 || P > 65535 || block <= 0) return 0;
+  unsigned int bdim = s->block_dim > 0 ? (unsigned int)s->block_dim : 256u;
+  unsigned int warps = bdim >= 32u ? (bdim / 32u) : 1u;
+  unsigned int grid_x = ((unsigned int)out + warps - 1u) / warps;
+  void *params[] = {(void *)&W, (void *)&Wscale, (void *)&X, (void *)&Y, &out, &in, &P, &block};
+  fcuda_hr_result_t rc = g_hr_api.launch_kernel(
+      s->fn, grid_x, (unsigned int)P, 1, bdim, 1, 1,
+      (unsigned int)s->shared_mem_bytes, (void *)g_stream, params, nullptr);
+  if (rc != 0) {
+    g_hr_launch_errors[FCUDA_HR_Q8_0_MMQ_PREFILL]++;
+    if (!g_capture_open) {
+      fprintf(stderr, "fak-cuda: hotreload q8_0_mmq_prefill launch failed (%d)\n", rc);
+    }
+    return 0;
+  }
+  s->launches++;
+  return 1;
+}
+
 #else
 
 extern "C" int fcuda_hotreload_available(void) { return 0; }
@@ -674,6 +752,9 @@ extern "C" int fcuda_hotreload_try_ple_hash(const int64_t *, const int64_t *, co
 static inline int fcuda_hotreload_try_q4k_mmvq(const void *, const void *, float *, int, int) { return 0; }
 static inline int fcuda_hotreload_try_q6k_lm_head(const unsigned char *, const float *, float *, int, int, int) { return 0; }
 static inline int fcuda_hotreload_try_gdn_ssm_decode(const float *, const float *, const float *, const float *, const float *, const float *, const float *, const float *, const float *, float *, float *, int, int, int, int, float) { return 0; }
+static inline int fcuda_hotreload_try_q4k_mmq_prefill(const unsigned char *, const float *, float *, int, int, int) { return 0; }
+static inline int fcuda_hotreload_try_cascade_attend(const float *, const float *, const float *, const float *, const float *, const float *, const float *, const float *, float *, const float *, int, int, int, int, int, int, int, int, int, float, int, int, long long, long long, long long, long long, long long, long long, long long) { return 0; }
+static inline int fcuda_hotreload_try_q8_0_mmq_prefill(const signed char *, const float *, const float *, float *, int, int, int, int) { return 0; }
 
 #endif
 #endif

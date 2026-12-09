@@ -424,6 +424,10 @@ extern "C" int fcuda_q8_matmul_rows_f32(const int8_t *dCodes, const float *dScal
 }
 extern "C" int fcuda_q8_matmul_f32(const int8_t *dCodes, const float *dScales, const float *dX,
                                    float *dY, int out, int in, int P, int block) {
+  if (P > 1 && fcuda_hotreload_try_q8_0_mmq_prefill(
+      (const signed char *)dCodes, dScales, dX, dY, out, in, P, block)) {
+    return 0;
+  }
 #ifdef FAK_CUDA_Q8_MMQ_PREFILL
   // Qualification only: never touches the BitExact rows entry point.
   const char *prefill_arm = getenv("FAK_CUDA_Q8_PREFILL");
@@ -765,6 +769,9 @@ static int fcuda_q4k_fp8lt_matmul(const uint8_t *, const float *, float *, int, 
 
 extern "C" int fcuda_q4k_matmul_f32(const uint8_t *dQ4K, const float *dX, float *dY,
                                     int out, int in, int P) {
+  if (P > 1 && fcuda_hotreload_try_q4k_mmq_prefill((const unsigned char *)dQ4K, dX, dY, out, in, P)) {
+    return 0;
+  }
   if (P >= 128) {
     if (g_q4k_prefill_arm == 1) return fcuda_q4k_mmq_matmul(dQ4K, dX, dY, out, in, P);
     if (g_q4k_prefill_arm == 2) return fcuda_q4k_fp8lt_matmul(dQ4K, dX, dY, out, in, P);

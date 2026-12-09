@@ -1287,7 +1287,10 @@ enum {
   FCUDA_HR_Q4K_MMVQ = 12,
   FCUDA_HR_Q6K_LM_HEAD = 13,
   FCUDA_HR_GDN_SSM_DECODE = 14,
-  FCUDA_HR_SLOT_COUNT = 15
+  FCUDA_HR_Q4K_MMQ_PREFILL = 15,
+  FCUDA_HR_CASCADE_ATTEND = 16,
+  FCUDA_HR_Q8_0_MMQ_PREFILL = 17,
+  FCUDA_HR_SLOT_COUNT = 18
 };
 uint32_t fcuda_hotreload_active_mask(void);
 uint64_t fcuda_hotreload_graph_generation(void);
