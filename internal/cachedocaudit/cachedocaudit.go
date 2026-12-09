@@ -626,11 +626,25 @@ func AuditManifest(root string, m *Manifest, today time.Time) ([]Finding, []Find
 	return fails, warns
 }
 
+var (
+	cachedocauditExecutable = os.Executable
+	cachedocauditLookPath   = exec.LookPath
+)
+
+func isFakProgram(program string) bool {
+	base := strings.ToLower(filepath.Base(program))
+	base = strings.TrimSuffix(base, ".exe")
+	return base == "fak"
+}
+
 func findFakBin(root string) string {
-	if bin, err := exec.LookPath("fak"); err == nil {
+	if exe, err := cachedocauditExecutable(); err == nil && isFakProgram(exe) {
+		return exe
+	}
+	if bin, err := cachedocauditLookPath("fak"); err == nil {
 		return bin
 	}
-	if bin, err := exec.LookPath("fak.exe"); err == nil {
+	if bin, err := cachedocauditLookPath("fak.exe"); err == nil {
 		return bin
 	}
 	if root != "" {
