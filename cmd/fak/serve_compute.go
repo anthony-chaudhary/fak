@@ -141,7 +141,7 @@ func (rt *serveRuntime) resolveComputeWithEnv(sf *serveFlags, getenv func(string
 	}
 	// graphEnabled is consulted per token at GraphBegin, so this post-init flip
 	// activates the wired HAL capture/replay path. No-op on a non-cuda build.
-	if _, autoGraph := serveCUDABlackwellAutoGraph(getenv, chatBackend); *sf.cudaGraph || autoGraph {
+	if _, autoGraph := serveCUDABlackwellAutoGraph(sf.isExplicitFlag("cuda-graph"), *sf.cudaGraph, getenv, chatBackend); *sf.cudaGraph || autoGraph {
 		compute.EnableCUDAGraph()
 	}
 	rt.chatBackend, rt.useMetal, rt.ep = chatBackend, useMetal, ep
@@ -443,7 +443,7 @@ func (rt *serveRuntime) resolveNativeContext(sf *serveFlags, ranks int) error {
 	if err := validateServeMaxTotalTokens(sf, *sf.nativeAdmissionTokenBudget); err != nil {
 		return err
 	}
-	if capacity, msg, on := serveCUDAGraphKV(*sf.cudaGraph, os.Getenv, rt.chatBackend, graphCfg, resolution.ResolvedTokens); on {
+	if capacity, msg, on := serveCUDAGraphKVWithExplicit(sf.isExplicitFlag("cuda-graph"), *sf.cudaGraph, os.Getenv, rt.chatBackend, graphCfg, resolution.ResolvedTokens); on {
 		compute.SetCUDAGraphKVCapacity(capacity)
 		rt.addStartupMessage(newServeStartupMessage("serve", "cuda-graph", "info", msg))
 	}

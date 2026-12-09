@@ -7,7 +7,10 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/model"
 )
 
-func serveCUDABlackwellAutoGraph(getenv func(string) string, be compute.Backend) (string, bool) {
+func serveCUDABlackwellAutoGraph(flagExplicit, flagVal bool, getenv func(string) string, be compute.Backend) (string, bool) {
+	if flagExplicit && !flagVal {
+		return "", false
+	}
 	if be == nil || upBackendLabel(be) != "cuda" {
 		return "", false
 	}
@@ -23,18 +26,27 @@ func serveCUDABlackwellAutoGraph(getenv func(string) string, be compute.Backend)
 	return fmt.Sprintf("sm_%d SOTA default", sm), true
 }
 
-// serveCUDAGraphKV sizes graph-replay KV for every enable path and returns the capacity and status message.
-func serveCUDAGraphKV(flag bool, getenv func(string) string, be compute.Backend, cfg *model.Config, resolved int) (capacity int, msg string, requested bool) {
-	envOn := getenv("FAK_CUDA_GRAPH") == "1"
-	autoSource, autoOn := serveCUDABlackwellAutoGraph(getenv, be)
-	if !flag && !envOn && !autoOn {
-		return 0, "", false
+func serveCUDAGraphEnabled(flagExplicit, flagVal bool, getenv func(string) string, be compute.Backend) (string, bool) {
+	if flagExplicit && !flagVal {
+		return "", false
 	}
-	source := autoSource
-	if flag {
-		source = "--cuda-graph"
-	} else if envOn {
-		source = "FAK_CUDA_GRAPH=1"
+	if flagVal {
+		return "--cuda-graph", true
+	}
+	if getenv != nil && getenv("FAK_CUDA_GRAPH") == "1" {
+		return "FAK_CUDA_GRAPH=1", true
+	}
+	return serveCUDABlackwellAutoGraph(flagExplicit, flagVal, getenv, be)
+}
+
+func serveCUDAGraphKV(flag bool, getenv func(string) string, be compute.Backend, cfg *model.Config, resolved int) (capacity int, msg string, requested bool) {
+	return serveCUDAGraphKVWithExplicit(false, flag, getenv, be, cfg, resolved)
+}
+
+func serveCUDAGraphKVWithExplicit(flagExplicit, flag bool, getenv func(string) string, be compute.Backend, cfg *model.Config, resolved int) (capacity int, msg string, requested bool) {
+	source, enabled := serveCUDAGraphEnabled(flagExplicit, flag, getenv, be)
+	if !enabled {
+		return 0, "", false
 	}
 	capacity = max(resolved, compute.GraphKVDefaultPositions)
 	if cfg == nil {

@@ -209,12 +209,57 @@ extern "C" void *fcuda_malloc_tagged(size_t bytes, int cls, int site) {
     }
     cudaError_t _e = fcuda_alloc_status(cudaMalloc(&d, bytes));
     if (_e != cudaSuccess) {
-      // Report the TRUE reason instead of letting CK swallow it and the Go caller panic with no
-      // cause: an out-of-memory says "out of memory", a context poisoned by a prior asynchronous
-      // kernel/launch fault says e.g. "an illegal memory access was encountered". Returning nullptr
-      // keeps a genuine OOM loud (dalloc still panics) — this EXPOSES the error, it does not mask it.
-      fprintf(stderr, "fak-cuda: cudaMalloc(%zu bytes) failed: %s\n", bytes, cudaGetErrorString(_e));
-      return nullptr;
+#ifdef CUDART_VERSION
+      const bool oom = (_e == cudaErrorMemoryAllocation);
+#else
+      const bool oom = ((int)_e == 2);
+#endif
+      bool capturing = g_capture_open;
+#ifdef CUDART_VERSION
+      if (!capturing && g_stream) {
+        cudaStreamCaptureStatus cap_st = cudaStreamCaptureStatusNone;
+        if (cudaStreamIsCapturing(g_stream, &cap_st) == cudaSuccess &&
+            cap_st != cudaStreamCaptureStatusNone) {
+          capturing = true;
+        }
+      }
+#endif
+      if (oom && !capturing && g_cuda_cleanup_status == 0 &&
+          !v41_candidates_stream_uncertain() &&
+          (g_pool_graph_deep || g_pool_bytes > g_pool_cap_bytes)) {
+        g_pool_graph_deep = false;
+        size_t released = 0;
+        if (g_pool_bytes > 0) {
+          for (auto pit = g_pool.begin(); pit != g_pool.end(); ) {
+            auto &bucket = pit->second;
+            while (!bucket.empty()) {
+              void *p = bucket.back();
+              cudaError_t status = cudaFree(p);
+              if (status != cudaSuccess) {
+                g_cuda_cleanup_status = (int)status;
+                CK(status);
+                break;
+              }
+              fak_alloc_untrack(p);
+              bucket.pop_back();
+              g_pool_bytes -= pit->first;
+              released += pit->first;
+              ++g_pool_evictions;
+            }
+            if (g_cuda_cleanup_status != 0) break;
+            g_pool_touch.erase(pit->first);
+            pit = g_pool.erase(pit);
+          }
+        }
+        if (g_cuda_cleanup_status == 0 && released > 0) {
+          d = nullptr;
+          _e = fcuda_alloc_status(cudaMalloc(&d, bytes));
+        }
+      }
+      if (_e != cudaSuccess || !d) {
+        fprintf(stderr, "fak-cuda: cudaMalloc(%zu bytes) failed: %s\n", bytes, cudaGetErrorString(_e));
+        return nullptr;
+      }
     }
     fak_alloc_track(d, cls, FAK_ALLOC_DEVICE_LOCAL, site, bytes);
   }
@@ -446,8 +491,57 @@ extern "C" void *fcuda_malloc_panel_tagged(size_t bytes, int cls, int site) {
   } else {
     cudaError_t e = fcuda_alloc_status(cudaMalloc(&d, bytes));
     if (e != cudaSuccess || !d) {
-      fprintf(stderr, "fak-cuda: prompt panel cudaMalloc(%zu bytes) failed: %s\n", bytes, cudaGetErrorString(e));
-      return nullptr;
+#ifdef CUDART_VERSION
+      const bool oom = (e == cudaErrorMemoryAllocation);
+#else
+      const bool oom = ((int)e == 2);
+#endif
+      bool capturing = g_capture_open;
+#ifdef CUDART_VERSION
+      if (!capturing && g_stream) {
+        cudaStreamCaptureStatus cap_st = cudaStreamCaptureStatusNone;
+        if (cudaStreamIsCapturing(g_stream, &cap_st) == cudaSuccess &&
+            cap_st != cudaStreamCaptureStatusNone) {
+          capturing = true;
+        }
+      }
+#endif
+      if (oom && !capturing && g_cuda_cleanup_status == 0 &&
+          !v41_candidates_stream_uncertain() &&
+          (g_pool_graph_deep || g_pool_bytes > g_pool_cap_bytes)) {
+        g_pool_graph_deep = false;
+        size_t released = 0;
+        if (g_pool_bytes > 0) {
+          for (auto pit = g_pool.begin(); pit != g_pool.end(); ) {
+            auto &bucket = pit->second;
+            while (!bucket.empty()) {
+              void *p = bucket.back();
+              cudaError_t status = cudaFree(p);
+              if (status != cudaSuccess) {
+                g_cuda_cleanup_status = (int)status;
+                CK(status);
+                break;
+              }
+              fak_alloc_untrack(p);
+              bucket.pop_back();
+              g_pool_bytes -= pit->first;
+              released += pit->first;
+              ++g_pool_evictions;
+            }
+            if (g_cuda_cleanup_status != 0) break;
+            g_pool_touch.erase(pit->first);
+            pit = g_pool.erase(pit);
+          }
+        }
+        if (g_cuda_cleanup_status == 0 && released > 0) {
+          d = nullptr;
+          e = fcuda_alloc_status(cudaMalloc(&d, bytes));
+        }
+      }
+      if (e != cudaSuccess || !d) {
+        fprintf(stderr, "fak-cuda: prompt panel cudaMalloc(%zu bytes) failed: %s\n", bytes, cudaGetErrorString(e));
+        return nullptr;
+      }
     }
     fak_alloc_track(d, cls, FAK_ALLOC_DEVICE_LOCAL, site, bytes);
   }
@@ -626,6 +720,8 @@ extern "C" void fcuda_trim_pool_large(size_t max_keep_bytes) {
   }
   if (max_keep_bytes > 0) {
     fcuda_pool_trim_to_watermark(g_pool_cap_bytes);
+  } else if (g_cuda_cleanup_status == 0 && g_pool_bytes == 0) {
+    g_pool_graph_deep = false;
   }
 }
 extern "C" int fcuda_trim_pool_large_checked(size_t max_keep_bytes) {

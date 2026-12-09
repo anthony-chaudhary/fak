@@ -220,9 +220,7 @@ func startServeDeferredCUDAGraphWarmup(ctx context.Context, sf *serveFlags, rt *
 		return newServeCUDAGraphWarmup(false, prof)
 	}
 	flagOn := sf.cudaGraph != nil && *sf.cudaGraph
-	envOn := os.Getenv("FAK_CUDA_GRAPH") == "1"
-	_, autoOn := serveCUDABlackwellAutoGraph(os.Getenv, rt.chatBackend)
-	if !flagOn && !envOn && !autoOn {
+	if _, on := serveCUDAGraphEnabled(sf.isExplicitFlag("cuda-graph"), flagOn, os.Getenv, rt.chatBackend); !on {
 		return newServeCUDAGraphWarmup(false, prof)
 	}
 	w := newServeCUDAGraphWarmup(true, prof)
