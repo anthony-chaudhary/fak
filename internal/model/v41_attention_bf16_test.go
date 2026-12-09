@@ -10,120 +10,6 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/compute"
 )
 
-type v41AttentionBF16Recorder struct {
-	*v41DenseTestBackend
-	live                                                  map[compute.Buffer]bool
-	sites                                                 []uint32
-	inputs                                                [][]float32
-	borrowed                                              []float32
-	unavailable                                           bool
-	calls, uploads, reads, frees, closeCalls, cleanupHits int
-	faultAt                                               int
-	foreignReads, foreignFrees                            int
-	armed                                                 bool
-	fault                                                 error
-	panicFault                                            error
-	cleanup, closeFault                                   error
-	mode                                                  string
-	foreign                                               compute.Tensor
-}
-
-func newV41AttentionBF16Recorder() *v41AttentionBF16Recorder {
-	return &v41AttentionBF16Recorder{v41DenseTestBackend: newV41DenseTestBackend(), live: map[compute.Buffer]bool{}}
-}
-func (b *v41AttentionBF16Recorder) SupportsV41AttentionBF16(n int) bool {
-	return !b.unavailable && n > 0
-}
-func (b *v41AttentionBF16Recorder) UploadClass(x compute.Tensor, dt compute.Dtype, class compute.MemoryClass, site string) compute.Tensor {
-	if site != "V4.1 attention BF16 input" {
-		return b.v41DenseTestBackend.Upload(x, dt)
-	}
-	if dt != compute.F32 || class != compute.MemoryActivation {
-		panic("attention publication upload contract")
-	}
-	b.uploads++
-	out := compute.NewF32(b, append([]int(nil), x.Shape...), append([]float32(nil), b.Backend.Read(x)...))
-	b.live[out.Buf()] = true
-	return out
-}
-func (b *v41AttentionBF16Recorder) V41AttentionBF16(x compute.Tensor, site uint32) (compute.Tensor, error) {
-	b.calls++
-	b.sites = append(b.sites, site)
-	if x.Backend() != b || len(x.Shape) != 1 || (site != 3 && site != 4) {
-		panic("attention publication owner/site")
-	}
-	values := append([]float32(nil), b.Backend.Read(x)...)
-	b.inputs = append(b.inputs, append([]float32(nil), values...))
-	hit := b.calls == b.faultAt
-	if hit {
-		b.armed = true
-	}
-	if hit && b.panicFault != nil {
-		panic(b.panicFault)
-	}
-	if hit && b.fault != nil && b.mode != "partial" {
-		return compute.Tensor{}, b.fault
-	}
-	if b.mode == "alias" {
-		return x, nil
-	}
-	if b.mode == "foreign" {
-		return b.foreign, nil
-	}
-	for i, v := range values {
-		bits := math.Float32bits(v)
-		rounded := v41BF16BoundaryOracle(bits)
-		if bits&0x7f800000 == 0x7f800000 || rounded&0x7f800000 == 0x7f800000 {
-			return compute.Tensor{}, &compute.V41BF16CheckedArithmeticError{Site: site, Index: i}
-		}
-		values[i] = math.Float32frombits(rounded)
-	}
-	if b.mode == "malformed" {
-		values[0] = math.Float32frombits(0x3f800001)
-	}
-	out := compute.NewF32(b, append([]int(nil), x.Shape...), values)
-	b.live[out.Buf()] = true
-	if hit {
-		return out, b.fault
-	}
-	return out, nil
-}
-func (b *v41AttentionBF16Recorder) Read(x compute.Tensor) []float32 {
-	if b.foreign.Buf() != nil && x.Buf() == b.foreign.Buf() {
-		b.foreignReads++
-	}
-	if !b.live[x.Buf()] {
-		return b.v41DenseTestBackend.Read(x)
-	}
-	b.reads++
-	b.borrowed = append(b.borrowed[:0], b.Backend.Read(x)...)
-	return b.borrowed
-}
-func (b *v41AttentionBF16Recorder) Free(x compute.Tensor) {
-	if b.foreign.Buf() != nil && x.Buf() == b.foreign.Buf() {
-		b.foreignFrees++
-	}
-	if !b.live[x.Buf()] {
-		b.v41DenseTestBackend.Free(x)
-		return
-	}
-	b.frees++
-	delete(b.live, x.Buf())
-	b.Backend.Free(x)
-	for i := range b.borrowed {
-		b.borrowed[i] = 99
-	}
-	if b.cleanup != nil && (b.armed || b.faultAt == 0) {
-		b.cleanupHits++
-		panic(b.cleanup)
-	}
-}
-func (b *v41AttentionBF16Recorder) Recycle() {
-	b.closeCalls++
-	if b.closeFault != nil {
-		panic(b.closeFault)
-	}
-}
 func v41AttentionBF16RequireCPU(t *testing.T) {
 	t.Helper()
 	b := compute.Default()
@@ -142,12 +28,6 @@ func v41AttentionBF16Parity(t *testing.T, a, b []float32) {
 	}
 	v41GroupedParity(t, a, b, 1e-4)
 }
-func v41AttentionBF16Session(t *testing.T, m *Model, b *v41AttentionBF16Recorder) *Session {
-	t.Helper()
-	s := v41DenseTestSession(t, m, b)
-	t.Cleanup(func() { b.cleanup = nil; b.closeFault = nil })
-	return s
-}
 
 // fak-test:runtime medium est=5s lane=default
 func TestV41AttentionBF16SessionDispatch(t *testing.T) {
@@ -162,8 +42,8 @@ func TestV41AttentionBF16SessionDispatch(t *testing.T) {
 				if role {
 					m = v41IncrementalExpertFixture(t, true, false)
 				}
-				b := newV41AttentionBF16Recorder()
-				s := v41AttentionBF16Session(t, m, b)
+				b := newRecordingAttentionBF16Backend()
+				s := newRecordingSession(t, m, b)
 				v41AttentionBF16Parity(t, s.Prefill([]int{1, 2}), lastLogits(m.Forward([]int{1, 2})))
 				if s.v41State().attentionBF16Func() == nil || b.calls != 2*m.Cfg.NumLayers {
 					t.Fatalf("prefill missing output boundaries or republished BF16 inputs: calls=%d", b.calls)
@@ -174,7 +54,7 @@ func TestV41AttentionBF16SessionDispatch(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer snap.Close()
-				target := v41AttentionBF16Session(t, m, b)
+				target := newRecordingSession(t, m, b)
 				if target.v41Forward != nil {
 					t.Fatal("restore destination is not fresh")
 				}
@@ -186,7 +66,7 @@ func TestV41AttentionBF16SessionDispatch(t *testing.T) {
 				if b.calls != 4*m.Cfg.NumLayers || target.v41State().callbackOwner != target || target.BackendSessionClosed() {
 					t.Fatal("restored suffix lost boundary owner")
 				}
-				if b.uploads != b.calls || b.reads != b.calls || b.frees != 2*b.calls || len(b.live) != 0 {
+				if b.uploads != b.calls || b.reads != b.calls || b.frees != 2*b.calls || len(b.boundaryLive) != 0 {
 					t.Fatal("publication leaked or changed transfer count")
 				}
 				for i, site := range b.sites {
@@ -234,9 +114,9 @@ func TestV41AttentionBF16SessionDispatch(t *testing.T) {
 	}
 	t.Run("unavailable-old-route", func(t *testing.T) {
 		m := v41FullStepPatchedNorms(t)
-		b := newV41AttentionBF16Recorder()
+		b := newRecordingAttentionBF16Backend()
 		b.unavailable = true
-		s := v41AttentionBF16Session(t, m, b)
+		s := newRecordingSession(t, m, b)
 		v41AttentionBF16Parity(t, s.Prefill([]int{1, 2}), lastLogits(m.Forward([]int{1, 2})))
 		if b.calls != 0 || s.v41State().attentionBF16Func() != nil || s.BackendSessionClosed() {
 			t.Fatal("absent boundary capability changed old route")
@@ -248,8 +128,8 @@ func TestV41AttentionBF16SessionDispatch(t *testing.T) {
 func TestV41AttentionBF16ExactBoundary(t *testing.T) {
 	v41AttentionBF16RequireCPU(t)
 	m := v41FullStepPatchedNorms(t)
-	b := newV41AttentionBF16Recorder()
-	s := v41AttentionBF16Session(t, m, b)
+	b := newRecordingAttentionBF16Backend()
+	s := newRecordingSession(t, m, b)
 	publish := s.v41AttentionBF16Func()
 	if publish == nil {
 		t.Fatal("missing ordinary publication")
@@ -302,8 +182,8 @@ func TestV41AttentionBF16SelectedFailure(t *testing.T) {
 			for _, panicMode := range []bool{false, true} {
 				t.Run(fmt.Sprintf("suffix=%t/site=%d/panic=%t", suffix, stage+2, panicMode), func(t *testing.T) {
 					m := v41FullStepPatchedNorms(t)
-					b := newV41AttentionBF16Recorder()
-					s := v41AttentionBF16Session(t, m, b)
+					b := newRecordingAttentionBF16Backend()
+					s := newRecordingSession(t, m, b)
 					s.Prefill([]int{1, 2})
 					before := captureV41ForwardSnapshot(s.v41Forward)
 					reads := b.reads
@@ -341,7 +221,7 @@ func TestV41AttentionBF16SelectedFailure(t *testing.T) {
 							s.Step(3)
 						}
 					})
-					if !errors.Is(err, primary) || !s.BackendSessionClosed() || b.calls != b.faultAt || len(b.live) != 0 || !reflect.DeepEqual(before, captureV41ForwardSnapshot(s.v41Forward)) {
+					if !errors.Is(err, primary) || !s.BackendSessionClosed() || b.calls != b.faultAt || len(b.boundaryLive) != 0 || !reflect.DeepEqual(before, captureV41ForwardSnapshot(s.v41Forward)) {
 						t.Fatal("selected failure lost cause, leaked, replayed or committed continuation", err)
 					}
 					wantCleanup := 2
@@ -372,8 +252,8 @@ func TestV41AttentionBF16PayloadOwnership(t *testing.T) {
 	for _, mode := range []string{"unknown-site", "nan", "bf16-overflow", "alias", "foreign", "malformed", "cleanup"} {
 		t.Run(mode, func(t *testing.T) {
 			m := v41FullStepPatchedNorms(t)
-			b := newV41AttentionBF16Recorder()
-			s := v41AttentionBF16Session(t, m, b)
+			b := newRecordingAttentionBF16Backend()
+			s := newRecordingSession(t, m, b)
 			row := make([]float32, m.Cfg.HiddenSize)
 			for i := range row {
 				row[i] = 1
@@ -395,7 +275,7 @@ func TestV41AttentionBF16PayloadOwnership(t *testing.T) {
 				b.foreign = compute.NewF32(compute.Default(), []int{len(row)}, append([]float32(nil), row...))
 			}
 			out, err := s.v41AttentionBF16Func()(0, site, row)
-			if err == nil || out != nil || !errors.Is(err, ErrV41BF16BoundaryOperation) || !s.BackendSessionClosed() || len(b.live) != 0 {
+			if err == nil || out != nil || !errors.Is(err, ErrV41BF16BoundaryOperation) || !s.BackendSessionClosed() || len(b.boundaryLive) != 0 {
 				t.Fatal("malformed selected publication escaped", err)
 			}
 			if mode == "alias" && b.frees != 1 {
@@ -414,8 +294,8 @@ func TestV41AttentionBF16InputIdentity(t *testing.T) {
 	for _, alreadyBF16 := range []bool{true, false} {
 		t.Run(fmt.Sprintf("already-bf16=%t", alreadyBF16), func(t *testing.T) {
 			m := v41FullStepPatchedNorms(t)
-			b := newV41AttentionBF16Recorder()
-			s := v41AttentionBF16Session(t, m, b)
+			b := newRecordingAttentionBF16Backend()
+			s := newRecordingSession(t, m, b)
 			input := make([]float32, m.Cfg.HiddenSize)
 			words := []uint32{0x80000000, 0x00010000, 0x3f810000, 0xbf810000, 0x7f7f0000}
 			for i := range input {
@@ -459,7 +339,7 @@ func TestV41AttentionBF16InputIdentity(t *testing.T) {
 			if alreadyBF16 {
 				wantCalls = 1
 			}
-			if err != nil || normCalls != 1 || b.calls != wantCalls || b.uploads != wantCalls || b.reads != wantCalls || b.frees != 2*wantCalls || len(b.live) != 0 || s.BackendSessionClosed() {
+			if err != nil || normCalls != 1 || b.calls != wantCalls || b.uploads != wantCalls || b.reads != wantCalls || b.frees != 2*wantCalls || len(b.boundaryLive) != 0 || s.BackendSessionClosed() {
 				t.Fatalf("publication identity routing: calls=%d uploads=%d reads=%d frees=%d norm=%d err=%v", b.calls, b.uploads, b.reads, b.frees, normCalls, err)
 			}
 			if len(got) != len(input) || b.sites[len(b.sites)-1] != compute.V41BF16CheckedAttentionNormOutput {
@@ -475,8 +355,8 @@ func TestV41AttentionBF16InputIdentity(t *testing.T) {
 	for _, word := range []uint32{0x7fc00000, 0x7f800000, 0x7f7f8000} {
 		t.Run(fmt.Sprintf("invalid=%08x", word), func(t *testing.T) {
 			m := v41FullStepPatchedNorms(t)
-			b := newV41AttentionBF16Recorder()
-			s := v41AttentionBF16Session(t, m, b)
+			b := newRecordingAttentionBF16Backend()
+			s := newRecordingSession(t, m, b)
 			input := make([]float32, m.Cfg.HiddenSize)
 			input[0] = math.Float32frombits(word)
 			normCalls := 0
@@ -485,7 +365,7 @@ func TestV41AttentionBF16InputIdentity(t *testing.T) {
 				return nil, nil
 			}, s.v41AttentionBF16Func())
 			var boundary *V41BF16BoundaryOperationError
-			if out != nil || normCalls != 0 || !errors.As(err, &boundary) || boundary.Site != "attn_norm.weight input" || !s.BackendSessionClosed() || len(b.live) != 0 || math.Float32bits(input[0]) != word {
+			if out != nil || normCalls != 0 || !errors.As(err, &boundary) || boundary.Site != "attn_norm.weight input" || !s.BackendSessionClosed() || len(b.boundaryLive) != 0 || math.Float32bits(input[0]) != word {
 				t.Fatal("invalid input bypassed its selected boundary or changed ownership", err)
 			}
 		})

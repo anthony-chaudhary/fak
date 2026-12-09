@@ -13,7 +13,7 @@ func TestQwen35QKVQualificationBinding(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return string(b)
+		return strings.ReplaceAll(string(b), "\r\n", "\n")
 	}
 	off := read("qwen35_qkv_qualification_off.go")
 	if !strings.HasPrefix(off, "//go:build !cuda || !cgo || !fak_cuda_q4k_qkv_qualification || !fak_cuda_v41_index_select") ||

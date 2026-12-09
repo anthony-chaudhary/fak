@@ -15,10 +15,10 @@ func TestV41AttentionInputNormDeviceDispatch(t *testing.T) {
 		t.Fatal("attention-input norm software witness requires cpu-ref")
 	}
 	const leaf = "attn_norm.weight"
-	newSession := func(t *testing.T, m *Model) (*Session, *v41QueryNormTestBackend) {
-		b := &v41QueryNormTestBackend{v41DenseTestBackend: newV41DenseTestBackend(), outputs: map[compute.Buffer]bool{}}
-		s := v41DenseTestSession(t, m, b)
-		b.queryWeight = func() compute.Tensor { return s.halW[layerName(0, leaf)] }
+	newSession := func(t *testing.T, m *Model) (*Session, *recordingTestBackend) {
+		b := newRecordingTestBackend()
+		s := newRecordingSession(t, m, b)
+		b.normWeight = func() compute.Tensor { return s.halW[layerName(0, leaf)] }
 		return s, b
 	}
 	for _, tc := range []struct {
@@ -61,12 +61,12 @@ func TestV41AttentionInputNormDeviceDispatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer snap.Close()
-			target := v41DenseTestSession(t, m, b)
+			target := newRecordingSession(t, m, b)
 			if err := snap.Restore(target); err != nil {
 				t.Fatal(err)
 			}
 			s.Close()
-			b.queryWeight = func() compute.Tensor { return target.halW[layerName(0, leaf)] }
+			b.normWeight = func() compute.Tensor { return target.halW[layerName(0, leaf)] }
 			v41GroupedParity(t, target.Prefill([]int{4}), lastLogits(m.Forward([]int{1, 2, 3, 4})), 1e-4)
 			if b.norms != 4 || target.v41Forward.callbackOwner != target || target.v41Forward.attentionNormFunc() == nil {
 				t.Fatal("suffix restore did not execute target-owned attention normalization")
@@ -74,7 +74,7 @@ func TestV41AttentionInputNormDeviceDispatch(t *testing.T) {
 			before := captureV41ForwardSnapshot(target.v41Forward)
 			b.live = map[compute.Buffer]bool{}
 			fault := &compute.BackendError{Backend: "test-device", Class: compute.VulkanClassExecutionFailed, Err: ErrV41ForwardStage}
-			b.fault = fault
+			b.normFault = fault
 			err = recoverError(func() { target.Step(5) })
 			var selected *V41ProjectionOperationError
 			var closed *BackendForwardOperationError

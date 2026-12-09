@@ -48,6 +48,9 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 	}
 	s.validateDeviceOnlyExecution("prefill-no-logits")
 	if s.M.Cfg.IsDeepSeekV41() {
+		if ctx != nil && ctx.Err() != nil {
+			return
+		}
 		completed := false
 		defer s.v41EPGuard(&completed)
 		func() {
@@ -62,6 +65,9 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 	s.cacheGeometryMu.RLock()
 	defer s.cacheGeometryMu.RUnlock()
 	s.validateDenseGPULayers()
+	if ctx != nil && ctx.Err() != nil {
+		return
+	}
 	if _, used, err := s.tryQwen35SequencePrefill(ids, false); used {
 		if err != nil {
 			s.failBackendForward(-1, "sequence prefill", err)
@@ -71,30 +77,22 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 	}
 	if s.M.Cfg.IsErgo() {
 		s.requireErgoSession()
-		for _, id := range ids {
-			s.tokenHiddenErgo(id, s.Cache.Len())
-		}
+		s.tokenLoopHiddenContext(ctx, s.tokenHiddenErgo, ids)
 		return
 	}
 	if s.M.Cfg.usesMLAMoELayout() {
 		s.requireGLMDsaSession()
-		for _, id := range ids {
-			s.tokenHiddenGLMDsa(id, s.Cache.Len())
-		}
+		s.tokenLoopHiddenContext(ctx, s.tokenHiddenGLMDsa, ids)
 		return
 	}
 	if s.M.Cfg.isMiniMaxM4() {
 		s.requireMiniMaxM4Session()
-		for _, id := range ids {
-			s.tokenHiddenMiniMaxM4(id, s.Cache.Len())
-		}
+		s.tokenLoopHiddenContext(ctx, s.tokenHiddenMiniMaxM4, ids)
 		return
 	}
 	if s.M.Cfg.isMiniMaxSparseAttn() {
 		s.requireMiniMaxSession()
-		for _, id := range ids {
-			s.tokenHiddenMiniMax(id, s.Cache.Len())
-		}
+		s.tokenLoopHiddenContext(ctx, s.tokenHiddenMiniMax, ids)
 		return
 	}
 	if s.M.Cfg.isGemma4() {
@@ -107,9 +105,7 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 		return
 	}
 	if s.Q4 {
-		for _, id := range ids {
-			s.tokenHiddenQ(id, s.Cache.Len())
-		}
+		s.tokenLoopHiddenContext(ctx, s.tokenHiddenQ, ids)
 		return
 	}
 	if s.Q4K {
@@ -121,19 +117,15 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 			return
 		}
 		s.observeQ4KPrefillGEMM(Q4KPrefillGEMMTokenLoop)
-		for _, id := range ids {
-			s.tokenHiddenQ(id, s.Cache.Len())
-		}
+		s.tokenLoopHiddenContext(ctx, s.tokenHiddenQ, ids)
 		return
 	}
 	if s.GPTQ {
-		for _, id := range ids {
-			s.tokenHiddenGPTQ(id, s.Cache.Len())
-		}
+		s.tokenLoopHiddenContext(ctx, s.tokenHiddenGPTQ, ids)
 		return
 	}
 	if s.PrecisionPolicy != nil {
-		s.prefillOwned(ids)
+		s.prefillOwnedContext(ctx, ids)
 		return
 	}
 	if s.Metal {
@@ -146,9 +138,7 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 			return
 		}
 		if s.prefillNeedsTokenLoop() {
-			for _, id := range ids {
-				s.tokenHiddenQ(id, s.Cache.Len())
-			}
+			s.tokenLoopHiddenContext(ctx, s.tokenHiddenQ, ids)
 			return
 		}
 		s.requirePreNorm("Metal prefill")
@@ -161,18 +151,14 @@ func (s *Session) prefillNoLogitsOwnedContext(ctx context.Context, ids []int) {
 			return
 		}
 		if s.prefillNeedsTokenLoop() {
-			for _, id := range ids {
-				s.tokenHiddenQ(id, s.Cache.Len())
-			}
+			s.tokenLoopHiddenContext(ctx, s.tokenHiddenQ, ids)
 			return
 		}
 		s.prefillBatchedQ(ids)
 		return
 	}
 	if s.prefillNeedsTokenLoop() {
-		for _, id := range ids {
-			s.tokenHidden(id, s.Cache.Len())
-		}
+		s.tokenLoopHiddenContext(ctx, s.tokenHidden, ids)
 		return
 	}
 	s.prefillBatched(ids)
@@ -216,8 +202,15 @@ func prefillBatchedMoEOK(m *Model) bool {
 }
 
 func (s *Session) tokenLoopHidden(step func(id, pos int) []float32, ids []int) []float32 {
+	return s.tokenLoopHiddenContext(nil, step, ids)
+}
+
+func (s *Session) tokenLoopHiddenContext(ctx context.Context, step func(id, pos int) []float32, ids []int) []float32 {
 	var last []float32
 	for _, id := range ids {
+		if ctx != nil && ctx.Err() != nil {
+			return last
+		}
 		last = step(id, s.Cache.Len())
 	}
 	return last
