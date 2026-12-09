@@ -155,6 +155,7 @@ type oracleReceipt struct {
 	Summary       oracleSummary     `json:"summary"`
 	Rows          []oracleRow       `json:"rows"`
 	FakStages     []oracleStage     `json:"fak_stages,omitempty"`
+	ClockOffsetMS *float64          `json:"clock_offset_ms,omitempty"`
 }
 
 func runKernelOracle(stdout, stderr io.Writer, argv []string) int {
@@ -456,6 +457,9 @@ func runKernelOracleRank(stdout, stderr io.Writer, argv []string) error {
 			return err
 		}
 		in.stages = append(in.stages, stages...)
+		if kernelOracleClockOffsetEnabled() {
+			in.clockSamples = parseOracleLedgerClockSamples(text)
+		}
 	}
 	rec := rankKernelOracle(in)
 	if *ledgerPath != "" {
@@ -468,10 +472,11 @@ func runKernelOracleRank(stdout, stderr io.Writer, argv []string) error {
 }
 
 type oracleRankInput struct {
-	shapes   oracleShapeList
-	ggml     ggmlPerf
-	fakBench []oracleMeasurement
-	stages   []oracleStage
+	shapes       oracleShapeList
+	ggml         ggmlPerf
+	fakBench     []oracleMeasurement
+	stages       []oracleStage
+	clockSamples []perfledger.ClockOffsetSample
 }
 
 // rankKernelOracle is pure: the same inputs always produce the same receipt bytes.
@@ -565,6 +570,9 @@ func rankKernelOracle(in oracleRankInput) oracleReceipt {
 	rec.Summary = summarizeOracle(out, in.ggml.Unsupported)
 	if in.ggml.Rows == nil {
 		rec.Notes = append(rec.Notes, "no ggml rows: every row is ggml_missing (see commands in the shape list)")
+	}
+	if off, ok := estimateOracleClockOffset(in.clockSamples); ok {
+		rec.ClockOffsetMS = &off
 	}
 	return rec
 }
@@ -792,3 +800,41 @@ var oracleLedgerTimerMethods = map[string]string{
 }
 
 func oracleLedgerPositive(n float64) bool { return n > 0 && !math.IsNaN(n) && !math.IsInf(n, 0) }
+
+func kernelOracleClockOffsetEnabled() bool {
+	v := strings.TrimSpace(os.Getenv("FAK_KERNEL_ORACLE_CLOCK_OFFSET"))
+	return v == "1" || strings.EqualFold(v, "true")
+}
+
+func parseOracleLedgerClockSamples(text string) []perfledger.ClockOffsetSample {
+	var samples []perfledger.ClockOffsetSample
+	for _, line := range strings.Split(text, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		var record perfledger.Record
+		if err := json.Unmarshal([]byte(line), &record); err != nil {
+			continue
+		}
+		if record.Schema != perfledger.Schema || record.UnixMS <= 0 || !oracleLedgerPositive(record.E2EMS) || record.E2EMS > float64(record.UnixMS) {
+			continue
+		}
+		samples = append(samples, perfledger.ClockOffsetSample{
+			ClientSendUnixMS: record.UnixMS - int64(record.E2EMS),
+			ClientRecvUnixMS: record.UnixMS,
+			ServerUnixMS:     record.UnixMS,
+		})
+	}
+	return samples
+}
+
+func estimateOracleClockOffset(samples []perfledger.ClockOffsetSample) (float64, bool) {
+	if len(samples) == 0 {
+		return 0, false
+	}
+	tr := perfledger.NewClockOffsetTracker(0, 0)
+	for _, s := range samples {
+		tr.Add(s)
+	}
+	return tr.Offset()
+}

@@ -756,3 +756,97 @@ func TestKernelOracleShapesReadsEverySplitHeader(t *testing.T) {
 	}
 	assertRefused("shard 2/2")
 }
+
+// fak-test:runtime fast est=10ms lane=default
+func TestKernelOracleClockOffsetGateOffByDefaultAndOptIn(t *testing.T) {
+	selected := oracleLedgerFixture(t)
+	selected.UnixMS = 1700000001000
+	selected.E2EMS = 20
+
+	peerFast := oracleLedgerFixture(t)
+	peerFast.RequestID = "peer-fast"
+	peerFast.UnixMS = 1700000002000
+	peerFast.E2EMS = 10
+
+	peerFast2 := oracleLedgerFixture(t)
+	peerFast2.RequestID = "peer-fast-2"
+	peerFast2.UnixMS = 1700000003000
+	peerFast2.E2EMS = 10
+
+	peerOutlier := oracleLedgerFixture(t)
+	peerOutlier.RequestID = "peer-outlier"
+	peerOutlier.UnixMS = 1700000004000
+	peerOutlier.E2EMS = 5000
+
+	var ledgerBuf bytes.Buffer
+	for _, rec := range []perfledger.Record{selected, peerFast, peerFast2, peerOutlier} {
+		raw, err := json.Marshal(rec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ledgerBuf.Write(raw)
+		ledgerBuf.WriteByte('\n')
+	}
+	ledgerPath := filepath.Join(t.TempDir(), "clock.perf.jsonl")
+	if err := os.WriteFile(ledgerPath, ledgerBuf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"kernel-oracle", "rank", "--shapes", kernelOracleShapesFile(t), "--fak-ledger", ledgerPath, "--fak-ledger-request", selected.RequestID}
+
+	for _, envVal := range []string{"", "0"} {
+		t.Setenv("FAK_KERNEL_ORACLE_CLOCK_OFFSET", envVal)
+		var out, stderr bytes.Buffer
+		if code := run(&out, &stderr, args); code != 0 {
+			t.Fatalf("gate=%q exit %d: %s", envVal, code, stderr.String())
+		}
+		if strings.Contains(out.String(), "clock_offset_ms") {
+			t.Fatalf("gate=%q emitted clock_offset_ms unexpectedly: %s", envVal, out.String())
+		}
+		var rec oracleReceipt
+		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.ClockOffsetMS != nil {
+			t.Fatalf("gate=%q ClockOffsetMS=%v, want nil", envVal, *rec.ClockOffsetMS)
+		}
+	}
+
+	for _, envVal := range []string{"1", "true"} {
+		t.Setenv("FAK_KERNEL_ORACLE_CLOCK_OFFSET", envVal)
+		var out, stderr bytes.Buffer
+		if code := run(&out, &stderr, args); code != 0 {
+			t.Fatalf("gate=%q exit %d: %s", envVal, code, stderr.String())
+		}
+		var rec oracleReceipt
+		if err := json.Unmarshal(out.Bytes(), &rec); err != nil {
+			t.Fatal(err)
+		}
+		if rec.ClockOffsetMS == nil || *rec.ClockOffsetMS != 5 {
+			t.Fatalf("gate=%q ClockOffsetMS=%v, want 5", envVal, rec.ClockOffsetMS)
+		}
+	}
+}
+
+// fak-test:runtime fast est=10ms lane=default
+func TestKernelOracleRankClockOffsetFiltersOutliersAndNegativeRTT(t *testing.T) {
+	shapes := oracleShapeList{Shapes: []oracleShape{{Op: "MUL_MAT", Dtype: "iq2_xxs", M: 10240, K: 5120, N: 1}}}
+	samples := []perfledger.ClockOffsetSample{
+		{ClientSendUnixMS: 2000, ClientRecvUnixMS: 1990, ServerUnixMS: 9000},
+		{ClientSendUnixMS: 1000, ClientRecvUnixMS: 1040, ServerUnixMS: 1072},
+		{ClientSendUnixMS: 2000, ClientRecvUnixMS: 2010, ServerUnixMS: 2055},
+		{ClientSendUnixMS: 3000, ClientRecvUnixMS: 3020, ServerUnixMS: 3060},
+		{ClientSendUnixMS: 4000, ClientRecvUnixMS: 4002, ServerUnixMS: 9001},
+	}
+	rec := rankKernelOracle(oracleRankInput{shapes: shapes, clockSamples: samples})
+	if rec.ClockOffsetMS == nil || *rec.ClockOffsetMS != 50 {
+		t.Fatalf("ClockOffsetMS=%v, want 50", rec.ClockOffsetMS)
+	}
+
+	empty := rankKernelOracle(oracleRankInput{
+		shapes:       shapes,
+		clockSamples: []perfledger.ClockOffsetSample{{ClientSendUnixMS: 500, ClientRecvUnixMS: 400, ServerUnixMS: 500}},
+	})
+	if empty.ClockOffsetMS != nil {
+		t.Fatalf("ClockOffsetMS=%v on all-invalid samples, want nil", *empty.ClockOffsetMS)
+	}
+}
