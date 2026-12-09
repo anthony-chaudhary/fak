@@ -77,8 +77,16 @@ type liftedBlock struct {
 // nameless block (leave it in the text) rather than fabricate a call. A dialect
 // that finds nothing returns nil.
 type dialectExtractor struct {
-	name    string
-	extract func(content string) []liftedBlock
+	name               string
+	extract            func(content string) []liftedBlock
+	extractWithOffered func(content string, offered OfferedTools) []liftedBlock
+}
+
+func (d dialectExtractor) run(content string, offered OfferedTools) []liftedBlock {
+	if d.extractWithOffered != nil {
+		return d.extractWithOffered(content, offered)
+	}
+	return d.extract(content)
 }
 
 // toolCallDialects is the ordered registry of text-form tool-call dialects the
@@ -98,7 +106,7 @@ var toolCallDialects = []dialectExtractor{
 	{name: "mistral_tool_calls", extract: extractArrayDelimited(mistralToolCallsRe)},
 	// Bare antl sits ahead of fenced/bare JSON because its inner <parameter> values
 	// may themselves contain JSON that the more ambiguous dialects would misread.
-	{name: "qwen_function_parameter", extract: extractQwenFunctionBlocks},
+	{name: "qwen_function_parameter", extractWithOffered: extractQwenFunctionBlocks},
 	{name: "fenced_json", extract: extractFenced},
 	{name: "bare_json", extract: extractBareJSON},
 }
@@ -106,19 +114,87 @@ var toolCallDialects = []dialectExtractor{
 // OfferedTools is a request-owned snapshot of names offered before prompt pruning.
 // Its zero value permits no text lifts. Structured provider calls are unaffected.
 type OfferedTools struct {
-	names     map[string]struct{}
-	extension func(string) bool
-	observer  func(string, int)
+	names      map[string]struct{}
+	paramTypes map[string]map[string]string
+	extension  func(string) bool
+	observer   func(string, int)
 }
 
 func NewOfferedTools(tools []ToolDef) OfferedTools {
 	o := OfferedTools{names: make(map[string]struct{}, len(tools))}
 	for _, tool := range tools {
-		if name := tool.Function.Name; name != "" {
-			o.names[name] = struct{}{}
+		name := tool.Function.Name
+		if name == "" {
+			continue
+		}
+		o.names[name] = struct{}{}
+		if types := parameterTypes(tool.Function.Parameters); types != nil {
+			if o.paramTypes == nil {
+				o.paramTypes = make(map[string]map[string]string)
+			}
+			o.paramTypes[name] = types
 		}
 	}
 	return o
+}
+
+// parameterTypes extracts per-parameter schema types from a tool's JSON Schema.
+// A type may be a string or a string array; the first non-empty string wins.
+func parameterTypes(raw json.RawMessage) map[string]string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Type any `json:"type"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		return nil
+	}
+	if len(schema.Properties) == 0 {
+		return nil
+	}
+	types := make(map[string]string, len(schema.Properties))
+	for name, prop := range schema.Properties {
+		types[name] = schemaTypeString(prop.Type)
+	}
+	return types
+}
+
+func schemaTypeString(t any) string {
+	switch v := t.(type) {
+	case string:
+		return v
+	case []any:
+		fallback := ""
+		for _, item := range v {
+			s, ok := item.(string)
+			if !ok || s == "" {
+				continue
+			}
+			if s != "null" {
+				return s
+			}
+			if fallback == "" {
+				fallback = s
+			}
+		}
+		return fallback
+	}
+	return ""
+}
+
+func (o OfferedTools) paramType(toolName, paramName string) (string, bool) {
+	types, ok := o.paramTypes[toolName]
+	if !ok {
+		return "", false
+	}
+	t, ok := types[paramName]
+	if !ok {
+		return "", true
+	}
+	return t, true
 }
 
 // WithLiftObserver returns a request-owned copy that observes successful text
@@ -207,7 +283,7 @@ func rejectedToolNames(m Message, offered OfferedTools) []string {
 	content := normalizeQwenFunctionToolCalls(m.Content, offered)
 	var blocks []liftedBlock
 	for _, d := range toolCallDialects {
-		if blocks = d.extract(content); len(blocks) > 0 {
+		if blocks = d.run(content, offered); len(blocks) > 0 {
 			break
 		}
 	}
@@ -232,7 +308,7 @@ func liftTextToolCallsWithDialect(m Message, offered OfferedTools) (Message, boo
 	var blocks []liftedBlock
 	var dialect string
 	for _, d := range toolCallDialects {
-		if blocks = d.extract(content); len(blocks) > 0 {
+		if blocks = d.run(content, offered); len(blocks) > 0 {
 			dialect = d.name
 			break
 		}
@@ -290,7 +366,7 @@ var qwenFunctionParamRe = regexp.MustCompile(`(?s)<function=[^>]*>.*?</function>
 // structured calls. The wrapped form never reaches here: normalizeQwenFunctionToolCalls
 // has already rewritten it into the hermes JSON form, and both paths share one parser,
 // so a block malformed for one is malformed for the other (no double-lift, no husk).
-func extractQwenFunctionBlocks(content string) []liftedBlock {
+func extractQwenFunctionBlocks(content string, offered OfferedTools) []liftedBlock {
 	matches := qwenFunctionParamRe.FindAllStringSubmatchIndex(content, -1)
 	if len(matches) == 0 {
 		return nil
@@ -300,7 +376,7 @@ func extractQwenFunctionBlocks(content string) []liftedBlock {
 		if isPrecededByExampleProse(content[:loc[0]]) {
 			continue
 		}
-		name, args, ok := parseQwenFunctionToolCall(content[loc[0]:loc[1]])
+		name, args, ok := parseQwenFunctionToolCall(content[loc[0]:loc[1]], offered)
 		if !ok {
 			continue
 		}
@@ -345,7 +421,7 @@ func normalizeQwenFunctionToolCalls(content string, offered OfferedTools) string
 			cursor = end
 			continue
 		}
-		if name, args, ok := parseQwenFunctionToolCall(block); ok && offered.allows(name) {
+		if name, args, ok := parseQwenFunctionToolCall(block, offered); ok && offered.allows(name) {
 			encoded, _ := json.Marshal(struct {
 				Name      string         `json:"name"`
 				Arguments map[string]any `json:"arguments"`
@@ -359,7 +435,7 @@ func normalizeQwenFunctionToolCalls(content string, offered OfferedTools) string
 	return out.String()
 }
 
-func parseQwenFunctionToolCall(block string) (string, map[string]any, bool) {
+func parseQwenFunctionToolCall(block string, offered OfferedTools) (string, map[string]any, bool) {
 	fnStart := strings.Index(block, "<function=")
 	if fnStart < 0 {
 		return "", nil, false
@@ -381,7 +457,7 @@ func parseQwenFunctionToolCall(block string) (string, map[string]any, bool) {
 		if trimmed == "" {
 			break
 		}
-		key, value, rest, ok := nextQwenParameter(trimmed)
+		key, value, rest, ok := nextQwenParameter(trimmed, name, offered)
 		if !ok {
 			// Non-empty body we cannot parse: fail closed instead of fabricating {}.
 			return "", nil, false
@@ -392,10 +468,21 @@ func parseQwenFunctionToolCall(block string) (string, map[string]any, bool) {
 	return name, args, true
 }
 
-// nextQwenParameter parses one argument from the front of body. Canonical form is
-// <parameter=KEY>VALUE</parameter>; small distills also emit the shorthand
-// <KEY>VALUE</parameter> or <KEY>VALUE</KEY>, which is accepted too.
-func nextQwenParameter(body string) (key string, value any, rest string, ok bool) {
+func stripQwenParamWrapperNewlines(s string) string {
+	if strings.HasPrefix(s, "\r\n") {
+		s = s[2:]
+	} else if strings.HasPrefix(s, "\n") {
+		s = s[1:]
+	}
+	if strings.HasSuffix(s, "\r\n") {
+		s = s[:len(s)-2]
+	} else if strings.HasSuffix(s, "\n") {
+		s = s[:len(s)-1]
+	}
+	return s
+}
+
+func nextQwenParameter(body, toolName string, offered OfferedTools) (key string, value any, rest string, ok bool) {
 	if !strings.HasPrefix(body, "<") {
 		return "", nil, "", false
 	}
@@ -433,8 +520,11 @@ func nextQwenParameter(body string) (key string, value any, rest string, ok bool
 	if valueEnd < 0 {
 		return "", nil, "", false
 	}
-	raw := strings.TrimSpace(after[:valueEnd])
-	if json.Unmarshal([]byte(raw), &value) != nil {
+	raw := stripQwenParamWrapperNewlines(after[:valueEnd])
+	paramType, hasSchema := offered.paramType(toolName, key)
+	if hasSchema && (paramType == "" || paramType == "string") {
+		value = raw
+	} else if json.Unmarshal([]byte(strings.TrimSpace(raw)), &value) != nil {
 		value = raw
 	}
 	return key, value, after[valueEnd+closeLen:], true
@@ -658,7 +748,7 @@ func stripUnofferedTextBlocks(content string, offered OfferedTools) string {
 	}
 	var blocks []liftedBlock
 	for _, d := range toolCallDialects {
-		if blocks = d.extract(content); len(blocks) > 0 {
+		if blocks = d.run(content, offered); len(blocks) > 0 {
 			break
 		}
 	}
@@ -1080,7 +1170,7 @@ func findTruncatedToolCallBlock(content string) (truncatedBlock, bool) {
 	// path when offered).
 	if idx := strings.LastIndex(content, "<function="); idx >= 0 {
 		payload := content[idx:]
-		if _, _, ok := parseQwenFunctionToolCall(payload); !ok {
+		if _, _, ok := parseQwenFunctionToolCall(payload, OfferedTools{}); !ok {
 			name := ""
 			if m := qwenFuncOpenNameRe.FindStringSubmatch(payload); m != nil {
 				name = m[1]
