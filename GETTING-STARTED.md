@@ -61,8 +61,8 @@ go install github.com/anthony-chaudhary/fak/cmd/fak@latest
 This builds the latest release from source and includes Inkling-2-Mini. On Apple Silicon
 the Metal build requires CGo and the Xcode command line tools. Leave
 `CGO_ENABLED` at its default of 1. For a prebuilt binary, the installer
-downloads GitHub's Latest release. Set `FAK_VERSION=0.63.0` to pin it.
-For NVIDIA CUDA, use the published `ghcr.io/anthony-chaudhary/fak:0.63.0-cuda`
+downloads GitHub's Latest release. Set `FAK_VERSION=0.65.0` to pin it.
+For NVIDIA CUDA, use the published `ghcr.io/anthony-chaudhary/fak:0.65.0-cuda`
 image or build from source below.
 
 ### Build from source (contributors)
@@ -153,7 +153,8 @@ For compliance, enterprise, or zero-trust environments requiring a strict defaul
 
 ```bash
 # Run with strict default-deny (unlisted tools hit DEFAULT_DENY)
-fak guard --posture fail_closed -- claude
+# Note: `fak guard` is a compatibility alias for `fak manage`
+fak manage --posture fail_closed -- claude
 
 # Or set via environment variable
 export FAK_GUARD_POSTURE=fail_closed
@@ -240,8 +241,7 @@ completions endpoint at `http://127.0.0.1:8080/v1`. For a lightweight one-shot
 alternative, use `fak run smollm2` from the [quick start](README.md#try-fak).
 
 To let fak choose a larger model based on available memory, run `fak up`.
-In v0.56.0 the automatic 70B download can return HTTP 401. Select the public
-27B model with `fak up --model 27B` (about 17 GB).
+For a smaller public model, select `fak up --model 27B` (about 17 GB) or `inkling2-mini`.
 
 Connect OpenCode or Pi to the chat completions endpoint from a second terminal
 with `fak opencode` or `fak pi`. Claude Code and Codex use the Messages and
@@ -269,7 +269,7 @@ On Apple Silicon, the installer selects the native Metal GPU archive by default.
 The backend must still be qualified on the actual machine and supported model.
 CPU reference archives cannot provide Metal acceleration. Ways to obtain a GPU build:
 
-1. **`sh install.sh`** downloads `fak_<VERSION>_darwin_arm64_metal.tar.gz` on Apple Silicon. The v0.60.0 archive includes the Metal backend. For another version without that archive, use option 2.
+1. **`sh install.sh`** downloads `fak_<VERSION>_darwin_arm64_metal.tar.gz` on Apple Silicon. The v0.65.0 (latest) archive includes the Metal backend. For another version without that archive, use option 2.
 2. **Build from source with `CGO_ENABLED=1`** — see the [Mac local models guide](docs/fak/mac-local-models.md) for the build and qualification steps.
 3. **NVIDIA GPUs** ship as the separate ghcr `-cuda` container image instead — see the [deployment guide](docs/fak/deployment-guide.md).
 
@@ -293,7 +293,7 @@ For complete Apple Silicon unified memory sizing and multi-agent setup, see the 
 Run an agent wrapped with a local GGUF model:
 
 ```bash
-fak guard --gguf <Inkling-2-Mini-UD-Q3_K_XL.gguf> -- claude
+fak manage --gguf <Inkling-2-Mini-UD-Q3_K_XL.gguf> -- claude
 ```
 
 The GGUF model loads directly into the kernel address space, adjudicates every tool call locally, and requires no external API keys or network requests.

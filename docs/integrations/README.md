@@ -173,7 +173,7 @@ First, start the gate in front of whatever serves your tokens:
 fak serve --addr 127.0.0.1:8080 \
   --provider openai \
   --base-url http://localhost:11434/v1 \
-  --model qwen2.5:1.5b \
+  --model inkling2-mini \
   --policy floor.json     # omit for the fail-closed default floor
 ```
 
@@ -191,7 +191,7 @@ client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="fak-local")
 ```python
 # langchain
 from langchain_openai import ChatOpenAI
-llm = ChatOpenAI(base_url="http://127.0.0.1:8080/v1", api_key="fak-local", model="qwen2.5:1.5b")
+llm = ChatOpenAI(base_url="http://127.0.0.1:8080/v1", api_key="fak-local", model="inkling2-mini")
 ```
 
 **Anthropic SDK** (base URL is the gateway root — the SDK appends `/v1/messages`):

@@ -1,8 +1,7 @@
 # fak CLI reference
 
 This page summarizes the commands a new user needs. It was written from the
-`--help` output of a local build (`go build -o fak ./cmd/fak`, Windows amd64,
-commit `a244ed05879`). When the help text and this page disagree, the help
+`--help` output of `fak` `v0.65.0`. When the help text and this page disagree, the help
 text wins. Run `fak help` for the overview, `fak help --verbs` for the full
 verb index, and `fak <verb> --help` for any verb.
 
@@ -45,7 +44,7 @@ fak run <model> [prompt]
 fak run --trace FILE [--engine ID] [--policy FILE]
 ```
 
-- `<model>` is an alias (see `fak model ls`, for example `smollm2`), an
+- `<model>` is an alias (see `fak model ls`, for example `inkling2-mini` or `smollm2`), an
   `hf://owner/repo/model.gguf` URI, or a local `.gguf` path.
 - With no prompt, you get an interactive REPL. Press Ctrl-D to exit.
 - `--backend auto|cpu|<name>` picks the compute backend. An unavailable named backend fails loudly.

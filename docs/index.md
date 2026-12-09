@@ -244,11 +244,6 @@ LLM agent fleet, agentic AI, Go.</sub>
 
 These links expose captured evidence and maintained scorecard/research clusters to the documentation crawler without changing their content or scorecard coverage.
 
-
-# Scoreboard debt discovery index
-
-These links expose captured evidence and maintained scorecard/research clusters to the documentation crawler without changing their content or scorecard coverage.
-
 - [armbench-caveman-native](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/armbench-caveman-native/README.md)
 - [armbench-caveman-passthrough](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/armbench-caveman-passthrough/README.md)
 - [caveman-pairwise-judge-v2](https://github.com/anthony-chaudhary/fak/blob/main/docs/_witnesses/caveman-pairwise-judge-v2/README.md)

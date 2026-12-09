@@ -5,18 +5,18 @@ description: "How to run local models (Inkling-2-Mini, Qwen3.8-27B and peers) na
 
 # Run local models on Mac (Apple Silicon Metal) and interactive chat
 
-**fak** runs open models directly on Apple Silicon unified memory using native Metal compute kernels. No Python, no PyTorch, and no separate runtime daemon required — one native binary runs the model, accelerates KV-cache prefix reuse, and secures tool execution behind a capability floor (`default_open` + structural safety floor by default, or opt-in `fail_closed` via `--posture fail_closed` / `--profile strict`). On an M3 or later Mac with 24 GB or more, start with [`fak run inkling2-mini`](#inkling-2-mini-the-first-run-default), which is in v0.58.0 and later.
+**fak** runs open models directly on Apple Silicon unified memory using native Metal compute kernels. No Python, no PyTorch, and no separate runtime daemon required — one native binary runs the model, accelerates KV-cache prefix reuse, and secures tool execution behind a capability floor (`default_open` + structural safety floor by default, or opt-in `fail_closed` via `--posture fail_closed`). On an M3 or later Mac with 24 GB or more, start with [`fak run inkling2-mini`](#inkling-2-mini-the-first-run-default).
 
-> **TL;DR — Two ways to chat with Qwen3.8 on macOS:**
+> **TL;DR — Two ways to chat locally on macOS (Inkling-2-Mini default on M3+ 24 GB+):**
 >
 > 1. **Instant Interactive REPL (daemon-less, single command):**
 >    ```bash
->    fak run qwen38
+>    fak run inkling2-mini
 >    ```
 > 2. **Metal GPU-Accelerated Server + Chat Client (zero extra flags required):**
 >    ```bash
->    # Terminal 1: launch Metal GPU server (Metal & resident Q4_K auto-selected)
->    fak serve --gguf qwen38:27b-q4
+>    # Terminal 1: launch Metal GPU server (Metal auto-selected)
+>    fak serve --gguf inkling2-mini
 >
 >    # Terminal 2: chat through the gateway (auto-connects to :8080 and detects model)
 >    fak chat
@@ -43,7 +43,7 @@ fak run inkling2-mini --max-tokens 256 "What is 2 + 2? Reply with the number onl
 
 **Requirements.**
 
-- A `darwin/arm64` build with CGo. The v0.61.1 installer supplies the
+- A `darwin/arm64` build with CGo. The v0.65.0 installer supplies the
   prebuilt Metal archive on Apple Silicon. To build the latest release locally, run
   `go install github.com/anthony-chaudhary/fak/cmd/fak@latest` with CGo
   enabled and the Xcode command line tools installed. A clone of `main` also works:
@@ -148,9 +148,7 @@ The native receipt should report `engine: "inkernel"`, a CPU backend, and
 Metal support is compiled into the native `darwin/arm64` build with CGo enabled.
 The installer now selects the Metal archive by default on Apple Silicon; CPU
 archives require explicit `--variant cpu` and cannot pass Metal qualification.
-The v0.54.0 Metal archive is available as a backfill from its exact tagged source,
-without creating a new release. On Apple Silicon, use `FAK_VERSION=0.54.0 sh install.sh`
-to select it. Missing assets for other versions produce an actionable error.
+Release `v0.65.0` ships `darwin_arm64_metal.tar.gz` directly. Missing assets for other versions produce an actionable error.
 Vulkan publication remains pending its release and hardware gate. The commands
 below build and qualify the native Metal backend from source. MLX remains a
 comparison runtime.
@@ -159,7 +157,7 @@ committed checkout (or a managed worker) to a unique temporary path and inspect 
 Mac and backend:
 A pure-Go binary never fails silently: `fak serve`, `fak run`, and `fak up` stamp a
 `backend=cpu (metal-not-compiled)` or `backend=cpu (metal-no-device)` skip-reason line at startup, and
-`fak gpucheck -backend metal` exits non-zero with the same two-state reason.
+`fak hil --probe --json` reports the physical Metal capability and availability state.
 
 ```bash
 xcode-select -p
@@ -225,7 +223,7 @@ that a model will run without swap.
 | Model Alias | Quantization | Approximate Model Weights | What This Estimate Covers |
 |---|---|---:|---|
 | `inkling2-mini` | UD-Q3_K_XL | 13.6 GB, plus about 990 MB for the DFlash2 draft | File sizes only; the planner budgets about 15.5 GB resident before session memory |
-| `qwen2.5-coder:3b` or `qwen2.5-coder:7b` | Q4_K_M | 1.8 GB - 4.5 GB | Model weights only |
+| `smollm2` | Q4_K_M | ~1.0 GB | Model weights only (compact fallback tier) |
 | `qwen38` (`qwen38:27b-q2k`) | UD-Q2_K_XL | 9.4 GB | Model weights only |
 | `qwen38:27b-q4` | Q4_K_M | ~17.1 GB (15.93 GiB) | Pinned artifact weights only; context length and concurrency add runtime memory |
 
@@ -253,11 +251,12 @@ Check available model aliases, local cache state, and download progress with `fa
 # List all known model aliases and whether they are cached locally
 fak ls
 
-# Inspect the canonical default model identity (Qwen3.8-27B Q4_K_M)
+# Inspect the canonical default model identity
 fak model-default
 
 # Pull weights into local cache on demand (resumable)
-fak pull qwen38          # Qwen3.8-27B UD-Q2_K_XL (~9.4 GB)
+fak pull inkling2-mini   # Inkling-2-Mini UD-Q3_K_XL (~13.6 GB + ~990 MB DFlash2 draft)
+fak pull qwen38          # Qwen3.8-27B UD-Q2_K_XL (~9.4 GB, tool-calling tier)
 fak pull qwen38:27b-q4   # Qwen3.8-27B Q4_K_M (~17.1 GB)
 ```
 
@@ -273,13 +272,13 @@ The Qwen3.8 aliases work on any Apple Silicon Mac that fits them:
 
 ```bash
 # Interactive multi-turn chat (Ctrl-D or Ctrl-C to exit)
+fak run inkling2-mini
+
+# Or with Qwen3.8-27B (for smaller Macs or tool-calling workloads)
 fak run qwen38
 
-# Or with the approximately 17.1 GB Q4_K_M model
-fak run qwen38:27b-q4
-
 # One-shot command-line query
-fak run qwen38 "Explain RadixAttention prefix caching in one sentence"
+fak run inkling2-mini --max-tokens 256 "Explain RadixAttention prefix caching in one sentence"
 ```
 
 ### Witnessed prefix cache reuse
@@ -303,13 +302,13 @@ To serve through native Metal on Apple Silicon, launch the Metal GPU server. Thi
 Metal GPU acceleration and resident Q4_K tensor decoding are auto-selected on Apple Silicon, and `--gguf` accepts model aliases directly without manual pulls or environment variables:
 
 ```bash
-fak serve --gguf qwen38:27b-q4
+fak serve --gguf inkling2-mini
 ```
 
 Verify the server is ready:
 ```bash
 curl -s http://127.0.0.1:8080/healthz
-# Expected acceptance shape: {"engine":"inkernel","model":"qwen38:27b-q4","ok":true}
+# Expected acceptance shape: {"engine":"inkernel","model":"inkling2-mini","ok":true}
 ```
 
 ### Step 2: Chat with the server
@@ -322,7 +321,7 @@ fak chat
 
 Or connect explicitly if using custom ports, remote hosts, or model routing:
 ```bash
-fak chat --base-url http://127.0.0.1:8080/v1 --model qwen38:27b-q4
+fak chat --base-url http://127.0.0.1:8080/v1 --model inkling2-mini
 ```
 
 Or query with standard `curl`:
@@ -330,7 +329,7 @@ Or query with standard `curl`:
 curl -s http://127.0.0.1:8080/v1/chat/completions \
   -H "Content-Type: application/json" \
   -d '{
-    "model": "qwen38:27b-q4",
+    "model": "inkling2-mini",
     "messages": [{"role": "user", "content": "Write a Go function to reverse a slice."}]
   }'
 ```
@@ -341,11 +340,11 @@ Connect the [Pi](https://github.com/earendil-works/pi) terminal coding agent to 
 
 ```bash
 # Terminal 1: start server and write ~/.pi/agent/models.json
-fak serve --gguf qwen38:27b-q4 --pi
+fak serve --gguf inkling2-mini --pi
 
 # Terminal 2: launch Pi connected directly to the backend
 fak pi
-# or run pi CLI directly: pi --provider fak --model qwen38:27b-q4
+# or run pi CLI directly: pi --provider fak --model inkling2-mini
 ```
 
 ---
@@ -374,16 +373,16 @@ Flags:
 
 ---
 
-## 6. Option D: Protect coding agents with local Qwen3.8 (`fak guard`)
+## 6. Option D: Protect coding agents with local Qwen3.8 (`fak manage`)
 
-Wrap existing coding agents (Claude Code, Codex, OpenCode) with your local Qwen3.8 model. The kernel provides in-memory model execution while enforcing a capability floor (`default_open` + structural safety floor by default; pass `--posture fail_closed` or `--profile strict` for strict default-deny):
+Wrap existing coding agents (Claude Code, Codex, OpenCode) with your local Qwen3.8 model (`fak guard` is a compatibility alias for `fak manage`). The kernel provides in-memory model execution while enforcing a capability floor (`default_open` + structural safety floor by default; pass `--posture fail_closed` for strict default-deny):
 
 ```bash
-# Guard Claude Code using local Qwen3.8 GGUF
-fak guard --gguf qwen38:27b -- claude
+# Manage Claude Code using local Qwen3.8 GGUF
+fak manage --gguf qwen38:27b -- claude
 
-# Guard Codex using local Qwen3.8 GGUF
-fak guard --gguf qwen38:27b -- codex
+# Manage Codex using local Qwen3.8 GGUF
+fak manage --gguf qwen38:27b -- codex
 ```
 
 Every tool call proposed by the agent is adjudicated locally before execution, blocking path escapes and destructive operations.
