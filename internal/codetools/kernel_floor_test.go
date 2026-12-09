@@ -14,7 +14,7 @@ import (
 
 func TestFileAdmissionRefusesScriptExtensions(t *testing.T) {
 	ts, root := newTestToolset(t)
-	for i, ext := range []string{".bat", ".cmd", ".ps1", ".sh", ".PS1"} {
+	for i, ext := range []string{".bat", ".cmd", ".ps1", ".py", ".sh", ".PS1", ".PY"} {
 		name := fmt.Sprintf("run_check_%d%s", i, ext)
 		t.Run("Write_"+ext, func(t *testing.T) {
 			out, bad := ts.write(context.Background(), argsOf(t, WriteArgs{

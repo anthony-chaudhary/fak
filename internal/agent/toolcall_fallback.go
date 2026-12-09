@@ -967,7 +967,19 @@ func (s TruncatedToolCallSignal) Feedback() Message {
 	default:
 		b.WriteString(". They cannot be repaired. Much of that budget went to text or reasoning before the call. Send the tool call first with no preamble, and split it only if it is still too large.")
 	}
+	if cause != truncationContentFilter && isFileMutationToolName(s.ToolName) {
+		b.WriteString(" Make a smaller, targeted Edit hunk.")
+	}
 	return Message{Role: RoleUser, Content: b.String()}
+}
+
+func isFileMutationToolName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "edit", "write", "edit_file", "write_file":
+		return true
+	default:
+		return false
+	}
 }
 
 // truncationMarkerFmt states how many payload bytes elideTruncatedToolCall dropped.

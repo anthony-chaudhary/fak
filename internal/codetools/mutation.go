@@ -356,8 +356,8 @@ func (t *Toolset) finishEdit(ctx context.Context, a EditArgs, target mutationTar
 func fileAdmissionRefusal(rel string) *Refusal {
 	ext := filepath.Ext(rel)
 	switch strings.ToLower(ext) {
-	case ".bat", ".cmd", ".ps1", ".sh":
-		return refuse(CodeFileAdmission, fmt.Sprintf("script extension %s refused by FILE_ADMISSION; use native Go tooling instead of .bat/.cmd/.ps1/.sh scripts", ext))
+	case ".bat", ".cmd", ".ps1", ".py", ".sh":
+		return refuse(CodeFileAdmission, fmt.Sprintf("script extension %s refused by FILE_ADMISSION; use native Go tooling instead of .py/.ps1/.sh/.bat/.cmd scripts", ext))
 	}
 	return nil
 }

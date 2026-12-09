@@ -334,7 +334,7 @@ func TestFinishProtocolCodeAgentPromptIsShortProtocol(t *testing.T) {
 	if len(lines) > 15 {
 		t.Fatalf("codeAgentFinishSystemPrompt has %d lines, want at most 15", len(lines))
 	}
-	for _, want := range []string{"ONE turn", "Read a file before you edit", "delete the original", "Verify before finishing", "plain-text answer", "Native Go only", "never single-quote go test -run", "0 prose comments in *_test.go", "Never weaken or rewrite existing test assertions"} {
+	for _, want := range []string{"ONE turn", "Read(file_paths=[...])", "Read a file before you edit", "delete the original", "small, targeted Edit hunks", "Verify before finishing", "plain-text answer", "Native Go only", ".py", "never single-quote go test -run", "0 prose comments in *_test.go", "Never weaken or rewrite existing test assertions", "TEST_TAMPER_REFUSED", "// fak-test:justify", "// fak-test:runtime"} {
 		if !strings.Contains(codeAgentFinishSystemPrompt, want) {
 			t.Fatalf("codeAgentFinishSystemPrompt missing protocol rule %q", want)
 		}

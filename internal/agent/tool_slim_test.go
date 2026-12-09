@@ -3,6 +3,10 @@ package agent
 import (
 	"bytes"
 	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"strings"
 	"testing"
@@ -309,4 +313,56 @@ func TestDefaultHotToolNamesNarrowedToSevenCoreTools(t *testing.T) {
 			t.Fatalf("DefaultHotToolNames must not keep orchestration/extra tool %q hot", cold)
 		}
 	}
+}
+
+func TestSlimToolSchemasHTTPPlannerLoopbackVsRemote(t *testing.T) {
+	var captured string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		raw, _ := io.ReadAll(r.Body)
+		captured = string(raw)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, agentHardenOK)
+	}))
+	defer srv.Close()
+	target, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	captureForBase := func(t *testing.T, baseURL string) string {
+		t.Helper()
+		captured = ""
+		p := NewHTTPPlanner(baseURL, "m", "")
+		p.Client = &http.Client{Transport: agentHardenRedirect{target: target, next: srv.Client().Transport}}
+		if _, err := p.Complete(agentHardenCtx(t), []Message{{Role: RoleUser, Content: "hi"}}, slimTestTools()); err != nil {
+			t.Fatalf("Complete(%s): %v", baseURL, err)
+		}
+		return captured
+	}
+	t.Setenv(slimToolAblateEnvFlag, "")
+	for _, base := range []string{"http://127.0.0.1:8080/v1", "http://localhost:8080/v1", "http://[::1]:8080/v1"} {
+		t.Run("loopback_"+base, func(t *testing.T) {
+			t.Setenv(slimToolEnvFlag, "")
+			body := captureForBase(t, base)
+			if strings.Contains(body, "Long multi-line body") {
+				t.Fatalf("loopback %s must slim cold descriptions by default: %s", base, body)
+			}
+			if !strings.Contains(body, `"Read"`) {
+				t.Fatalf("loopback %s dropped hot tool: %s", base, body)
+			}
+		})
+	}
+	t.Run("remote_default_untouched", func(t *testing.T) {
+		t.Setenv(slimToolEnvFlag, "")
+		body := captureForBase(t, "https://api.openai.com/v1")
+		if !strings.Contains(body, "Long multi-line body") {
+			t.Fatalf("remote OpenAI must keep full cold schemas by default: %s", body)
+		}
+	})
+	t.Run("remote_env_armed_slims", func(t *testing.T) {
+		t.Setenv(slimToolEnvFlag, "1")
+		body := captureForBase(t, "https://api.openai.com/v1")
+		if strings.Contains(body, "Long multi-line body") {
+			t.Fatalf("remote OpenAI with %s=1 must slim cold schemas: %s", slimToolEnvFlag, body)
+		}
+	})
 }
