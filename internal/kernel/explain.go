@@ -114,7 +114,7 @@ func FoldExplain(ctx context.Context, chain []abi.Adjudicator, c *abi.ToolCall) 
 		brokeAt := -1 // index of the max-rank verdict that short-circuited the fold, or -1
 		d.Rungs = make([]RungVerdict, 0, len(chain))
 		for i, a := range chain {
-			rv := a.Adjudicate(ctx, c)
+			rv := adjudicateSafe(ctx, a, c)
 			rank := abi.FoldRank(rv.Kind)
 			rung := RungVerdict{
 				Index:    i,

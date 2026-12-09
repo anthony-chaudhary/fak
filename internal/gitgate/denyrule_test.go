@@ -81,13 +81,16 @@ func TestGitGateDenyNamesItsLaw(t *testing.T) {
 // test makes that omission a build failure instead of a blank field discovered
 // months later in a corpus fold.
 func TestEveryGitGateLawHasADeclaredRuleID(t *testing.T) {
-	laws := make([]string, 0, len(defaultHazards)+8)
-	for _, h := range defaultHazards {
+	laws := make([]string, 0, len(universalHazards)+len(sharedTrunkHazards)+10)
+	for _, h := range universalHazards {
+		laws = append(laws, h.law)
+	}
+	for _, h := range sharedTrunkHazards {
 		laws = append(laws, h.law)
 	}
 	laws = append(laws,
 		dotAddLaw, offTrunkBranchLaw, historyRewriteLaw, configHooksLaw, configSignLaw,
-		neverAmendSharedLaw,
+		neverAmendSharedLaw, universalForcePushLaw, universalForcePushRefspecLaw,
 	)
 	for _, law := range laws {
 		id, ok := abi.DenyRuleID(law)
