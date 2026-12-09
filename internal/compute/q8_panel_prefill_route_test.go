@@ -230,25 +230,22 @@ func TestQ8PanelPrefillRoute(t *testing.T) {
 		// Each scenario runs the real fcuda_q8_matmul_f32 decision with kernel launches
 		// recorded instead of executed; the sequence IS the routing witness.
 		want := map[string]string{
-			"rowtile":         "k_q8_quant_act k_q8_gemm_rowtile",
-			"misaligned":      "k_q8_quant_act k_q8_gemm",
-			"block16":         "k_q8_quant_act k_q8_gemm",
-			"decode-lane":     "k_q8_quant_act k_q8_gemm",
-			"out-of-contract": "q8_dequant_sgemm",
-			// Production GDN sequence-spine caller over the Qwen3.8-27B geometry: convDim x hidden
-			// in-proj at the measured P=128 cold-prefill panel, hidden x valueDim out-proj, and the
-			// argument-bounds refusal that keeps the retired dequant arm reachable as last resort.
-			"gdn-in-proj":  "k_q8_quant_act k_q8_gemm_rowtile",
-			"gdn-out-proj": "k_q8_quant_act k_q8_gemm_rowtile",
-			"gdn-fallback": "q8_dequant_sgemm",
-			// Immediate errors are positive CUDA statuses, never argument refusals:
-			// failed quantization must not submit a dependent GEMM or legacy fallback.
-			"quant-rowtile-error": "k_q8_quant_act",
-			"quant-perrow-error":  "k_q8_quant_act",
-			"gemm-rowtile-error":  "k_q8_quant_act k_q8_gemm_rowtile",
-			"gemm-perrow-error":   "k_q8_quant_act k_q8_gemm",
-			"gdn-quant-error":     "k_q8_quant_act",
-			"gdn-gemm-error":      "k_q8_quant_act k_q8_gemm_rowtile",
+			"rowtile":                "k_q8_quant_act k_q8_gemm_rowtile",
+			"misaligned":             "k_q8_quant_act k_q8_gemm",
+			"block16":                "k_q8_quant_act k_q8_gemm",
+			"decode-lane":            "k_q8_quant_act k_q8_gemm",
+			"small-prefill-f32x":     "k_q8_gemm_f32x",
+			"small-prefill-f32x-err": "k_q8_gemm_f32x",
+			"out-of-contract":        "q8_dequant_sgemm",
+			"gdn-in-proj":            "k_q8_quant_act k_q8_gemm_rowtile",
+			"gdn-out-proj":           "k_q8_quant_act k_q8_gemm_rowtile",
+			"gdn-fallback":           "q8_dequant_sgemm",
+			"quant-rowtile-error":    "k_q8_quant_act",
+			"quant-perrow-error":     "k_q8_quant_act",
+			"gemm-rowtile-error":     "k_q8_quant_act k_q8_gemm_rowtile",
+			"gemm-perrow-error":      "k_q8_quant_act k_q8_gemm",
+			"gdn-quant-error":        "k_q8_quant_act",
+			"gdn-gemm-error":         "k_q8_quant_act k_q8_gemm_rowtile",
 		}
 		for scenario, seq := range want {
 			t.Run(scenario, func(t *testing.T) {
@@ -302,6 +299,7 @@ static cudaError_t cudaFree(void *) { return cudaSuccess; }
 extern "C" int fcuda_q8_matmul_rows_f32(const int8_t *, const float *, const float *, float *,
                                         int, int, int, int);
 static inline int fcuda_hotreload_try_q8_0_gemv(const signed char *, const float *, const signed char *, const float *, float *, int, int, int, int) { return 0; }
+static inline int fcuda_hotreload_try_q8_0_mmq_prefill(const signed char *, const float *, const float *, float *, int, int, int, int) { return 0; }
 static int q8_dequant_sgemm(const int8_t *, const float *, const float *, float *, int, int, int, int) {
   launched.push_back("q8_dequant_sgemm");
   return 0;
@@ -368,13 +366,15 @@ int main(int argc, char **argv) {
   if (!std::strcmp(s, "rowtile")) return scenario(200, 32, 0);
   if (!std::strcmp(s, "misaligned")) return scenario(200, 32, 1);
   if (!std::strcmp(s, "block16")) return scenario(200, 16, 0);
-  if (!std::strcmp(s, "decode-lane")) return scenario(64, 32, 0);
+  if (!std::strcmp(s, "decode-lane")) return scenario(1, 32, 0);
+  if (!std::strcmp(s, "small-prefill-f32x")) return scenario(64, 32, 0);
+  if (!std::strcmp(s, "small-prefill-f32x-err")) return scenario(64, 32, 0, "k_q8_gemm_f32x");
   if (!std::strcmp(s, "out-of-contract")) return scenario(70000, 32, 0);
   if (!std::strcmp(s, "gdn-in-proj")) return spineScenario(10240, 5120, 128, 32);
   if (!std::strcmp(s, "gdn-out-proj")) return spineScenario(5120, 6144, 512, 32);
   if (!std::strcmp(s, "gdn-fallback")) return spineScenario(10240, 5120, 70000, 32);
   if (!std::strcmp(s, "quant-rowtile-error")) return scenario(200, 32, 0, "k_q8_quant_act");
-  if (!std::strcmp(s, "quant-perrow-error")) return scenario(64, 32, 0, "k_q8_quant_act");
+  if (!std::strcmp(s, "quant-perrow-error")) return scenario(1, 32, 0, "k_q8_quant_act");
   if (!std::strcmp(s, "gemm-rowtile-error")) return scenario(200, 32, 0, "k_q8_gemm_rowtile");
   if (!std::strcmp(s, "gemm-perrow-error")) return scenario(200, 32, 1, "k_q8_gemm");
   if (!std::strcmp(s, "gdn-quant-error")) return spineScenario(10240, 5120, 128, 32, "k_q8_quant_act");

@@ -116,6 +116,7 @@ static cudaError_t cudaFree(void *ptr) {
 // Discard only the CUDA launch expression. All ownership statements are exact.
 #define FCUDA_TS(name, grid, ...) (++launches)
 static inline int fcuda_hotreload_try_q8_0_gemv(const signed char *, const float *, const signed char *, const float *, float *, int, int, int, int) { return 0; }
+static inline int fcuda_hotreload_try_q8_0_mmq_prefill(const signed char *, const float *, const float *, float *, int, int, int, int) { return 0; }
 static int q8_dequant_sgemm(const int8_t *, const float *, const float *, float *, int, int, int, int) {
   ++launches; return 0;
 }
@@ -137,9 +138,9 @@ static bool ledger_matches_physical() {
   return g_alloc_tags.size()==physical.size() && cells[cell]==bytes && cells[cell+2]==(int64_t)physical.size();
 }
 static int call_rows(bool tiled, int rows) {
-  alignas(16) static int8_t codes[32]={}; static float x[32]={}, y[32]={}, scale[1]={};
+  alignas(16) static int8_t codes[64]={}; static float x[64]={}, y[32]={}, scale[2]={};
   if (tiled) return fcuda_q8_matmul_rows_f32(codes,scale,x,y,8,32,rows,32);
-  return fcuda_q8_matmul_f32(codes,scale,x,y,8,32,rows,32);
+  return fcuda_q8_matmul_f32(codes,scale,x,y,8,rows*32,1,32);
 }
 int main(int argc,char **argv) {
   CHECK(argc==2);

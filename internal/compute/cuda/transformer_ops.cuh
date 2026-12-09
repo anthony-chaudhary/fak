@@ -1,20 +1,78 @@
 // ---- RMSNorm: one block per row -------------------------------------------------
 __global__ void k_rmsnorm(const float *X, const float *W, float *Y, int rows, int n, float eps) {
   int r = blockIdx.x;
-  if (r >= rows) return;
-  const float *x = X + (size_t)r * n;
-  float *y = Y + (size_t)r * n;
-  __shared__ float red[256];
-  float local = 0.f;
-  for (int i = threadIdx.x; i < n; i += blockDim.x) local += x[i] * x[i];
-  red[threadIdx.x] = local;
-  __syncthreads();
-  for (int s = blockDim.x / 2; s > 0; s >>= 1) {
-    if (threadIdx.x < s) red[threadIdx.x] += red[threadIdx.x + s];
-    __syncthreads();
+  if (r >= rows || n <= 0) return;
+
+  const float *x = X + (size_t)r * (size_t)n;
+  float *y = Y + (size_t)r * (size_t)n;
+
+  int tid = threadIdx.x;
+  int bdim = blockDim.x;
+  int lane = tid & 31;
+  int warp = tid >> 5;
+  int nwarps = (bdim + 31) >> 5;
+
+  bool vec4 = ((n & 3) == 0) &&
+              ((((uintptr_t)x | (uintptr_t)W | (uintptr_t)y) & 15u) == 0u);
+
+  float local = 0.0f;
+  if (vec4) {
+    int n4 = n >> 2;
+    const float4 *x4 = (const float4 *)x;
+    for (int i = tid; i < n4; i += bdim) {
+      float4 v = x4[i];
+      local = fmaf(v.x, v.x, local);
+      local = fmaf(v.y, v.y, local);
+      local = fmaf(v.z, v.z, local);
+      local = fmaf(v.w, v.w, local);
+    }
+  } else {
+    for (int i = tid; i < n; i += bdim) {
+      float v = x[i];
+      local = fmaf(v, v, local);
+    }
   }
-  float inv = rsqrtf(red[0] / (float)n + eps);
-  for (int i = threadIdx.x; i < n; i += blockDim.x) y[i] = x[i] * inv * W[i];
+
+#pragma unroll
+  for (int off = 16; off > 0; off >>= 1) {
+    local += __shfl_xor_sync(0xffffffffu, local, off);
+  }
+
+  __shared__ float warp_sums[32];
+  if (lane == 0) warp_sums[warp] = local;
+  __syncthreads();
+
+  float total = (tid < nwarps) ? warp_sums[tid] : 0.0f;
+  if (warp == 0) {
+#pragma unroll
+    for (int off = 16; off > 0; off >>= 1) {
+      total += __shfl_xor_sync(0xffffffffu, total, off);
+    }
+    if (lane == 0) warp_sums[0] = rsqrtf(total / (float)n + eps);
+  }
+  __syncthreads();
+
+  float inv = warp_sums[0];
+  if (vec4) {
+    int n4 = n >> 2;
+    const float4 *x4 = (const float4 *)x;
+    const float4 *w4 = (const float4 *)W;
+    float4 *y4 = (float4 *)y;
+    for (int i = tid; i < n4; i += bdim) {
+      float4 vx = x4[i];
+      float4 vw = w4[i];
+      float4 vo;
+      vo.x = vx.x * inv * vw.x;
+      vo.y = vx.y * inv * vw.y;
+      vo.z = vx.z * inv * vw.z;
+      vo.w = vx.w * inv * vw.w;
+      y4[i] = vo;
+    }
+  } else {
+    for (int i = tid; i < n; i += bdim) {
+      y[i] = x[i] * inv * W[i];
+    }
+  }
 }
 extern "C" void fcuda_rmsnorm_f32(const float *dX, const float *dW, float *dY, int rows, int n, float eps) {
   if (fcuda_hotreload_try_rmsnorm(dX, dW, dY, rows, n, eps)) return;

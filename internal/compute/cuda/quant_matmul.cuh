@@ -205,31 +205,154 @@ __global__ void k_q8_quant_act(const float *X, signed char *qX, float *xScale,
 // each output row. Its lanes distribute quant blocks, use signed DP4A for the integer dot, then
 // reduce through shuffle instructions. Eight independent rows per CUDA block keep the SM occupied
 // without the former per-row shared-memory reduction and its eight block-wide barriers.
-__global__ void k_q8_gemm(const signed char *W, const float *Wscale,
-                          const signed char *qX, const float *xScale,
-                          float *Y, int out, int in, int P, int block) {
-  constexpr int warps = 8;
+__global__ void k_q8_gemm(const signed char *__restrict__ W, const float *__restrict__ Wscale,
+                          const signed char *__restrict__ qX, const float *__restrict__ xScale,
+                          float *__restrict__ Y, int out, int in, int P, int block) {
+  int warps = blockDim.x >= 32 ? (blockDim.x >> 5) : 1;
   int lane = threadIdx.x & 31;
   int o = blockIdx.x * warps + (threadIdx.x >> 5);
   int t = blockIdx.y;
-  if (o >= out || t >= P) return;
+  if (o >= out || t >= P || block <= 0) return;
+
   int nblk = in / block;
-  const signed char *wrow = W + (size_t)o * in;
-  const float *wsc = Wscale + (size_t)o * nblk;
-  const signed char *xrow = qX + (size_t)t * in;
-  const float *xsc = xScale + (size_t)t * nblk;
-  float sum = 0.f;
-  for (int b = lane; b < nblk; b += 32) {
-    const int *wb = (const int *)(wrow + (size_t)b * block);
-    const int *xb = (const int *)(xrow + (size_t)b * block);
-    int acc = 0;
-    for (int i = 0; i < block / 4; ++i) acc = __dp4a(wb[i], xb[i], acc);
-    sum += (float)acc * wsc[b] * xsc[b];
+  const signed char *__restrict__ wrow = W + (size_t)o * (size_t)in;
+  const float *__restrict__ wsc = Wscale + (size_t)o * (size_t)nblk;
+  const signed char *__restrict__ xrow = qX + (size_t)t * (size_t)in;
+  const float *__restrict__ xsc = xScale + (size_t)t * (size_t)nblk;
+
+  float sum = 0.0f;
+  if (block == 32 && ((((uintptr_t)wrow | (uintptr_t)xrow) & 15u) == 0u)) {
+    int b = lane;
+    for (; b + 32 < nblk; b += 64) {
+      const int4 *wb0 = (const int4 *)(wrow + ((size_t)b << 5));
+      const int4 *xb0 = (const int4 *)(xrow + ((size_t)b << 5));
+      int4 w0a = wb0[0];
+      int4 w0b = wb0[1];
+      int4 x0a = xb0[0];
+      int4 x0b = xb0[1];
+      float ws0 = wsc[b];
+      float xs0 = xsc[b];
+
+      int b1 = b + 32;
+      const int4 *wb1 = (const int4 *)(wrow + ((size_t)b1 << 5));
+      const int4 *xb1 = (const int4 *)(xrow + ((size_t)b1 << 5));
+      int4 w1a = wb1[0];
+      int4 w1b = wb1[1];
+      int4 x1a = xb1[0];
+      int4 x1b = xb1[1];
+      float ws1 = wsc[b1];
+      float xs1 = xsc[b1];
+
+      int acc0 = 0;
+      acc0 = __dp4a(w0a.x, x0a.x, acc0);
+      acc0 = __dp4a(w0a.y, x0a.y, acc0);
+      acc0 = __dp4a(w0a.z, x0a.z, acc0);
+      acc0 = __dp4a(w0a.w, x0a.w, acc0);
+      acc0 = __dp4a(w0b.x, x0b.x, acc0);
+      acc0 = __dp4a(w0b.y, x0b.y, acc0);
+      acc0 = __dp4a(w0b.z, x0b.z, acc0);
+      acc0 = __dp4a(w0b.w, x0b.w, acc0);
+      sum += (float)acc0 * ws0 * xs0;
+
+      int acc1 = 0;
+      acc1 = __dp4a(w1a.x, x1a.x, acc1);
+      acc1 = __dp4a(w1a.y, x1a.y, acc1);
+      acc1 = __dp4a(w1a.z, x1a.z, acc1);
+      acc1 = __dp4a(w1a.w, x1a.w, acc1);
+      acc1 = __dp4a(w1b.x, x1b.x, acc1);
+      acc1 = __dp4a(w1b.y, x1b.y, acc1);
+      acc1 = __dp4a(w1b.z, x1b.z, acc1);
+      acc1 = __dp4a(w1b.w, x1b.w, acc1);
+      sum += (float)acc1 * ws1 * xs1;
+    }
+    for (; b < nblk; b += 32) {
+      const int4 *wb = (const int4 *)(wrow + ((size_t)b << 5));
+      const int4 *xb = (const int4 *)(xrow + ((size_t)b << 5));
+      int4 wa = wb[0];
+      int4 wbv = wb[1];
+      int4 xa = xb[0];
+      int4 xbv = xb[1];
+      int acc = 0;
+      acc = __dp4a(wa.x, xa.x, acc);
+      acc = __dp4a(wa.y, xa.y, acc);
+      acc = __dp4a(wa.z, xa.z, acc);
+      acc = __dp4a(wa.w, xa.w, acc);
+      acc = __dp4a(wbv.x, xbv.x, acc);
+      acc = __dp4a(wbv.y, xbv.y, acc);
+      acc = __dp4a(wbv.z, xbv.z, acc);
+      acc = __dp4a(wbv.w, xbv.w, acc);
+      sum += (float)acc * wsc[b] * xsc[b];
+    }
+  } else {
+    int n4 = block >> 2;
+    for (int b = lane; b < nblk; b += 32) {
+      const signed char *wbc = wrow + (size_t)b * (size_t)block;
+      const signed char *xbc = xrow + (size_t)b * (size_t)block;
+      int acc = 0;
+      if (((block & 3) == 0) && ((((uintptr_t)wbc | (uintptr_t)xbc) & 3u) == 0u)) {
+        const int *wb = (const int *)wbc;
+        const int *xb = (const int *)xbc;
+        for (int i = 0; i < n4; ++i) {
+          acc = __dp4a(wb[i], xb[i], acc);
+        }
+      } else {
+        for (int i = 0; i < block; ++i) {
+          acc += (int)wbc[i] * (int)xbc[i];
+        }
+      }
+      sum += (float)acc * wsc[b] * xsc[b];
+    }
   }
+
 #pragma unroll
-  for (int delta = 16; delta > 0; delta >>= 1)
-    sum += __shfl_down_sync(0xffffffff, sum, delta);
-  if (lane == 0) Y[(size_t)t * out + o] = sum;
+  for (int delta = 16; delta > 0; delta >>= 1) {
+    sum += __shfl_down_sync(0xffffffffu, sum, delta);
+  }
+  if (lane == 0) Y[(size_t)t * (size_t)out + (size_t)o] = sum;
+}
+
+__global__ void k_q8_gemm_f32x(const signed char *__restrict__ W, const float *__restrict__ Wscale,
+                               const float *__restrict__ X, float *__restrict__ Y,
+                               int out, int in, int P, int block) {
+  int warps = blockDim.x >= 32 ? (blockDim.x >> 5) : 1;
+  int lane = threadIdx.x & 31;
+  int o = blockIdx.x * warps + (threadIdx.x >> 5);
+  int t = blockIdx.y;
+  if (o >= out || t >= P || block <= 0) return;
+
+  int nblk = in / block;
+  const signed char *__restrict__ wrow = W + (size_t)o * (size_t)in;
+  const float *__restrict__ wsc = Wscale + (size_t)o * (size_t)nblk;
+  const float *__restrict__ xrow = X + (size_t)t * (size_t)in;
+
+  float sum = 0.0f;
+  int k = 0;
+  if (block == 32 &&
+      ((((uintptr_t)wrow & 3u) == 0u) && (((uintptr_t)xrow & 15u) == 0u))) {
+    int in_vec = in & ~127;
+    int lane_blk = lane >> 3;
+    for (; k < in_vec; k += 128) {
+      unsigned int u4 = ((const unsigned int *)(wrow + (size_t)k))[lane];
+      float4 x4 = ((const float4 *)(xrow + (size_t)k))[lane];
+      int w0 = (int)(signed char)(u4 & 0xffu);
+      int w1 = (int)(signed char)((u4 >> 8) & 0xffu);
+      int w2 = (int)(signed char)((u4 >> 16) & 0xffu);
+      int w3 = (int)(signed char)(u4 >> 24);
+      float dot = fmaf((float)w0, x4.x,
+                  fmaf((float)w1, x4.y,
+                  fmaf((float)w2, x4.z, (float)w3 * x4.w)));
+      sum = fmaf(dot, wsc[(k >> 5) + lane_blk], sum);
+    }
+  }
+  for (int i = k + lane; i < in; i += 32) {
+    sum = fmaf((float)wrow[i] * wsc[i / block], xrow[i], sum);
+  }
+
+#pragma unroll
+  for (int delta = 16; delta > 0; delta >>= 1) {
+    sum += __shfl_down_sync(0xffffffffu, sum, delta);
+  }
+  if (lane == 0) Y[(size_t)t * (size_t)out + (size_t)o] = sum;
 }
 
 // k_q8_gemm_rowtile is the prompt-panel Q8_0 GEMM (block 32 only). Each warp owns
@@ -442,6 +565,17 @@ extern "C" int fcuda_q8_matmul_f32(const int8_t *dCodes, const float *dScales, c
     const char *v = getenv("FAK_CUDA_Q8_SMALLP");
     return v && strcmp(v, "rowtile") == 0;
   }();
+  if (P > 1 && P < 128 && !(smallp_rowtile && P >= 2)) {
+#ifdef FAK_CUDA_V41_CHECKED_STREAM
+    if (v41_candidates_stream_uncertain()) return 90003;
+#endif
+    if (!dCodes || !dScales || !dX || !dY || out <= 0 || in <= 0 || block <= 0 || in % block != 0)
+      return -1;
+    FCUDA_TS("k_q8_gemm_f32x", dim3((out + 7) / 8, P),
+             k_q8_gemm_f32x<<<dim3((out + 7) / 8, P), 256, 0, g_stream>>>(
+                 (const signed char *)dCodes, dScales, dX, dY, out, in, P, block));
+    return (int)cudaGetLastError();
+  }
   if (P < 128 && !(smallp_rowtile && P >= 2)) return q8_rows_matmul(dCodes, dScales, dX, dY, out, in, P, block);
   if (P < 128) return fcuda_q8_matmul_rows_f32(dCodes, dScales, dX, dY, out, in, P, block);
   // no longer serves prefill panels. Every panel row now runs the per-row BitExact lane: the
@@ -988,9 +1122,143 @@ __global__ void k_q5k_gemm(const unsigned char *W, const float *X, float *Y,
   }
 }
 
+struct q6k_sb_regs {
+  unsigned char ql0, ql1, ql2, ql3;
+  unsigned char qh0, qh1;
+  signed char sc0, sc1, sc2, sc3, sc4, sc5, sc6, sc7;
+  unsigned short d_bits;
+};
+
+static __device__ __forceinline__ unsigned short q6k_load_u16_safe(const unsigned char *p, bool aligned2) {
+  if (aligned2) return *(const unsigned short *)p;
+  return (unsigned short)((unsigned int)p[0] | ((unsigned int)p[1] << 8));
+}
+
+static __device__ __forceinline__ q6k_sb_regs q6k_load_sb(
+    const unsigned char *__restrict__ blk, int lane, int is, bool aligned2) {
+  q6k_sb_regs r;
+  r.ql0 = blk[lane];
+  r.ql1 = blk[32 + lane];
+  r.ql2 = blk[64 + lane];
+  r.ql3 = blk[96 + lane];
+  r.qh0 = blk[128 + lane];
+  r.qh1 = blk[160 + lane];
+  const signed char *sc = (const signed char *)(blk + 192) + is;
+  r.sc0 = sc[0];
+  r.sc1 = sc[2];
+  r.sc2 = sc[4];
+  r.sc3 = sc[6];
+  r.sc4 = sc[8];
+  r.sc5 = sc[10];
+  r.sc6 = sc[12];
+  r.sc7 = sc[14];
+  r.d_bits = q6k_load_u16_safe(blk + 208, aligned2);
+  return r;
+}
+
+static __device__ __forceinline__ float q6k_accum_sb(q6k_sb_regs r, const float *sx, float sum) {
+  float d = __half2float(__ushort_as_half(r.d_bits));
+  int q0 = ((int)(r.ql0 & 15u) | (((int)(r.qh0 & 3u)) << 4)) - 32;
+  int q1 = ((int)(r.ql1 & 15u) | (((int)((r.qh0 >> 2) & 3u)) << 4)) - 32;
+  int q2 = ((int)(r.ql0 >> 4) | (((int)((r.qh0 >> 4) & 3u)) << 4)) - 32;
+  int q3 = ((int)(r.ql1 >> 4) | (((int)((r.qh0 >> 6) & 3u)) << 4)) - 32;
+  int q4 = ((int)(r.ql2 & 15u) | (((int)(r.qh1 & 3u)) << 4)) - 32;
+  int q5 = ((int)(r.ql3 & 15u) | (((int)((r.qh1 >> 2) & 3u)) << 4)) - 32;
+  int q6 = ((int)(r.ql2 >> 4) | (((int)((r.qh1 >> 4) & 3u)) << 4)) - 32;
+  int q7 = ((int)(r.ql3 >> 4) | (((int)((r.qh1 >> 6) & 3u)) << 4)) - 32;
+  sum = fmaf((d * (float)r.sc0) * (float)q0, sx[0], sum);
+  sum = fmaf((d * (float)r.sc1) * (float)q1, sx[32], sum);
+  sum = fmaf((d * (float)r.sc2) * (float)q2, sx[64], sum);
+  sum = fmaf((d * (float)r.sc3) * (float)q3, sx[96], sum);
+  sum = fmaf((d * (float)r.sc4) * (float)q4, sx[128], sum);
+  sum = fmaf((d * (float)r.sc5) * (float)q5, sx[160], sum);
+  sum = fmaf((d * (float)r.sc6) * (float)q6, sx[192], sum);
+  sum = fmaf((d * (float)r.sc7) * (float)q7, sx[224], sum);
+  return sum;
+}
+
 template <int token_tile>
 __global__ void k_q6k_gemm(const unsigned char *W, const float *X, float *Y,
                            int out, int in, int P) {
+  if constexpr (token_tile == 1) {
+    if (out <= 0 || in <= 0 || P <= 0) return;
+    int t = (int)blockIdx.y;
+    if (t >= P) return;
+
+    int bdim = (int)blockDim.x;
+    int warps = bdim >= 32 ? (bdim >> 5) : 1;
+    int tid = (int)threadIdx.x;
+    int warp = tid >> 5;
+    int lane = tid & 31;
+    int is = lane >> 4;
+    int o = (int)blockIdx.x * warps + warp;
+    int nsb = in / 256;
+    bool active = (o < out) && (warp < warps);
+
+    const unsigned char *__restrict__ wr = active ? (W + (size_t)o * (size_t)nsb * 210u) : W;
+    const float *__restrict__ xrow = X + (size_t)t * (size_t)in;
+    bool aligned2 = (((uintptr_t)W & 1u) == 0u);
+    bool fast_x = (bdim >= 64) && (((uintptr_t)xrow & 15u) == 0u);
+
+    __shared__ float4 sX4[2][64];
+    float sum = 0.0f;
+
+    if (nsb > 0) {
+      if (fast_x) {
+        const float4 *x4 = (const float4 *)xrow;
+        if (tid < 64) sX4[0][tid] = x4[tid];
+        q6k_sb_regs cur_r;
+        if (active) cur_r = q6k_load_sb(wr, lane, is, aligned2);
+        __syncthreads();
+
+        int cur = 0;
+        for (int sb = 0; sb < nsb; ++sb) {
+          bool has_next = (sb + 1 < nsb);
+          float4 nxt_x;
+          q6k_sb_regs nxt_r;
+          if (has_next) {
+            if (tid < 64) nxt_x = x4[(size_t)(sb + 1) * 64u + (size_t)tid];
+            if (active) nxt_r = q6k_load_sb(wr + (size_t)(sb + 1) * 210u, lane, is, aligned2);
+          }
+
+          if (active) {
+            sum = q6k_accum_sb(cur_r, (const float *)sX4[cur] + lane, sum);
+          }
+
+          if (has_next) {
+            cur ^= 1;
+            if (tid < 64) sX4[cur][tid] = nxt_x;
+            if (active) cur_r = nxt_r;
+            __syncthreads();
+          }
+        }
+      } else {
+        int cur = 0;
+        for (int sb = 0; sb < nsb; ++sb) {
+          float *sxf = (float *)sX4[cur];
+          const float *xb = xrow + (size_t)sb * 256u;
+          for (int i = tid; i < 256; i += bdim) sxf[i] = xb[i];
+          __syncthreads();
+
+          if (active) {
+            q6k_sb_regs r = q6k_load_sb(wr + (size_t)sb * 210u, lane, is, aligned2);
+            sum = q6k_accum_sb(r, sxf + lane, sum);
+          }
+          cur ^= 1;
+        }
+      }
+    }
+
+    if (active) {
+#pragma unroll
+      for (int z = 16; z > 0; z >>= 1) {
+        sum += __shfl_down_sync(0xffffffffu, sum, z);
+      }
+      if (lane == 0) Y[(size_t)t * (size_t)out + (size_t)o] = sum;
+    }
+    return;
+  }
+
   int lane = threadIdx.x & 31;
   int o = blockIdx.x * 8 + (threadIdx.x >> 5);
   int token0 = blockIdx.y * token_tile;
