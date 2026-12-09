@@ -522,6 +522,7 @@ func (rt *serveRuntime) loadModel(sf *serveFlags) {
 		}
 	}
 	inKernelModel, inKernelQ4K, loadProfile, loadPhase := rt.loadServeInKernelModelFitted(sf, expertShard, expertRanks)
+	must(validateServeNCPUMoEPostLoad(*sf.nCPUMoE, inKernelModel))
 	if loadPhase.Name != "" {
 		rt.startupPhases = append(rt.startupPhases, loadPhase)
 	}
