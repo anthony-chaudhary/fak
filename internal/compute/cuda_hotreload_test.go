@@ -8,6 +8,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -817,6 +818,9 @@ func TestCUDAHotReloadHybridSlotsWiring(t *testing.T) {
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotPLEHash:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ4KMMVQ:"},
 		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ6KLMHead:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ4KMMQPrefill:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotCascadeAttend:"},
+		{"cuda_hotreload_cuda.go", "case cudaHRSlotQ80MMQPrefill:"},
 		{"cuda_hotreload_cuda.go", "C.fcuda_hotreload_reset_launches(C.int(slotIdx))"},
 		{"cuda_hotreload_cuda.go", "C.fcuda_set_q4k_decode_arm(0)"},
 	}
@@ -1139,6 +1143,185 @@ func TestHotReloadGeneralizationMatrix(t *testing.T) {
 			if !found {
 				t.Fatalf("(%s, %s) missing %s in %v", spec.Op, family, needle, files)
 			}
+		}
+	}
+}
+
+func TestCUDAHotReloadAll18SlotsBenchCoverageAndFixtures(t *testing.T) {
+	fset := token.NewFileSet()
+	file, err := parser.ParseFile(fset, "cuda_hotreload_cuda.go", nil, 0)
+	if err != nil {
+		t.Fatalf("parse cuda_hotreload_cuda.go: %v", err)
+	}
+	var benchFn *ast.FuncDecl
+	for _, decl := range file.Decls {
+		if d, ok := decl.(*ast.FuncDecl); ok && d.Name.Name == "runCUDAHotReloadOpBench" {
+			benchFn = d
+			break
+		}
+	}
+	if benchFn == nil {
+		t.Fatal("runCUDAHotReloadOpBench not found in cuda_hotreload_cuda.go")
+	}
+	covered := make(map[string]bool)
+	ast.Inspect(benchFn.Body, func(n ast.Node) bool {
+		cc, ok := n.(*ast.CaseClause)
+		if !ok {
+			return true
+		}
+		for _, expr := range cc.List {
+			if id, ok := expr.(*ast.Ident); ok {
+				covered[id.Name] = true
+			}
+		}
+		return true
+	})
+	wantSlots := []string{
+		"cudaHRSlotRMSNorm",
+		"cudaHRSlotSwiGLU",
+		"cudaHRSlotAdd",
+		"cudaHRSlotArgmax",
+		"cudaHRSlotQ4KGEMV",
+		"cudaHRSlotQ80GEMV",
+		"cudaHRSlotRoPE",
+		"cudaHRSlotFlashAttention",
+		"cudaHRSlotGDNDecode",
+		"cudaHRSlotRoutedExpertGEMV",
+		"cudaHRSlotQKNormRoPECache",
+		"cudaHRSlotPLEHash",
+		"cudaHRSlotQ4KMMVQ",
+		"cudaHRSlotQ6KLMHead",
+		"cudaHRSlotGDNSSMDecode",
+		"cudaHRSlotQ4KMMQPrefill",
+		"cudaHRSlotCascadeAttend",
+		"cudaHRSlotQ80MMQPrefill",
+	}
+	if len(wantSlots) != cudaHRSlotCount {
+		t.Fatalf("wantSlots len=%d, cudaHRSlotCount=%d", len(wantSlots), cudaHRSlotCount)
+	}
+	for _, slotConst := range wantSlots {
+		if !covered[slotConst] {
+			t.Fatalf("runCUDAHotReloadOpBench missing case for %s", slotConst)
+		}
+	}
+
+	hdr, err := os.ReadFile("cuda_backend.h")
+	if err != nil {
+		t.Fatalf("read cuda_backend.h: %v", err)
+	}
+	hdrText := string(hdr)
+	for _, proto := range []string{
+		"int fcuda_q4k_matmul_f32(",
+		"int fcuda_ink2_attend_cascade_seq(",
+		"int fcuda_q8_matmul_f32(",
+	} {
+		if !strings.Contains(hdrText, proto) {
+			t.Fatalf("cuda_backend.h missing prototype %q", proto)
+		}
+	}
+
+	if cudaHRQ4KPrefillRows < 4 || cudaHRQ4KPrefillRows >= 8 {
+		t.Fatalf("cudaHRQ4KPrefillRows=%d must be in [4,7] to avoid mmvq/mmq activation quant mismatch", cudaHRQ4KPrefillRows)
+	}
+	q4W, q4X := makeDetQ4KPrefillFixture(cudaHRQ4KPrefillOutDim, cudaHRQ4KPrefillInDim, cudaHRQ4KPrefillRows)
+	if len(q4W) != cudaHRQ4KPrefillOutDim*(cudaHRQ4KPrefillInDim/256)*144 {
+		t.Fatalf("q4W len=%d", len(q4W))
+	}
+	if len(q4X) != cudaHRQ4KPrefillRows*cudaHRQ4KPrefillInDim {
+		t.Fatalf("q4X len=%d", len(q4X))
+	}
+
+	codes, scales, q8X := makeDetQ80PrefillFixture(cudaHRQ80PrefillOutDim, cudaHRQ80PrefillInDim, cudaHRQ80PrefillRows, cudaHRQ80PrefillBlock)
+	nblk := cudaHRQ80PrefillInDim / cudaHRQ80PrefillBlock
+	q8Round := func(v float32) int8 {
+		iv := int(v)
+		f := v - float32(iv)
+		if f >= 0.5 {
+			iv++
+		} else if f <= -0.5 {
+			iv--
+		}
+		if iv > 127 {
+			return 127
+		}
+		if iv < -127 {
+			return -127
+		}
+		return int8(iv)
+	}
+	maxDiff := 0.0
+	for p := 0; p < cudaHRQ80PrefillRows; p++ {
+		qX := make([]int8, cudaHRQ80PrefillInDim)
+		xScales := make([]float32, nblk)
+		for b := 0; b < nblk; b++ {
+			base := p*cudaHRQ80PrefillInDim + b*cudaHRQ80PrefillBlock
+			var amax float32
+			for j := 0; j < cudaHRQ80PrefillBlock; j++ {
+				if av := float32(math.Abs(float64(q8X[base+j]))); av > amax {
+					amax = av
+				}
+			}
+			d := amax / 127.0
+			if d != cudaHRQ80PrefillXScale {
+				t.Fatalf("block (%d,%d) d=%g, want %g", p, b, d, cudaHRQ80PrefillXScale)
+			}
+			xScales[b] = d
+			inv := float32(1.0) / d
+			for j := 0; j < cudaHRQ80PrefillBlock; j++ {
+				q := q8Round(q8X[base+j] * inv)
+				qX[b*cudaHRQ80PrefillBlock+j] = q
+				if float32(q)*d != q8X[base+j] {
+					t.Fatalf("non-exact q8 roundtrip at (%d,%d,%d): %g != %g", p, b, j, float32(q)*d, q8X[base+j])
+				}
+			}
+		}
+		for o := 0; o < 16; o++ {
+			var sumQ8, sumF32 float32
+			for b := 0; b < nblk; b++ {
+				var iacc int32
+				var facc float32
+				wBase := o*cudaHRQ80PrefillInDim + b*cudaHRQ80PrefillBlock
+				xBase := p*cudaHRQ80PrefillInDim + b*cudaHRQ80PrefillBlock
+				for j := 0; j < cudaHRQ80PrefillBlock; j++ {
+					iacc += int32(codes[wBase+j]) * int32(qX[b*cudaHRQ80PrefillBlock+j])
+					facc += float32(codes[wBase+j]) * q8X[xBase+j]
+				}
+				ws := scales[o*nblk+b]
+				sumQ8 += float32(iacc) * ws * xScales[b]
+				sumF32 += facc * ws
+			}
+			if diff := math.Abs(float64(sumQ8 - sumF32)); diff > maxDiff {
+				maxDiff = diff
+			}
+		}
+	}
+	if maxDiff >= 1e-5 {
+		t.Fatalf("q8_0 prefill baseline vs f32-x maxDiff=%g exceeds 1e-5", maxDiff)
+	}
+
+	fx := makeDetCascadeAttendFixture()
+	if fx.headDim != 128 || fx.seqCount != 2 || fx.heads%fx.kvHeads != 0 {
+		t.Fatalf("unexpected cascade fixture geometry: hd=%d seq=%d h=%d kv=%d", fx.headDim, fx.seqCount, fx.heads, fx.kvHeads)
+	}
+	if fx.strides[0] != int64(fx.heads*fx.headDim) ||
+		fx.strides[1] != int64(fx.heads*fx.relLen) ||
+		fx.strides[6] != int64(fx.heads) ||
+		fx.strides[7] != int64(fx.sufCap*fx.kvHeads*fx.headDim) ||
+		fx.strides[8] != int64(fx.sufCap*fx.kvHeads*fx.headDim) ||
+		fx.strides[11] != int64(fx.heads*fx.headDim) ||
+		fx.strides[12] != 1 {
+		t.Fatalf("unexpected Ink2Seq strides: %v", fx.strides)
+	}
+	if fx.strides[0]%4 != 0 || fx.strides[7]%4 != 0 || fx.strides[8]%4 != 0 {
+		t.Fatalf("cascade strides not 16-byte float4 aligned: %v", fx.strides)
+	}
+	if len(fx.meta) != fx.seqCount {
+		t.Fatalf("meta len=%d, want %d", len(fx.meta), fx.seqCount)
+	}
+	for s := 0; s < fx.seqCount; s++ {
+		pos := int(math.Float32bits(fx.meta[s]))
+		if pos < fx.prefLen || pos >= fx.prefLen+fx.sufCap {
+			t.Fatalf("seq %d pos=%d outside [%d,%d)", s, pos, fx.prefLen, fx.prefLen+fx.sufCap)
 		}
 	}
 }

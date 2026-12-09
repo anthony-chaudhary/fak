@@ -1619,6 +1619,199 @@ func runCUDAHotReloadOpBench(slotIdx, iters int) ([]float32, float64, error) {
 		us := float64(time.Since(start).Nanoseconds()) / float64(iters) / 1000.0
 		return out, us, nil
 
+	case cudaHRSlotQ4KMMQPrefill:
+		const outDim, inDim, p = cudaHRQ4KPrefillOutDim, cudaHRQ4KPrefillInDim, cudaHRQ4KPrefillRows
+		w, x := makeDetQ4KPrefillFixture(outDim, inDim, p)
+		wBytes := len(w)
+		dW := C.fcuda_malloc(C.size_t(wBytes))
+		dX := C.fcuda_malloc(C.size_t(len(x) * 4))
+		dY := C.fcuda_malloc(C.size_t(p * outDim * 4))
+		if dW == nil || dX == nil || dY == nil {
+			if dW != nil {
+				C.fcuda_free(dW)
+			}
+			if dX != nil {
+				C.fcuda_free(dX)
+			}
+			if dY != nil {
+				C.fcuda_free(dY)
+			}
+			return nil, 0, errors.New("fcuda_malloc failed")
+		}
+		defer C.fcuda_free(dW)
+		defer C.fcuda_free(dX)
+		defer C.fcuda_free(dY)
+
+		if rc := C.fcuda_h2d_checked(dW, unsafe.Pointer(&w[0]), C.size_t(wBytes)); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d q4k failed: %d", int(rc))
+		}
+		if rc := C.fcuda_h2d_checked(dX, unsafe.Pointer(&x[0]), C.size_t(len(x)*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d x failed: %d", int(rc))
+		}
+
+		if rc := C.fcuda_q4k_matmul_f32((*C.uint8_t)(dW), (*C.float)(dX), (*C.float)(dY), C.int(outDim), C.int(inDim), C.int(p)); rc != 0 {
+			return nil, 0, fmt.Errorf("fcuda_q4k_matmul_f32 failed: %d", int(rc))
+		}
+		C.fcuda_sync()
+
+		out := make([]float32, p*outDim)
+		if rc := C.fcuda_d2h_checked(unsafe.Pointer(&out[0]), dY, C.size_t(len(out)*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("d2h y failed: %d", int(rc))
+		}
+
+		start := time.Now()
+		for i := 0; i < iters; i++ {
+			if rc := C.fcuda_q4k_matmul_f32((*C.uint8_t)(dW), (*C.float)(dX), (*C.float)(dY), C.int(outDim), C.int(inDim), C.int(p)); rc != 0 {
+				return nil, 0, fmt.Errorf("fcuda_q4k_matmul_f32 failed: %d", int(rc))
+			}
+		}
+		C.fcuda_sync()
+		us := float64(time.Since(start).Nanoseconds()) / float64(iters) / 1000.0
+		return out, us, nil
+
+	case cudaHRSlotCascadeAttend:
+		fx := makeDetCascadeAttendFixture()
+		dQ := C.fcuda_malloc(C.size_t(len(fx.q) * 4))
+		dR := C.fcuda_malloc(C.size_t(len(fx.r) * 4))
+		dSinks := C.fcuda_malloc(C.size_t(len(fx.sinks) * 4))
+		dRelBias := C.fcuda_malloc(C.size_t(len(fx.relBias) * 4))
+		dPrefKC := C.fcuda_malloc(C.size_t(len(fx.prefKC) * 4))
+		dPrefVC := C.fcuda_malloc(C.size_t(len(fx.prefVC) * 4))
+		dSufKC := C.fcuda_malloc(C.size_t(len(fx.sufKC) * 4))
+		dSufVC := C.fcuda_malloc(C.size_t(len(fx.sufVC) * 4))
+		dOut := C.fcuda_malloc(C.size_t(len(fx.q) * 4))
+		dMeta := C.fcuda_malloc(C.size_t(len(fx.meta) * 4))
+		allPtrs := []unsafe.Pointer{dQ, dR, dSinks, dRelBias, dPrefKC, dPrefVC, dSufKC, dSufVC, dOut, dMeta}
+		for _, ptr := range allPtrs {
+			if ptr == nil {
+				for _, fp := range allPtrs {
+					if fp != nil {
+						C.fcuda_free(fp)
+					}
+				}
+				return nil, 0, errors.New("fcuda_malloc failed")
+			}
+		}
+		defer func() {
+			for _, ptr := range allPtrs {
+				C.fcuda_free(ptr)
+			}
+		}()
+
+		for _, cp := range []struct {
+			dst unsafe.Pointer
+			src []float32
+		}{
+			{dQ, fx.q},
+			{dR, fx.r},
+			{dSinks, fx.sinks},
+			{dRelBias, fx.relBias},
+			{dPrefKC, fx.prefKC},
+			{dPrefVC, fx.prefVC},
+			{dSufKC, fx.sufKC},
+			{dSufVC, fx.sufVC},
+			{dMeta, fx.meta},
+		} {
+			if rc := C.fcuda_h2d_checked(cp.dst, unsafe.Pointer(&cp.src[0]), C.size_t(len(cp.src)*4)); rc != 0 {
+				return nil, 0, fmt.Errorf("h2d cascade failed: %d", int(rc))
+			}
+		}
+
+		var st [cudaHRCascadeStrideSize]C.longlong
+		for i, v := range fx.strides {
+			st[i] = C.longlong(v)
+		}
+		runCascade := func() error {
+			rc := C.fcuda_ink2_attend_cascade_seq(
+				(*C.float)(dQ), (*C.float)(dR), (*C.float)(dSinks), (*C.float)(dRelBias),
+				(*C.float)(dPrefKC), (*C.float)(dPrefVC), (*C.float)(dSufKC), (*C.float)(dSufVC),
+				(*C.float)(dOut), (*C.float)(dMeta),
+				C.int(fx.heads), C.int(fx.kvHeads), C.int(fx.headDim), C.int(fx.relLen),
+				C.int(fx.extent), C.int(fx.window), C.int(fx.prefLen), C.int(fx.prefCap), C.int(fx.sufCap),
+				C.float(fx.scale), C.int(fx.kvHalf), &st[0], C.int(fx.seqCount),
+			)
+			if rc != 0 {
+				return fmt.Errorf("fcuda_ink2_attend_cascade_seq failed: %d", int(rc))
+			}
+			return nil
+		}
+		if err := runCascade(); err != nil {
+			return nil, 0, err
+		}
+		C.fcuda_sync()
+
+		out := make([]float32, len(fx.q))
+		if rc := C.fcuda_d2h_checked(unsafe.Pointer(&out[0]), dOut, C.size_t(len(out)*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("d2h out failed: %d", int(rc))
+		}
+
+		start := time.Now()
+		for i := 0; i < iters; i++ {
+			if err := runCascade(); err != nil {
+				return nil, 0, err
+			}
+		}
+		C.fcuda_sync()
+		us := float64(time.Since(start).Nanoseconds()) / float64(iters) / 1000.0
+		return out, us, nil
+
+	case cudaHRSlotQ80MMQPrefill:
+		const outDim, inDim, p, block = cudaHRQ80PrefillOutDim, cudaHRQ80PrefillInDim, cudaHRQ80PrefillRows, cudaHRQ80PrefillBlock
+		codes, scales, x := makeDetQ80PrefillFixture(outDim, inDim, p, block)
+		dCodes := C.fcuda_malloc(C.size_t(len(codes)))
+		dScales := C.fcuda_malloc(C.size_t(len(scales) * 4))
+		dX := C.fcuda_malloc(C.size_t(len(x) * 4))
+		dY := C.fcuda_malloc(C.size_t(p * outDim * 4))
+		if dCodes == nil || dScales == nil || dX == nil || dY == nil {
+			if dCodes != nil {
+				C.fcuda_free(dCodes)
+			}
+			if dScales != nil {
+				C.fcuda_free(dScales)
+			}
+			if dX != nil {
+				C.fcuda_free(dX)
+			}
+			if dY != nil {
+				C.fcuda_free(dY)
+			}
+			return nil, 0, errors.New("fcuda_malloc failed")
+		}
+		defer C.fcuda_free(dCodes)
+		defer C.fcuda_free(dScales)
+		defer C.fcuda_free(dX)
+		defer C.fcuda_free(dY)
+
+		if rc := C.fcuda_h2d_checked(dCodes, unsafe.Pointer(&codes[0]), C.size_t(len(codes))); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d q8 codes failed: %d", int(rc))
+		}
+		if rc := C.fcuda_h2d_checked(dScales, unsafe.Pointer(&scales[0]), C.size_t(len(scales)*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d q8 scales failed: %d", int(rc))
+		}
+		if rc := C.fcuda_h2d_checked(dX, unsafe.Pointer(&x[0]), C.size_t(len(x)*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("h2d x failed: %d", int(rc))
+		}
+
+		if rc := C.fcuda_q8_matmul_f32((*C.int8_t)(dCodes), (*C.float)(dScales), (*C.float)(dX), (*C.float)(dY), C.int(outDim), C.int(inDim), C.int(p), C.int(block)); rc != 0 {
+			return nil, 0, fmt.Errorf("fcuda_q8_matmul_f32 failed: %d", int(rc))
+		}
+		C.fcuda_sync()
+
+		out := make([]float32, p*outDim)
+		if rc := C.fcuda_d2h_checked(unsafe.Pointer(&out[0]), dY, C.size_t(len(out)*4)); rc != 0 {
+			return nil, 0, fmt.Errorf("d2h y failed: %d", int(rc))
+		}
+
+		start := time.Now()
+		for i := 0; i < iters; i++ {
+			if rc := C.fcuda_q8_matmul_f32((*C.int8_t)(dCodes), (*C.float)(dScales), (*C.float)(dX), (*C.float)(dY), C.int(outDim), C.int(inDim), C.int(p), C.int(block)); rc != 0 {
+				return nil, 0, fmt.Errorf("fcuda_q8_matmul_f32 failed: %d", int(rc))
+			}
+		}
+		C.fcuda_sync()
+		us := float64(time.Since(start).Nanoseconds()) / float64(iters) / 1000.0
+		return out, us, nil
+
 	default:
 		return nil, 0, fmt.Errorf("invalid hotreload slot %d", slotIdx)
 	}
