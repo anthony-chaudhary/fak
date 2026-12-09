@@ -354,7 +354,7 @@ import("errors";"fmt";"math";"os";"runtime";"strings";"sync";"sync/atomic";"time
 type Backend interface{}
 type Buffer interface{}
 type Dtype int
-const(F32 Dtype=iota;F16;Q8_0;Q4_K;Q5_K;Q6_K;Q2_K;Q3_K;IQ4_XS;Q2_0;IQ2_XXS;IQ2_XS)
+const(F32 Dtype=iota;F16;Q8_0;Q4_K;Q5_K;Q6_K;Q2_K;Q3_K;IQ4_XS;IQ4_NL;Q2_0;IQ2_XXS;IQ2_XS)
 func(d Dtype)Bytes()int{if d==F32{return 4};if d==F16{return 2};return 1}
 type Layout int
 const RowMajor Layout=0
@@ -381,7 +381,7 @@ var cudaMu sync.Mutex
 var cudaKernelProfileOn bool
 var cudaDev *cudaBackend
 var qwen35SequenceIQ2Qualification,cudaQ56KMMQQualification bool
-const(qwen35GDNMaxCInt=2147483647;qwen35GDNPanelMaxKeyHeadDim=256;qwen35GDNPanelKeyHeadReason="bounded";q8DeviceBlock=32;q3kSuperBlock=110;iq4xsSuperBlock=136)
+const(qwen35GDNMaxCInt=2147483647;qwen35GDNPanelMaxKeyHeadDim=256;qwen35GDNPanelKeyHeadReason="bounded";q8DeviceBlock=32;q3kSuperBlock=110;iq4xsSuperBlock=136;rawIQSuper=256;iq4nlSuperBlock=144)
 const(Qwen35SequencePrefillPath="qwen35-hybrid-sequence-prefill-v1";Qwen35SequenceRawHiddenPath="raw";Qwen35SequenceSplitBandPath="split-band")
 const(Qwen35DenseMainLayers=64;Qwen35DenseHidden=5120;Qwen35DenseIntermediate=17408;Qwen35DenseQueryHeads=24;Qwen35DenseKVHeads=4;Qwen35DenseHeadDim=256;Qwen35DenseGDNGroups=16;Qwen35DenseGDNRank=48;Qwen35DenseGDNState=128;Qwen35DenseGDNInner=6144;Qwen35DenseGDNConv=4)
 const(cudaQwen35IQ2SequenceOp="iq2";cudaQ56KMMQOp="q56";DeviceFaultExecution=1)

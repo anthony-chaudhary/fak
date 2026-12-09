@@ -168,6 +168,12 @@ func (c *cudaBackend) qwen35SequenceMatMulLocked(w, x Tensor, tokens int, site s
 			c.releaseTransientBuffers([]*cudaBuf{b})
 			return Tensor{}, nil, &Qwen35SequenceError{Stage: site, Layer: -1, Cause: cudaGEMMError("qwen35-sequence-"+site, rc, cudaKQuantScratch(out, in, tokens))}
 		}
+	case IQ4_NL:
+		if tokens < 1 || tokens > cudaIQGEMVMaxTokens || in%rawIQSuper != 0 {
+			c.releaseTransientBuffers([]*cudaBuf{b})
+			return Tensor{}, nil, &Qwen35SequenceError{Stage: site, Layer: -1, Reason: fmt.Sprintf("IQ4_NL sequence projection requires 1 <= tokens <= %d and in %% %d == 0", cudaIQGEMVMaxTokens, rawIQSuper)}
+		}
+		cudaIQGEMV(IQ4_NL, wb, c.cf(x), c.cf(y), out, in, tokens)
 	case Q2_0:
 		C.fcuda_q2_0_matmul_f32((*C.uint8_t)(wb.ptr), (*C.float)(wb.scales), c.cf(x), c.cf(y), C.int(out), C.int(in), C.int(tokens), C.int(w.Quant.Block))
 	default:

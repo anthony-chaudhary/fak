@@ -215,6 +215,13 @@ func qwen35SequenceMatrixBytes(t Tensor) (int, bool) {
 			return 0, false
 		}
 		return n / 256 * iq4xsSuperBlock, true
+	case IQ4_NL:
+		if len(t.Shape) != 2 || t.Shape[0] <= 0 || t.Shape[1] <= 0 || t.Shape[1]%rawIQSuper != 0 ||
+			int64(t.Shape[0]) > qwen35GDNMaxCInt-7 || int64(t.Shape[1]) > qwen35GDNMaxCInt {
+			return 0, false
+		}
+		bytes, ok := qwen35GDNCheckedMul(int64(^uint(0)>>1), int64(t.Shape[0]), int64(t.Shape[1]/rawIQSuper), int64(iq4nlSuperBlock))
+		return int(bytes), ok
 	case Q2_0:
 		if n%4 != 0 {
 			return 0, false
