@@ -11,12 +11,16 @@ import (
 	"strconv"
 	"strings"
 	"sync/atomic"
+	"time"
 )
 
 const (
 	gitWorktreeBackendName = "git-worktree"
 	blockCloneBackendName  = "block-clone"
+	treeCloneStagingPrefix = ".fak-treeclone-"
 )
+
+const treeCloneSweepLimit = 4
 
 // ErrBlockCloneUnsupported reports that the host platform or filesystem cannot
 // provide copy-on-write block/directory cloning, so callers should fall back.
@@ -323,6 +327,80 @@ func treeCloneClean(root string, git GitRunner) bool {
 	return true
 }
 
+// parseTreeCloneOwner reads the owner identity from a tree-clone staging dir
+// name. It returns false for a legacy name (a bare MkdirTemp suffix) and for
+// anything malformed, which the sweep then judges by age alone.
+func parseTreeCloneOwner(name string) (candidateOwner, bool) {
+	rest, ok := strings.CutPrefix(name, treeCloneStagingPrefix)
+	if !ok {
+		return candidateOwner{}, false
+	}
+	parts := strings.Split(rest, "-")
+	if len(parts) != 3 || parts[2] == "" {
+		return candidateOwner{}, false
+	}
+	pid, err := strconv.Atoi(parts[0])
+	if err != nil || pid <= 0 {
+		return candidateOwner{}, false
+	}
+	start, err := strconv.ParseInt(parts[1], 36, 64)
+	if err != nil || start < 0 {
+		return candidateOwner{}, false
+	}
+	return candidateOwner{PID: pid, Start: start}, true
+}
+
+// sweepTreeCloneStaging removes at most treeCloneSweepLimit provably-dead
+// .fak-treeclone-* dirs in parent. Owner-named dirs are kept while their owner
+// process is live or unreadable; legacy dirs are kept younger than
+// LegacyCandidateMaxAge. It never fails the caller.
+func sweepTreeCloneStaging(parent string, opts CandidateSweepOptions) int {
+	if opts.Now.IsZero() {
+		opts.Now = time.Now()
+	}
+	if opts.LegacyMaxAge <= 0 {
+		opts.LegacyMaxAge = LegacyCandidateMaxAge
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		return 0
+	}
+	removed := 0
+	for _, entry := range entries {
+		if removed >= treeCloneSweepLimit {
+			break
+		}
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), treeCloneStagingPrefix) {
+			continue
+		}
+		path := filepath.Join(parent, entry.Name())
+		if owner, ok := parseTreeCloneOwner(entry.Name()); ok {
+			if candidateOwnerState(owner, opts) == "owner_process_live" {
+				continue
+			}
+		} else {
+			info, err := os.Stat(path)
+			if err != nil {
+				continue
+			}
+			if opts.Now.Sub(info.ModTime()) < opts.LegacyMaxAge {
+				continue
+			}
+		}
+		if safeRemoveAll(path) == nil {
+			removed++
+		}
+	}
+	return removed
+}
+
+// createTreeCloneStaging sweeps dead staging dirs, then creates the new
+// owner-named staging dir.
+func createTreeCloneStaging(parent string) (string, error) {
+	sweepTreeCloneStaging(parent, CandidateSweepOptions{})
+	return os.MkdirTemp(parent, OwnerNamedScratchPattern(treeCloneStagingPrefix))
+}
+
 // materializeTreeClone attempts the whole-tree native clone fast path for a
 // clean working tree. The returned handled flag means "final": handled=true
 // carries a Result materialize must return directly (success, or an
@@ -364,7 +442,7 @@ func (b blockClone) materializeTreeClone(root, base, wt string, git GitRunner, f
 		entries = append(entries, topEntry{mode: fields[0], typ: fields[1], name: record[tab+1:]})
 	}
 
-	staging, err := os.MkdirTemp(filepath.Dir(wt), ".fak-treeclone-")
+	staging, err := createTreeCloneStaging(filepath.Dir(wt))
 	if err != nil {
 		return Result{}, false
 	}

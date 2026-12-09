@@ -2,9 +2,11 @@ package workerworktree
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -250,5 +252,97 @@ func TestBlockCloneFastCheckoutFallbackOnModifiedBlob(t *testing.T) {
 	}
 	if string(wtContent) != "before\n" {
 		t.Fatalf("worktree has dirty content %q, want clean base %q", string(wtContent), "before\n")
+	}
+}
+
+func TestTreeCloneStagingUsesOwnerNamedPattern(t *testing.T) {
+	parent := t.TempDir()
+	staging, err := createTreeCloneStaging(parent)
+	if err != nil {
+		t.Fatalf("createTreeCloneStaging: %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(staging) })
+	owner, ok := parseTreeCloneOwner(filepath.Base(staging))
+	if !ok {
+		t.Fatalf("staging name %q not owner-named", filepath.Base(staging))
+	}
+	if owner.PID != os.Getpid() {
+		t.Fatalf("owner.PID=%d want %d", owner.PID, os.Getpid())
+	}
+}
+
+func TestSweepTreeCloneStagingRemovesDeadAndPreservesLive(t *testing.T) {
+	parent := t.TempDir()
+	now := time.Now()
+	start := now.Add(-time.Minute).UnixMilli()
+	start36 := strconv.FormatInt(start, 36)
+
+	deadDir := filepath.Join(parent, fmt.Sprintf("%s99901-%s-dead1", treeCloneStagingPrefix, start36))
+	liveDir := filepath.Join(parent, fmt.Sprintf("%s99902-%s-live1", treeCloneStagingPrefix, start36))
+	unreadableDir := filepath.Join(parent, fmt.Sprintf("%s99903-%s-unk1", treeCloneStagingPrefix, start36))
+	youngLegacy := filepath.Join(parent, treeCloneStagingPrefix+"legacyyoung")
+	oldLegacy := filepath.Join(parent, treeCloneStagingPrefix+"legacyold")
+	for _, d := range []string{deadDir, liveDir, unreadableDir, youngLegacy, oldLegacy} {
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := now.Add(-(LegacyCandidateMaxAge + time.Hour))
+	if err := os.Chtimes(oldLegacy, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	opts := CandidateSweepOptions{
+		Now: now,
+		ProcessAlive: func(pid int) bool {
+			return pid == 99902 || pid == 99903
+		},
+		ProcessStart: func(pid int) (time.Time, bool) {
+			if pid == 99902 {
+				return time.UnixMilli(start), true
+			}
+			return time.Time{}, false
+		},
+	}
+	removed := sweepTreeCloneStaging(parent, opts)
+	if removed != 2 {
+		t.Fatalf("removed=%d want 2", removed)
+	}
+	for _, gone := range []string{deadDir, oldLegacy} {
+		if _, err := os.Stat(gone); !os.IsNotExist(err) {
+			t.Fatalf("expected %s removed, err=%v", gone, err)
+		}
+	}
+	for _, kept := range []string{liveDir, unreadableDir, youngLegacy} {
+		if _, err := os.Stat(kept); err != nil {
+			t.Fatalf("expected %s preserved, err=%v", kept, err)
+		}
+	}
+}
+
+func TestSweepTreeCloneStagingIsBounded(t *testing.T) {
+	parent := t.TempDir()
+	now := time.Now()
+	start36 := strconv.FormatInt(now.Add(-time.Minute).UnixMilli(), 36)
+	total := treeCloneSweepLimit + 3
+	for i := 0; i < total; i++ {
+		d := filepath.Join(parent, fmt.Sprintf("%s88%03d-%s-r%d", treeCloneStagingPrefix, i, start36, i))
+		if err := os.Mkdir(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	removed := sweepTreeCloneStaging(parent, CandidateSweepOptions{
+		Now:          now,
+		ProcessAlive: func(int) bool { return false },
+	})
+	if removed != treeCloneSweepLimit {
+		t.Fatalf("removed=%d want %d", removed, treeCloneSweepLimit)
+	}
+	ents, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(ents) != total-treeCloneSweepLimit {
+		t.Fatalf("remaining=%d want %d", len(ents), total-treeCloneSweepLimit)
 	}
 }
