@@ -601,6 +601,78 @@ func TestAnalyzeGeminiJSONL(t *testing.T) {
 	}
 }
 
+func TestIsGeminiChatFileDoesNotMisclassifyClaudeJSONL(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "claude-session.jsonl")
+	lines := []string{
+		`{"type":"user","sessionId":"claude-sess-1","uuid":"u1","timestamp":"2026-06-01T00:00:00Z","message":{"role":"user","content":"hello"}}`,
+		`{"type":"assistant","sessionId":"claude-sess-1","uuid":"a1","parentUuid":"u1","timestamp":"2026-06-01T00:00:02Z","message":{"id":"msg_1","model":"claude-sonnet-4-5","role":"assistant","content":[{"type":"text","text":"hi"}],"usage":{"input_tokens":120,"output_tokens":15}}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if isGeminiChatFile(path) {
+		t.Fatalf("isGeminiChatFile(%q) = true, want false for Claude JSONL with sessionId", path)
+	}
+
+	recs, err := Discover(DiscoverOptions{Roots: []string{tmpDir}})
+	if err != nil {
+		t.Fatalf("Discover failed: %v", err)
+	}
+	if len(recs) != 1 {
+		t.Fatalf("discovered %d records, want 1", len(recs))
+	}
+	if recs[0].Kind != KindTop {
+		t.Errorf("discovered kind = %q, want %q", recs[0].Kind, KindTop)
+	}
+
+	s := Analyze(path)
+	if s.Error != "" {
+		t.Fatalf("Analyze failed: %v", s.Error)
+	}
+	if s.Kind == KindGemini {
+		t.Fatalf("Analyze misclassified Claude JSONL as %q", KindGemini)
+	}
+	if s.AssistantTurns != 1 {
+		t.Errorf("AssistantTurns = %d, want 1", s.AssistantTurns)
+	}
+	if s.Tokens.Input != 120 || s.Tokens.Output != 15 {
+		t.Errorf("tokens = %+v, want input=120 output=15", s.Tokens)
+	}
+}
+
+func TestParseGeminiSessionLargeJSONLLine(t *testing.T) {
+	tmpDir := t.TempDir()
+	path := filepath.Join(tmpDir, "large-line.jsonl")
+	largePayload := strings.Repeat("a", 128*1024)
+	lines := []string{
+		`{"sessionId":"sess-large-1","projectHash":"hash456","startTime":"2026-06-01T00:00:00Z","kind":"main"}`,
+		`{"id":"m1","timestamp":"2026-06-01T00:00:01Z","type":"user","content":[{"text":"` + largePayload + `"}]}`,
+		`{"id":"m2","timestamp":"2026-06-01T00:00:05Z","type":"gemini","model":"gemini-2.5-flash","content":"done","tokens":{"input":500,"output":25,"cached":0,"total":525}}`,
+	}
+	if err := os.WriteFile(path, []byte(strings.Join(lines, "\n")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	s := Analyze(path)
+	if s.Error != "" {
+		t.Fatalf("Analyze large JSONL failed: %v", s.Error)
+	}
+	if s.Session != "sess-large-1" {
+		t.Errorf("session = %q, want sess-large-1", s.Session)
+	}
+	if s.NPrompts != 1 {
+		t.Errorf("n_prompts = %d, want 1", s.NPrompts)
+	}
+	if s.AssistantTurns != 1 {
+		t.Errorf("assistant turns = %d, want 1", s.AssistantTurns)
+	}
+	if s.Tokens.Input != 500 || s.Tokens.Output != 25 {
+		t.Errorf("tokens = %+v, want input=500 output=25", s.Tokens)
+	}
+}
+
 func writeJSONFile(t *testing.T, path string, v any) {
 	t.Helper()
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {

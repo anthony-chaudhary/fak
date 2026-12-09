@@ -423,8 +423,12 @@ func ParseGeminiSession(r io.Reader, path string) (Session, error) {
 		if err := json.Unmarshal(trimmed, &root); err == nil && (len(root.Turns) > 0 || len(root.Messages) > 0 || len(root.History) > 0 || root.getUsage() != nil) {
 			turns = root.getTurns()
 		} else {
-			// If not a standard single object, scan line by line for JSONL formats
 			scanner := bufio.NewScanner(bytes.NewReader(trimmed))
+			maxBuf := 64 * 1024 * 1024
+			if len(trimmed)+1 > maxBuf {
+				maxBuf = len(trimmed) + 1
+			}
+			scanner.Buffer(make([]byte, 64*1024), maxBuf)
 			var lineNum int
 			for scanner.Scan() {
 				lineNum++
@@ -455,6 +459,10 @@ func ParseGeminiSession(r io.Reader, path string) (Session, error) {
 				if err := json.Unmarshal(line, &t); err == nil && (t.Role != "" || t.Type != "" || len(t.Parts) > 0 || len(t.Content) > 0 || t.Text != "" || t.Tokens != nil || t.UsageMetadata != nil) {
 					turns = append(turns, t)
 				}
+			}
+			if err := scanner.Err(); err != nil {
+				s.Error = err.Error()
+				return s, err
 			}
 			if len(turns) == 0 && root.getTurns() != nil {
 				turns = root.getTurns()
@@ -722,9 +730,10 @@ func isGeminiChatFile(path string) bool {
 		return strings.Contains(content, "usageMetadata") ||
 			strings.Contains(content, "candidatesTokenCount") ||
 			strings.Contains(content, "promptTokenCount") ||
-			strings.Contains(content, "sessionId") ||
-			strings.Contains(content, "session_id") ||
-			strings.Contains(content, "modelVersion")
+			strings.Contains(content, "modelVersion") ||
+			strings.Contains(content, "projectHash") ||
+			strings.Contains(content, `"type":"gemini"`) ||
+			strings.Contains(content, `"type": "gemini"`)
 	}
 	return false
 }
