@@ -346,11 +346,7 @@ func TestPrometheusLoadsNativePerformanceAlerts(t *testing.T) {
 // (`internal/grafanacontract` -> ../../../fak-private) and a repo-root cwd. The
 // public repo must not depend on the private checkout, so an unresolvable path
 // SKIPs rather than fails.
-var privateOpsExporterPaths = []string{
-	"platform/ops/dashboard/dashboard.go",
-	"platform/ops/dashboard/render_prometheus.go",
-	"cmd/fak-sync/ops_throughput_metrics.go",
-}
+var privateOpsExporterPaths = PrivateOpsExporterPaths()
 
 var privateOpsRootPrefixes = []string{
 	"../../../fak-private/",
@@ -412,7 +408,7 @@ func TestOpsAlertsNameExportedMetrics(t *testing.T) {
 			continue
 		}
 		for _, a := range g.Alerts {
-			for _, m := range fakOpsMetric.FindAllString(a.Expr, -1) {
+			for _, m := range ExtractFakOpsMetricNames(a.Expr) {
 				if seen[m] {
 					continue
 				}
