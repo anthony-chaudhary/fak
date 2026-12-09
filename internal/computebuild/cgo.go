@@ -120,7 +120,7 @@ func SynthesizeCUDACgoEnv(baseEnv []string, tc *Toolchain, pkgDir string, enable
 		}
 	}
 	if tc != nil && !tc.IsWindows {
-		if dir := wslCUDALinkDir(); dir != "" {
+		if dir := cudaDriverLinkDir(); dir != "" {
 			ldflags = append(ldflags, QuoteFlag("-L", dir))
 			env["LIBRARY_PATH"] = prependPathList(dir, cgoBaseEnvValue(baseEnv, "LIBRARY_PATH"))
 		}
@@ -128,6 +128,8 @@ func SynthesizeCUDACgoEnv(baseEnv []string, tc *Toolchain, pkgDir string, enable
 	if enableNCCL {
 		ldflags = append(ldflags, "-lnccl")
 	}
+	resolvedRpaths := append([]string(nil), rpaths...)
+	needsTransitiveRpath := false
 	if tc != nil && !tc.IsWindows {
 		var loader, toolkit []string
 		appendUnique := func(paths []string, path string) []string {
@@ -141,7 +143,17 @@ func SynthesizeCUDACgoEnv(baseEnv []string, tc *Toolchain, pkgDir string, enable
 			}
 			return append(paths, path)
 		}
-		for _, path := range []string{wslCUDADriverDir, "/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu"} {
+		for _, path := range []string{wslCUDADriverDir, colabCUDADriverDir} {
+			if path == "" || cudaStubPath(path) {
+				continue
+			}
+			if matches, _ := filepath.Glob(filepath.Join(path, "libcuda.so*")); len(matches) > 0 {
+				loader = appendUnique(loader, path)
+				resolvedRpaths = appendUnique(resolvedRpaths, path)
+				needsTransitiveRpath = true
+			}
+		}
+		for _, path := range []string{"/usr/lib/x86_64-linux-gnu", "/lib/x86_64-linux-gnu"} {
 			if matches, _ := filepath.Glob(filepath.Join(path, "libcuda.so*")); len(matches) > 0 {
 				loader = appendUnique(loader, path)
 			}
@@ -154,7 +166,7 @@ func SynthesizeCUDACgoEnv(baseEnv []string, tc *Toolchain, pkgDir string, enable
 				loader = appendUnique(loader, path)
 			} else {
 				toolkit = appendUnique(toolkit, path)
-				rpaths = appendUnique(rpaths, path)
+				resolvedRpaths = appendUnique(resolvedRpaths, path)
 			}
 		}
 		for _, path := range toolkit {
@@ -165,10 +177,17 @@ func SynthesizeCUDACgoEnv(baseEnv []string, tc *Toolchain, pkgDir string, enable
 		}
 		env["LD_LIBRARY_PATH"] = strings.Join(loader, string(os.PathListSeparator))
 	}
-	for _, rp := range rpaths {
+	var emittedRpaths []string
+	for _, rp := range resolvedRpaths {
 		if rp != "" && (tc == nil || tc.IsWindows || !cudaStubPath(rp)) {
-			ldflags = append(ldflags, "-Wl,-rpath,"+QuoteArg(rp))
+			emittedRpaths = append(emittedRpaths, rp)
 		}
+	}
+	if len(emittedRpaths) > 0 && needsTransitiveRpath {
+		ldflags = append(ldflags, "-Wl,--disable-new-dtags")
+	}
+	for _, rp := range emittedRpaths {
+		ldflags = append(ldflags, "-Wl,-rpath,"+QuoteArg(rp))
 	}
 	if len(ldflags) > 0 {
 		env["CGO_LDFLAGS"] = strings.Join(ldflags, " ")
@@ -188,15 +207,19 @@ func cgoBaseEnvValue(baseEnv []string, name string) string {
 	return ""
 }
 
-// wslCUDADriverDir is where WSL2 mounts the host GPU driver's libcuda.so.
-// It is a variable so tests can point it at a fixture tree.
-var wslCUDADriverDir = "/usr/lib/wsl/lib"
+var (
+	wslCUDADriverDir   = "/usr/lib/wsl/lib"
+	colabCUDADriverDir = "/usr/lib64-nvidia"
+)
 
-// wslCUDALinkDir returns the WSL driver directory when it holds the libcuda.so
-// linker name, so `-lcuda` resolves without a caller-set LIBRARY_PATH.
-func wslCUDALinkDir() string {
-	if info, err := os.Stat(filepath.Join(wslCUDADriverDir, "libcuda.so")); err == nil && !info.IsDir() {
-		return wslCUDADriverDir
+func cudaDriverLinkDir() string {
+	for _, dir := range []string{wslCUDADriverDir, colabCUDADriverDir} {
+		if dir == "" || cudaStubPath(dir) {
+			continue
+		}
+		if info, err := os.Stat(filepath.Join(dir, "libcuda.so")); err == nil && !info.IsDir() {
+			return dir
+		}
 	}
 	return ""
 }
