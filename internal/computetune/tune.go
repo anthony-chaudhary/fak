@@ -377,6 +377,19 @@ type Policy struct {
 	InputScales []float64 `json:"input_scales,omitempty"`
 	// RaggedVariants also checks M-1, N-1, K-1 and a clamp(1,3) shape before timing.
 	RaggedVariants bool `json:"ragged_variants,omitempty"`
+	// MinRelativeGain is the minimum relative gain (fraction) a challenger must
+	// show over the fallback before it may be promoted. Zero keeps median-only selection.
+	MinRelativeGain float64 `json:"min_relative_gain,omitempty"`
+	// PeakFLOPsPerSec is the hardware peak FLOPs/sec used to bound plausibility.
+	PeakFLOPsPerSec float64 `json:"peak_flops_per_sec,omitempty"`
+	// MaxPlausibleRatio is the largest plausible observed/peak FLOPs/sec ratio.
+	MaxPlausibleRatio float64 `json:"max_plausible_ratio,omitempty"`
+	// Schedule selects how a challenger is timed against the fallback:
+	// "sequential" (default) or "abba" (interleaved pairs).
+	Schedule string `json:"schedule,omitempty"`
+	// MinImprovementPct is the minimum geomean reduction (fraction) required
+	// under the ABBA schedule; ties do not promote.
+	MinImprovementPct float64 `json:"min_improvement_pct,omitempty"`
 }
 
 // SignTestResult is the receipt of one paired comparison against the fallback.
@@ -408,6 +421,12 @@ type CandidateResult struct {
 	Samples         []time.Duration       `json:"samples,omitempty"`
 	Statistic       time.Duration         `json:"statistic,omitempty"`
 	SignTest        *SignTestResult       `json:"sign_test,omitempty"`
+	// FallbackSamples holds the fallback durations measured alongside this
+	// candidate under the ABBA schedule.
+	FallbackSamples []time.Duration `json:"fallback_samples,omitempty"`
+	// Verdict is the acceptance receipt for this candidate, when the verdict
+	// gate was run.
+	Verdict *VerdictResult `json:"verdict,omitempty"`
 }
 
 type compileStatsContextKey struct{}
@@ -674,6 +693,12 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 	if policy.Warmup < 0 || policy.Repeats <= 0 || policy.Statistic != "median" || policy.TimerDomain == "" || policy.FallbackCandidate == "" || policy.SelectionOverhead < 0 || !(policy.SignTestAlpha >= 0 && policy.SignTestAlpha < 1) {
 		return Manifest{}, Report{}, errors.New("computetune: invalid policy")
 	}
+	if policy.Schedule != "" && policy.Schedule != ScheduleSequential && policy.Schedule != ScheduleABBA {
+		return Manifest{}, Report{}, errors.New("computetune: invalid schedule")
+	}
+	if policy.MinRelativeGain < 0 || policy.PeakFLOPsPerSec < 0 || policy.MaxPlausibleRatio < 0 || policy.MinImprovementPct < 0 {
+		return Manifest{}, Report{}, errors.New("computetune: invalid policy")
+	}
 	ids := make(map[string]bool, len(candidates))
 	byID := make(map[string]Candidate, len(candidates))
 	for _, c := range candidates {
@@ -796,26 +821,53 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 				measureCtx = context.WithValue(ctx, compileStatsContextKey{}, slices.Clone(cr.CompileStats))
 			}
 			failed := false
-			for i := 0; i < policy.Warmup; i++ {
-				if _, err := measure(measureCtx, candidate, profile); err != nil {
-					cr.RefusalReason = timedReason("warmup", err)
+			abbaDone := false
+			if policy.Schedule == ScheduleABBA && candidate.ID() != policy.FallbackCandidate {
+				fallbackCandidate := byID[policy.FallbackCandidate]
+				fallbackSamples, candSamples, wins, err := abbaMeasure(measureCtx, measure, fallbackCandidate, candidate, profile, policy.Repeats)
+				if err != nil {
+					cr.RefusalReason = "abba: " + err.Error()
 					cr.Correct = false
 					failed = true
-					break
+				} else {
+					cr.Samples = candSamples
+					cr.FallbackSamples = fallbackSamples
+					cr.Statistic = median(candSamples)
+					gamma := geomeanReduction(fallbackSamples, candSamples)
+					verdict := Verdict(float64(median(fallbackSamples)), float64(median(candSamples)), PooledNoisePct(fallbackSamples, candSamples), policy.MinRelativeGain, policy.Repeats, wins, gamma, ObservedFLOPsPerSec(profile, median(candSamples)), policy.PeakFLOPsPerSec, policy.MaxPlausibleRatio)
+					if verdict.Accepted && gamma <= policy.MinImprovementPct+1e-9 {
+						verdict = VerdictResult{Accepted: false, Reason: RefusalBelowMinGain}
+					}
+					cr.Verdict = &verdict
+					if !verdict.Accepted {
+						cr.RefusalReason = verdict.Reason
+						cr.Promotable = false
+					}
+					abbaDone = true
 				}
 			}
-			for i := 0; !failed && i < policy.Repeats; i++ {
-				d, err := measure(measureCtx, candidate, profile)
-				if err != nil || d <= 0 {
-					if err == nil {
-						err = errors.New("non-positive duration")
+			if !abbaDone && !failed {
+				for i := 0; i < policy.Warmup; i++ {
+					if _, err := measure(measureCtx, candidate, profile); err != nil {
+						cr.RefusalReason = timedReason("warmup", err)
+						cr.Correct = false
+						failed = true
+						break
 					}
-					cr.RefusalReason = timedReason("timing", err)
-					cr.Correct = false
-					failed = true
-					break
 				}
-				cr.Samples = append(cr.Samples, d)
+				for i := 0; !failed && i < policy.Repeats; i++ {
+					d, err := measure(measureCtx, candidate, profile)
+					if err != nil || d <= 0 {
+						if err == nil {
+							err = errors.New("non-positive duration")
+						}
+						cr.RefusalReason = timedReason("timing", err)
+						cr.Correct = false
+						failed = true
+						break
+					}
+					cr.Samples = append(cr.Samples, d)
+				}
 			}
 			if !failed {
 				cr.PostTimingCheck = "passed"
@@ -848,14 +900,43 @@ func tune(ctx context.Context, profiles []Profile, candidates []Candidate, refer
 			if !failed {
 				cr.Statistic = median(cr.Samples)
 				cr.Promotable = auditedMode && !cr.VariantsUnchecked
+				if cr.Verdict != nil && !cr.Verdict.Accepted {
+					cr.Promotable = false
+				}
 			}
 			pr.Candidates = append(pr.Candidates, cr)
 		}
 		fallback := resultByID(pr.Candidates, policy.FallbackCandidate)
+		verdictEnabled := policy.MinRelativeGain > 0 || (policy.PeakFLOPsPerSec > 0 && policy.MaxPlausibleRatio > 0)
+		if verdictEnabled && fallback != nil && fallback.Correct && fallback.Statistic > 0 {
+			for i := range pr.Candidates {
+				r := &pr.Candidates[i]
+				if r == fallback || !r.Correct || r.Statistic <= 0 || r.Verdict != nil {
+					continue
+				}
+				v := Verdict(
+					float64(fallback.Statistic),
+					float64(r.Statistic),
+					PooledNoisePct(fallback.Samples, r.Samples),
+					policy.MinRelativeGain,
+					0,
+					0,
+					0,
+					ObservedFLOPsPerSec(profile, r.Statistic),
+					policy.PeakFLOPsPerSec,
+					policy.MaxPlausibleRatio,
+				)
+				r.Verdict = &v
+				if !v.Accepted {
+					r.RefusalReason = v.Reason
+					r.Promotable = false
+				}
+			}
+		}
 		winner := fallback
 		for i := range pr.Candidates {
 			r := &pr.Candidates[i]
-			if r.Correct && r.Statistic > 0 && (winner == nil || !winner.Correct || r.Statistic < winner.Statistic || (r.Statistic == winner.Statistic && r.CandidateID < winner.CandidateID)) {
+			if r.Correct && r.Statistic > 0 && (r.Verdict == nil || r.Verdict.Accepted) && (winner == nil || !winner.Correct || r.Statistic < winner.Statistic || (r.Statistic == winner.Statistic && r.CandidateID < winner.CandidateID)) {
 				winner = r
 			}
 		}
@@ -992,6 +1073,52 @@ func pairedSignTest(ctx context.Context, measure Measure, challenger, incumbent 
 	}
 }
 
+// abbaMeasure times the fallback and the candidate in interleaved pairs: even
+// repeats time the fallback first, odd repeats time the candidate first, so a
+// drifting clock favours neither side. All pairs must succeed; the first failure
+// aborts the whole pass.
+func abbaMeasure(ctx context.Context, measure Measure, fallback, candidate Candidate, p Profile, repeats int) (fallbackSamples, candSamples []time.Duration, wins int, err error) {
+	for i := 0; i < repeats; i++ {
+		var f, c time.Duration
+		if i%2 == 0 {
+			if f, err = measurePositive(ctx, measure, fallback, p); err != nil {
+				return nil, nil, 0, err
+			}
+			if c, err = measurePositive(ctx, measure, candidate, p); err != nil {
+				return nil, nil, 0, err
+			}
+		} else {
+			if c, err = measurePositive(ctx, measure, candidate, p); err != nil {
+				return nil, nil, 0, err
+			}
+			if f, err = measurePositive(ctx, measure, fallback, p); err != nil {
+				return nil, nil, 0, err
+			}
+		}
+		fallbackSamples = append(fallbackSamples, f)
+		candSamples = append(candSamples, c)
+		if c < f {
+			wins++
+		}
+	}
+	return fallbackSamples, candSamples, wins, nil
+}
+
+// geomeanReduction returns 1 - geomean(cand/fallback) over the paired rounds.
+func geomeanReduction(fallbackSamples, candSamples []time.Duration) float64 {
+	if len(fallbackSamples) == 0 {
+		return 0
+	}
+	sum := 0.0
+	for i := range fallbackSamples {
+		if fallbackSamples[i] <= 0 || candSamples[i] <= 0 {
+			return 0
+		}
+		sum += math.Log(float64(candSamples[i]) / float64(fallbackSamples[i]))
+	}
+	return 1 - math.Exp(sum/float64(len(fallbackSamples)))
+}
+
 // admitBySignTest tries the challengers whose median beats the fallback, fastest
 // first, and returns the first that leads its paired sign test, or the fallback
 // when none does. Each comparison runs at alpha over the number of challengers,
@@ -1002,7 +1129,7 @@ func admitBySignTest(ctx context.Context, measure Measure, byID map[string]Candi
 	var challengers []*CandidateResult
 	for i := range results {
 		r := &results[i]
-		if r != fallback && r.Correct && r.Statistic > 0 && r.Statistic < fallback.Statistic {
+		if r != fallback && r.Correct && r.Statistic > 0 && (r.Verdict == nil || r.Verdict.Accepted) && r.Statistic < fallback.Statistic {
 			challengers = append(challengers, r)
 		}
 	}
