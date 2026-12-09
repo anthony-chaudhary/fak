@@ -20,19 +20,20 @@ import (
 )
 
 type CUDAHotReloadRequest struct {
-	Op                     string  `json:"op"`
-	SourcePath             string  `json:"source_path,omitempty"`
-	SourceCode             string  `json:"source_code,omitempty"`
-	PTXBase64              string  `json:"ptx_base64,omitempty"`
-	Symbol                 string  `json:"symbol,omitempty"`
-	BlockDim               int     `json:"block_dim,omitempty"`
-	SharedMemBytes         int     `json:"shared_mem_bytes,omitempty"`
-	Arch                   string  `json:"arch,omitempty"`
-	Parity                 *bool   `json:"parity,omitempty"`
-	ParityTol              float64 `json:"parity_tol,omitempty"`
-	BenchmarkIters         int     `json:"benchmark_iters,omitempty"`
-	RollbackOnRegression   bool    `json:"rollback_on_regression,omitempty"`
-	RegressionTolerancePct float64 `json:"regression_tolerance_pct,omitempty"`
+	Op                     string              `json:"op"`
+	SourcePath             string              `json:"source_path,omitempty"`
+	SourceCode             string              `json:"source_code,omitempty"`
+	PTXBase64              string              `json:"ptx_base64,omitempty"`
+	Symbol                 string              `json:"symbol,omitempty"`
+	BlockDim               int                 `json:"block_dim,omitempty"`
+	SharedMemBytes         int                 `json:"shared_mem_bytes,omitempty"`
+	Arch                   string              `json:"arch,omitempty"`
+	Parity                 *bool               `json:"parity,omitempty"`
+	ParityTol              float64             `json:"parity_tol,omitempty"`
+	BenchmarkIters         int                 `json:"benchmark_iters,omitempty"`
+	RollbackOnRegression   bool                `json:"rollback_on_regression,omitempty"`
+	RegressionTolerancePct float64             `json:"regression_tolerance_pct,omitempty"`
+	Shape                  *CUDAHotReloadShape `json:"shape,omitempty"`
 }
 
 type CUDAHotReloadReceipt struct {

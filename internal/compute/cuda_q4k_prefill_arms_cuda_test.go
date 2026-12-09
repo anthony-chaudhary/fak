@@ -186,45 +186,26 @@ func TestCUDAQ4KPrefillArmMMQMatchesInt8Model(t *testing.T) {
 				X := rscale(g, P*shape.in, 1.0)
 				model := q4kMMQInt8Model(raw, X, shape.out, shape.in, P)
 				got := runQ4KMMQPanel(t, cb, wQ4K, X, shape.in, P)
-				scale := 0.0
-				for _, v := range model {
-					scale = math.Max(scale, math.Abs(float64(v)))
-				}
-				if d, limit := maxAbsDelta(model, got), 2e-5*scale; d > limit {
-					t.Fatalf("mmq Q4_K panel vs int8 model: maxAbs=%.3e > %.3e (2e-5 of max |y| %.3e)", d, limit, scale)
+				d, scale, err := q4kMMQInt8Verdict(model, got)
+				if err != nil {
+					t.Fatalf("mmq Q4_K panel vs int8 model: %v", err)
 				}
 				t.Logf("mmq Q4_K panel %dx%d P=%d matches the int8 model: maxAbs=%.3e of max |y| %.3e",
-					shape.out, shape.in, P, maxAbsDelta(model, got), scale)
+					shape.out, shape.in, P, d, scale)
 			})
 		}
 	}
 }
-
-// q4kMMQRefRelMax bounds the mmq arm's maxAbs against the f32 reference as a fraction of max
-// |ref|. The arm quantizes activations to int8 per 32-value block (q8_1, as llama.cpp MMQ does),
-// so its error against f32 scales with the output magnitude and no absolute bound fits every
-// shape: on an RTX 5070 Ti (sm_120, 2026-10-29) outputs reach 3e3-2.4e4, maxAbs 2.4-12.7, and
-// maxAbs/max|ref| spans 3.9e-4 (1024x5120) to 1.42e-3 (320x256, where K=256 averages fewer
-// rounding errors). 3e-3 gives about 2x headroom over the worst case. A port defect is caught by
-// the cosine floor and by the 2e-5 int8-model check, not by this bound.
-const (
-	q4kMMQRefRelMax    = 3e-3
-	q4kMMQRefCosineMin = 0.9999
-)
 
 // checkQ4KMMQAgainstRef is the mmq arm's gate against the f32 reference: maxAbs <=
 // q4kMMQRefRelMax * max|ref|, cosine >= q4kMMQRefCosineMin and exact argmax.
 // TestCUDAQ4KPrefillArmMMQMatchesInt8Model keeps the strict bit-faithfulness check.
 func checkQ4KMMQAgainstRef(t *testing.T, want, got []float32) (cos, maxAbs, scale float64) {
 	t.Helper()
-	for _, v := range want {
-		scale = math.Max(scale, math.Abs(float64(v)))
-	}
-	cos, maxAbs = cosine(want, got), maxAbsDelta(want, got)
-	limit := q4kMMQRefRelMax * scale
-	if cos < q4kMMQRefCosineMin || maxAbs > limit || argmaxF32(got) != argmaxF32(want) {
-		t.Fatalf("mmq Q4_K vs f32 ref: cosine=%.8f (min %.4f) maxAbs=%.3e (limit %.3e = %.0e of max |ref| %.3e) argmax=%d want=%d",
-			cos, q4kMMQRefCosineMin, maxAbs, limit, q4kMMQRefRelMax, scale, argmaxF32(got), argmaxF32(want))
+	cos, maxAbs, scale, err := q4kMMQRefVerdict(want, got)
+	if err != nil {
+		t.Fatalf("mmq Q4_K vs f32 ref: %v (cosine=%.8f maxAbs=%.3e argmax=%d want=%d)",
+			err, cos, maxAbs, argmaxF32(got), argmaxF32(want))
 	}
 	return cos, maxAbs, scale
 }
