@@ -72,6 +72,9 @@ func (s *Session) prefillOwnedContext(ctx context.Context, ids []int) []float32 
 	}
 	if s.M.Cfg.IsErgo() {
 		s.requireErgoSession()
+		if out, ok := s.tryPrefillErgoWave(ids); ok {
+			return out
+		}
 		return s.ergoHead(s.tokenLoopHidden(s.tokenHiddenErgo, ids))
 	}
 	if s.M.Cfg.usesMLAMoELayout() {

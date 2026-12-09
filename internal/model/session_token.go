@@ -361,62 +361,16 @@ func (s *Session) TokenEmbedding(token int) ([]float32, error) {
 	return append([]float32(nil), embed[start:start+h]...), nil
 }
 
-func (s *Session) blockStep(l, qpos int, x, cos, sin []float32, mat matKernel) []float32 {
+func (s *Session) attnSublayer(l, qpos int, cos, sin []float32, mat matKernel) sublayer {
 	m, cfg := s.M, s.M.Cfg
 	H, hd := cfg.HiddenSize, cfg.HeadDim
 	nH, nKV := cfg.NumHeads, cfg.NumKVHeads
 	grp := cfg.GroupSize()
-	eps := float32(cfg.RMSNormEps)
 	w := nKV * hd
 	scale := cfg.attnScale()
 	attnCap := float32(cfg.AttnSoftcap)
 	p := func(str string) string { return layerName(l, str) }
-
-	mlpBody := func(xn []float32) []float32 {
-		t := s.phaseStart()
-		out := m.ffnForLayer(l).apply(m, l, mat.prep(xn), mat)
-		s.phaseEnd("mlp_decode", t)
-		return out
-	}
-	runBlock := func(attnBody sublayer) []float32 {
-		attnNorm := m.attentionNorms(l)
-		mlpNorm := attnNorm
-		if cfg.BlockTopology == ParallelResidual {
-			mlpNorm = m.parallelMLPNorms(l, attnNorm)
-		} else {
-			mlpNorm = m.mlpNorms(l)
-		}
-		composeBlockAtLayer(l, cfg.BlockTopology, x, attnNorm, mlpNorm, eps, cfg, attnBody, mlpBody)
-		return x
-	}
-	if cfg.isLinearAttnLayer(l) {
-		s.recordQwen35LayerGraph(l, true)
-		if _, resident := mat.(sessionQ4KKernel); resident {
-			if out, _, accepted, err := s.tryQwen35MetalDecodeBlock(l, x); accepted {
-				if err != nil {
-					panic(err)
-				}
-				invokeResidualHook(cfg, l, out)
-				if tap := s.tapActive; tap != nil {
-					tap.applySteer(l, qpos, out)
-					tap.dumpLayer(l, layerKindLabel(cfg, l), out)
-				}
-				return out
-			}
-		}
-		out := runBlock(func(xn []float32) []float32 {
-			return s.linearAttnStep(l, xn, mat)
-		})
-		if tap := s.tapActive; tap != nil {
-			tap.applySteer(l, qpos, out)
-			tap.dumpLayer(l, layerKindLabel(cfg, l), out)
-		}
-		return out
-	}
-
-	s.recordQwen35LayerGraph(l, false)
-
-	attnBody := func(xn []float32) []float32 {
+	return func(xn []float32) []float32 {
 		t := s.phaseStart()
 		xp := mat.prep(xn)
 		qWidth := nH * hd
@@ -480,6 +434,57 @@ func (s *Session) blockStep(l, qpos int, x, cos, sin []float32, mat matKernel) [
 		s.phaseEnd("full_attn_o_proj", t)
 		return out
 	}
+}
+
+func (s *Session) blockStep(l, qpos int, x, cos, sin []float32, mat matKernel) []float32 {
+	m, cfg := s.M, s.M.Cfg
+	eps := float32(cfg.RMSNormEps)
+
+	mlpBody := func(xn []float32) []float32 {
+		t := s.phaseStart()
+		out := m.ffnForLayer(l).apply(m, l, mat.prep(xn), mat)
+		s.phaseEnd("mlp_decode", t)
+		return out
+	}
+	runBlock := func(attnBody sublayer) []float32 {
+		attnNorm := m.attentionNorms(l)
+		mlpNorm := attnNorm
+		if cfg.BlockTopology == ParallelResidual {
+			mlpNorm = m.parallelMLPNorms(l, attnNorm)
+		} else {
+			mlpNorm = m.mlpNorms(l)
+		}
+		composeBlockAtLayer(l, cfg.BlockTopology, x, attnNorm, mlpNorm, eps, cfg, attnBody, mlpBody)
+		return x
+	}
+	if cfg.isLinearAttnLayer(l) {
+		s.recordQwen35LayerGraph(l, true)
+		if _, resident := mat.(sessionQ4KKernel); resident {
+			if out, _, accepted, err := s.tryQwen35MetalDecodeBlock(l, x); accepted {
+				if err != nil {
+					panic(err)
+				}
+				invokeResidualHook(cfg, l, out)
+				if tap := s.tapActive; tap != nil {
+					tap.applySteer(l, qpos, out)
+					tap.dumpLayer(l, layerKindLabel(cfg, l), out)
+				}
+				return out
+			}
+		}
+		out := runBlock(func(xn []float32) []float32 {
+			return s.linearAttnStep(l, xn, mat)
+		})
+		if tap := s.tapActive; tap != nil {
+			tap.applySteer(l, qpos, out)
+			tap.dumpLayer(l, layerKindLabel(cfg, l), out)
+		}
+		return out
+	}
+
+	s.recordQwen35LayerGraph(l, false)
+
+	attnBody := s.attnSublayer(l, qpos, cos, sin, mat)
 	out := runBlock(attnBody)
 	if tap := s.tapActive; tap != nil {
 		tap.applySteer(l, qpos, out)

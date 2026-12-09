@@ -550,8 +550,9 @@ static __device__ __forceinline__ void ink2_iq_term_tab(const unsigned char *blk
 
 template <int FMT, int R>
 __global__ void __launch_bounds__(256)
-    k_ink2_expert_iq_v3(const unsigned char *__restrict__ W, const int *ids, const float *X, int xStride, float *Y,
-                        int rows, int in, const float *escale, int situW, double beta, double lb) {
+    k_ink2_expert_iq_v3(const unsigned char *__restrict__ W, const unsigned char *const *Wptrs, const int *ids,
+                        const float *X, int xStride, float *Y, int rows, int in, const float *escale, int situW,
+                        double beta, double lb) {
   ink2_pdl_enter();
   extern __shared__ __align__(16) unsigned char ink2_iq3_sm[];
   constexpr int SB = Ink2IQShape<FMT>::SB, GBYTES = Ink2IQShape<FMT>::GRID_BYTES;
@@ -568,13 +569,14 @@ __global__ void __launch_bounds__(256)
   __syncthreads();
   const int nsb = in / 256;
   const size_t rowBytes = (size_t)nsb * SB;
-  const size_t ebase = (size_t)ids[slot] * rows;
-  const float es = escale ? escale[ids[slot]] : 0.f;
+  const int eid = ids[slot];
+  const unsigned char *eptr = Wptrs ? Wptrs[eid] : (W + (size_t)eid * rows * rowBytes);
+  const float es = escale ? escale[eid] : 0.f;
   const float *xl = xsh + lane * 8;
   for (int o0 = (blockIdx.x * (blockDim.x >> 5) + warp) * R; o0 < rows; o0 += gridDim.x * (blockDim.x >> 5) * R) {
     const unsigned char *wrow[R];
 #pragma unroll
-    for (int r = 0; r < R; ++r) wrow[r] = W + (ebase + (size_t)min(o0 + r, rows - 1)) * rowBytes;
+    for (int r = 0; r < R; ++r) wrow[r] = eptr + (size_t)min(o0 + r, rows - 1) * rowBytes;
     float sum[R];
 #pragma unroll
     for (int r = 0; r < R; ++r) sum[r] = 0.f;
@@ -619,9 +621,9 @@ extern "C" int fcuda_ink2_iq_gemv_select(int mode) {
 // shape or mode that keeps the reference kernel.
 template <int FMT, int R>
 __global__ void __launch_bounds__(256)
-    k_ink2_expert_iq_v3_paired(const unsigned char *__restrict__ W, const Ink2ExpertPair *plan, const float *X,
-                               int xStride, float *Y, int rows, int in, const float *escale, int situW, double beta,
-                               double lb) {
+    k_ink2_expert_iq_v3_paired(const unsigned char *__restrict__ W, const unsigned char *const *Wptrs,
+                               const Ink2ExpertPair *plan, const float *X, int xStride, float *Y, int rows, int in,
+                               const float *escale, int situW, double beta, double lb) {
   ink2_pdl_enter();
   const Ink2ExpertPair pr = plan[blockIdx.y];
   if (pr.eid < 0) return;
@@ -645,14 +647,14 @@ __global__ void __launch_bounds__(256)
   __syncthreads();
   const int nsb = in / 256;
   const size_t rowBytes = (size_t)nsb * SB;
-  const size_t ebase = (size_t)pr.eid * rows;
+  const unsigned char *eptr = Wptrs ? Wptrs[pr.eid] : (W + (size_t)pr.eid * rows * rowBytes);
   const float es = escale ? escale[pr.eid] : 0.f;
   const float *xl0 = xsh0 + lane * 8;
   const float *xl1 = xsh1 + lane * 8;
   for (int o0 = (blockIdx.x * (blockDim.x >> 5) + warp) * R; o0 < rows; o0 += gridDim.x * (blockDim.x >> 5) * R) {
     const unsigned char *wrow[R];
 #pragma unroll
-    for (int r = 0; r < R; ++r) wrow[r] = W + (ebase + (size_t)min(o0 + r, rows - 1)) * rowBytes;
+    for (int r = 0; r < R; ++r) wrow[r] = eptr + (size_t)min(o0 + r, rows - 1) * rowBytes;
     float sum0[R], sum1[R];
 #pragma unroll
     for (int r = 0; r < R; ++r) sum0[r] = sum1[r] = 0.f;
@@ -687,8 +689,9 @@ __global__ void __launch_bounds__(256)
   }
 }
 
-static bool ink2_expert_iq_v3(int fmt, const uint8_t *W, const int *ids, const float *X, int xStride, float *Y, int k,
-                              int rows, int in, const float *escale, int situW, double beta, double lb) {
+static bool ink2_expert_iq_v3(int fmt, const uint8_t *W, const unsigned char *const *Wptrs, const int *ids,
+                              const float *X, int xStride, float *Y, int k, int rows, int in, const float *escale,
+                              int situW, double beta, double lb) {
   if (!ink2_iq3_enabled() || (in & 255) != 0 || in <= 0) return false;
   static int sms = 0;
   if (sms == 0) {
@@ -706,7 +709,7 @@ static bool ink2_expert_iq_v3(int fmt, const uint8_t *W, const int *ids, const f
       if (const Ink2ExpertPair *plan = ink2_ensure_pair_plan(ids, k)) {                                           \
         FCUDA_TS("k_ink2_expert_iq_v3_paired", grid,                                                              \
                  k_ink2_expert_iq_v3_paired<F, INK2_IQ3_ROWS><<<grid, 256, smem2, g_stream>>>(                    \
-                     W, plan, X, xStride, Y, rows, in, escale, situW, beta, lb));                                 \
+                     W, Wptrs, plan, X, xStride, Y, rows, in, escale, situW, beta, lb));                          \
         return true;                                                                                              \
       }                                                                                                           \
     }                                                                                                             \
@@ -714,7 +717,7 @@ static bool ink2_expert_iq_v3(int fmt, const uint8_t *W, const int *ids, const f
     if (smem > 48 * 1024) return false;                                                                           \
     FCUDA_TS("k_ink2_expert_iq_v3", grid,                                                                         \
              k_ink2_expert_iq_v3<F, INK2_IQ3_ROWS><<<grid, 256, smem, g_stream>>>(                                \
-                 W, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));                                      \
+                 W, Wptrs, ids, X, xStride, Y, rows, in, escale, situW, beta, lb));                               \
     return true;                                                                                                  \
   }
   switch (fmt) {

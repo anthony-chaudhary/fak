@@ -458,6 +458,22 @@ func (s *Session) ergoSlotPool(dt compute.Dtype, rows, cols int, nbytes int64) (
 	return s.Backend.Upload(host, dt), nil
 }
 
+func ergoAccumulateExpertOutputs(m *Model, layer int, picks []routePick, down []float32) []float32 {
+	cfg := m.Cfg
+	H := cfg.HiddenSize
+	eps := float32(cfg.RMSNormEps)
+	norms := m.tensorOptional(layerName(layer, ErgoExpertOutputNormSuffix))
+	delta := make([]float32, H)
+	for i, pk := range picks {
+		out := down[i*H : (i+1)*H]
+		if norms != nil {
+			out = rmsnorm(out, norms[pk.expert*H:(pk.expert+1)*H], eps)
+		}
+		_ = ffn.AddScaled(delta, out, pk.weight)
+	}
+	return delta
+}
+
 func (l *ergoExpertLRU) routedDelta(m *Model, layer int, picks []routePick, x []float32) []float32 {
 	cfg := m.Cfg
 	H, I, k := cfg.HiddenSize, cfg.expertIntermediate(), len(picks)
@@ -481,17 +497,7 @@ func (l *ergoExpertLRU) routedDelta(m *Model, layer int, picks []routePick, x []
 	}
 	l.curTokenMiss += l.refillBytes() - before
 
-	eps := float32(cfg.RMSNormEps)
-	norms := m.tensorOptional(layerName(layer, ErgoExpertOutputNormSuffix))
-	delta := make([]float32, H)
-	for i, pk := range picks {
-		out := down[i*H : (i+1)*H]
-		if norms != nil {
-			out = rmsnorm(out, norms[pk.expert*H:(pk.expert+1)*H], eps)
-		}
-		_ = ffn.AddScaled(delta, out, pk.weight)
-	}
-	return delta
+	return ergoAccumulateExpertOutputs(m, layer, picks, down)
 }
 
 func (l *ergoExpertLRU) routedTwoStep(layer, I, H int, ug, dg *ergoProjGroup, ids []int32, x, down []float32) {
@@ -555,6 +561,12 @@ func (l *ergoExpertLRU) Close() {
 func (s *Session) closeErgoExpertLRU() {
 	if s == nil || s.ergoLRU == nil {
 		return
+	}
+	if os.Getenv(ErgoExpertLRUEnv) != "" && s.ergoLRU.tokens > 0 {
+		if st, ok := s.ErgoExpertLRU(); ok {
+			fmt.Fprintf(os.Stderr, "ergo expert-lru stats: tokens=%d slots=%d hits=%d misses=%d refills=%d miss_bytes=%d miss_bytes_per_token=%.0f fallbacks=%d fused_mlp=%d\n",
+				st.Tokens, st.SlotsPerLayer, st.Hits, st.Misses, st.Refills, st.MissBytes, st.MissBytesPerToken, st.Fallbacks, st.FusedReLU2MLPs)
+		}
 	}
 	s.ergoLRU.Close()
 	s.ergoLRU = nil
