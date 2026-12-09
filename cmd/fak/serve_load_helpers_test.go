@@ -520,3 +520,85 @@ func TestServeArtifactNativeIQResident(t *testing.T) {
 		t.Fatal("admitted native IQ resident despite FAK_Q4K=0")
 	}
 }
+
+func TestServeArtifactNativeIQGSQRCOMixtures(t *testing.T) {
+	t.Setenv("FAK_Q4K", "")
+
+	allDtypes := []compute.Dtype{
+		compute.IQ1_S, compute.IQ1_M, compute.IQ2_XXS, compute.IQ2_XS, compute.IQ2_S,
+		compute.IQ3_XXS, compute.IQ3_S, compute.IQ4_XS, compute.IQ4_NL,
+		compute.Q4_K, compute.Q5_K, compute.Q8_0,
+	}
+	newBackend := func(omit compute.Dtype) v41PackedBackend {
+		b := v41PackedNativeBackend()
+		for _, dt := range allDtypes {
+			if dt == omit {
+				continue
+			}
+			b.dtypes[dt] = true
+		}
+		return b
+	}
+	full := newBackend(compute.Dtype(0))
+
+	mixtures := []struct {
+		name     string
+		artifact ggufload.ArtifactQuant
+		omit     compute.Dtype
+	}{
+		{
+			name:     "GSQ-RCO-IQ2_S",
+			artifact: ggufload.ArtifactQuant{Name: "mixed(IQ1_M+IQ1_S+IQ2_S+IQ2_XS+IQ2_XXS+IQ4_NL+IQ4_XS+Q4_K+Q5_K+Q6_K+Q8_0)"},
+			omit:     compute.IQ2_S,
+		},
+		{
+			name:     "GSQ-RCO-Q2_K_XL",
+			artifact: ggufload.ArtifactQuant{Name: "mixed(IQ2_S+IQ3_S+IQ3_XXS+IQ4_NL+IQ4_XS+Q2_K+Q4_K+Q5_K+Q6_K+Q8_0)"},
+			omit:     compute.IQ3_S,
+		},
+		{
+			name:     "GSQ-RCO-IQ3_XXS",
+			artifact: ggufload.ArtifactQuant{Name: "mixed(IQ2_S+IQ3_XXS+IQ4_NL+IQ4_XS+Q4_K+Q5_K+Q6_K+Q8_0)"},
+			omit:     compute.IQ3_XXS,
+		},
+		{
+			name:     "GSQ-RCO-IQ3_S",
+			artifact: ggufload.ArtifactQuant{Name: "mixed(IQ3_S+IQ3_XXS+IQ4_NL+IQ4_XS+Q4_K+Q5_K+Q6_K+Q8_0)"},
+			omit:     compute.IQ4_XS,
+		},
+	}
+
+	for _, tc := range mixtures {
+		t.Run(tc.name, func(t *testing.T) {
+			if !serveArtifactNativeIQResident(full, tc.artifact) {
+				t.Fatalf("serveArtifactNativeIQResident(%s) = false, want true", tc.artifact.Name)
+			}
+			if !serveArtifactResidentQ4K(full, tc.artifact) {
+				t.Fatalf("serveArtifactResidentQ4K(%s) = false, want true", tc.artifact.Name)
+			}
+			missing := newBackend(tc.omit)
+			if serveArtifactNativeIQResident(missing, tc.artifact) {
+				t.Fatalf("serveArtifactNativeIQResident(%s) = true without %v, want false", tc.artifact.Name, tc.omit)
+			}
+		})
+	}
+
+	for _, single := range []struct {
+		name string
+		dt   compute.Dtype
+	}{
+		{"IQ1_S", compute.IQ1_S},
+		{"IQ2_S", compute.IQ2_S},
+		{"IQ3_XXS", compute.IQ3_XXS},
+		{"IQ3_S", compute.IQ3_S},
+		{"IQ4_XS", compute.IQ4_XS},
+	} {
+		art := ggufload.ArtifactQuant{Name: single.name}
+		if !serveArtifactNativeIQResident(full, art) || !serveArtifactResidentQ4K(full, art) {
+			t.Fatalf("single %s artifact refused despite backend support", single.name)
+		}
+		if serveArtifactNativeIQResident(newBackend(single.dt), art) {
+			t.Fatalf("single %s artifact admitted without backend support", single.name)
+		}
+	}
+}

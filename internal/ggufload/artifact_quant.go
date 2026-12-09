@@ -149,8 +149,8 @@ var ErrRoutedExpertEncodingUnqualified = errors.New("gguf: routed-expert encodin
 func AdmittedRoutedExpertEncoding(t TensorType) bool {
 	switch t {
 	case TensorQ2_K, TensorQ3_K, TensorQ4_K, TensorQ5_K, TensorQ6_K, TensorQ8_0,
-		TensorIQ3_XXS, TensorIQ2_XXS, TensorIQ2_XS, TensorIQ1_S, TensorIQ2_S,
-		TensorIQ1_M, TensorIQ4_XS:
+		TensorIQ3_XXS, TensorIQ3_S, TensorIQ2_XXS, TensorIQ2_XS, TensorIQ1_S, TensorIQ2_S,
+		TensorIQ1_M, TensorIQ4_XS, TensorIQ4_NL:
 		return true
 	}
 	return false
@@ -237,6 +237,7 @@ var AdmittedUDQ2KXLConstituents = map[TensorType]bool{
 	TensorIQ3_XXS: true,
 	TensorIQ3_S:   true,
 	TensorIQ4_XS:  true,
+	TensorIQ4_NL:  true,
 	TensorQ4_K:    true,
 	TensorQ5_K:    true,
 	TensorQ6_K:    true,

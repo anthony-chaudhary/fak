@@ -52,8 +52,8 @@ func routedExpertEncodingFixture(t *testing.T, downType TensorType) *WeightSourc
 func TestAdmittedRoutedExpertEncodingIsEnumerated(t *testing.T) {
 	for _, typ := range []TensorType{
 		TensorQ2_K, TensorQ3_K, TensorQ4_K, TensorQ5_K, TensorQ6_K, TensorQ8_0,
-		TensorIQ3_XXS, TensorIQ2_XXS, TensorIQ2_XS, TensorIQ1_S, TensorIQ2_S,
-		TensorIQ1_M, TensorIQ4_XS,
+		TensorIQ3_XXS, TensorIQ3_S, TensorIQ2_XXS, TensorIQ2_XS, TensorIQ1_S, TensorIQ2_S,
+		TensorIQ1_M, TensorIQ4_XS, TensorIQ4_NL,
 	} {
 		if !AdmittedRoutedExpertEncoding(typ) {
 			t.Fatalf("AdmittedRoutedExpertEncoding(%s) = false, want true (admitted)", typ)
@@ -155,5 +155,136 @@ func TestRoutedExpertUnadmittedEncodingRefusesByName(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), offend) {
 		t.Fatalf("planner refusal %q must name the offending tensor %s", err.Error(), offend)
+	}
+}
+
+func TestAdmittedRoutedExpertGSQRCOMixtures(t *testing.T) {
+	cases := []struct {
+		name        string
+		tensors     []TensorInfo
+		wantName    string
+		wantRecipe  string
+		wantQ4K     bool
+		wantUDQ2KXL bool
+	}{
+		{
+			name: "Qwen4-35B-A3B-GSQ-RCO-IQ2_S",
+			tensors: []TensorInfo{
+				{Name: "token_embd.weight", Dims: []uint64{256}, Type: TensorQ8_0},
+				{Name: "blk.0.attn_norm.weight", Dims: []uint64{256}, Type: TensorF32},
+				{Name: "blk.0.ffn_norm.weight", Dims: []uint64{256}, Type: TensorBF16},
+				{Name: "blk.0.attn_q.weight", Dims: []uint64{256}, Type: TensorQ4_K},
+				{Name: "blk.0.attn_k.weight", Dims: []uint64{256}, Type: TensorQ5_K},
+				{Name: "blk.0.attn_v.weight", Dims: []uint64{256}, Type: TensorQ6_K},
+				{Name: "blk.0.attn_output.weight", Dims: []uint64{256}, Type: TensorIQ4_XS},
+				{Name: "blk.0.ffn_gate_exps.weight", Dims: []uint64{1024}, Type: TensorIQ2_S},
+				{Name: "blk.0.ffn_up_exps.weight", Dims: []uint64{1024}, Type: TensorIQ2_XS},
+				{Name: "blk.0.ffn_down_exps.weight", Dims: []uint64{1024}, Type: TensorIQ4_NL},
+				{Name: "blk.1.ffn_gate_exps.weight", Dims: []uint64{1024}, Type: TensorIQ2_XXS},
+				{Name: "blk.1.ffn_up_exps.weight", Dims: []uint64{1024}, Type: TensorIQ1_S},
+				{Name: "blk.1.ffn_down_exps.weight", Dims: []uint64{1024}, Type: TensorIQ1_M},
+				{Name: "output.weight", Dims: []uint64{256}, Type: TensorQ6_K},
+			},
+			wantName:   "mixed(IQ1_M+IQ1_S+IQ2_S+IQ2_XS+IQ2_XXS+IQ4_NL+IQ4_XS+Q4_K+Q5_K+Q6_K+Q8_0)",
+			wantRecipe: "",
+			wantQ4K:    true,
+		},
+		{
+			name: "Qwen4-35B-A3B-GSQ-RCO-Q2_K_XL",
+			tensors: []TensorInfo{
+				{Name: "token_embd.weight", Dims: []uint64{256}, Type: TensorQ8_0},
+				{Name: "blk.0.attn_norm.weight", Dims: []uint64{256}, Type: TensorF32},
+				{Name: "blk.0.ffn_norm.weight", Dims: []uint64{256}, Type: TensorBF16},
+				{Name: "blk.0.attn_q.weight", Dims: []uint64{256}, Type: TensorQ4_K},
+				{Name: "blk.0.attn_k.weight", Dims: []uint64{256}, Type: TensorQ5_K},
+				{Name: "blk.0.attn_v.weight", Dims: []uint64{256}, Type: TensorQ6_K},
+				{Name: "blk.0.ffn_gate_exps.weight", Dims: []uint64{1024}, Type: TensorQ2_K},
+				{Name: "blk.0.ffn_up_exps.weight", Dims: []uint64{1024}, Type: TensorIQ2_S},
+				{Name: "blk.0.ffn_down_exps.weight", Dims: []uint64{1024}, Type: TensorIQ3_S},
+				{Name: "blk.1.ffn_gate_exps.weight", Dims: []uint64{1024}, Type: TensorIQ3_XXS},
+				{Name: "blk.1.ffn_up_exps.weight", Dims: []uint64{1024}, Type: TensorIQ4_XS},
+				{Name: "blk.1.ffn_down_exps.weight", Dims: []uint64{1024}, Type: TensorIQ4_NL},
+				{Name: "output.weight", Dims: []uint64{256}, Type: TensorQ6_K},
+			},
+			wantName:    "mixed(IQ2_S+IQ3_S+IQ3_XXS+IQ4_NL+IQ4_XS+Q2_K+Q4_K+Q5_K+Q6_K+Q8_0)",
+			wantRecipe:  "UD-Q2_K_XL",
+			wantQ4K:     true,
+			wantUDQ2KXL: true,
+		},
+		{
+			name: "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS",
+			tensors: []TensorInfo{
+				{Name: "token_embd.weight", Dims: []uint64{256}, Type: TensorQ8_0},
+				{Name: "blk.0.attn_norm.weight", Dims: []uint64{256}, Type: TensorF32},
+				{Name: "blk.0.ffn_norm.weight", Dims: []uint64{256}, Type: TensorBF16},
+				{Name: "blk.0.attn_q.weight", Dims: []uint64{256}, Type: TensorQ4_K},
+				{Name: "blk.0.attn_k.weight", Dims: []uint64{256}, Type: TensorQ5_K},
+				{Name: "blk.0.attn_v.weight", Dims: []uint64{256}, Type: TensorQ6_K},
+				{Name: "blk.0.ffn_gate_exps.weight", Dims: []uint64{1024}, Type: TensorIQ3_XXS},
+				{Name: "blk.0.ffn_up_exps.weight", Dims: []uint64{1024}, Type: TensorIQ2_S},
+				{Name: "blk.0.ffn_down_exps.weight", Dims: []uint64{1024}, Type: TensorIQ4_XS},
+				{Name: "blk.1.ffn_down_exps.weight", Dims: []uint64{1024}, Type: TensorIQ4_NL},
+				{Name: "output.weight", Dims: []uint64{256}, Type: TensorQ6_K},
+			},
+			wantName:   "mixed(IQ2_S+IQ3_XXS+IQ4_NL+IQ4_XS+Q4_K+Q5_K+Q6_K+Q8_0)",
+			wantRecipe: "",
+			wantQ4K:    true,
+		},
+		{
+			name: "Qwen4-35B-A3B-GSQ-RCO-IQ3_S",
+			tensors: []TensorInfo{
+				{Name: "token_embd.weight", Dims: []uint64{256}, Type: TensorQ8_0},
+				{Name: "blk.0.attn_norm.weight", Dims: []uint64{256}, Type: TensorF32},
+				{Name: "blk.0.ffn_norm.weight", Dims: []uint64{256}, Type: TensorBF16},
+				{Name: "blk.0.attn_q.weight", Dims: []uint64{256}, Type: TensorQ4_K},
+				{Name: "blk.0.attn_k.weight", Dims: []uint64{256}, Type: TensorQ5_K},
+				{Name: "blk.0.attn_v.weight", Dims: []uint64{256}, Type: TensorQ6_K},
+				{Name: "blk.0.ffn_gate_exps.weight", Dims: []uint64{1024}, Type: TensorIQ3_S},
+				{Name: "blk.0.ffn_up_exps.weight", Dims: []uint64{1024}, Type: TensorIQ3_XXS},
+				{Name: "blk.0.ffn_down_exps.weight", Dims: []uint64{1024}, Type: TensorIQ4_NL},
+				{Name: "blk.1.ffn_down_exps.weight", Dims: []uint64{1024}, Type: TensorIQ4_XS},
+				{Name: "output.weight", Dims: []uint64{256}, Type: TensorQ6_K},
+			},
+			wantName:   "mixed(IQ3_S+IQ3_XXS+IQ4_NL+IQ4_XS+Q4_K+Q5_K+Q6_K+Q8_0)",
+			wantRecipe: "",
+			wantQ4K:    true,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			quant := ClassifyTensorQuant(tc.tensors)
+			if quant.Name != tc.wantName || quant.Recipe != tc.wantRecipe || quant.Q4KResident != tc.wantQ4K {
+				t.Fatalf("ClassifyTensorQuant() = %+v, want name=%q recipe=%q q4k=%v",
+					quant, tc.wantName, tc.wantRecipe, tc.wantQ4K)
+			}
+			if tc.wantUDQ2KXL {
+				if err := ValidateUDQ2KXL(tc.tensors); err != nil {
+					t.Fatalf("ValidateUDQ2KXL() = %v, want nil", err)
+				}
+			}
+			ws, err := NewWeightSource(&File{Metadata: synthGLMMeta(4), Tensors: tc.tensors}, nil, 0)
+			if err != nil {
+				t.Fatalf("NewWeightSource: %v", err)
+			}
+			cfg, err := ws.File.Config()
+			if err != nil {
+				t.Fatalf("Config: %v", err)
+			}
+			if err := RoutedExpertEncodingRefusal(cfg, ws.File.Tensors); err != nil {
+				t.Fatalf("RoutedExpertEncodingRefusal() = %v, want nil", err)
+			}
+			ok, typ, name := RoutedExpertResidencyQualified(cfg, ws.File.Tensors)
+			if !ok || typ != 0 || name != "" {
+				t.Fatalf("RoutedExpertResidencyQualified() = (%v, %v, %q), want (true, 0, \"\")", ok, typ, name)
+			}
+			plan, err := ws.EstimateCPUOffloadExpertsMemoryPlan()
+			if err != nil {
+				t.Fatalf("EstimateCPUOffloadExpertsMemoryPlan() = %v, want nil", err)
+			}
+			if plan.HostTotal() <= 0 || plan.DeviceTotal() <= 0 {
+				t.Fatalf("plan HostTotal=%d DeviceTotal=%d, want both > 0", plan.HostTotal(), plan.DeviceTotal())
+			}
+		})
 	}
 }

@@ -298,9 +298,14 @@ func serveArtifactNativeIQResident(backend compute.Backend, artifact ggufload.Ar
 		return false
 	}
 	simpleDtypes := map[string]compute.Dtype{
+		"IQ1_S":   compute.IQ1_S,
 		"IQ1_M":   compute.IQ1_M,
 		"IQ2_XXS": compute.IQ2_XXS,
 		"IQ2_XS":  compute.IQ2_XS,
+		"IQ2_S":   compute.IQ2_S,
+		"IQ3_XXS": compute.IQ3_XXS,
+		"IQ3_S":   compute.IQ3_S,
+		"IQ4_XS":  compute.IQ4_XS,
 		"IQ4_NL":  compute.IQ4_NL,
 		"Q8_0":    compute.Q8_0,
 		"Q4_K":    compute.Q4_K,
@@ -308,7 +313,8 @@ func serveArtifactNativeIQResident(backend compute.Backend, artifact ggufload.Ar
 	hasLowBitIQ := false
 	for _, part := range parts {
 		name := strings.TrimSpace(part)
-		if name == "IQ1_M" || name == "IQ2_XXS" || name == "IQ2_XS" {
+		switch name {
+		case "IQ1_S", "IQ1_M", "IQ2_XXS", "IQ2_XS", "IQ2_S", "IQ3_XXS", "IQ3_S", "IQ4_XS":
 			hasLowBitIQ = true
 		}
 		if dtype, ok := simpleDtypes[name]; ok {
