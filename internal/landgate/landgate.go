@@ -37,6 +37,8 @@ const (
 	GateReaderTests       = "LAND_READER_TESTS"
 	GateReaderPreexisting = "LAND_READER_PREEXISTING"
 	GateReaderTimeout     = "LAND_READER_TESTS_TIMEOUT"
+	GateReaderWhole       = "LAND_READER_WHOLE_PACKAGE"
+	GateReaderUnchecked   = "LAND_READER_UNCHECKED"
 	GateDiffUnread        = "LAND_DIFF_UNREADABLE"
 	MaxReaderPackages     = 80
 	minBasenameNeedle     = 8
@@ -168,9 +170,6 @@ func readerTestRefusals(dir string, d *hooks.StagedDiff, goTest GoTestFunc) []Re
 	if len(pkgs) == 0 {
 		return nil
 	}
-	if len(pkgs) > MaxReaderPackages {
-		return []Refusal{{Gate: GateReaderTests, Detail: fmt.Sprintf("%d reader packages exceed the %d-package land budget; split the change", len(pkgs), MaxReaderPackages)}}
-	}
 	if goTest == nil {
 		return []Refusal{{Gate: GateReaderTests, Detail: "no test runner configured; refusing (fail closed)"}}
 	}
@@ -178,14 +177,28 @@ func readerTestRefusals(dir string, d *hooks.StagedDiff, goTest GoTestFunc) []Re
 	if err != nil {
 		return []Refusal{{Gate: GateReaderTests, Detail: "cannot select reader tests: " + err.Error()}}
 	}
+	// Over budget never refuses: whole-package runs drop first, then the tail.
+	plan, unchecked := budgetPlan(plan, MaxReaderPackages)
+	var out []Refusal
+	for _, r := range plan {
+		if r.Why != "" {
+			out = append(out, Refusal{Gate: GateReaderWhole, Detail: r.Pkg + " runs whole: " + r.Why, Advisory: true})
+		}
+	}
+	if len(unchecked) > 0 {
+		out = append(out, Refusal{Gate: GateReaderUnchecked, Detail: fmt.Sprintf("%d reader package(s) past the %d-package budget were not run (unchecked, not red): %s", len(unchecked), MaxReaderPackages, boundedList(unchecked, 20)), Advisory: true})
+	}
+	if len(plan) == 0 {
+		return out
+	}
 	ok, output := runReaders(goTest, dir, plan)
 	if ok {
-		return nil
+		return out
 	}
 	if TimedOut(output) {
-		return []Refusal{timeoutRefusal(pkgs, "candidate")}
+		return append(out, timeoutRefusal(planPkgs(plan), "candidate"))
 	}
-	return classifyReaderRed(dir, plan, output, goTest)
+	return append(out, classifyReaderRed(dir, plan, output, goTest)...)
 }
 
 // nonGoPaths is the changed or deleted or renamed-from set that is not Go source:

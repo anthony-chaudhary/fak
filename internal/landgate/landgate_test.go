@@ -1,6 +1,7 @@
 package landgate
 
 import (
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -387,5 +388,237 @@ func TestReaderRunsNarrowToTheTestThatNamesThePath(t *testing.T) {
 	}
 	if !sawWhole {
 		t.Fatalf("want ./pkg/m whole (package-level hit), got calls %+v", calls)
+	}
+}
+
+type readerCall struct {
+	pkgs []string
+	run  string
+}
+
+func recordingGoTest(calls *[]readerCall) GoTestFunc {
+	return func(dir string, pkgs []string, run string) (bool, string) {
+		*calls = append(*calls, readerCall{append([]string(nil), pkgs...), run})
+		return true, "ok\n"
+	}
+}
+
+func advisoryWith(rs []Refusal, gate, substr string) bool {
+	for _, r := range rs {
+		if r.Gate == gate && r.Advisory && strings.Contains(r.Detail, substr) {
+			return true
+		}
+	}
+	return false
+}
+
+func TestReaderProductionHitSelectsSiblingTests(t *testing.T) {
+	base := map[string]string{
+		"docs/sibling-data.md": "# data\n",
+		"pkg/s/s.go":           "package s\n\nfunc Load() string { return \"../../docs/sibling-data.md\" }\n",
+		"pkg/s/s_test.go":      "package s\n\nimport \"testing\"\n\nfunc TestLoad(t *testing.T) { _ = Load() }\n\nfunc TestOther(t *testing.T) {}\n",
+		"pkg/s/z_test.go":      "package s\n\nimport \"testing\"\n\nfunc TestUnrelated(t *testing.T) {}\n",
+		"go.mod":               "module example.com/fx\n\ngo 1.22\n",
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"docs/sibling-data.md": ptr("# data\n\nmore\n")})
+	var calls []readerCall
+	if rs := Check(f.dir, recordingGoTest(&calls)); len(Blocking(rs)) != 0 {
+		t.Fatalf("green readers must not refuse: %s", Format(rs))
+	}
+	want := "^(?:TestLoad|TestOther)$"
+	if len(calls) != 1 || calls[0].run != want || len(calls[0].pkgs) != 1 || calls[0].pkgs[0] != "./pkg/s" {
+		t.Fatalf("want one ./pkg/s call under -run %q, got %+v", want, calls)
+	}
+}
+
+func TestReaderProductionHitWithoutSiblingRunsWholeAndNamesFile(t *testing.T) {
+	base := map[string]string{
+		"docs/lonely-data.md": "# data\n",
+		"pkg/w/w.go":          "package w\n\nfunc Load() string { return \"../../docs/lonely-data.md\" }\n",
+		"pkg/w/other_test.go": "package w\n\nimport \"testing\"\n\nfunc TestW(t *testing.T) {}\n",
+		"go.mod":              "module example.com/fx\n\ngo 1.22\n",
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"docs/lonely-data.md": ptr("# data\n\nmore\n")})
+	var calls []readerCall
+	rs := Check(f.dir, recordingGoTest(&calls))
+	if len(Blocking(rs)) != 0 {
+		t.Fatalf("green readers must not refuse: %s", Format(rs))
+	}
+	if len(calls) != 1 || calls[0].run != "" {
+		t.Fatalf("want one whole-package call, got %+v", calls)
+	}
+	if !advisoryWith(rs, "LAND_READER_WHOLE_PACKAGE", "w.go") {
+		t.Fatalf("want a whole-package advisory naming w.go, got %s", Format(rs))
+	}
+}
+
+func TestReaderCommentOnlyHitIsNotAReader(t *testing.T) {
+	base := map[string]string{
+		"docs/commented.md": "# data\n",
+		"pkg/c/c_test.go":   "package c\n\nimport \"testing\"\n\n// See docs/commented.md for background.\nfunc TestC(t *testing.T) {}\n",
+		"go.mod":            "module example.com/fx\n\ngo 1.22\n",
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"docs/commented.md": ptr("# data\n\nmore\n")})
+	var calls []readerCall
+	if rs := Check(f.dir, recordingGoTest(&calls)); len(Blocking(rs)) != 0 {
+		t.Fatalf("comment-only hit must not refuse: %s", Format(rs))
+	}
+	if len(calls) != 0 {
+		t.Fatalf("a comment-only hit must run no reader tests, got %+v", calls)
+	}
+}
+
+func TestReaderOverBudgetDegradesToUncheckedNotRefusal(t *testing.T) {
+	const n = MaxReaderPackages + 1
+	base := map[string]string{
+		"docs/everywhere.md": "# data\n",
+		"go.mod":             "module example.com/fx\n\ngo 1.22\n",
+	}
+	for i := 0; i < n; i++ {
+		name := fmt.Sprintf("r%03d", i)
+		base["pkg/"+name+"/"+name+"_test.go"] = "package " + name + "\n\nimport \"testing\"\n\nfunc TestReads(t *testing.T) {\n\t_ = \"../../docs/everywhere.md\"\n}\n"
+	}
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{"docs/everywhere.md": ptr("# data\n\nmore\n")})
+	var calls []readerCall
+	rs := Check(f.dir, recordingGoTest(&calls))
+	if blocking := Blocking(rs); len(blocking) != 0 {
+		t.Fatalf("over budget must degrade, not refuse: %s", Format(blocking))
+	}
+	ran := 0
+	for _, c := range calls {
+		ran += len(c.pkgs)
+	}
+	if ran != MaxReaderPackages {
+		t.Fatalf("want %d packages run, got %d in %+v", MaxReaderPackages, ran, calls)
+	}
+	if !advisoryWith(rs, "LAND_READER_UNCHECKED", fmt.Sprintf("pkg/r%03d", n-1)) {
+		t.Fatalf("want the over-budget package reported unchecked, got %s", Format(rs))
+	}
+}
+
+func singleReaderCall(t *testing.T, base map[string]string, changed, body string) ([]readerCall, []Refusal) {
+	t.Helper()
+	base["go.mod"] = "module example.com/fx\n\ngo 1.22\n"
+	f := newFixture(t, base)
+	f.candidate(map[string]*string{changed: ptr(body)})
+	var calls []readerCall
+	rs := Check(f.dir, recordingGoTest(&calls))
+	if blocking := Blocking(rs); len(blocking) != 0 {
+		t.Fatalf("green readers must not refuse: %s", Format(blocking))
+	}
+	return calls, rs
+}
+
+func TestReaderProductionHitSelectsCallersInOtherTestFiles(t *testing.T) {
+	calls, _ := singleReaderCall(t, map[string]string{
+		"pkg/r/testdata/rules.yaml": "a: 1\n",
+		"pkg/r/rules.go":            "package r\n\nimport \"os\"\n\nconst rulesPath = \"testdata/rules.yaml\"\n\nfunc LoadRules() error { _, err := os.ReadFile(rulesPath); return err }\n",
+		"pkg/r/rules_test.go":       "package r\n\nimport \"testing\"\n\nfunc TestRulesPathConst(t *testing.T) { _ = rulesPath }\n",
+		"pkg/r/loader_test.go":      "package r\n\nimport \"testing\"\n\nfunc TestLoadRules(t *testing.T) { _ = LoadRules() }\n\nfunc TestUnrelated(t *testing.T) {}\n",
+	}, "pkg/r/testdata/rules.yaml", "a: 2\n")
+	if len(calls) != 1 || !strings.Contains(calls[0].run, "TestLoadRules") || strings.Contains(calls[0].run, "TestUnrelated") {
+		t.Fatalf("want TestLoadRules selected through LoadRules and TestUnrelated left out, got %+v", calls)
+	}
+}
+
+func TestReaderEmbeddedPathRunsWholePackage(t *testing.T) {
+	calls, rs := singleReaderCall(t, map[string]string{
+		"pkg/e/schema.json":    "{}\n",
+		"pkg/e/schema.go":      "package e\n\nimport _ \"embed\"\n\n//go:embed schema.json\nvar schemaJSON []byte\n\nfunc Size() int { return len(schemaJSON) }\n",
+		"pkg/e/schema_test.go": "package e\n\nimport \"testing\"\n\nfunc TestSize(t *testing.T) { _ = Size() }\n",
+	}, "pkg/e/schema.json", "{\"a\":1}\n")
+	if len(calls) != 1 || calls[0].run != "" || !advisoryWith(rs, "LAND_READER_WHOLE_PACKAGE", "embeds") {
+		t.Fatalf("an embedded changed file must run its package whole, got %+v %s", calls, Format(rs))
+	}
+}
+
+func TestReaderCRLFTestFileStaysNarrow(t *testing.T) {
+	src := "package c\r\n\r\nimport (\r\n\t\"os\"\r\n\t\"testing\"\r\n)\r\n\r\nfunc TestReads(t *testing.T) {\r\n\tdir := \"x\"\r\n\r\n\t_ = dir\r\n\t_, _ = os.ReadFile(\"../../docs/crlf-data.md\")\r\n}\r\n\r\nfunc TestOther(t *testing.T) {}\r\n"
+	calls, _ := singleReaderCall(t, map[string]string{
+		"docs/crlf-data.md": "# a\n",
+		"pkg/c/c_test.go":   src,
+	}, "docs/crlf-data.md", "# b\n")
+	if len(calls) != 1 || calls[0].run != "^(?:TestReads)$" {
+		t.Fatalf("a CRLF blank line must not end the enclosing test, got %+v", calls)
+	}
+}
+
+func TestReaderTestMainOnlySiblingRunsWhole(t *testing.T) {
+	calls, _ := singleReaderCall(t, map[string]string{
+		"docs/main-data.md":   "# a\n",
+		"pkg/m/m.go":          "package m\n\nfunc Data() string { return \"../../docs/main-data.md\" }\n",
+		"pkg/m/m_test.go":     "package m\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestMain(m *testing.M) { os.Exit(m.Run()) }\n",
+		"pkg/m/other_test.go": "package m\n\nimport \"testing\"\n\nfunc TestOther(t *testing.T) {}\n",
+	}, "docs/main-data.md", "# b\n")
+	if len(calls) != 1 || calls[0].run != "" {
+		t.Fatalf("a sibling holding only TestMain must not narrow to it, got %+v", calls)
+	}
+}
+
+func TestReaderRawStringAndInlineCommentDoNotHideReads(t *testing.T) {
+	src := "package s\n\nimport (\n\t\"os\"\n\t\"testing\"\n)\n\nfunc TestLoad(t *testing.T) {\n\tfixture := `package main\nfunc f(){}\n/* reset\nbody{}\n`\n\t_ = fixture\n\t_, _ = os.ReadFile(\"../../docs/raw-data.md\")\n}\n\nfunc TestInline(t *testing.T) {\n\t/* #nosec G304 */ _, _ = os.ReadFile(\"../../docs/raw-data.md\")\n}\n\nfunc TestUnrelated(t *testing.T) {}\n"
+	calls, _ := singleReaderCall(t, map[string]string{
+		"docs/raw-data.md": "# a\n",
+		"pkg/s/s_test.go":  src,
+	}, "docs/raw-data.md", "# b\n")
+	if len(calls) != 1 || calls[0].run != "^(?:TestInline|TestLoad)$" {
+		t.Fatalf("raw-string lines and inline comments must not hide reads, got %+v", calls)
+	}
+}
+
+func TestReaderOverBudgetKeepsWholeRunsThatFit(t *testing.T) {
+	base := map[string]string{"docs/shared.md": "# a\n"}
+	for i := 0; i < MaxReaderPackages-1; i++ {
+		name := fmt.Sprintf("n%03d", i)
+		base["pkg/"+name+"/"+name+"_test.go"] = "package " + name + "\n\nimport \"testing\"\n\nfunc TestReads(t *testing.T) {\n\t_ = \"../../docs/shared.md\"\n}\n"
+	}
+	for _, name := range []string{"wa", "wb"} {
+		base["pkg/"+name+"/"+name+"_test.go"] = "package " + name + "\n\nimport \"testing\"\n\nconst doc = \"../../docs/shared.md\"\n\nfunc TestW(t *testing.T) {}\n"
+	}
+	calls, rs := singleReaderCall(t, base, "docs/shared.md", "# b\n")
+	ran := 0
+	for _, c := range calls {
+		ran += len(c.pkgs)
+	}
+	if ran != MaxReaderPackages || !advisoryWith(rs, "LAND_READER_UNCHECKED", "pkg/wb") {
+		t.Fatalf("want %d run with one whole package filling the budget and pkg/wb unchecked, got %d: %s", MaxReaderPackages, ran, Format(rs))
+	}
+}
+
+func TestReaderBuildConstrainedSiblingRunsWhole(t *testing.T) {
+	calls, rs := singleReaderCall(t, map[string]string{
+		"docs/seed-data.md":   "# a\n",
+		"pkg/b/store.go":      "package b\n\nfunc Seed() string { return \"../../docs/seed-data.md\" }\n",
+		"pkg/b/store_test.go": "//go:build integration\n\npackage b\n\nimport \"testing\"\n\nfunc TestStoreIntegration(t *testing.T) { _ = Seed() }\n",
+		"pkg/b/open_test.go":  "package b\n\nimport \"testing\"\n\nfunc TestOpen(t *testing.T) {}\n",
+	}, "docs/seed-data.md", "# b\n")
+	if len(calls) != 1 || calls[0].run != "" || !advisoryWith(rs, "LAND_READER_WHOLE_PACKAGE", "build constraint") {
+		t.Fatalf("a selected test under a build constraint must run the package whole, got %+v %s", calls, Format(rs))
+	}
+}
+
+func TestReaderTransitiveInitReachingPathRunsWhole(t *testing.T) {
+	calls, rs := singleReaderCall(t, map[string]string{
+		"docs/init-data.md":  "# a\n",
+		"pkg/i/init.go":      "package i\n\nconst dataPath = \"../../docs/init-data.md\"\n\nvar loaded string\n\nfunc init() { loaded = dataPath }\n",
+		"pkg/i/init_test.go": "package i\n\nimport \"testing\"\n\nfunc TestPathConst(t *testing.T) { _ = dataPath }\n\nfunc TestUsesInit(t *testing.T) { _ = loaded }\n",
+	}, "docs/init-data.md", "# b\n")
+	if len(calls) != 1 || calls[0].run != "" || !advisoryWith(rs, "LAND_READER_WHOLE_PACKAGE", "TestMain, init") {
+		t.Fatalf("init reaching a changed path transitively must run the package whole, got %+v %s", calls, Format(rs))
+	}
+}
+
+func TestReaderBlankVarHittingPathRunsWhole(t *testing.T) {
+	calls, rs := singleReaderCall(t, map[string]string{
+		"docs/blank-data.md": "# a\n",
+		"pkg/u/u.go":         "package u\n\nvar _ = \"../../docs/blank-data.md\"\n",
+		"pkg/u/u_test.go":    "package u\n\nimport \"testing\"\n\nfunc TestA(t *testing.T) { _ = 1 }\n\nfunc TestB(t *testing.T) {}\n",
+	}, "docs/blank-data.md", "# b\n")
+	if len(calls) != 1 || calls[0].run != "" || !advisoryWith(rs, "LAND_READER_WHOLE_PACKAGE", "unnamed declaration") {
+		t.Fatalf("blank var naming a changed path must run the package whole, got %+v %s", calls, Format(rs))
 	}
 }

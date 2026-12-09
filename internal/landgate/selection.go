@@ -2,44 +2,68 @@ package landgate
 
 import (
 	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 )
 
-// ReaderRun is one reader package and the -run selector it is tested under. An
-// empty Run means every test in the package. A narrowed Run names only the
-// top-level tests whose bodies name a changed non-Go path, so a reader run stays
-// inside the 5-minute unit instead of running a whole large package.
 type ReaderRun struct {
-	Pkg string
-	Run string
+	Pkg   string
+	Tests []string
+	Run   string
+	Why   string
 }
 
-// testFuncRe matches a top-level Test function declaration at column 0.
-var testFuncRe = regexp.MustCompile(`^func (Test[A-Za-z0-9_]*)\(`)
+const maxRunPattern = 8000
 
-// ReaderRuns narrows each reader package in pkgs to the tests that name a path in
-// paths. A package falls back to the whole package (Run "") when any needle hit
-// sits outside a top-level Test function (package-level const, helper, non-test
-// file), because that hit can be read by every test in the package.
+// ReaderRuns pins each reader package to the tests that read a changed path.
 func ReaderRuns(dir string, paths []string, pkgs []string) ([]ReaderRun, error) {
 	needles := readerNeedles(paths)
 	runs := make([]ReaderRun, 0, len(pkgs))
 	for _, pkg := range pkgs {
-		names, whole, err := packageSelection(dir, pkg, needles)
+		sel, err := packageSelection(dir, pkg, needles)
 		if err != nil {
 			return nil, err
 		}
-		run := ""
-		if !whole && len(names) > 0 {
-			run = runPattern(names)
+		switch {
+		case sel.whole != "":
+			runs = append(runs, ReaderRun{Pkg: pkg, Why: sel.whole})
+		case len(sel.tests) > 0:
+			runs = append(runs, ReaderRun{Pkg: pkg, Tests: sel.tests, Run: runPattern(sel.tests)})
 		}
-		runs = append(runs, ReaderRun{Pkg: pkg, Run: run})
 	}
 	return runs, nil
+}
+
+func budgetPlan(plan []ReaderRun, budget int) ([]ReaderRun, []string) {
+	if len(plan) <= budget {
+		return plan, nil
+	}
+	kept := make([]ReaderRun, 0, budget)
+	keep := map[string]bool{}
+	for _, wantWhole := range []bool{false, true} {
+		for _, r := range plan {
+			if len(kept) < budget && (len(r.Tests) == 0) == wantWhole {
+				kept = append(kept, r)
+				keep[r.Pkg] = true
+			}
+		}
+	}
+	var unchecked []string
+	for _, r := range plan {
+		if !keep[r.Pkg] {
+			unchecked = append(unchecked, r.Pkg)
+		}
+	}
+	sort.Slice(kept, func(i, j int) bool { return kept[i].Pkg < kept[j].Pkg })
+	sort.Strings(unchecked)
+	return kept, unchecked
 }
 
 // readerNeedles is the full path plus a distinctive basename for each path.
@@ -61,73 +85,195 @@ func readerNeedles(paths []string) []string {
 	return out
 }
 
-// packageSelection scans one package directory. It returns the Test names whose
-// bodies name a needle, and whole=true when any hit cannot be pinned to one.
-func packageSelection(dir, pkg string, needles []string) ([]string, bool, error) {
+type selection struct {
+	tests []string
+	whole string
+}
+
+type declNode struct {
+	file     string
+	test     bool
+	testFunc string
+	names    []string
+	refs     map[string]bool
+	hit      bool
+}
+
+func packageSelection(dir, pkg string, needles []string) (selection, error) {
 	pkgDir := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(pkg, "./")))
 	entries, err := os.ReadDir(pkgDir)
 	if err != nil {
-		return nil, false, fmt.Errorf("read reader package %s: %w", pkg, err)
+		return selection{}, fmt.Errorf("read reader package %s: %w", pkg, err)
 	}
-	var names []string
+	fset := token.NewFileSet()
+	var nodes []*declNode
+	files := map[string]bool{}
+	constrained := map[string]bool{}
 	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".go") {
+		name := e.Name()
+		if e.IsDir() || !strings.HasSuffix(name, ".go") {
 			continue
 		}
-		raw, err := os.ReadFile(filepath.Join(pkgDir, e.Name()))
+		src, err := os.ReadFile(filepath.Join(pkgDir, name))
 		if err != nil {
-			return nil, false, fmt.Errorf("read %s/%s: %w", pkg, e.Name(), err)
+			return selection{}, fmt.Errorf("read %s/%s: %w", pkg, name, err)
 		}
-		src := string(raw)
-		if !containsAny(src, needles) {
+		files[name] = true
+		f, err := parser.ParseFile(fset, name, src, parser.ParseComments|parser.SkipObjectResolution)
+		if err != nil {
+			if containsAny(string(src), needles) {
+				return selection{whole: name + " names the path and does not parse"}, nil
+			}
 			continue
 		}
-		if !strings.HasSuffix(e.Name(), "_test.go") {
-			return nil, true, nil
-		}
-		fileNames, whole := selectTests(src, needles)
-		if whole {
-			return nil, true, nil
-		}
-		names = append(names, fileNames...)
-	}
-	return uniqueStrings(names), false, nil
-}
-
-// selectTests walks one test file's top-level declarations. A needle line inside
-// a top-level Test function selects that test; any needle line outside one (a
-// package-level declaration or a helper) makes the whole package a reader.
-func selectTests(src string, needles []string) ([]string, bool) {
-	var names []string
-	current := ""
-	for _, line := range strings.Split(src, "\n") {
-		if startsTopLevel(line) {
-			current = ""
-			if m := testFuncRe.FindStringSubmatch(line); m != nil {
-				current = m[1]
+		for _, cg := range f.Comments {
+			for _, c := range cg.List {
+				if c.Pos() < f.Package && (strings.HasPrefix(c.Text, "//go:build") || strings.HasPrefix(c.Text, "// +build")) {
+					constrained[name] = true
+				}
+				if strings.HasPrefix(c.Text, "//go:embed") && containsAny(c.Text, needles) {
+					return selection{whole: name + " embeds the path"}, nil
+				}
 			}
 		}
-		if !containsAny(line, needles) {
-			continue
-		}
-		if current == "" {
-			return nil, true
-		}
-		names = append(names, current)
+		nodes = append(nodes, fileDecls(f, name, needles)...)
 	}
-	return uniqueStrings(names), false
+	return closeOver(nodes, files, constrained), nil
 }
 
-// startsTopLevel reports whether a line opens a new column-0 declaration.
-func startsTopLevel(line string) bool {
-	if line == "" {
+func fileDecls(f *ast.File, name string, needles []string) []*declNode {
+	test := strings.HasSuffix(name, "_test.go")
+	var out []*declNode
+	for _, d := range f.Decls {
+		n := &declNode{file: name, test: test, refs: map[string]bool{}}
+		switch d := d.(type) {
+		case *ast.FuncDecl:
+			n.names = []string{d.Name.Name}
+			if test && d.Recv == nil && isTestName(d.Name.Name) {
+				n.testFunc = d.Name.Name
+			}
+		case *ast.GenDecl:
+			if d.Tok == token.IMPORT {
+				continue
+			}
+			for _, s := range d.Specs {
+				switch s := s.(type) {
+				case *ast.ValueSpec:
+					for _, id := range s.Names {
+						if id.Name != "_" {
+							n.names = append(n.names, id.Name)
+						}
+					}
+				case *ast.TypeSpec:
+					if s.Name.Name != "_" {
+						n.names = append(n.names, s.Name.Name)
+					}
+				}
+			}
+		}
+		ast.Inspect(d, func(x ast.Node) bool {
+			switch x := x.(type) {
+			case *ast.Ident:
+				n.refs[x.Name] = true
+			case *ast.BasicLit:
+				if x.Kind == token.STRING && containsAny(x.Value, needles) {
+					n.hit = true
+				}
+			}
+			return true
+		})
+		out = append(out, n)
+	}
+	return out
+}
+
+func isTestName(name string) bool {
+	if name == "TestMain" || !strings.HasPrefix(name, "Test") {
 		return false
 	}
-	switch line[0] {
-	case ' ', '\t', '}', ')', '/':
-		return false
+	return len(name) == 4 || name[4] < 'a' || name[4] > 'z'
+}
+
+func closeOver(nodes []*declNode, files, constrained map[string]bool) selection {
+	seeds := map[string]bool{}
+	selected := map[string]bool{}
+	firstHit := ""
+	for _, n := range nodes {
+		if !n.hit {
+			continue
+		}
+		if firstHit == "" {
+			firstHit = n.file
+		}
+		if constrained[n.file] {
+			return selection{whole: n.file + " names the path under a build constraint"}
+		}
+		if n.testFunc != "" {
+			selected[n.testFunc] = true
+			continue
+		}
+		if len(n.names) == 0 || n.names[0] == "TestMain" || n.names[0] == "init" {
+			return selection{whole: n.file + " names the path in TestMain, init or an unnamed declaration"}
+		}
+		for _, name := range n.names {
+			seeds[name] = true
+		}
+		if sib := strings.TrimSuffix(n.file, ".go") + "_test.go"; !n.test && files[sib] {
+			for _, m := range nodes {
+				if m.file == sib && m.testFunc != "" {
+					selected[m.testFunc] = true
+				}
+			}
+		}
 	}
-	return true
+	if firstHit == "" {
+		return selection{}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, n := range nodes {
+			if n.testFunc != "" || !refsAny(n.refs, seeds) {
+				continue
+			}
+			if len(n.names) == 0 || n.names[0] == "TestMain" || n.names[0] == "init" {
+				return selection{whole: n.file + " reaches the path from TestMain, init or an unnamed declaration"}
+			}
+			for _, name := range n.names {
+				if !seeds[name] {
+					seeds[name] = true
+					changed = true
+				}
+			}
+		}
+	}
+	for _, n := range nodes {
+		if n.testFunc != "" && refsAny(n.refs, seeds) {
+			selected[n.testFunc] = true
+		}
+	}
+	if len(selected) == 0 {
+		return selection{whole: firstHit + " names the path but no test reaches it by name"}
+	}
+	for _, n := range nodes {
+		if n.testFunc != "" && selected[n.testFunc] && constrained[n.file] {
+			return selection{whole: n.file + " holds a selected test under a build constraint"}
+		}
+	}
+	tests := make([]string, 0, len(selected))
+	for t := range selected {
+		tests = append(tests, t)
+	}
+	sort.Strings(tests)
+	return selection{tests: tests}
+}
+
+func refsAny(refs, seeds map[string]bool) bool {
+	for s := range seeds {
+		if refs[s] {
+			return true
+		}
+	}
+	return false
 }
 
 func containsAny(s string, needles []string) bool {
@@ -148,26 +294,35 @@ func runPattern(names []string) string {
 	return "^(?:" + strings.Join(quoted, "|") + ")$"
 }
 
-// runReaders runs every planned package. Whole-package runs share one go test
-// call; each narrowed package runs under its own -run. The transcripts are
-// concatenated so classification sees every failing package.
 func runReaders(goTest GoTestFunc, dir string, plan []ReaderRun) (bool, string) {
 	ok := true
 	var transcript strings.Builder
-	var whole []string
-	for _, r := range plan {
-		if r.Run == "" {
-			whole = append(whole, r.Pkg)
-			continue
-		}
-		pass, out := goTest(dir, []string{r.Pkg}, r.Run)
+	run := func(pkgs []string, pattern string) {
+		pass, out := goTest(dir, pkgs, pattern)
 		ok = ok && pass
 		transcript.WriteString(out)
 	}
+	var whole, batch, names []string
+	flush := func() {
+		if len(batch) > 0 {
+			run(batch, runPattern(uniqueStrings(names)))
+		}
+		batch, names = nil, nil
+	}
+	for _, r := range plan {
+		if len(r.Tests) == 0 {
+			whole = append(whole, r.Pkg)
+			continue
+		}
+		if len(batch) > 0 && len(runPattern(uniqueStrings(append(append([]string(nil), names...), r.Tests...)))) > maxRunPattern {
+			flush()
+		}
+		batch = append(batch, r.Pkg)
+		names = append(names, r.Tests...)
+	}
+	flush()
 	if len(whole) > 0 {
-		pass, out := goTest(dir, whole, "")
-		ok = ok && pass
-		transcript.WriteString(out)
+		run(whole, "")
 	}
 	return ok, transcript.String()
 }
@@ -179,4 +334,11 @@ func planPkgs(plan []ReaderRun) []string {
 		out = append(out, r.Pkg)
 	}
 	return out
+}
+
+func boundedList(names []string, limit int) string {
+	if len(names) <= limit {
+		return strings.Join(names, ", ")
+	}
+	return strings.Join(names[:limit], ", ") + fmt.Sprintf(", ... (+%d more)", len(names)-limit)
 }
