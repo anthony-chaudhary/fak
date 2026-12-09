@@ -65,11 +65,11 @@ func TestV41ScaleExactSourceContract(t *testing.T) {
 			t.Errorf("strict twin modes must be unconditional; found %q", forbidden)
 		}
 	}
-	shim := read("vulkan_shim.cpp")
+	shim := string(vulkanAdmissionSource(t))
 	for _, token := range []string{
 		`buildKernel(g_kern[K_V41_SCALE_EXACT], P("v41_scale_exact.spv"), 2, 8);`,
 		"const bool v41ScaleExactBuilt = g_v41IndexerFloatControls &&",
-		"(nbuf != 2 || pcsize != 8 || !g_v41IndexerFloatControls || !v41LogitScaleABI(code))",
+		"case Module::ScaleExact: return Spec{true, true, 2, 8, true, true, false,",
 		"g_have_v41_scale_exact = 0;",
 		"g_have_v41_scale_exact = v41ScaleExactBuilt ? 1 : 0;",
 		"return g_ready && g_v41IndexerFloatControls && g_have_v41_scale_exact &&",

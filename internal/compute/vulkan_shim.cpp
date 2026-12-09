@@ -25,6 +25,7 @@
 #include "vulkan_memory_guard.h"
 #include "vulkan_batch_range_hazards.h"
 #include "vulkan_spirv_admission.h"
+#include "vulkan_kernel_spec.h"
 
 using fak::vulkan::spirv::swigluPushConstantABI;
 using fak::vulkan::spirv::v41TailRoPEABI;
@@ -2462,88 +2463,75 @@ static bool coopMatF16Shape16Supported() {
     return false;
 }
 
+fak::vulkan::kernelspec::Module kernelModuleOf(const Kernel& k) {
+    using fak::vulkan::kernelspec::Module;
+    if (&k == &g_kern[K_V41_Q3K_TOKEN_PANEL]) return Module::Q3TokenPanel;
+    if (&k == &g_kern[K_V41_Q2K_TOKEN_PANEL]) return Module::Q2TokenPanel;
+    if (&k == &g_kern[K_V41_ROUTED_SWIGLU_PANEL_ROW]) return Module::RoutedSwiGLUPanelRow;
+    if (&k == &g_kern[K_V41_ROUTED_DOWN_PANEL_ROW]) return Module::RoutedDownPanelRow;
+    if (&k == &g_kern[K_V41_INDEX_SCALE_BF16]) return Module::IndexScaleBF16;
+    if (&k == &g_kern[K_V41_ROUTED_SWIGLU_PANEL_CHUNK]) return Module::RoutedSwiGLUPanelChunk;
+    if (&k == &g_kern[K_V41_ROUTED_DOWN_PANEL_CHUNK]) return Module::RoutedDownPanelChunk;
+    if (&k == &g_kern[K_V41_Q2K_TOKEN_PAIR]) return Module::Q2KTokenPair;
+    if (&k == &g_kern[K_V41_F32_FINITE]) return Module::F32Finite;
+    if (&k == &g_kern[K_V41_BF16_BOUNDARY]) return Module::BF16Boundary;
+    if (&k == &g_kern[K_V41_BF16_CHECKED]) return Module::BF16Checked;
+    if (&k == &g_kern[K_V41_LOGIT_SCALE]) return Module::LogitScale;
+    if (&k == &g_kern[K_V41_SCALE_EXACT]) return Module::ScaleExact;
+    if (&k == &g_kern[K_SWIGLU]) return Module::SwiGLU;
+    if (&k == &g_kern[K_V41_TAIL_ROPE_QK]) return Module::TailRoPEQK;
+    if (&k == &g_kern[K_V41_TAIL_ROPE_EXACT]) return Module::TailRoPEExact;
+    if (&k == &g_kern[K_V41_SHARED_ATTENTION] || &k == &g_kern[K_V41_SHARED_ATTENTION_FAST]) return Module::SharedAttention;
+    if (&k == &g_kern[K_V41_INDEXER_SCORE]) return Module::IndexerScore;
+    if (&k == &g_kern[K_V41_ROUTED_GATE_UP_SWIGLU_ID] || &k == &g_kern[K_V41_ROUTED_DOWN_SUM]) return Module::BoundedOnly;
+    return Module::Generic;
+}
+
+int kernelModuleABI(fak::vulkan::kernelspec::Module module, const std::vector<char>& code) {
+    using fak::vulkan::kernelspec::Module;
+    switch (module) {
+    case Module::Q3TokenPanel: return v41TokenGridModuleABI(code, 0x51334731u);
+    case Module::Q2TokenPanel: return v41TokenGridModuleABI(code, 0x51324731u);
+    case Module::RoutedSwiGLUPanelRow: return v41TokenGridModuleABI(code, 0x52535231u);
+    case Module::RoutedDownPanelRow: return v41TokenGridModuleABI(code, 0x52445031u);
+    case Module::IndexScaleBF16: return v41IndexScaleBF16ABI(code) ? 1 : 0;
+    case Module::RoutedSwiGLUPanelChunk: return v41RoutedSwiGLUChunkABI(code) ? 1 : 0;
+    case Module::RoutedDownPanelChunk: return v41RoutedDownChunkABI(code) ? 1 : 0;
+    case Module::Q2KTokenPair: return v41Q2KTokenPairABI(code) ? 1 : 0;
+    case Module::F32Finite: return v41F32FiniteABI(code) ? 1 : 0;
+    case Module::BF16Boundary: return v41BF16BoundaryABI(code) ? 1 : 0;
+    case Module::BF16Checked: return v41BF16CheckedABI(code) ? 1 : 0;
+    case Module::LogitScale: return v41LogitScaleABI(code) ? 1 : 0;
+    case Module::ScaleExact: return v41LogitScaleABI(code) ? 1 : 0;
+    case Module::SwiGLU: return swigluPushConstantABI(code) ? 1 : 0;
+    case Module::TailRoPEQK: return v41TailRoPEABI(code) ? 1 : 0;
+    case Module::TailRoPEExact: return v41TailRoPEABI(code, true) ? 1 : 0;
+    case Module::SharedAttention: return v41SharedAttentionABI(code) ? 1 : 0;
+    case Module::IndexerScore: return v41IndexerScoreABI(code) ? 1 : 0;
+    default: return 1;
+    }
+}
+
 bool buildKernel(Kernel& k, const std::string& spvPath, int nbuf, uint32_t pcsize, uint32_t subgroupSize = 0, bool requireFullSubgroups = false) {
-    const bool fixedV41 = &k == &g_kern[K_V41_F32_FINITE] || &k == &g_kern[K_V41_Q2K_TOKEN_PAIR] || &k == &g_kern[K_V41_ROUTED_SWIGLU_PANEL_CHUNK] || &k == &g_kern[K_V41_INDEX_SCALE_BF16] || &k == &g_kern[K_V41_TAIL_ROPE_QK] || &k == &g_kern[K_V41_TAIL_ROPE_EXACT] || &k == &g_kern[K_V41_SHARED_ATTENTION] || &k == &g_kern[K_V41_SHARED_ATTENTION_FAST] || &k == &g_kern[K_V41_INDEXER_SCORE] || &k == &g_kern[K_V41_BF16_BOUNDARY] || &k == &g_kern[K_V41_LOGIT_SCALE] || &k == &g_kern[K_V41_BF16_CHECKED] || &k == &g_kern[K_V41_SCALE_EXACT] || &k == &g_kern[K_V41_ROUTED_GATE_UP_SWIGLU_ID] || &k == &g_kern[K_V41_ROUTED_DOWN_SUM];
-    std::vector<char> code = fixedV41 ? readV41TailRoPEModule(spvPath) : readFile(spvPath);
-    if (&k == &g_kern[K_V41_Q3K_TOKEN_PANEL]) g_v41Q3TokenGridModule = false;
-    if (&k == &g_kern[K_V41_Q2K_TOKEN_PANEL]) g_v41Q2TokenGridModule = false;
+    using fak::vulkan::kernelspec::Module;
+    const Module module = kernelModuleOf(k);
+    const fak::vulkan::kernelspec::Spec spec = fak::vulkan::kernelspec::specFor(module);
+    std::vector<char> code = spec.boundedRead ? readV41TailRoPEModule(spvPath) : readFile(spvPath);
+    if (module == Module::Q3TokenPanel) g_v41Q3TokenGridModule = false;
+    if (module == Module::Q2TokenPanel) g_v41Q2TokenGridModule = false;
     if (!spirvModuleFraming(code)) return false;
-    const int q3GridABI = &k == &g_kern[K_V41_Q3K_TOKEN_PANEL] ? v41TokenGridModuleABI(code, 0x51334731u) : 0;
-    const int q2GridABI = &k == &g_kern[K_V41_Q2K_TOKEN_PANEL] ? v41TokenGridModuleABI(code, 0x51324731u) : 0;
-    // A distinct optional filename is insufficient: require the encoded row
-    // addressing marker before any pipeline can advertise this ABI.
-    if (&k == &g_kern[K_V41_ROUTED_SWIGLU_PANEL_ROW] &&
-        (nbuf != 4 || pcsize != 16 || v41TokenGridModuleABI(code, 0x52535231u) != 1)) return false;
-    if (&k == &g_kern[K_V41_ROUTED_DOWN_PANEL_ROW] &&
-        (nbuf != 3 || pcsize != 12 || v41TokenGridModuleABI(code, 0x52445031u) != 1)) return false;
-    if (&k == &g_kern[K_V41_INDEX_SCALE_BF16] &&
-        (nbuf != 3 || pcsize != 8 || !g_v41IndexerFloatControls || !v41IndexScaleBF16ABI(code))) return false;
-    if (&k == &g_kern[K_V41_ROUTED_SWIGLU_PANEL_CHUNK] &&
-        (nbuf != 4 || pcsize != 48 || !g_v41IndexerFloatControls || !v41RoutedSwiGLUChunkABI(code))) return false;
-    if (&k == &g_kern[K_V41_ROUTED_DOWN_PANEL_CHUNK] &&
-        (nbuf != 3 || pcsize != 16 || !v41RoutedDownChunkABI(code))) return false;
-    if (&k == &g_kern[K_V41_Q2K_TOKEN_PAIR] &&
-        (nbuf != 5 || pcsize != 12 || !g_v41IndexerFloatControls || !v41Q2KTokenPairABI(code))) return false;
-    if (q2GridABI < 0) return false;
-    if (q3GridABI < 0) return false;
-    if (&k == &g_kern[K_V41_F32_FINITE] &&
-        (nbuf != 2 || pcsize != 8 || !v41F32FiniteABI(code))) return false;
-    if (&k == &g_kern[K_V41_BF16_BOUNDARY] &&
-        (nbuf != 2 || pcsize != 4 || !v41BF16BoundaryABI(code))) {
-        fprintf(stderr, "fak-vulkan: incompatible integer BF16 boundary module in %s\n", spvPath.c_str());
-        return false;
-    }
-    if (&k == &g_kern[K_V41_BF16_CHECKED] &&
-        (nbuf != 3 || pcsize != 8 || !v41BF16CheckedABI(code))) {
-        fprintf(stderr, "fak-vulkan: incompatible checked BF16 module in %s\n", spvPath.c_str());
-        return false;
-    }
-    if (&k == &g_kern[K_V41_LOGIT_SCALE] &&
-        (nbuf != 2 || pcsize != 8 || !v41LogitScaleABI(code))) {
-        fprintf(stderr, "fak-vulkan: incompatible exact logit scale module in %s\n", spvPath.c_str());
-        return false;
-    }
-    // The strict scalar twin's F32 execution modes are valid only on a device
-    // reporting the matching controls; the proof binds the exact loaded bytes.
-    if (&k == &g_kern[K_V41_SCALE_EXACT] &&
-        (nbuf != 2 || pcsize != 8 || !g_v41IndexerFloatControls || !v41LogitScaleABI(code))) {
-        fprintf(stderr, "fak-vulkan: strict V4.1 scalar multiply module lacks admitted modes or selected-device controls in %s\n", spvPath.c_str());
-        return false;
-    }
-    if (&k == &g_kern[K_SWIGLU] && !swigluPushConstantABI(code)) {
-        fprintf(stderr, "fak-vulkan: incompatible SwiGLU push-constant ABI in %s\n", spvPath.c_str());
-        return false;
-    }
-    if (&k == &g_kern[K_V41_TAIL_ROPE_QK] &&
-        (nbuf != 5 || pcsize != 12 || !v41TailRoPEABI(code))) {
-        fprintf(stderr, "fak-vulkan: incompatible V4.1 tail RoPE module in %s\n", spvPath.c_str());
+    const fak::vulkan::kernelspec::Admission admission = fak::vulkan::kernelspec::admit(spec, nbuf, pcsize, g_v41IndexerFloatControls, kernelModuleABI(module, code));
+    if (!admission.admitted) {
+        if (spec.refusal) fprintf(stderr, "%s in %s\n", spec.refusal, spvPath.c_str());
+        if (module == Module::IndexerScore) g_v41IndexerScoreReason = "indexer module lacks fixed ABI, binary32 execution modes or scalar NoContraction proof";
         return false;
     }
 #ifdef FAK_V41_TAIL_ROPE_EXACT_WITNESS
-    if (&k == &g_kern[K_V41_TAIL_ROPE_QK] &&
-        (!g_v41IndexerFloatControls || !v41TailRoPEABI(code, true))) {
+    if (module == Module::TailRoPEQK && (!g_v41IndexerFloatControls || !v41TailRoPEABI(code, true))) {
         fprintf(stderr, "fak-vulkan: exact tail RoPE witness lacks admitted module modes or selected-device controls in %s\n", spvPath.c_str());
         return false;
     }
 #endif
-    // The strict twin's three F32 execution modes are valid only on a device
-    // reporting the matching controls; the proof binds the exact loaded bytes.
-    if (&k == &g_kern[K_V41_TAIL_ROPE_EXACT] &&
-        (nbuf != 5 || pcsize != 12 || !g_v41IndexerFloatControls || !v41TailRoPEABI(code, true))) {
-        fprintf(stderr, "fak-vulkan: strict V4.1 tail RoPE module lacks admitted modes or selected-device controls in %s\n", spvPath.c_str());
-        return false;
-    }
-    if ((&k == &g_kern[K_V41_SHARED_ATTENTION] || &k == &g_kern[K_V41_SHARED_ATTENTION_FAST]) &&
-        (nbuf != 5 || pcsize != 24 || !v41SharedAttentionABI(code))) {
-        fprintf(stderr, "fak-vulkan: incompatible V4.1 shared attention module in %s\n", spvPath.c_str());
-        return false;
-    }
-    if (&k == &g_kern[K_V41_INDEXER_SCORE] &&
-        (nbuf != 4 || pcsize != 12 || !v41IndexerScoreABI(code))) {
-        g_v41IndexerScoreReason = "indexer module lacks fixed ABI, binary32 execution modes or scalar NoContraction proof";
-        fprintf(stderr, "fak-vulkan: incompatible V4.1 indexer score module in %s\n", spvPath.c_str());
-        return false;
-    }
     VkShaderModuleCreateInfo smi{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
     smi.codeSize = code.size();
     smi.pCode = reinterpret_cast<const uint32_t*>(code.data());
@@ -2600,8 +2588,8 @@ bool buildKernel(Kernel& k, const std::string& spvPath, int nbuf, uint32_t pcsiz
 
     k.nbuf = nbuf;
     k.pcsize = pcsize;
-    if (&k == &g_kern[K_V41_Q3K_TOKEN_PANEL]) g_v41Q3TokenGridModule = q3GridABI == 1;
-    if (&k == &g_kern[K_V41_Q2K_TOKEN_PANEL]) g_v41Q2TokenGridModule = q2GridABI == 1;
+    if (module == Module::Q3TokenPanel) g_v41Q3TokenGridModule = fak::vulkan::kernelspec::publishesGrid(admission, true);
+    if (module == Module::Q2TokenPanel) g_v41Q2TokenGridModule = fak::vulkan::kernelspec::publishesGrid(admission, true);
 #ifdef FAK_V41_TAIL_ROPE_EXACT_WITNESS
     if (&k == &g_kern[K_V41_TAIL_ROPE_QK]) g_v41TailRoPEExactModule = true;
 #endif

@@ -151,7 +151,7 @@ func TestV41IndexerScoreSourceContract(t *testing.T) {
 	shim := string(vulkanAdmissionSource(t))
 	for _, token := range []string{
 		"VkPhysicalDeviceFloatControlsProperties floatControls", "floatControls.shaderDenormPreserveFloat32 != VK_TRUE", "floatControls.shaderSignedZeroInfNanPreserveFloat32 != VK_TRUE", "floatControls.shaderRoundingModeRTEFloat32 != VK_TRUE",
-		"!v41IndexerScoreABI(code)", "modes != 7 || capabilities != 15", "floatResults.size() != 4", "!decorated(result.second, noContraction, 0)", "modeEntry != entry",
+		"return v41IndexerScoreABI(code) ? 1 : 0;", "modes != 7 || capabilities != 15", "floatResults.size() != 4", "!decorated(result.second, noContraction, 0)", "modeEntry != entry",
 		"if (rows == 0) return 0;", "if (aliases(bufs[3], bufs[i])) return 2;", "g_kern[K_V41_INDEXER_SCORE], bufs", "counts[i] * sizeof(float) != bufs[i]->bytes",
 	} {
 		if !strings.Contains(shim, token) {

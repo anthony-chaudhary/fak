@@ -103,8 +103,8 @@ func TestV41Q2KTokenPanelContract(t *testing.T) {
 	}
 	for _, replacement := range [][2]string{
 		{"!g_v41Q2TokenGridModule && tokens != 2", "false && tokens != 2"},
-		{"g_v41Q2TokenGridModule = q2GridABI == 1", "g_v41Q2TokenGridModule = true"},
-		{"if (q2GridABI < 0) return false;", ""},
+		{"g_v41Q2TokenGridModule = fak::vulkan::kernelspec::publishesGrid(admission, true)", "g_v41Q2TokenGridModule = true"},
+		{"if (!admission.admitted) {", "if (false) {"},
 	} {
 		broken := strings.Replace(string(native), replacement[0], replacement[1], 1)
 		if broken == string(native) || v41Q2TokenGridNativeSource(broken) == nil {
@@ -210,7 +210,7 @@ func v41Q2TokenGridNativeSource(source string) error {
 	// successful pipeline build. A filename or mere framing is insufficient.
 	for name, want := range map[string]string{
 		"inline int v41TokenGridModuleABI(": "a15cd183827c99f1b029b608ba14ac765cf29069eed0ea245006b6b504f9694d",
-		"bool buildKernel(":                 "a72b7716b5a95cda7625fb09d87ef2f2dceeeb70850c08307418e39a4ffe5e7c",
+		"bool buildKernel(":                 "8616392f7c4907f290fe84b91828e2f463bd370fea7c32c6f2d43e8283fb5927",
 	} {
 		body, err := extract(name)
 		if err != nil {

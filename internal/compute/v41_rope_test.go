@@ -115,7 +115,7 @@ func TestV41TailRoPESourceContract(t *testing.T) {
 	shim := string(vulkanAdmissionSource(t))
 	for _, token := range []string{
 		`ok &= buildKernel(g_kern[K_V41_TAIL_ROPE_QK], P("v41_tail_rope_qk.spv"), 5, 3 * sizeof(int));`,
-		"nbuf != 5 || pcsize != 12 || !v41TailRoPEABI(code)", "buffers.size() != 5", "seenBindings == 31",
+		"case Module::TailRoPEQK: return Spec{true, true, 5, 12, false, true, false,", "buffers.size() != 5", "seenBindings == 31",
 		"!decorated(id, noContraction, 0)", "!atOffset(pushStruct, m, m * 4)",
 		"if (i != out && aliases(bufs[out], bufs[i])) return 2;", "groups > g_maxComputeWorkGroupCountX",
 		"return v41TailRoPEDispatch(g_kern[K_V41_TAIL_ROPE_QK]", "if (!dispatch(kernel, bufs, &pc, sizeof(pc), uint32_t(groups)))", "g_have_v41_tail_rope_qk = 0;",

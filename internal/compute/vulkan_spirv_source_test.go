@@ -21,5 +21,14 @@ func vulkanAdmissionSource(t *testing.T) []byte {
 	if strings.Count(string(source), include) != 1 {
 		t.Fatal("missing unique production admission include")
 	}
-	return []byte(strings.Replace(string(source), include, string(admission), 1))
+	const specInclude = `#include "vulkan_kernel_spec.h"`
+	if strings.Count(string(source), specInclude) != 1 {
+		t.Fatal("missing unique production kernel spec include")
+	}
+	spec, err := os.ReadFile("vulkan_kernel_spec.h")
+	if err != nil {
+		t.Fatal(err)
+	}
+	inlined := strings.Replace(string(source), include, string(admission), 1)
+	return []byte(strings.Replace(inlined, specInclude, string(spec), 1))
 }
