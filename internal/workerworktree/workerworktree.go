@@ -1169,13 +1169,13 @@ func (gitWorktree) materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot 
 		return Result{OK: false, Code: code, Path: wt, BaseSHA: base,
 			Reason: "git worktree add (--no-checkout) failed - fail open", Detail: tail(out, 500)}
 	}
-	rc, out := run(git, root, []string{"-c", "core.longpaths=true", "worktree", "add", "--detach", wt, base})
+	rc, out := run(git, root, []string{"-c", "core.longpaths=true", "-c", "core.eol=lf", "-c", "core.autocrlf=false", "worktree", "add", "--detach", wt, base})
 	if rc != 0 && isIndexFailure(out) {
 		for attempt := 0; attempt < 3; attempt++ {
 			ForceReap(root, wt, git)
 			_ = os.RemoveAll(wt)
 			time.Sleep(time.Duration(50+rand.Intn(51)) * time.Millisecond)
-			rc, out = run(git, root, []string{"-c", "core.longpaths=true", "worktree", "add", "--detach", wt, base})
+			rc, out = run(git, root, []string{"-c", "core.longpaths=true", "-c", "core.eol=lf", "-c", "core.autocrlf=false", "worktree", "add", "--detach", wt, base})
 			if rc == 0 || !isIndexFailure(out) {
 				break
 			}
@@ -1187,6 +1187,7 @@ func (gitWorktree) materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot 
 			_ = os.RemoveAll(wt)
 			rc2, out2 := run(git, root, []string{"-c", "core.longpaths=true", "worktree", "add", "--detach", "--no-checkout", wt, base})
 			if rc2 == 0 {
+				pinWorktreeLFCheckout(git, root, wt)
 				rc3, out3 := run(git, wt, []string{"-c", "core.longpaths=true", "checkout", "--force", base})
 				rc4, out4 := run(git, wt, []string{"-c", "core.longpaths=true", "reset", "--hard", base})
 				if rc3 == 0 && rc4 == 0 {
@@ -1226,6 +1227,7 @@ func (gitWorktree) materializeOwnedWithOptions(root, lane, key, baseSHA, wtRoot 
 		return Result{OK: false, Code: code, Path: wt, BaseSHA: base,
 			Reason: "git worktree add failed - fail open", Detail: tail(out, 500)}
 	}
+	pinWorktreeLFCheckout(git, root, wt)
 	return Result{OK: true, Path: wt, BaseSHA: base, Reused: false}
 }
 

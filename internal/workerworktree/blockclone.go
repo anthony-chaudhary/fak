@@ -210,6 +210,7 @@ func (b blockClone) materialize(root, lane, key, baseSHA, wtRoot string, git Git
 	if rc != 0 {
 		return Result{OK: false, Path: wt, BaseSHA: base, Reason: "git worktree add --no-checkout failed — fail open", Detail: tail(out, 500)}
 	}
+	pinWorktreeLFCheckout(git, root, wt)
 	fail := func(reason string) Result {
 		cleanup := ForceReap(root, wt, git)
 		if !cleanup.OK {

@@ -187,11 +187,18 @@ func applySparseCheckout(wt, root, base string, git GitRunner, opts PrepareOptio
 		_, _ = run(git, root, []string{"config", "extensions.worktreeConfig", "true"})
 		_, _ = run(git, wt, []string{"config", "--worktree", "index.sparse", "true"})
 	}
+	pinWorktreeLFCheckout(git, root, wt)
 	if rc, out := run(git, wt, []string{"-c", "core.longpaths=true", "-c", "checkout.workers=" + strconv.Itoa(sparseCheckoutWorkers()), "checkout", "--force", base}); rc != 0 {
 		_, _ = run(git, wt, []string{"sparse-checkout", "disable"})
 		return sparseFailureCode(rc), "sparse checkout failed: " + tail(out, 300)
 	}
 	return "", ""
+}
+
+func pinWorktreeLFCheckout(git GitRunner, root, wt string) {
+	_, _ = run(git, root, []string{"config", "extensions.worktreeConfig", "true"})
+	_, _ = run(git, wt, []string{"config", "--worktree", "core.eol", "lf"})
+	_, _ = run(git, wt, []string{"config", "--worktree", "core.autocrlf", "false"})
 }
 
 // sparseFailureCode maps a git exit code to a typed prepare code. A spent

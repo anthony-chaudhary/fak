@@ -3,7 +3,10 @@
 # converting core.autocrlf; text=auto makes EOL-only worktree drift status-invisible and
 # normalizes on check-in; binaries are skipped by git's auto-detection at add time).
 # Specific pins below still override this blanket for their paths (last-match-wins).
-* text=auto
+# eol=lf: without it core.eol falls back to the native ending, so every Windows checkout wrote
+# CRLF for LF blobs even under core.autocrlf=false and byte gates (gofmt, pinned hashes) refused
+# a status-clean tree. text=auto stays so binary detection still exempts binaries.
+* text=auto eol=lf
 *.cmd text eol=crlf
 *.bat text eol=crlf
 
