@@ -276,7 +276,8 @@ func TestQuarantineRestoreRefusalSurvivesRestart(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command(os.Args[0], "-test.run=^TestQuarantineRestoreRefusalSurvivesRestart$", "-test.count=1")
 		cmd.Dir = workspace
-		cmd.Env = append(envWithout("FAK_QUARANTINE_LEDGER_PATH", ctxRestoreCASEnvDir, "FAK_PAGEOUT_BACKEND", "FAK_BLOB_DIR", "FAK_BLOB_HTTP_URL", "FAK_STORE", "FAK_XENGINE_KV"), quarantineRestoreRestartPhase+"="+phase)
+		cmd.Env = append(envWithout("FAK_QUARANTINE_LEDGER_PATH", "FAK_LEDGER_ROOT", "FAK_WORKSPACE_ROOT", ctxRestoreCASEnvDir, "FAK_PAGEOUT_BACKEND", "FAK_BLOB_DIR", "FAK_BLOB_HTTP_URL", "FAK_STORE", "FAK_XENGINE_KV"), quarantineRestoreRestartPhase+"="+phase)
+		cmd.Env = append(cmd.Env, "FAK_LEDGER_ROOT="+workspace)
 		cmd.Env = append(cmd.Env, "FAK_QUARANTINE_LEDGER_PATH="+filepath.Join(workspace, ".fak", "ctxmmu", "quarantine.jsonl"))
 		cmd.Env = append(cmd.Env, extraEnv...)
 		if out, err := cmd.CombinedOutput(); err != nil {
