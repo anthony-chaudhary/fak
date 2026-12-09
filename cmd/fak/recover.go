@@ -252,6 +252,7 @@ var emittedRecoveryReasons = []string{
 	"SELF_MODIFY",
 	"SHELL_DIALECT",
 	"SKIP_HOOKS",
+	"SPAWN_REFUSED",
 	"STALE_LEASE",
 	"SYSTEM_COMMIT_HEADROOM",
 	"TAINT_EGRESS",
@@ -299,6 +300,21 @@ func treeRecoveryPlans(trunk string) map[string]recoveryPlan {
 		for k, v := range group {
 			plans[k] = v
 		}
+	}
+	plans["SPAWN_REFUSED"] = recoveryPlan{
+		Reason:     "SPAWN_REFUSED",
+		Summary:    "spawn admission refused the request: dirty worktree or lane conflict, capacity limit, or admission gate",
+		Executable: true,
+		Steps: []recoveryStep{
+			{Argv: []string{"fak", "worktree", "worker", "list"}, Summary: "read-only listing of live workers and their worktrees", Safe: true},
+			{Argv: []string{"fak", "sync", "check"}, Summary: "read-only alignment check against the configured trunk", Safe: true},
+		},
+		Notes: []string{
+			"inspect stale worktrees with `fak worktree worker list` and reap or clean them before retrying",
+			"resolve lane dirt conflicts: commit or stash the dirty worktree, or confirm the lane is free, before re-admitting a spawn",
+			"verify capacity and admission gates (worker slots, lane availability, admission policy) before retrying the spawn",
+			"retry the original spawn only after the refusal's cause is resolved",
+		},
 	}
 	return plans
 }
