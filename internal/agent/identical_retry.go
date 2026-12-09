@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 )
 
 // ErrIdenticalRetry matches an *IdenticalRetryError through errors.Is.
@@ -75,6 +77,38 @@ func backpressureStatus(status int) bool {
 		return true
 	}
 	return false
+}
+
+func isRouterSaturationRejection(status int, raw []byte) bool {
+	if status != http.StatusBadGateway || len(raw) == 0 {
+		return false
+	}
+	var env struct {
+		Error struct {
+			Type     string `json:"type"`
+			Code     string `json:"code"`
+			Message  string `json:"message"`
+			Attempts []struct {
+				Reason string `json:"reason"`
+			} `json:"attempts"`
+		} `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return false
+	}
+	if env.Error.Type != "router_error" || env.Error.Code != "no_backend_attempted" {
+		return false
+	}
+	for _, a := range env.Error.Attempts {
+		if a.Reason == "backend_saturated" || a.Reason == "tenant_saturated" {
+			return true
+		}
+	}
+	return strings.Contains(env.Error.Message, "backend_saturated") || strings.Contains(env.Error.Message, "tenant_saturated")
+}
+
+func isBackpressureResponse(status int, raw []byte) bool {
+	return backpressureStatus(status) || isRouterSaturationRejection(status, raw)
 }
 
 // noteIdenticalFailure counts one generation-class failure of body and returns an
