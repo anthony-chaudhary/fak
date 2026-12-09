@@ -77,6 +77,7 @@ type GCWorktree struct {
 	HeldByWork    bool       `json:"held_by_work,omitempty"`
 	Eligible      bool       `json:"eligible"`
 	Removed       bool       `json:"removed,omitempty"`
+	NoGitResidue  bool       `json:"no_git_residue,omitempty"`
 	Reason        string     `json:"reason"`
 	ReasonCode    GCReason   `json:"reason_code,omitempty"`
 }
@@ -279,9 +280,23 @@ func GCList(root string, git GitRunner, opts GCOptions) []GCWorktree {
 	opts = normalizeGCOptions(opts)
 	_, paths := Count(root, git)
 	out := make([]GCWorktree, 0, len(paths))
+	seenLower := make(map[string]bool, len(paths))
 	for _, wtPath := range paths {
+		seenLower[strings.ToLower(filepath.Clean(wtPath))] = true
 		if row, eligible, _ := gcEntry(root, wtPath, git, opts); eligible {
 			out = append(out, row)
+		}
+	}
+	for _, allowedRoot := range opts.AllowedRoots {
+		for _, wtPath := range scanNoGitWorkerResidue(allowedRoot, paths) {
+			key := strings.ToLower(filepath.Clean(wtPath))
+			if seenLower[key] {
+				continue
+			}
+			seenLower[key] = true
+			if row, eligible, _ := gcNoGitResidueEntry(wtPath, opts); eligible {
+				out = append(out, row)
+			}
 		}
 	}
 	return out
@@ -324,6 +339,35 @@ func GarbageCollect(root string, git GitRunner, opts GCOptions) GCReport {
 		if opts.Apply {
 			failure := ""
 			lockErr := withPoolLaneLock(filepath.Dir(row.Path), LaneOf(row.Path), func() error {
+				if row.NoGitResidue {
+					current, eligible, reason := gcNoGitResidueEntry(row.Path, opts)
+					if !eligible {
+						failure = reason
+						return nil
+					}
+					if current.Owner.PID != row.Owner.PID ||
+						current.Owner.LeaseID != row.Owner.LeaseID ||
+						!current.Owner.CreatedAt.Equal(row.Owner.CreatedAt) {
+						failure = "owner_stamp_changed"
+						return nil
+					}
+					if err := safeRemoveAll(row.Path); err != nil {
+						failure = "directory_remove_failed: " + err.Error()
+						row.ReasonCode = "removal_failed_or_partial"
+						return nil
+					}
+					if _, err := os.Stat(row.Path); !os.IsNotExist(err) {
+						failure = "directory_remains"
+						row.ReasonCode = "removal_failed_or_partial"
+						return nil
+					}
+					removePoolMemberState(row.Path)
+					removeOwnerStamp(row.Path)
+					row.Removed = true
+					row.ReasonCode = "removed"
+					report.Reaped++
+					return nil
+				}
 				current, eligible, reason := gcEntry(root, row.Path, git, opts)
 				if !eligible {
 					failure = reason
@@ -415,6 +459,8 @@ func gcPlan(root string, git GitRunner, opts GCOptions, report *GCReport) {
 		selected[target] = true
 	}
 	seen := map[string]bool{}
+	seenLower := map[string]bool{}
+	var registered []string
 	for _, path := range parseWorktreePaths(out) {
 		if !IsWorkerWorktree(path) {
 			continue
@@ -425,6 +471,8 @@ func gcPlan(root string, git GitRunner, opts GCOptions, report *GCReport) {
 			return
 		}
 		seen[path] = true
+		seenLower[strings.ToLower(path)] = true
+		registered = append(registered, path)
 		row, eligible, reason := gcEntry(root, path, git, opts)
 		if !eligible {
 			row.Reason, row.ReasonCode = reason, GCReason(reason)
@@ -436,6 +484,28 @@ func gcPlan(root string, git GitRunner, opts GCOptions, report *GCReport) {
 		} else {
 			row.ReasonCode = "eligible"
 			report.Worktrees = append(report.Worktrees, row)
+		}
+	}
+	for _, allowedRoot := range opts.AllowedRoots {
+		for _, path := range scanNoGitWorkerResidue(allowedRoot, registered) {
+			key := strings.ToLower(path)
+			if seenLower[key] {
+				continue
+			}
+			seen[path] = true
+			seenLower[key] = true
+			row, eligible, reason := gcNoGitResidueEntry(path, opts)
+			if !eligible {
+				row.Reason, row.ReasonCode = reason, GCReason(reason)
+				report.Kept = append(report.Kept, row)
+			} else if len(selected) > 0 && !selected[path] {
+				row.Eligible = false
+				row.Reason, row.ReasonCode = "not_selected", "not_selected"
+				report.Kept = append(report.Kept, row)
+			} else {
+				row.ReasonCode = "eligible"
+				report.Worktrees = append(report.Worktrees, row)
+			}
 		}
 	}
 	for _, target := range opts.Targets {
@@ -620,6 +690,95 @@ func gcEntry(root, wtPath string, git GitRunner, opts GCOptions) (GCWorktree, bo
 	row.Eligible = true
 	row.Reason = fmt.Sprintf("gc: owner pid %d dead, lease %q released, age %s past max-age %s, no active command line, working tree clean, and HEAD contained by trunk",
 		stamp.PID, stamp.LeaseID, age.Round(time.Second), opts.MaxAge.Round(time.Second))
+	return row, true, ""
+}
+
+func gcNoGitResidueEntry(wtPath string, opts GCOptions) (GCWorktree, bool, string) {
+	clean := filepath.Clean(strings.TrimSpace(wtPath))
+	row := GCWorktree{
+		Path:         clean,
+		NoGitResidue: true,
+		Reason:       "kept",
+	}
+	if !gcPathAllowed(clean, opts.AllowedRoots) {
+		return row, false, "path_not_under_allowed_worker_root"
+	}
+	if !noGitResidueMissingGitMarker(clean) {
+		return row, false, "git_marker_present"
+	}
+	if hasLivePrepareLock(clean, opts.Now, opts.ProcessAlive) {
+		return row, false, "prepare_lock_live"
+	}
+	hasOwner := false
+	if meta, metaErr := readPoolMember(clean); metaErr == nil {
+		row.Owner = meta.Owner
+		row.PoolState = meta.State
+		row.PoolUpdatedAt = meta.UpdatedAt
+		hasOwner = meta.Owner.PID > 0
+	} else if _, statErr := os.Stat(poolMemberPath(clean)); statErr == nil {
+		return row, false, "pool_metadata_unreadable"
+	} else if stamp, stampErr := readOwnerStamp(clean); stampErr == nil {
+		row.Owner = stamp
+		hasOwner = stamp.PID > 0
+	} else if _, statErr := os.Stat(OwnerStampPath(clean)); statErr == nil {
+		return row, false, "owner_stamp_unreadable"
+	}
+	if hasOwner {
+		if opts.ProcessAlive == nil {
+			row.OwnerLive = true
+			return row, false, "owner_liveness_unknown"
+		}
+		row.OwnerLive = opts.ProcessAlive(row.Owner.PID)
+		if row.OwnerLive {
+			return row, false, "owner_process_live"
+		}
+		if row.Owner.LeaseID != "" {
+			if opts.LeaseLive == nil {
+				row.LeaseLive = true
+				return row, false, "lease_liveness_unknown"
+			}
+			row.LeaseLive = opts.LeaseLive(row.Owner.LeaseID)
+			if row.LeaseLive {
+				return row, false, "owner_lease_live"
+			}
+		}
+	}
+	if lease, err := ReadWorkerLease(clean); err == nil {
+		if lease.PID > 0 {
+			if opts.ProcessAlive == nil {
+				row.OwnerLive = true
+				return row, false, "owner_liveness_unknown"
+			}
+			if opts.ProcessAlive(lease.PID) {
+				row.OwnerLive = true
+				return row, false, "owner_process_live"
+			}
+		}
+	} else if !os.IsNotExist(err) {
+		return row, false, "worker_lease_unreadable"
+	}
+	age, ageOK := noGitResidueAge(clean, opts.Now)
+	if !ageOK {
+		return row, false, "working_tree_unreadable"
+	}
+	row.AgeSec = int64(age / time.Second)
+	if age < opts.MaxAge {
+		return row, false, "worktree_too_young"
+	}
+	if opts.PathActive == nil {
+		return row, false, "process_command_line_liveness_unknown"
+	}
+	active, activeErr := opts.PathActive(clean)
+	if activeErr != nil {
+		return row, false, "process_command_line_probe_failed"
+	}
+	row.ProcessActive = active
+	if active {
+		return row, false, "process_command_line_active"
+	}
+	row.Eligible = true
+	row.Reason = fmt.Sprintf("gc: partial-delete residue missing .git, age %s past max-age %s, no live lock or owner",
+		age.Round(time.Second), opts.MaxAge.Round(time.Second))
 	return row, true, ""
 }
 

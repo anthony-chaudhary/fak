@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/anthony-chaudhary/fak/internal/processalive"
 	"github.com/anthony-chaudhary/fak/internal/safecommit"
 	"github.com/anthony-chaudhary/fak/internal/selfinstall"
 	"github.com/anthony-chaudhary/fak/internal/workerworktree"
@@ -143,11 +144,12 @@ type WorktreeState struct {
 	IsMain       bool   `json:"is_main"`                  // the RepoRoot itself — never a prune candidate
 	IsWorker     bool   `json:"is_worker,omitempty"`      // carries WorkerWorktreeMarker — disposable, reap when not live
 	IsSelfUpdate bool   `json:"is_self_update,omitempty"` // owned and collected by selfinstall's stricter GC
-	Merged       bool   `json:"merged"`                   // HEAD is an ancestor of Trunk (commits already on the trunk)
-	Live         bool   `json:"live"`                     // touched within LiveWindow — an active session, keep
-	DirtyN       int    `json:"dirty_n"`                  // count of uncommitted entries; -1 when status is unavailable
-	Archive      bool   `json:"archive,omitempty"`        // dirty content must be archived before removal
-	Prunable     bool   `json:"prunable"`                 // safe to remove: (Merged || IsWorker) && !Live && !IsMain
+	Unregistered bool   `json:"unregistered,omitempty"`
+	Merged       bool   `json:"merged"`            // HEAD is an ancestor of Trunk (commits already on the trunk)
+	Live         bool   `json:"live"`              // touched within LiveWindow — an active session, keep
+	DirtyN       int    `json:"dirty_n"`           // count of uncommitted entries; -1 when status is unavailable
+	Archive      bool   `json:"archive,omitempty"` // dirty content must be archived before removal
+	Prunable     bool   `json:"prunable"`          // safe to remove: (Merged || IsWorker) && !Live && !IsMain
 	Keep         string `json:"keep,omitempty"`
 }
 
@@ -305,9 +307,20 @@ func Sweep(ctx context.Context, run Runner, opts Options, apply bool) (Report, [
 	// Tracked separately from len(actions) so a report-only advisory (e.g. loose-ref
 	// pressure) can never make the sweep fire a `git worktree prune` it did not earn.
 	prunedWorktree := false
+	window := opts.LiveWindow
+	if window <= 0 {
+		window = DefaultLiveWindow
+	}
+	now := opts.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	worktreesDir := filepath.Join(opts.RepoRoot, ".worktrees")
 	for _, w := range rep.Worktrees {
 		kind := "merged worktree"
-		if w.IsWorker {
+		if w.Unregistered {
+			kind = "unregistered worktree residue"
+		} else if w.IsWorker {
 			kind = "orphan worker worktree"
 		}
 		if w.Archive {
@@ -318,6 +331,31 @@ func Sweep(ctx context.Context, run Runner, opts Options, apply bool) (Report, [
 			continue
 		}
 		if !w.Prunable {
+			continue
+		}
+		if w.Unregistered {
+			if !apply {
+				actions = append(actions, "would prune "+kind+" "+w.Path)
+				continue
+			}
+			if !isDirectChildOf(worktreesDir, w.Path) {
+				actions = append(actions, "refusing to prune "+kind+" "+w.Path+": outside .worktrees")
+				continue
+			}
+			if live, keep := unregisteredWorktreeGuard(w.Path, window, now, opts.ProcessAlive); live || keep != "" {
+				actions = append(actions, "refusing to prune "+kind+" "+w.Path+": became live or unreadable at sweep time")
+				continue
+			}
+			_, _ = workerworktree.PreserveWorktreeReceipts(opts.RepoRoot, w.Path)
+			if err := os.RemoveAll(w.Path); err == nil {
+				if _, statErr := os.Stat(w.Path); os.IsNotExist(statErr) {
+					actions = append(actions, "pruned "+kind+" "+w.Path)
+				} else {
+					actions = append(actions, "failed to prune "+kind+" "+w.Path+": directory remains")
+				}
+			} else {
+				actions = append(actions, "failed to prune "+kind+" "+w.Path+": "+err.Error())
+			}
 			continue
 		}
 		if apply {
@@ -482,7 +520,9 @@ func diagnoseWorktrees(ctx context.Context, run Runner, repoRoot, trunk string, 
 		return nil
 	}
 	var states []WorktreeState
+	var registered []string
 	for _, wt := range parseWorktreeList(out) {
+		registered = append(registered, wt.path)
 		s := WorktreeState{Path: wt.path, Head: wt.head}
 		if samelyPath(wt.path, repoRoot) {
 			s.IsMain = true
@@ -539,7 +579,99 @@ func diagnoseWorktrees(ctx context.Context, run Runner, repoRoot, trunk string, 
 		}
 		states = append(states, s)
 	}
+	states = append(states, diagnoseUnregisteredWorktrees(repoRoot, registered, window, now, processAlive)...)
 	return states
+}
+
+func diagnoseUnregisteredWorktrees(repoRoot string, registered []string, window time.Duration, now time.Time, processAlive func(int) bool) []WorktreeState {
+	if strings.TrimSpace(repoRoot) == "" {
+		return nil
+	}
+	worktreesDir := filepath.Join(repoRoot, ".worktrees")
+	entries, err := os.ReadDir(worktreesDir)
+	if err != nil {
+		return nil
+	}
+	var states []WorktreeState
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() {
+			continue
+		}
+		dir := filepath.Join(worktreesDir, entry.Name())
+		isReg := false
+		for _, reg := range registered {
+			if samelyPath(dir, reg) {
+				isReg = true
+				break
+			}
+		}
+		if isReg {
+			continue
+		}
+		s := WorktreeState{
+			Path:         dir,
+			Unregistered: true,
+			IsWorker:     isWorkerWorktree(dir),
+			IsSelfUpdate: selfinstall.IsSelfUpdateBuildWorktree(dir),
+		}
+		if s.IsSelfUpdate {
+			s.Keep = "self-update lifecycle (owner-aware GC)"
+			states = append(states, s)
+			continue
+		}
+		live, keep := unregisteredWorktreeGuard(dir, window, now, processAlive)
+		s.Live = live
+		if keep != "" {
+			s.Keep = keep
+		} else {
+			s.Prunable = true
+		}
+		states = append(states, s)
+	}
+	return states
+}
+
+func unregisteredWorktreeGuard(dir string, window time.Duration, now time.Time, processAlive func(int) bool) (bool, string) {
+	if ownerLive, known := workerworktree.OwnerProcessLive(dir, processAlive); known && ownerLive {
+		return true, "live (owner process)"
+	}
+	if lease, err := workerworktree.ReadWorkerLease(dir); err == nil {
+		alive := processAlive
+		if alive == nil {
+			alive = processalive.Check
+		}
+		if lease.PID > 0 && alive(lease.PID) {
+			return true, "live (lease process)"
+		}
+		if !lease.HeartbeatTS.IsZero() && now.Sub(lease.HeartbeatTS) < window {
+			return true, "live (lease heartbeat)"
+		}
+	} else if !os.IsNotExist(err) {
+		return false, "unreadable lease"
+	}
+	info, err := os.Stat(dir)
+	if err != nil {
+		return false, "stat unavailable"
+	}
+	if now.Sub(info.ModTime()) < window {
+		return true, "live (touched within window)"
+	}
+	if recentlyTouched(dir, window, now) {
+		return true, "live (touched within window)"
+	}
+	return false, ""
+}
+
+func isDirectChildOf(parent, child string) bool {
+	pAbs, err := filepath.Abs(filepath.Clean(parent))
+	if err != nil {
+		return false
+	}
+	cAbs, err := filepath.Abs(filepath.Clean(child))
+	if err != nil {
+		return false
+	}
+	return samelyPath(filepath.Dir(cAbs), pAbs)
 }
 
 type wtEntry struct{ path, head string }

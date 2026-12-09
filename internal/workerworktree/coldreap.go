@@ -6,9 +6,12 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/anthony-chaudhary/fak/internal/processalive"
 )
 
 // THE COLD-WORKTREE LEAK (#5351, census #5345, retention/GC epic #3873)
@@ -92,6 +95,7 @@ type ColdWorktree struct {
 	// a measured empty tree from an estimate that could not be completed.
 	ReclaimBytes      int64 `json:"reclaim_bytes"`
 	ReclaimBytesKnown bool  `json:"reclaim_bytes_known"`
+	NoGitResidue      bool  `json:"no_git_residue,omitempty"`
 }
 
 // ColdReapProgress is emitted after each worktree census completes. Byte totals
@@ -120,7 +124,9 @@ type ColdReapOptions struct {
 	OwnerRoot string
 	// TipAnchored, when non-nil, overrides the default TipIsAnchored reachability
 	// oracle for one worktree. Tests inject it instead of a real repo.
-	TipAnchored func(wtPath string) bool
+	TipAnchored  func(wtPath string) bool
+	WorktreeRoot string
+	ProcessAlive ProcessLiveFn
 }
 
 // WorktreeAge returns how long ago the worktree directory was last modified — the age
@@ -408,17 +414,20 @@ func ColdReapListWithOptions(root string, git GitRunner, now time.Time, ageFloor
 	}
 
 	_, paths := Count(root, git)
-	out := make([]ColdWorktree, len(paths))
-	if len(paths) == 0 {
+	residuePaths := scanNoGitWorkerResidue(opts.WorktreeRoot, paths)
+	totalPaths := len(paths) + len(residuePaths)
+	out := make([]ColdWorktree, totalPaths)
+	if totalPaths == 0 {
 		return out
 	}
-	if concurrency > len(paths) {
-		concurrency = len(paths)
+	if concurrency > totalPaths {
+		concurrency = totalPaths
 	}
 
 	type job struct {
-		index int
-		path  string
+		index   int
+		path    string
+		residue bool
 	}
 	type result struct {
 		index int
@@ -433,6 +442,17 @@ func ColdReapListWithOptions(root string, git GitRunner, now time.Time, ageFloor
 			defer workers.Done()
 			for work := range jobs {
 				p := work.path
+				if work.residue {
+					item := classifyColdNoGitResidue(p, now, ageFloor, leaseLive, opts.ProcessAlive)
+					if item.Eligible {
+						if bytes, err := size(p); err == nil {
+							item.ReclaimBytes = bytes
+							item.ReclaimBytesKnown = true
+						}
+					}
+					results <- result{index: work.index, item: item}
+					continue
+				}
 				live := true
 				if leaseLive != nil {
 					live = leaseLive(p)
@@ -474,12 +494,15 @@ func ColdReapListWithOptions(root string, git GitRunner, now time.Time, ageFloor
 		for i, p := range paths {
 			jobs <- job{index: i, path: p}
 		}
+		for i, p := range residuePaths {
+			jobs <- job{index: len(paths) + i, path: p, residue: true}
+		}
 		close(jobs)
 		workers.Wait()
 		close(results)
 	}()
 
-	progress := ColdReapProgress{Total: len(paths)}
+	progress := ColdReapProgress{Total: totalPaths}
 	for result := range results {
 		out[result.index] = result.item
 		progress.Completed++
@@ -497,6 +520,174 @@ func ColdReapListWithOptions(root string, git GitRunner, now time.Time, ageFloor
 		}
 	}
 	return out
+}
+
+func scanNoGitWorkerResidue(wtRoot string, registered []string) []string {
+	wtRoot = strings.TrimSpace(wtRoot)
+	if wtRoot == "" {
+		return nil
+	}
+	entries, err := os.ReadDir(wtRoot)
+	if err != nil {
+		return nil
+	}
+	regSet := make(map[string]bool, len(registered))
+	for _, p := range registered {
+		regSet[strings.ToLower(filepath.Clean(p))] = true
+	}
+	var out []string
+	for _, entry := range entries {
+		if entry.Type()&os.ModeSymlink != 0 || !entry.IsDir() || !IsWorkerWorktree(entry.Name()) {
+			continue
+		}
+		p := filepath.Clean(filepath.Join(wtRoot, entry.Name()))
+		if regSet[strings.ToLower(p)] {
+			continue
+		}
+		if !noGitResidueMissingGitMarker(p) {
+			continue
+		}
+		out = append(out, p)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func noGitResidueMissingGitMarker(wtPath string) bool {
+	_, err := os.Lstat(filepath.Join(wtPath, ".git"))
+	return os.IsNotExist(err)
+}
+
+func hasLivePrepareLock(wtPath string, now time.Time, alive ProcessLiveFn) bool {
+	lockPath := prepareLockPath(wtPath)
+	info, err := os.Stat(lockPath)
+	if os.IsNotExist(err) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	pid := readPrepareLockPID(lockPath)
+	if pid > 0 {
+		if alive == nil {
+			alive = processalive.Check
+		}
+		return alive(pid)
+	}
+	return now.Sub(info.ModTime()) <= prepareLockStaleFloor
+}
+
+func noGitResidueAge(wtPath string, now time.Time) (time.Duration, bool) {
+	latest, _, _, err := residueStats(wtPath)
+	if err != nil {
+		return 0, false
+	}
+	d := now.Sub(latest)
+	if d < 0 {
+		d = 0
+	}
+	return d, true
+}
+
+func noGitResidueOwnerLive(wtPath string, alive ProcessLiveFn) (bool, string) {
+	if alive == nil {
+		alive = processalive.Check
+	}
+	if meta, err := readPoolMember(wtPath); err == nil {
+		if meta.Owner.PID > 0 && alive(meta.Owner.PID) {
+			return true, "kept: pool owner process still live"
+		}
+	} else if _, statErr := os.Stat(poolMemberPath(wtPath)); statErr == nil {
+		return true, "kept: pool metadata unreadable"
+	}
+	if stamp, err := readOwnerStamp(wtPath); err == nil {
+		if stamp.PID > 0 && alive(stamp.PID) {
+			return true, "kept: owner process still live"
+		}
+	} else if _, statErr := os.Stat(OwnerStampPath(wtPath)); statErr == nil {
+		return true, "kept: owner stamp unreadable"
+	}
+	if lease, err := ReadWorkerLease(wtPath); err == nil {
+		if lease.PID > 0 && alive(lease.PID) {
+			return true, "kept: worker lease process still live"
+		}
+	} else if !os.IsNotExist(err) {
+		return true, "kept: worker lease unreadable"
+	}
+	return false, ""
+}
+
+func classifyColdNoGitResidue(wtPath string, now time.Time, ageFloor time.Duration, leaseLive LeaseLiveFn, processAlive ProcessLiveFn) ColdWorktree {
+	live := true
+	if leaseLive != nil {
+		live = leaseLive(wtPath)
+	}
+	age, ageOK := noGitResidueAge(wtPath, now)
+	item := ColdWorktree{
+		Path:         wtPath,
+		AgeSec:       int64(age / time.Second),
+		LeaseLive:    live,
+		TipAnchored:  true,
+		NoGitResidue: true,
+	}
+	if !noGitResidueMissingGitMarker(wtPath) {
+		item.Reason = "kept: git marker present"
+		return item
+	}
+	if live {
+		item.Reason = "kept: worker lane lease still live"
+		return item
+	}
+	if hasLivePrepareLock(wtPath, now, processAlive) {
+		item.Reason = "kept: prepare lock still live"
+		return item
+	}
+	if ownerLive, reason := noGitResidueOwnerLive(wtPath, processAlive); ownerLive {
+		item.Reason = reason
+		return item
+	}
+	if !ageOK {
+		item.Reason = "kept: partial-delete residue unreadable"
+		return item
+	}
+	if age < ageFloor {
+		item.Reason = fmt.Sprintf("kept: lease dead but age %s under grace floor %s",
+			age.Round(time.Second), ageFloor.Round(time.Second))
+		return item
+	}
+	item.Eligible = true
+	item.Reason = fmt.Sprintf("cold: partial-delete residue missing .git, age %s past grace floor %s, no live lock or owner",
+		age.Round(time.Second), ageFloor.Round(time.Second))
+	return item
+}
+
+func ReapColdNoGitResidue(wtPath string, now time.Time, ageFloor time.Duration, leaseLive LeaseLiveFn, processAlive ProcessLiveFn, apply bool) Result {
+	clean := filepath.Clean(strings.TrimSpace(wtPath))
+	if !IsWorkerWorktree(clean) {
+		return Result{OK: false, Code: "REAP_PATH_REFUSED", Path: clean, Preserved: true, Reason: "refusing to reap non-worker path"}
+	}
+	if now.IsZero() {
+		now = time.Now()
+	}
+	if ageFloor <= 0 {
+		ageFloor = DefaultColdAgeFloor
+	}
+	item := classifyColdNoGitResidue(clean, now, ageFloor, leaseLive, processAlive)
+	if !item.Eligible {
+		return Result{OK: false, Code: ReapCodeProofRefused, Path: clean, Preserved: true, Reason: item.Reason}
+	}
+	if !apply {
+		return Result{OK: true, Path: clean, Reason: "dry-run: " + item.Reason}
+	}
+	if err := safeRemoveAll(clean); err != nil {
+		return Result{OK: false, Code: ReapCodeProofRefused, Path: clean, Preserved: true, Reason: "residue removal failed", Detail: err.Error()}
+	}
+	if _, err := os.Stat(clean); !os.IsNotExist(err) {
+		return Result{OK: false, Code: ReapCodeProofRefused, Path: clean, Preserved: true, Reason: "residue remains after removal"}
+	}
+	removePoolMemberState(clean)
+	removeOwnerStamp(clean)
+	return Result{OK: true, Code: ReapCodeRemoved, Path: clean, Removed: true, Reason: item.Reason}
 }
 
 func ArchiveStaleDirtyDir(now time.Time) string {
