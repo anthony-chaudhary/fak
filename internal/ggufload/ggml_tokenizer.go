@@ -1,5 +1,7 @@
 package ggufload
 
+import "strings"
+
 // GGMLTokenizer is the byte-level BPE tokenizer that a GGUF checkpoint embeds in
 // its tokenizer.ggml.* metadata. It is plain data so the loader stays decoupled
 // from internal/tokenizer: a caller feeds Tokens/Merges/TokenTypes/Pre to
@@ -36,13 +38,15 @@ func (f *File) GGMLTokenizer() (*GGMLTokenizer, bool) {
 		EOS:    -1,
 	}
 	gt.Model, _ = f.String("tokenizer.ggml.model")
+	arch, _ := f.String("general.architecture")
 	if pre, ok := f.String("tokenizer.ggml.pre"); ok && pre != "" {
 		gt.Pre = pre
-	} else if arch, ok := f.String("general.architecture"); ok {
+	} else {
 		// Older conversions omit tokenizer.ggml.pre; the architecture still tells
 		// us the family well enough to pick the Qwen-vs-GPT2 pre-tokenizer.
 		gt.Pre = arch
 	}
+	gt.Pre = ggmlPreForArch(gt.Pre, arch)
 	if tt, ok := f.Int32Array("tokenizer.ggml.token_type"); ok {
 		gt.TokenTypes = tt
 	}
@@ -69,4 +73,12 @@ func (f *File) Int32Array(key string) ([]int32, bool) {
 		}
 		return int32(u), true
 	})
+}
+
+// ggmlPreForArch maps Inkling 2's pre=gpt-4o to the inkling2 o200k hint.
+func ggmlPreForArch(pre, arch string) string {
+	if strings.EqualFold(pre, "gpt-4o") && strings.EqualFold(arch, "inkling2") {
+		return "inkling2"
+	}
+	return pre
 }
