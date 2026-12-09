@@ -380,6 +380,9 @@ func extractAffinityKey(r *http.Request, explicit string) string {
 		if s := strings.TrimSpace(r.Header.Get("X-Session-ID")); s != "" {
 			return s
 		}
+		if s := deriveAgentSession(r.Header).Final; s != "" {
+			return s
+		}
 	}
 	return ""
 }
