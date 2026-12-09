@@ -38,6 +38,8 @@ type GBNFMask struct {
 	cachedHistory []int
 	cachedState   gbnfState
 	cachedBytes   int
+	adaptive      *gbnfAdaptiveCache
+	forceUncached bool
 }
 
 type gbnfState struct {
@@ -325,6 +327,7 @@ func (m *GBNFMask) prepareTokens(vocab int, work *gbnfWork) error {
 	}
 	m.decoded = decoded
 	m.decodedReady = true
+	m.adaptive = newGBNFAdaptiveCache(decoded, m.eos, len(m.program.classes))
 	return nil
 }
 func (m *GBNFMask) stateFor(history []int, work *gbnfWork) (gbnfState, int, error) {
@@ -382,6 +385,16 @@ func (m *GBNFMask) MaskLogitsChecked(history []int, logits []float32) (err error
 	if err != nil {
 		return err
 	}
+	useAdaptive := !m.forceUncached && m.adaptive != nil && state.pendingLen == 0 && len(history) < gbnfMaxHistoryTokens
+	var accepted, uncertain []uint64
+	if useAdaptive {
+		var ok bool
+		accepted, uncertain, ok, err = m.adaptive.maskState(m.program, state, work)
+		if err != nil {
+			return err
+		}
+		useAdaptive = ok
+	}
 	for id := range logits {
 		if err = work.spend(1); err != nil {
 			return err
@@ -395,11 +408,23 @@ func (m *GBNFMask) MaskLogitsChecked(history []int, logits []float32) (err error
 		} else if len(history) < gbnfMaxHistoryTokens {
 			piece := m.decoded[id]
 			if len(piece) > 0 && len(piece) <= gbnfMaxOutputBytes-size {
-				next, feedErr := m.program.feed(state, piece, work)
-				if feedErr != nil {
-					return feedErr
+				if useAdaptive {
+					if bitSet(accepted, id) {
+						allowed = true
+					} else if bitSet(uncertain, id) {
+						next, feedErr := m.program.feed(state, piece, work)
+						if feedErr != nil {
+							return feedErr
+						}
+						allowed = len(next.stacks) > 0
+					}
+				} else {
+					next, feedErr := m.program.feed(state, piece, work)
+					if feedErr != nil {
+						return feedErr
+					}
+					allowed = len(next.stacks) > 0
 				}
-				allowed = len(next.stacks) > 0
 			}
 		}
 		if !allowed {
