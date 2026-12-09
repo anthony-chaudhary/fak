@@ -212,9 +212,12 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 	// cpuOffloadExperts alone made it. Resolved HERE, once, because sizing walks every resident
 	// tensor name and the device path builds a session per request.
 	p.setExpertSpillFromEnv()
-	p.initRadixTree(m, backend, metal, modelID, cfg)
+	radixConfigErr := p.initRadixTree(m, backend, metal, modelID, cfg)
+	if radixConfigErr != nil {
+		fmt.Fprintln(os.Stderr, radixConfigErr)
+	}
 	p.initKVAndBatchFlags(backend, cfg)
-	p.initPlannerExtras(cfg)
+	p.initPlannerExtras(cfg, radixConfigErr)
 	p.initGenericDenseCohort(m, backend, metal, cfg)
 	if os.Getenv("FAK_AGENT_WARM_ARTIFACT_POOL") == "1" {
 		p.artifacts = newStartupArtifactsIfEnabled()
@@ -233,9 +236,33 @@ func NewInKernelPlannerWithConfig(m *model.Model, tok *tokenizer.Tokenizer, mode
 	return p
 }
 
-func (p *InKernelPlanner) initRadixTree(m *model.Model, backend compute.Backend, metal bool, modelID string, cfg InKernelPlannerConfig) {
+const inKernelRadixCPUBytesEnv = "FAK_INKERNEL_RADIX_CPU_BYTES"
+
+// ErrInKernelRadixCPUBytes marks a malformed or negative FAK_INKERNEL_RADIX_CPU_BYTES value.
+var ErrInKernelRadixCPUBytes = errors.New("fak inkernel: invalid radix CPU cache byte budget")
+
+func resolveInKernelRadixCPUBytes(configured int64, lookupEnv func(string) (string, bool)) (int64, error) {
+	if configured < 0 {
+		return 0, fmt.Errorf("%w: CPUCacheBytes=%d: must be non-negative", ErrInKernelRadixCPUBytes, configured)
+	}
+	if configured > 0 {
+		return configured, nil
+	}
+	if lookupEnv != nil {
+		if value, ok := lookupEnv(inKernelRadixCPUBytesEnv); ok && value != "" {
+			n, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+			if err != nil || n < 0 {
+				return 0, fmt.Errorf("%w: %s=%q: must be a non-negative byte count", ErrInKernelRadixCPUBytes, inKernelRadixCPUBytesEnv, value)
+			}
+			return n, nil
+		}
+	}
+	return 0, nil
+}
+
+func (p *InKernelPlanner) initRadixTree(m *model.Model, backend compute.Backend, metal bool, modelID string, cfg InKernelPlannerConfig) error {
 	if os.Getenv("FAK_INKERNEL_RADIX") == "off" || !inKernelPlannerPrefixReuseSupported(m, backend) {
-		return
+		return nil
 	}
 	hostL2 := resolveInKernelRadixHostL2Bytes(os.LookupEnv, compute.HostSystemMemoryInfo)
 	if hostL2.Err != nil {
@@ -249,16 +276,7 @@ func (p *InKernelPlanner) initRadixTree(m *model.Model, backend compute.Backend,
 		hostL2.Bytes,
 		inKernelRadixEvictionPolicyFromEnv(),
 	)
-	cpuBytes := cfg.CPUCacheBytes
-	if cpuBytes == 0 {
-		if value := os.Getenv("FAK_INKERNEL_RADIX_CPU_BYTES"); value != "" {
-			var err error
-			cpuBytes, err = strconv.ParseInt(value, 10, 64)
-			if err != nil {
-				panic("FAK_INKERNEL_RADIX_CPU_BYTES must be a non-negative byte count")
-			}
-		}
-	}
+	cpuBytes, cpuBytesErr := resolveInKernelRadixCPUBytes(cfg.CPUCacheBytes, os.LookupEnv)
 	p.tree.SetCPUCacheByteBudget(cpuBytes)
 	if sharedDensePrefixQualification && m != nil && backend == nil && !metal &&
 		(p.kvPrecision == "" || p.kvPrecision == model.KVPrecisionFP32) {
@@ -267,6 +285,7 @@ func (p *InKernelPlanner) initRadixTree(m *model.Model, backend compute.Backend,
 	p.armRadixLocalSSD(m, backend, modelID)
 	p.scopedTree = radixkv.WrapScopedWithLocker(p.tree, &p.mu)
 	p.pagedPrefix = inKernelPagedPrefixLedgerFor(m, backend, p.tree)
+	return cpuBytesErr
 }
 
 func (p *InKernelPlanner) initKVAndBatchFlags(backend compute.Backend, cfg InKernelPlannerConfig) {
@@ -287,7 +306,7 @@ func (p *InKernelPlanner) initKVAndBatchFlags(backend compute.Backend, cfg InKer
 	}
 }
 
-func (p *InKernelPlanner) initPlannerExtras(cfg InKernelPlannerConfig) {
+func (p *InKernelPlanner) initPlannerExtras(cfg InKernelPlannerConfig, radixConfigErr error) {
 	primeCfg := cfg.NextTurnPrimeConfig
 	if cfg.NextTurnPrimeEnabled {
 		primeCfg = resolveNextTurnPrimeConfig(primeCfg)
@@ -300,6 +319,7 @@ func (p *InKernelPlanner) initPlannerExtras(cfg InKernelPlannerConfig) {
 	ext := &inKernelPlannerExtras{
 		hasExplicitConfig:      true,
 		radixBudgetTokens:      cfg.RadixBudgetTokens,
+		radixConfigErr:         radixConfigErr,
 		nextTurnPrimeEnabled:   cfg.NextTurnPrimeEnabled,
 		nextTurnPrimeConfig:    primeCfg,
 		radixSessionID:         radixSessionID,
@@ -733,6 +753,7 @@ type inKernelPlannerExtras struct {
 	primeMu                sync.Mutex
 	hasExplicitConfig      bool
 	radixBudgetTokens      int
+	radixConfigErr         error
 	nextTurnPrimeEnabled   bool
 	nextTurnPrimeConfig    NextTurnPrimeConfig
 	nextTurnPrime          *NextTurnPrimeRunner
@@ -863,6 +884,16 @@ func (p *InKernelPlanner) Close() {
 		p.mu.Unlock()
 	}
 	p.ReleaseStartupWarm()
+}
+
+func (p *InKernelPlanner) RadixConfigError() error {
+	ext := p.getExtras()
+	if ext == nil {
+		return nil
+	}
+	ext.mu.Lock()
+	defer ext.mu.Unlock()
+	return ext.radixConfigErr
 }
 
 // NextTurnPrimeRunner returns the construction-wired bounded next-turn prime runner,

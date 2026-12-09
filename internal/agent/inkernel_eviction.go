@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"context"
 	"log"
 	"strconv"
 
@@ -26,6 +27,20 @@ type PoisonEvictor interface {
 	EvictPoisoned(messages []Message, throughIdx int, tools []ToolDef) int
 }
 
+type PoisonContextEvictor interface {
+	EvictPoisonedContext(ctx context.Context, messages []Message, throughIdx int, tools []ToolDef) int
+}
+
+func (p *InKernelPlanner) encodeEvictionTranscript(messages []Message, tools []ToolDef) ([]int, error) {
+	if p.nativeChatTemplate != nil {
+		segs, err := p.renderNativeChatTemplate(context.Background(), messages, tools, SampleParams{})
+		if err == nil {
+			return p.tok.EncodeSegments(segs)
+		}
+	}
+	return p.tok.Encode(renderTranscriptTools(messages, tools))
+}
+
 // EvictPoisoned renders the transcript up to and including the poisoned message — WITH the
 // request's tool schemas (renderTranscriptTools) but WITHOUT the trailing assistant-open
 // marker, so the token path ends exactly on the poison's <|im_end|> turn boundary — encodes
@@ -43,7 +58,7 @@ func (p *InKernelPlanner) EvictPoisoned(messages []Message, throughIdx int, tool
 	if p.tree == nil || throughIdx < 0 || throughIdx >= len(messages) {
 		return 0
 	}
-	ids, err := p.tok.Encode(renderTranscriptTools(messages[:throughIdx+1], tools))
+	ids, err := p.encodeEvictionTranscript(messages[:throughIdx+1], tools)
 	if err != nil || len(ids) == 0 {
 		return 0
 	}
@@ -295,7 +310,7 @@ type kvSegment struct {
 func (p *InKernelPlanner) lowerSegments(messages []Message, throughIdx int, tools []ToolDef) (segs []kvSegment, poisonID string, ok bool) {
 	prev := 0
 	for i := 0; i <= throughIdx; i++ {
-		cum, err := p.tok.Encode(renderTranscriptTools(messages[:i+1], tools))
+		cum, err := p.encodeEvictionTranscript(messages[:i+1], tools)
 		if err != nil || len(cum) <= prev {
 			return nil, "", false
 		}
