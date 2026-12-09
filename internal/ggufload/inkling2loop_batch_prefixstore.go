@@ -43,6 +43,7 @@ type ink2PrefixEntry struct {
 	ck        *ink2RowCkpt
 	bytes     int64
 	used      uint64
+	shared    bool
 }
 
 type Inkling2PrefixStoreStats = KVPageSnapshotStoreStats
@@ -278,6 +279,14 @@ func (st *inkling2PrefixStore) branch(prompt []int, from int, peers [][]int, sel
 // checkpoint shorter than the minimum, larger than the whole cap, or at another loop
 // depth than the store is bound to is not kept.
 func (st *inkling2PrefixStore) put(tokens []int, ck *ink2RowCkpt) {
+	st.putEntry(tokens, ck, false)
+}
+
+func (st *inkling2PrefixStore) putBranch(tokens []int, ck *ink2RowCkpt) {
+	st.putEntry(tokens, ck, true)
+}
+
+func (st *inkling2PrefixStore) putEntry(tokens []int, ck *ink2RowCkpt, shared bool) {
 	if ck == nil || len(tokens) != ck.pos || len(tokens) < st.minTokens {
 		return
 	}
@@ -290,6 +299,7 @@ func (st *inkling2PrefixStore) put(tokens []int, ck *ink2RowCkpt) {
 	}
 	for i, e := range st.entries {
 		if len(e.tokens) == len(tokens) && inkling2HasPrefix(tokens, e.tokens) {
+			shared = shared || e.shared
 			st.held -= e.bytes
 			st.entries = append(st.entries[:i], st.entries[i+1:]...)
 			break
@@ -299,7 +309,7 @@ func (st *inkling2PrefixStore) put(tokens []int, ck *ink2RowCkpt) {
 		st.disk.removeExact(tokens)
 	}
 	st.tick++
-	st.entries = append(st.entries, &ink2PrefixEntry{loopSlots: st.loopSlots, tokens: append([]int(nil), tokens...), ck: ck, bytes: bytes, used: st.tick})
+	st.entries = append(st.entries, &ink2PrefixEntry{loopSlots: st.loopSlots, tokens: append([]int(nil), tokens...), ck: ck, bytes: bytes, used: st.tick, shared: shared})
 	st.held += bytes
 	st.stats.Saves++
 	st.evictRAMToCap()
@@ -307,10 +317,21 @@ func (st *inkling2PrefixStore) put(tokens []int, ck *ink2RowCkpt) {
 
 func (st *inkling2PrefixStore) evictRAMToCap() {
 	for st.held > st.capBytes && len(st.entries) > 0 {
-		lru := 0
+		lru := -1
 		for i, e := range st.entries {
-			if e.used < st.entries[lru].used {
+			if e.shared {
+				continue
+			}
+			if lru < 0 || e.used < st.entries[lru].used {
 				lru = i
+			}
+		}
+		if lru < 0 {
+			lru = 0
+			for i, e := range st.entries {
+				if e.used < st.entries[lru].used {
+					lru = i
+				}
 			}
 		}
 		victim := st.entries[lru]

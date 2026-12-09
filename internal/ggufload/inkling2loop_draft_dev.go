@@ -499,7 +499,7 @@ func (d *ink2DeviceDraft) propose(anchor, pos, k int) ([]int, error) {
 	switch {
 	case d.ready:
 		s.fail(vd.Ink2GraphLaunchSlot(inkling2DraftSlot))
-	case d.warm && s.graph:
+	case d.warm && s.graph && len(s.layerPools) == 0:
 		if err := s.dev.Ink2GraphBegin(); err != nil {
 			s.fail(err)
 			break
@@ -508,7 +508,11 @@ func (d *ink2DeviceDraft) propose(anchor, pos, k int) ([]int, error) {
 		s.fail(vd.Ink2GraphEndSlot(inkling2DraftSlot))
 		d.ready = s.err == nil
 		d.graphGen = compute.CUDAHotReloadGraphGeneration()
-		s.fail(vd.Ink2GraphLaunchSlot(inkling2DraftSlot))
+		if s.err == nil {
+			s.fail(vd.Ink2GraphLaunchSlot(inkling2DraftSlot))
+		} else {
+			s.graph = false
+		}
 	default:
 		d.forward()
 		d.warm = true

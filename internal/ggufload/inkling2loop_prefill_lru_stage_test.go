@@ -728,11 +728,6 @@ func TestInkling2PrefillPairwiseVerifyUsesLRUBatch(t *testing.T) {
 	dnPtrs := make([]unsafe.Pointer, nexp)
 
 	lru := newInk2ExpertLRU(nexp, slots)
-	for i := 0; i < slots; i++ {
-		lru.expertIdx[i] = i
-		lru.slotOwner[i] = i
-		lru.nodes[i] = lru.order.PushFront(i)
-	}
 	pool := &ink2LayerLRUPool{
 		lru:    lru,
 		ptrDev: dev,
@@ -989,5 +984,128 @@ func TestInkling2PrefillLRUStageResidentFirstWave0(t *testing.T) {
 	}
 	if dev.groupedArgs[1].copyCalls != slots || dev.copyCalls != slots {
 		t.Fatalf("expected %d cold refills on wave 1, got wave1=%d total=%d", slots, dev.groupedArgs[1].copyCalls, dev.copyCalls)
+	}
+}
+
+func TestInkling2PrefillPairwiseC2WavesOverSlotLimit(t *testing.T) {
+	const (
+		T      = 2
+		hidden = 4
+		nexp   = 12
+		k      = 4
+		width  = 2
+		slots  = 4
+	)
+	base := newLRUStageTestDev()
+	dev := &pairwiseVerifyTestDev{
+		lruStageTestDev: base,
+		hidden:          hidden,
+		width:           width,
+		nexp:            nexp,
+		guWeights:       make([]float32, nexp*2*width*hidden),
+		dnWeights:       make([]float32, nexp*hidden*width),
+	}
+	for i := range dev.guWeights {
+		dev.guWeights[i] = float32((i%9)-4) * 0.125
+	}
+	for i := range dev.dnWeights {
+		dev.dnWeights[i] = float32((i%7)-3) * 0.25
+	}
+
+	routerW := make([]float32, nexp*hidden)
+	for i := range routerW {
+		routerW[i] = float32((i%11)-5) * 0.15
+	}
+	routerT := compute.NewF32(dev, []int{nexp, hidden}, routerW)
+	dev.bufs[routerT.Buf()] = routerW
+
+	guSize := 2 * width * hidden * 4
+	dnSize := hidden * width * 4
+	guHost := make([]byte, nexp*guSize)
+	dnHost := make([]byte, nexp*dnSize)
+	guVRAMBytes := make([]byte, slots*guSize)
+	dnVRAMBytes := make([]byte, slots*dnSize)
+	guStack := compute.NewF32(dev, []int{nexp * 2 * width, hidden}, make([]float32, nexp*2*width*hidden))
+	dnStack := compute.NewF32(dev, []int{nexp * hidden, width}, make([]float32, nexp*hidden*width))
+	guVRAM := compute.NewF32(dev, []int{slots * 2 * width, hidden}, make([]float32, slots*2*width*hidden))
+	dnVRAM := compute.NewF32(dev, []int{slots * hidden, width}, make([]float32, slots*hidden*width))
+	guPtrs := make([]unsafe.Pointer, nexp)
+	dnPtrs := make([]unsafe.Pointer, nexp)
+
+	lru := newInk2ExpertLRU(nexp, slots)
+	pool := &ink2LayerLRUPool{
+		lru:    lru,
+		ptrDev: dev,
+		gateUp: &ink2ExpertBufStack{
+			devPtrs:     unsafe.Pointer(&guPtrs[0]),
+			hostPtrs:    make([]unsafe.Pointer, nexp),
+			mappedBase:  unsafe.Pointer(&guHost[0]),
+			vramBase:    unsafe.Pointer(&guVRAMBytes[0]),
+			vramStack:   guVRAM,
+			expertBytes: guSize,
+		},
+		down: &ink2ExpertBufStack{
+			devPtrs:     unsafe.Pointer(&dnPtrs[0]),
+			hostPtrs:    make([]unsafe.Pointer, nexp),
+			mappedBase:  unsafe.Pointer(&dnHost[0]),
+			vramBase:    unsafe.Pointer(&dnVRAMBytes[0]),
+			vramStack:   dnVRAM,
+			expertBytes: dnSize,
+		},
+	}
+
+	layer := &ink2Layer{
+		router: ink2Mat{t: routerT, rows: nexp, cols: hidden},
+		gateUp: ink2Experts{stack: guStack, devPtrs: unsafe.Pointer(&guPtrs[0]), pool: pool, demandPaged: true},
+		down:   ink2Experts{stack: dnStack, devPtrs: unsafe.Pointer(&dnPtrs[0]), pool: pool, padK: width, demandPaged: true},
+	}
+
+	s := &inkling2Resident{
+		be:         dev,
+		dev:        dev,
+		ptrDev:     dev,
+		layerPools: []*ink2LayerLRUPool{pool},
+	}
+	s.hp.Hidden = hidden
+	s.hp.ExpertsUsed = k
+	s.hp.ExpertWidth = width
+	s.hp.ExpertWeightsScale = 1
+	s.hp.SituBeta = 1
+	s.hp.SituLinearBeta = 1
+
+	xT, _ := dev.Ink2Alloc(T * hidden)
+	xData := []float32{1.0, -0.5, 0.25, 0.75, -1.0, 0.75, -0.25, 0.5}
+	_ = dev.Ink2Write(compute.Ink2At(xT, 0), xData)
+	scrT, _ := dev.Ink2Alloc(1 << 16)
+
+	refLayer := &ink2Layer{
+		router: layer.router,
+		gateUp: ink2Experts{stack: guStack},
+		down:   ink2Experts{stack: dnStack, padK: width},
+	}
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "0")
+	pRef := &ink2Prefill{s: &inkling2Resident{be: dev, dev: dev, hp: s.hp}, pd: dev, vd: dev, T: T, fewRows: true, grouped: false, scr: compute.Ink2At(scrT, 0), scrFloats: 1 << 16}
+	wantDownRef, _ := pRef.moeRows(refLayer, compute.Ink2At(xT, 0))
+	if pRef.s.err != nil {
+		t.Fatalf("ref moeRows failed: %v", pRef.s.err)
+	}
+	wantDown, _ := dev.Ink2Read(wantDownRef, T*k*hidden)
+
+	t.Setenv("FAK_INKLING2_PREFILL_LRU_STAGE", "")
+	dev.matVecPtrCalls = 0
+	dev.copyCalls = 0
+	pLRU := &ink2Prefill{s: s, pd: dev, vd: dev, T: T, fewRows: true, grouped: false, scr: compute.Ink2At(scrT, 0), scrFloats: 1 << 16}
+	gotDownRef, _ := pLRU.moeRows(layer, compute.Ink2At(xT, 0))
+	if s.err != nil {
+		t.Fatalf("c2 pairwise wave moeRows failed: %v", s.err)
+	}
+	gotDown, _ := dev.Ink2Read(gotDownRef, T*k*hidden)
+	for i := range wantDown {
+		if math.Float32bits(gotDown[i]) != math.Float32bits(wantDown[i]) {
+			t.Fatalf("down mismatch at %d: got %08x want %08x", i, math.Float32bits(gotDown[i]), math.Float32bits(wantDown[i]))
+		}
+	}
+	if dev.matVecPtrCalls < 4 || dev.copyCalls == 0 {
+		t.Fatalf("expected multi-wave ptr calls >=4 and refills >0, got ptrCalls=%d copyCalls=%d", dev.matVecPtrCalls, dev.copyCalls)
 	}
 }

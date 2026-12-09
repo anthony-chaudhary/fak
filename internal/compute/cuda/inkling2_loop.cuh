@@ -2502,12 +2502,24 @@ extern "C" int fcuda_ink2_graph_begin(void) {
   return (int)e;
 }
 
+static inline void ink2_abort_capture_if_active(void) {
+  cudaStreamCaptureStatus st = cudaStreamCaptureStatusNone;
+  if (cudaStreamIsCapturing(g_stream, &st) == cudaSuccess && st != cudaStreamCaptureStatusNone) {
+    cudaGraph_t leftover = nullptr;
+    (void)cudaStreamEndCapture(g_stream, &leftover);
+    if (leftover) cudaGraphDestroy(leftover);
+  }
+  g_capture_open = false;
+  (void)cudaGetLastError();
+}
+
 extern "C" int fcuda_ink2_graph_end(void) {
   cudaGraph_t graph = nullptr;
   const cudaError_t e = cudaStreamEndCapture(g_stream, &graph);
   g_capture_open = false;
   if (e != cudaSuccess) {
     if (graph) cudaGraphDestroy(graph);
+    ink2_abort_capture_if_active();
     return (int)e;
   }
   if (g_ink2_exec) {
@@ -2517,11 +2529,16 @@ extern "C" int fcuda_ink2_graph_end(void) {
   const int pe = ink2_pdl_rewrite(graph);
   if (pe != (int)cudaSuccess) {
     cudaGraphDestroy(graph);
+    (void)cudaGetLastError();
     return pe;
   }
   const cudaError_t ie = cudaGraphInstantiate(&g_ink2_exec, graph, 0);
   cudaGraphDestroy(graph);
-  if (ie == cudaSuccess) g_ink2_exec_gen = fcuda_hotreload_graph_generation();
+  if (ie == cudaSuccess) {
+    g_ink2_exec_gen = fcuda_hotreload_graph_generation();
+  } else {
+    (void)cudaGetLastError();
+  }
   return (int)ie;
 }
 
@@ -2537,12 +2554,16 @@ static cudaGraphExec_t g_ink2_slot_exec[INK2_GRAPH_SLOTS] = {};
 static uint64_t g_ink2_slot_gen[INK2_GRAPH_SLOTS] = {};
 
 extern "C" int fcuda_ink2_graph_end_slot(int slot) {
-  if (slot < 1 || slot >= INK2_GRAPH_SLOTS) return (int)cudaErrorInvalidValue;
+  if (slot < 1 || slot >= INK2_GRAPH_SLOTS) {
+    ink2_abort_capture_if_active();
+    return (int)cudaErrorInvalidValue;
+  }
   cudaGraph_t graph = nullptr;
   const cudaError_t e = cudaStreamEndCapture(g_stream, &graph);
   g_capture_open = false;
   if (e != cudaSuccess) {
     if (graph) cudaGraphDestroy(graph);
+    ink2_abort_capture_if_active();
     return (int)e;
   }
   if (g_ink2_slot_exec[slot]) {
@@ -2552,11 +2573,16 @@ extern "C" int fcuda_ink2_graph_end_slot(int slot) {
   const int pe = ink2_pdl_rewrite(graph);
   if (pe != (int)cudaSuccess) {
     cudaGraphDestroy(graph);
+    (void)cudaGetLastError();
     return pe;
   }
   const cudaError_t ie = cudaGraphInstantiate(&g_ink2_slot_exec[slot], graph, 0);
   cudaGraphDestroy(graph);
-  if (ie == cudaSuccess) g_ink2_slot_gen[slot] = fcuda_hotreload_graph_generation();
+  if (ie == cudaSuccess) {
+    g_ink2_slot_gen[slot] = fcuda_hotreload_graph_generation();
+  } else {
+    (void)cudaGetLastError();
+  }
   return (int)ie;
 }
 
@@ -2567,6 +2593,7 @@ extern "C" int fcuda_ink2_graph_launch_slot(int slot) {
 }
 
 extern "C" void fcuda_ink2_graph_reset(void) {
+  ink2_abort_capture_if_active();
   if (g_ink2_exec) {
     cudaGraphExecDestroy(g_ink2_exec);
     g_ink2_exec = nullptr;

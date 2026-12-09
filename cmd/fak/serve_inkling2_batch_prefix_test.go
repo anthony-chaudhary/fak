@@ -108,3 +108,22 @@ func TestInkling2BatchPrefixNote(t *testing.T) {
 		t.Errorf("f16 batch KV on nil backend: err nil, want a startup refusal")
 	}
 }
+
+func TestInkling2BatchLoneRoutesToCohortAfterPrefixStorePopulated(t *testing.T) {
+	e := newInkling2LoopBatchEngineWith(nil, nil, testInkling2Admission(newFakeInkling2Clock()), 8192)
+	e.loneCohort = true
+	e.specActive = true
+	e.prefixStats = func() ggufload.Inkling2PrefixStoreStats {
+		return ggufload.Inkling2PrefixStoreStats{Entries: 1}
+	}
+	req := &inkling2QueuedRequest{prompt: make([]int, 7120), maxNew: 128}
+	if e.shouldRunScalarLone(req) {
+		t.Fatal("expected lone request >=64 tok to route to loneCohort when prefix store is populated")
+	}
+	e.prefixStats = func() ggufload.Inkling2PrefixStoreStats {
+		return ggufload.Inkling2PrefixStoreStats{Entries: 0}
+	}
+	if !e.shouldRunScalarLone(req) {
+		t.Fatal("expected lone request under specActive to route to scalar when prefix store has 0 entries")
+	}
+}

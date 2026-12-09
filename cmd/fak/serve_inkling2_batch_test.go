@@ -81,7 +81,7 @@ func TestInkling2CUDAPrefillDefaults(t *testing.T) {
 		}
 	}
 	for _, want := range []struct{ key, val string }{
-		{"FAK_INKLING2_BATCH_PREFIX_CACHE_MIB", "4096"},
+		{"FAK_INKLING2_BATCH_PREFIX_CACHE_MIB", "16384"},
 		{"FAK_INKLING2_PREFIX_SLOTS", "8"},
 		{"FAK_INKLING2_HOL_BACKFILL_MAX", "4"},
 	} {
@@ -111,7 +111,7 @@ func TestInkling2CUDAPrefillDefaults(t *testing.T) {
 
 // fak-test:runtime fast est=1ms
 func TestInkling2ConfigSanityWarnings(t *testing.T) {
-	if w := inkling2ConfigSanityWarnings(inkling2EnvLookup(map[string]string{"FAK_INKLING2_BATCH_PREFIX_CACHE_MIB": "4096"}), true, inkling2PrefixReuseOn); len(w) != 0 {
+	if w := inkling2ConfigSanityWarnings(inkling2EnvLookup(map[string]string{"FAK_INKLING2_BATCH_PREFIX_CACHE_MIB": "16384"}), true, inkling2PrefixReuseOn); len(w) != 0 {
 		t.Fatalf("expected no warnings with defaults on, got %v", w)
 	}
 	wOff := inkling2ConfigSanityWarnings(inkling2EnvLookup(map[string]string{"FAK_INKLING2_BATCH_PREFIX_CACHE_MIB": "0"}), true, inkling2PrefixReuseOff)

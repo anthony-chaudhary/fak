@@ -175,7 +175,7 @@ func inkling2SpecWarnKVDisable() {
 // verifyGraphEligible reports whether CUDA graph capture/replay is eligible for
 // speculative verify and rollback on s's active global KV dtype.
 func (s *inkling2Resident) verifyGraphEligible() bool {
-	if s == nil || !s.graph || s.hostRouting {
+	if s == nil || !s.graph || s.hostRouting || len(s.layerPools) > 0 {
 		return false
 	}
 	if _, ok := s.be.(compute.Inkling2VerifyDevice); !ok {
@@ -294,7 +294,11 @@ func (s *inkling2Resident) verify(tokens []int) ([]int, error) {
 		s.fail(vd.Ink2GraphEndSlot(slot))
 		*ready = s.err == nil
 		s.graphGen = compute.CUDAHotReloadGraphGeneration()
-		s.fail(vd.Ink2GraphLaunchSlot(slot))
+		if s.err == nil {
+			s.fail(vd.Ink2GraphLaunchSlot(slot))
+		} else {
+			s.graph = false
+		}
 	default:
 		build()
 		*warm = true

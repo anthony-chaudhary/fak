@@ -148,3 +148,20 @@ func TestInkling2PrefixStoreLoopSlotsMismatchNeverHits(t *testing.T) {
 		t.Fatalf("same-P lookup: hit %v, want the entry", e)
 	}
 }
+
+func TestInkling2PrefixStoreRetainsSharedBranchUnderSaveFinishedEviction(t *testing.T) {
+	branchToks := seqTokens(7095, 1)
+	branchCk := storeCkpt(len(branchToks), 100)
+	per := branchCk.Bytes() + int64(8*len(branchToks))
+	st := &inkling2PrefixStore{capBytes: 3*per + per/2, minTokens: 64}
+	st.putBranch(branchToks, branchCk)
+	for i := 0; i < 4; i++ {
+		leafToks := append(append([]int(nil), branchToks...), seqTokens(20, 10000+i*100)...)
+		st.put(leafToks, storeCkpt(len(leafToks), 100))
+	}
+	nextPrompt := append(append([]int(nil), branchToks...), 99999)
+	hit := st.lookup(nextPrompt)
+	if hit == nil || len(hit.tokens) != len(branchToks) {
+		t.Fatalf("expected shared branch checkpoint (%d tokens) to survive leaf eviction, got %v", len(branchToks), hit)
+	}
+}

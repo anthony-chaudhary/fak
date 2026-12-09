@@ -411,9 +411,10 @@ func (s *inkling2Resident) step(token int) (int, error) {
 	switch {
 	case s.graphReady:
 		s.fail(s.dev.Ink2GraphLaunch())
-	case s.graph && s.pos > 0 && s.warm:
+	case s.graph && len(s.layerPools) == 0 && s.pos > 0 && s.warm:
 		if err := s.dev.Ink2GraphBegin(); err != nil {
 			s.graph = false
+			s.graphReady = false
 			s.forward()
 			break
 		}
@@ -421,6 +422,8 @@ func (s *inkling2Resident) step(token int) (int, error) {
 		if err := s.dev.Ink2GraphEnd(); err != nil || s.err != nil {
 			s.fail(err)
 			s.graph = false
+			s.graphReady = false
+			inkling2DeviceFor(s.dev).Reset()
 			break
 		}
 		s.graphReady = true

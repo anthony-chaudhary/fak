@@ -104,7 +104,7 @@ func (b *inkling2Batch) prefillBranches(lanes []inkling2BatchLane, keep func(int
 		if err != nil {
 			return err
 		}
-		b.store.put(prompts[i][:k], ck)
+		b.store.putBranch(prompts[i][:k], ck)
 		for _, j := range follow[i] {
 			if lanes[j].done {
 				continue

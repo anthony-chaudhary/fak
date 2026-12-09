@@ -168,7 +168,7 @@ func inkling2CUDAPrefillDefaults(lookup func(string) (string, bool)) func(string
 		case "FAK_INKLING2_BATCH_WAIT":
 			return "75ms", true
 		case "FAK_INKLING2_BATCH_PREFIX_CACHE_MIB":
-			return "4096", true
+			return "16384", true
 		case "FAK_INKLING2_PREFIX_SLOTS":
 			return strconv.Itoa(inkling2PrefixSlotsMax), true
 		case "FAK_INKLING2_HOL_BACKFILL_MAX":
@@ -1027,6 +1027,16 @@ func (e *inkling2LoopBatchEngine) shouldRunScalarLone(r *inkling2QueuedRequest) 
 		return true
 	}
 	if e.specActive {
+		if e.prefixStats != nil && len(r.prompt) >= 64 && e.prefixStats().Entries > 0 {
+			if e.fitsMultiRow != nil {
+				pos := ggufload.Inkling2InitialReservePositions(len(r.prompt), r.maxNew, e.initialDecodeHeadroom)
+				if e.fitsMultiRow(pos) {
+					return false
+				}
+			} else {
+				return false
+			}
+		}
 		// Under spec an uncontended lone greedy row keeps the spec scalar path. With
 		// other work waiting it runs as a one-row cohort, so arrivals behind it are not
 		// serialized behind a whole spec decode.

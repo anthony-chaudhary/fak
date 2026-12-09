@@ -76,13 +76,32 @@ func (p *ink2Prefill) moeRows(l *ink2Layer, x ink2Ref) (ink2Ref, ink2Ref) {
 		if down, ok := p.moeRowsLRUStaged(l, x, ids); ok {
 			return down, wts
 		}
+		if demandPaged {
+			if hostIDs, rerr := s.dev.Ink2ReadInts(ids, npairs); rerr != nil {
+				p.fail(rerr)
+				return p.tmp(npairs * hp.Hidden), wts
+			} else if down, ok := p.moeRowsPairwiseLRUStaged(l, x, hostIDs); ok {
+				return down, wts
+			}
+		}
 	}
 	usePairwiseLRU := false
 	var batchErr error
 	if pairwise && s.err == nil && s.ptrDev != nil && l.gateUp.pool != nil && l.gateUp.devPtrs != nil && l.down.devPtrs != nil && inkling2PrefillLRUStage(demandPaged) {
 		if hostIDs, rerr := s.dev.Ink2ReadInts(ids, npairs); rerr != nil {
 			p.fail(rerr)
-		} else if batchErr = l.gateUp.pool.applyBatch(hostIDs); batchErr == nil {
+		} else if waves, werr := planExpertWaves(l.gateUp.pool.lru, hostIDs); werr != nil {
+			batchErr = werr
+			p.fail(werr)
+		} else if len(waves) > 1 {
+			if down, ok := p.moeRowsPairwiseLRUStaged(l, x, hostIDs); ok {
+				return down, wts
+			}
+		} else if len(waves) == 0 {
+			usePairwiseLRU = true
+		} else if batchErr = l.gateUp.pool.applyWave(waves[0]); batchErr != nil {
+			p.fail(batchErr)
+		} else {
 			usePairwiseLRU = true
 		}
 	}
@@ -378,6 +397,106 @@ func (p *ink2Prefill) moeRowsLRUStaged(l *ink2Layer, x, ids ink2Ref) (ink2Ref, b
 		}
 		if !ok {
 			return ink2Ref{}, false
+		}
+		winOut, err := s.dev.Ink2Read(winDown, winNpairs*hp.Hidden)
+		if err != nil {
+			p.fail(err)
+			return down, true
+		}
+		for j, pairIdx := range w.pairs {
+			copy(hostDown[pairIdx*hp.Hidden:(pairIdx+1)*hp.Hidden], winOut[j*hp.Hidden:(j+1)*hp.Hidden])
+		}
+	}
+	p.fail(s.dev.Ink2Write(down, hostDown))
+	return down, true
+}
+
+func (p *ink2Prefill) moeRowsPairwiseLRUStaged(l *ink2Layer, x ink2Ref, hostIDs []int32) (ink2Ref, bool) {
+	s := p.s
+	if s.err != nil {
+		return ink2Ref{}, false
+	}
+	pool := l.gateUp.pool
+	if pool == nil || pool != l.down.pool || pool.lru == nil || pool.lru.expertLimit <= 0 || s.ptrDev == nil || l.gateUp.devPtrs == nil || l.down.devPtrs == nil {
+		return ink2Ref{}, false
+	}
+	hp := s.hp
+	k, width, padK := hp.ExpertsUsed, hp.ExpertWidth, l.down.padK
+	npairs := p.T * k
+	nexp := l.gateUp.stack.Shape[0] / (2 * width)
+	slots := pool.lru.expertLimit
+	waves, maxWinPairs := partitionLRUExpertWaves(hostIDs, nexp, slots, func(eid int) bool {
+		return pool.lru.expertIdx[eid] >= 0
+	})
+	down := p.tmp(npairs * hp.Hidden)
+	if s.err != nil || len(waves) == 0 || maxWinPairs == 0 {
+		return down, true
+	}
+	hostX, err := s.dev.Ink2Read(x, p.T*hp.Hidden)
+	if err != nil {
+		p.fail(err)
+		return down, true
+	}
+	winIDsRef := p.tmp(maxWinPairs)
+	winXRef := p.tmp(maxWinPairs * hp.Hidden)
+	winGU := p.tmp(maxWinPairs * 2 * width)
+	winAct := p.tmp(maxWinPairs * padK)
+	winDown := p.tmp(maxWinPairs * hp.Hidden)
+	var actCodes, actScales, actFP32 ink2Ref
+	if p.fp8Arena != nil && !p.verify && padK > 0 {
+		actCodes = p.tmp((maxWinPairs*padK + 3) / 4)
+		actScales = p.tmp(maxWinPairs)
+		actFP32 = p.tmp(maxWinPairs * padK)
+	}
+	if s.err != nil {
+		return down, true
+	}
+	hostDown := make([]float32, npairs*hp.Hidden)
+	winX := make([]float32, maxWinPairs*hp.Hidden)
+	winIDBits := make([]float32, maxWinPairs)
+	for _, w := range waves {
+		if err := pool.applyWave(w.experts); err != nil {
+			p.fail(err)
+			return down, true
+		}
+		winNpairs := len(w.pairs)
+		for j, eid := range w.ids {
+			winIDBits[j] = math.Float32frombits(uint32(eid))
+			srcRow := (w.pairs[j] / k) * hp.Hidden
+			copy(winX[j*hp.Hidden:(j+1)*hp.Hidden], hostX[srcRow:srcRow+hp.Hidden])
+		}
+		if err := s.dev.Ink2Write(winIDsRef, winIDBits[:winNpairs]); err != nil {
+			p.fail(err)
+			return down, true
+		}
+		if err := s.dev.Ink2Write(winXRef, winX[:winNpairs*hp.Hidden]); err != nil {
+			p.fail(err)
+			return down, true
+		}
+		p.pairExperts(&l.gateUp, winIDsRef, winXRef, hp.Hidden, winGU, 2*width, winNpairs, true)
+		if s.err != nil {
+			return down, true
+		}
+		if p.verify {
+			p.fail(s.dev.Ink2Situ(winGU, winAct, winNpairs, width, padK, float64(hp.SituBeta), float64(hp.SituLinearBeta)))
+		} else {
+			p.fail(p.pd.Ink2PSitu(winGU, winAct, winNpairs, width, padK, float64(hp.SituBeta), float64(hp.SituLinearBeta)))
+		}
+		if s.err != nil {
+			return down, true
+		}
+		winActIn := winAct
+		if p.fp8Arena != nil && !p.verify && padK > 0 {
+			p.fail(p.fp8Arena.Ink2PQuantizeFP8(winAct, actCodes, actScales, winNpairs, padK))
+			p.fail(p.fp8Arena.Ink2PDequantFP8(actCodes, actScales, actFP32, winNpairs, padK))
+			if s.err != nil {
+				return down, true
+			}
+			winActIn = actFP32
+		}
+		p.pairExperts(&l.down, winIDsRef, winActIn, padK, winDown, hp.Hidden, winNpairs, true)
+		if s.err != nil {
+			return down, true
 		}
 		winOut, err := s.dev.Ink2Read(winDown, winNpairs*hp.Hidden)
 		if err != nil {

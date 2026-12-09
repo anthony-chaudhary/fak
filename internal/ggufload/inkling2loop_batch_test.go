@@ -858,3 +858,58 @@ func TestInkling2BatchGraphPreservedAcrossShorterC1Cohort(t *testing.T) {
 		t.Fatalf("expected graphLaunches to advance on 2nd cohort: %d -> %d", launchesAfterFirst, d.graphLaunches)
 	}
 }
+
+type fakeInk2GraphEndFailCohort struct {
+	*fakeInk2GraphCohort
+	endErr error
+}
+
+func (g *fakeInk2GraphEndFailCohort) Ink2GraphEnd() error {
+	g.graphEnds++
+	return g.endErr
+}
+
+func TestInkling2BatchDisablesGraphWithLayerPools(t *testing.T) {
+	t.Setenv("FAK_INKLING2_COHORT_PREFILL", "1")
+	t.Setenv("FAK_INKLING2_GRAPH", "1")
+	t.Setenv("FAK_INKLING2_BATCH_GRAPH", "1")
+	d := newFakeInk2GraphCohort()
+	bt := NewInkling2LoopCohorts(fakeInk2CohortModel(), d)
+	defer bt.Close()
+	if err := bt.bind(); err != nil {
+		t.Fatal(err)
+	}
+	bt.s.layerPools = []*ink2LayerLRUPool{{}}
+	reqs := []Inkling2LoopBatchRequest{
+		{Prompt: make([]int, 8), MaxTokens: 5, Emit: func(int) bool { return true }},
+		{Prompt: make([]int, 8), MaxTokens: 5, Emit: func(int) bool { return true }},
+	}
+	if _, err := bt.Generate(reqs); err != nil {
+		t.Fatal(err)
+	}
+	if bt.b.graph || d.graphBegins != 0 {
+		t.Fatalf("expected graph disabled with layerPools: graph=%v begins=%d", bt.b.graph, d.graphBegins)
+	}
+}
+
+func TestInkling2BatchFailedCaptureAlwaysEndsAndResets(t *testing.T) {
+	t.Setenv("FAK_INKLING2_COHORT_PREFILL", "1")
+	t.Setenv("FAK_INKLING2_GRAPH", "1")
+	t.Setenv("FAK_INKLING2_BATCH_GRAPH", "1")
+	d := &fakeInk2GraphEndFailCohort{
+		fakeInk2GraphCohort: newFakeInk2GraphCohort(),
+		endErr:              errors.New("capture invalidated"),
+	}
+	bt := NewInkling2LoopCohorts(fakeInk2CohortModel(), d)
+	defer bt.Close()
+	reqs := []Inkling2LoopBatchRequest{
+		{Prompt: make([]int, 8), MaxTokens: 5, Emit: func(int) bool { return true }},
+		{Prompt: make([]int, 8), MaxTokens: 5, Emit: func(int) bool { return true }},
+	}
+	if _, err := bt.Generate(reqs); err == nil {
+		t.Fatal("expected failed capture to return error")
+	}
+	if d.graphBegins != 1 || d.graphEnds != 1 || d.graphResets < 2 {
+		t.Fatalf("expected begin=1 end=1 reset>=2, got begins=%d ends=%d resets=%d", d.graphBegins, d.graphEnds, d.graphResets)
+	}
+}
