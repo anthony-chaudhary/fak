@@ -104,23 +104,36 @@ static const bool g_ts_on = [] {
   const char *v = getenv("FAK_CUDA_TIMESTAMP_PROFILE");
   return v && v[0] == '1' && v[1] == '\0';
 }();
+static const bool g_ts_graph_on = [] {
+  if (!g_ts_on) return false;
+  const char *v = getenv("FAK_CUDA_GRAPH_TIMESTAMP_PROFILE");
+  return v && v[0] == '1' && v[1] == '\0';
+}();
 static const uint64_t g_ts_every = [] {
   const char *v = getenv("FAK_CUDA_TIMESTAMP_PROFILE_EVERY");
   long n = v ? atol(v) : 0;
   return (uint64_t)(n > 0 ? n : 32);
 }();
 static const size_t kTsPairs = 4096;
+static const size_t kGraphTsPairs = 4096;
+static const int kGraphTsSlotBit = 0x40000000;
 static const uint32_t kTsLost = 0xFFFFFFFFu; // a pending pair whose stop event failed
 
 struct TsPending { uint32_t kid, gx, gy; };
 struct TsAgg { uint64_t n = 0; double ns = 0; };
+struct GraphTsNode { uint32_t node_index, kid, gx, gy; double elapsed_us; };
+struct fak_cuda_graph_ts_node { uint32_t node_index, kid, gx, gy; double elapsed_us; };
 static bool g_ts_usable = false, g_ts_init_tried = false, g_ts_batch_open = false;
+static bool g_graph_ts_usable = false, g_graph_ts_init_tried = false;
 static std::vector<cudaEvent_t> g_ts_events; // 2*kTsPairs: start, stop per slot
+static std::vector<cudaEvent_t> g_graph_ts_events;
 static std::vector<TsPending> g_ts_pending;
+static std::vector<GraphTsNode> g_graph_ts_nodes;
 static std::vector<const char *> g_ts_names;
 static std::unordered_map<const void *, uint32_t> g_ts_name_ids; // literal address -> kid
 static std::unordered_map<uint64_t, TsAgg> g_ts_agg;
 static uint64_t g_ts_batches = 0, g_ts_ops = 0, g_ts_truncated = 0, g_ts_untimed_compute = 0, g_ts_untimed_transfer = 0;
+static uint64_t g_graph_ts_replays = 0, g_graph_ts_overflow = 0;
 static double g_ts_gpu_ns = 0, g_ts_wall_ns = 0;
 static std::chrono::steady_clock::time_point g_ts_batch_start;
 
@@ -136,6 +149,7 @@ static bool ts_observe_status(cudaError_t prior, cudaError_t status) {
     g_cuda_cleanup_status = (int)observed;
   if (g_cuda_cleanup_status == 0) return true;
   g_ts_usable = false;
+  g_graph_ts_usable = false;
   return false;
 }
 
@@ -224,6 +238,27 @@ static void ts_drain(void) {
   g_ts_pending.clear();
 }
 
+static inline cudaError_t graph_ts_record_event(cudaEvent_t ev, cudaStream_t stream) {
+#if defined(CUDART_VERSION) && CUDART_VERSION >= 11010
+  return cudaEventRecordWithFlags(ev, stream, cudaEventRecordExternal);
+#else
+  return cudaEventRecord(ev, stream);
+#endif
+}
+
+static void graph_ts_init(void) {
+  g_graph_ts_init_tried = true;
+  if (!ts_observe_status(cudaPeekAtLastError(), cudaSuccess)) return;
+  g_graph_ts_events.assign(kGraphTsPairs * 2, nullptr);
+  for (size_t i = 0; i < g_graph_ts_events.size(); ++i) {
+    const cudaError_t prior = cudaPeekAtLastError();
+    const cudaError_t e = cudaEventCreate(&g_graph_ts_events[i]);
+    if (!ts_observe_status(prior, e)) return;
+  }
+  g_graph_ts_nodes.reserve(kGraphTsPairs);
+  g_graph_ts_usable = true;
+}
+
 // fcuda_ts_begin returns the slot whose start event now precedes the launch, or -1 when the
 // launch is untimed. Captured work runs at replay, outside any pair: it counts untimed_compute.
 static int ts_begin_slow(const char *name, uint32_t gx, uint32_t gy) {
@@ -234,8 +269,25 @@ static int ts_begin_slow(const char *name, uint32_t gx, uint32_t gy) {
     return -1;
   }
   if (g_capture_open) {
-    ++g_ts_untimed_compute;
-    return -1;
+    if (!g_ts_graph_on) {
+      ++g_ts_untimed_compute;
+      return -1;
+    }
+    if (!g_graph_ts_init_tried) graph_ts_init();
+    if (!g_graph_ts_usable || g_graph_ts_nodes.size() >= kGraphTsPairs) {
+      ++g_graph_ts_overflow;
+      ++g_ts_untimed_compute;
+      return -1;
+    }
+    const size_t slot = g_graph_ts_nodes.size();
+    const cudaError_t prior = cudaPeekAtLastError();
+    const cudaError_t e = graph_ts_record_event(g_graph_ts_events[2 * slot], g_stream);
+    if (!ts_observe_status(prior, e)) {
+      ++g_ts_untimed_compute;
+      return -1;
+    }
+    g_graph_ts_nodes.push_back(GraphTsNode{(uint32_t)slot, ts_kid(name), gx, gy, 0.0});
+    return (int)(slot | (size_t)kGraphTsSlotBit);
   }
   if (g_ts_pending.size() >= kTsPairs) ts_drain();
   if (!g_ts_usable) return -1; // a failed ring-full drain cannot recycle slots
@@ -263,6 +315,15 @@ static inline int fcuda_ts_begin(const char *name, dim3 grid) {
 
 static inline void fcuda_ts_end(int slot) {
   if (slot < 0) return;
+  if ((slot & kGraphTsSlotBit) != 0) {
+    const size_t gslot = (size_t)(slot & ~kGraphTsSlotBit);
+    if (gslot >= g_graph_ts_nodes.size() || !g_graph_ts_usable) return;
+    const cudaError_t prior = cudaPeekAtLastError();
+    if (!ts_observe_status(prior, cudaSuccess)) return;
+    const cudaError_t e = graph_ts_record_event(g_graph_ts_events[2 * gslot + 1], g_stream);
+    (void)ts_observe_status(prior, e);
+    return;
+  }
   const cudaError_t prior = cudaPeekAtLastError();
   if (!ts_observe_status(prior, cudaSuccess)) {
     ts_discard_pending();
@@ -326,6 +387,60 @@ extern "C" int fcuda_ts_init(void) {
 }
 
 extern "C" const char *fcuda_ts_kernel_name(uint32_t kid) { return ts_name(kid); }
+
+extern "C" int fcuda_graph_ts_enabled(void) { return g_ts_graph_on ? 1 : 0; }
+
+extern "C" void fcuda_graph_ts_reset(void) {
+  g_graph_ts_nodes.clear();
+  g_graph_ts_overflow = 0;
+}
+
+extern "C" int fcuda_graph_ts_collect(void) {
+  if (!g_ts_graph_on || !g_graph_ts_usable || g_capture_open || g_graph_ts_nodes.empty()) return 0;
+  if (!ts_observe_status(cudaPeekAtLastError(), cudaSuccess)) return -1;
+  const size_t n = g_graph_ts_nodes.size();
+  const cudaError_t sync_prior = cudaPeekAtLastError();
+  const cudaError_t sync_err = cudaEventSynchronize(g_graph_ts_events[2 * (n - 1) + 1]);
+  if (!ts_observe_status(sync_prior, sync_err)) return -1;
+  int collected = 0;
+  for (size_t i = 0; i < n; ++i) {
+    float ms = 0.0f;
+    const cudaError_t prior = cudaPeekAtLastError();
+    const cudaError_t e = cudaEventElapsedTime(&ms, g_graph_ts_events[2 * i], g_graph_ts_events[2 * i + 1]);
+    if (!ts_observe_status(prior, e)) return -1;
+    if (!(ms >= 0.0f)) {
+      g_graph_ts_nodes[i].elapsed_us = 0.0;
+      continue;
+    }
+    g_graph_ts_nodes[i].elapsed_us = (double)ms * 1e3;
+    ++collected;
+  }
+  ++g_graph_ts_replays;
+  return collected;
+}
+
+extern "C" int fcuda_graph_ts_snapshot(fak_cuda_graph_ts_node *out, int cap, uint64_t *replays_out, uint64_t *overflow_out) {
+  if (g_capture_open) return -1;
+  if (replays_out) *replays_out = g_graph_ts_replays;
+  if (overflow_out) *overflow_out = g_graph_ts_overflow;
+  const int n = (int)g_graph_ts_nodes.size();
+  if (out && cap > 0) {
+    const int limit = n < cap ? n : cap;
+    for (int i = 0; i < limit; ++i) {
+      out[i].node_index = g_graph_ts_nodes[i].node_index;
+      out[i].kid = g_graph_ts_nodes[i].kid;
+      out[i].gx = g_graph_ts_nodes[i].gx;
+      out[i].gy = g_graph_ts_nodes[i].gy;
+      out[i].elapsed_us = g_graph_ts_nodes[i].elapsed_us;
+    }
+  }
+  return n;
+}
+
+extern "C" const char *fcuda_graph_ts_node_name(uint32_t node_index) {
+  if (node_index >= g_graph_ts_nodes.size()) return "unknown";
+  return ts_name(g_graph_ts_nodes[node_index].kid);
+}
 
 // The fold is plain state; the caller serializes this against every other shim call (Go holds
 // cudaMu). It drains first, so the rows cover all work enqueued so far. Returns the row count,
