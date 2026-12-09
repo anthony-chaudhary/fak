@@ -291,6 +291,19 @@ func TestProviderAdaptersMarshalNativeToolShapes(t *testing.T) {
 				t.Fatalf("marshal: %v", err)
 			}
 			s := string(body)
+			if c.provider == ProviderAnthropic || c.provider == ProviderGemini {
+				regAdapter, err := ResolveProviderAdapter(c.provider)
+				if err != nil {
+					t.Fatalf("ResolveProviderAdapter(%q): %v", c.provider, err)
+				}
+				regBody, err := regAdapter.MarshalRequest(adapterRequest{Model: "m", Messages: messages, Tools: tools, MaxTokens: 128})
+				if err != nil {
+					t.Fatalf("registry marshal: %v", err)
+				}
+				if string(regBody) != s {
+					t.Fatalf("registry body mismatch:\ngot:  %s\nwant: %s", regBody, s)
+				}
+			}
 			for _, want := range c.want {
 				if !strings.Contains(s, want) {
 					t.Errorf("request missing %s: %s", want, s)
@@ -2674,7 +2687,10 @@ func TestOpenAIResponsesReasoningEffortMarshal(t *testing.T) {
 
 func TestGeminiThinkingConfigMarshal(t *testing.T) {
 	ptr := func(v int) *int { return &v }
-	adapter := geminiAdapter{}
+	adapter, err := ResolveProviderAdapter(ProviderGemini)
+	if err != nil {
+		t.Fatalf("ResolveProviderAdapter(ProviderGemini): %v", err)
+	}
 
 	t.Run("reasoning effort medium", func(t *testing.T) {
 		body, err := adapter.MarshalRequest(adapterRequest{
@@ -3057,7 +3073,10 @@ func TestThinkingBlockToolCallsIgnored(t *testing.T) {
 }
 
 func TestGeminiThoughtSignature(t *testing.T) {
-	adapter := geminiAdapter{}
+	adapter, err := ResolveProviderAdapter(ProviderGemini)
+	if err != nil {
+		t.Fatalf("ResolveProviderAdapter(ProviderGemini): %v", err)
+	}
 
 	t.Run("parse response extracts thought signature", func(t *testing.T) {
 		raw := `{
@@ -3186,7 +3205,10 @@ func TestGeminiThoughtSignature(t *testing.T) {
 }
 
 func TestGeminiTrailingModelTurnContinuation(t *testing.T) {
-	adapter := geminiAdapter{}
+	adapter, err := ResolveProviderAdapter(ProviderGemini)
+	if err != nil {
+		t.Fatalf("ResolveProviderAdapter(ProviderGemini): %v", err)
+	}
 
 	t.Run("injects continue when trailing message is assistant without tool calls", func(t *testing.T) {
 		req := adapterRequest{

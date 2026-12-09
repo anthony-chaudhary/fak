@@ -12,6 +12,17 @@ import (
 
 type geminiAdapter struct{}
 
+var defaultGeminiAdapter ProviderAdapter = geminiAdapter{}
+
+func init() {
+	mustRegisterProviderAdapter(defaultGeminiAdapter)
+}
+
+// NewGeminiProviderAdapter returns the Gemini generateContent API ProviderAdapter.
+func NewGeminiProviderAdapter() ProviderAdapter { return defaultGeminiAdapter }
+
+func NewGeminiTranscriptAdapter() TranscriptAdapter { return defaultGeminiAdapter }
+
 // Provider reports ProviderGemini (the native generateContent API wire).
 func (geminiAdapter) Provider() Provider { return ProviderGemini }
 
@@ -121,7 +132,7 @@ type geminiResponsePart struct {
 // system messages become systemInstruction, assistant turns map to "model" contents
 // with functionCall parts, tool results map to functionResponse parts, and the
 // sampling controls (with uppercased tool-schema types) go in generationConfig.
-func (geminiAdapter) MarshalRequest(r adapterRequest) ([]byte, error) {
+func (geminiAdapter) MarshalRequest(r AdapterRequest) ([]byte, error) {
 	req := geminiRequest{
 		Contents: make([]geminiContent, 0, len(r.Messages)),
 		Tools:    geminiTools(r.Tools),
@@ -219,15 +230,9 @@ func (geminiAdapter) MarshalRequest(r adapterRequest) ([]byte, error) {
 // the content is a pure tool-result turn a subsequent result may join without mixing
 // an assistant turn or a genuine user text turn into it.
 func geminiFunctionResponseOnly(c geminiContent) bool {
-	if len(c.Parts) == 0 {
-		return false
-	}
-	for _, p := range c.Parts {
-		if p.FunctionResponse == nil {
-			return false
-		}
-	}
-	return true
+	return allAdapterElementsMatch(c.Parts, func(p geminiPart) bool {
+		return p.FunctionResponse != nil
+	})
 }
 
 func geminiAssistantParts(m Message) []geminiPart {

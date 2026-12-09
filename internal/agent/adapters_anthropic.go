@@ -15,6 +15,12 @@ import (
 // `anthropicAdapter{}` is byte-for-byte the pre-field adapter.
 type anthropicAdapter struct{ auth AnthropicAuthScheme }
 
+var defaultAnthropicAdapter ProviderAdapter = anthropicAdapter{}
+
+func init() {
+	mustRegisterProviderAdapter(defaultAnthropicAdapter)
+}
+
 // Provider reports ProviderAnthropic (the Claude Messages API wire).
 func (anthropicAdapter) Provider() Provider { return ProviderAnthropic }
 
@@ -90,12 +96,20 @@ func ParseAnthropicAuthScheme(s string) (AnthropicAuthScheme, bool) {
 	}
 }
 
+// NewAnthropicProviderAdapter returns the Claude Messages API ProviderAdapter configured with scheme.
+func NewAnthropicProviderAdapter(scheme AnthropicAuthScheme) ProviderAdapter {
+	if scheme == AnthropicAuthAuto {
+		return defaultAnthropicAdapter
+	}
+	return anthropicAdapter{auth: scheme}
+}
+
 // NewAnthropicTranscriptAdapter returns the Claude Messages API adapter with an
 // explicit auth scheme. NewTranscriptAdapter(ProviderAnthropic) is the AnthropicAuthAuto
 // case of this constructor; callers reaching a third-party Anthropic-compatible endpoint
 // pass AnthropicAuthBearer.
 func NewAnthropicTranscriptAdapter(scheme AnthropicAuthScheme) TranscriptAdapter {
-	return anthropicAdapter{auth: scheme}
+	return NewAnthropicProviderAdapter(scheme)
 }
 
 // Headers sets Content-Type and anthropic-version, then presents the credential under
@@ -201,7 +215,7 @@ type anthropicResponse struct {
 // system messages are concatenated into the top-level `system` field, assistant
 // turns are lowered to thinking/text/tool_use blocks, tool results become tool_result
 // user blocks, and max_tokens defaults to 1024 when unset (the API requires it).
-func (anthropicAdapter) MarshalRequest(r adapterRequest) ([]byte, error) {
+func (anthropicAdapter) MarshalRequest(r AdapterRequest) ([]byte, error) {
 	maxTokens := r.MaxTokens
 	if maxTokens <= 0 {
 		maxTokens = 1024
@@ -254,15 +268,9 @@ func (anthropicAdapter) MarshalRequest(r adapterRequest) ([]byte, error) {
 // message is a pure tool-result turn a subsequent tool result may join without
 // mixing a genuine user text turn into it.
 func anthropicToolResultOnly(blocks []anthropicBlock) bool {
-	if len(blocks) == 0 {
-		return false
-	}
-	for _, b := range blocks {
-		if b.Type != "tool_result" {
-			return false
-		}
-	}
-	return true
+	return allAdapterElementsMatch(blocks, func(b anthropicBlock) bool {
+		return b.Type == "tool_result"
+	})
 }
 
 func anthropicTools(tools []ToolDef) []anthropicTool {

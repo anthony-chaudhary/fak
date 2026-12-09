@@ -145,7 +145,7 @@ func TestMarshalWithEmptyExtraBodyDifferential(t *testing.T) {
 }
 
 func TestTranscriptAdaptersWithEmptyExtraBody(t *testing.T) {
-	for _, provider := range []Provider{ProviderOpenAI, ProviderOpenAIResponses} {
+	for _, provider := range []Provider{ProviderOpenAI, ProviderOpenAIResponses, ProviderAnthropic, ProviderGemini} {
 		t.Run(string(provider), func(t *testing.T) {
 			adapter, err := NewTranscriptAdapter(provider)
 			if err != nil {
@@ -173,6 +173,20 @@ func TestTranscriptAdaptersWithEmptyExtraBody(t *testing.T) {
 			if !bytes.Equal(bodyNoExtra, bodyEmptyExtra) {
 				t.Fatalf("marshaled body with empty extra diverges from body without extra:\nno extra:    %s\nempty extra: %s",
 					string(bodyNoExtra), string(bodyEmptyExtra))
+			}
+
+			if provider == ProviderAnthropic || provider == ProviderGemini {
+				regAdapter, err := ResolveProviderAdapter(provider)
+				if err != nil {
+					t.Fatalf("ResolveProviderAdapter(%q): %v", provider, err)
+				}
+				regBody, err := regAdapter.MarshalRequest(reqEmptyExtra)
+				if err != nil {
+					t.Fatalf("regAdapter.MarshalRequest: %v", err)
+				}
+				if !bytes.Equal(bodyNoExtra, regBody) {
+					t.Fatalf("registry adapter body diverges:\nwant: %s\ngot:  %s", string(bodyNoExtra), string(regBody))
+				}
 			}
 		})
 	}
