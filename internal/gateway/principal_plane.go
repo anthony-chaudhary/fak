@@ -49,7 +49,7 @@ func kernelPrincipal(r *http.Request) Principal {
 
 func controlVerbConsumesAuthority(verb string) bool {
 	switch strings.ToLower(strings.TrimSpace(verb)) {
-	case "run", "budget", "wall", "throughput", "pause", "resume", "stop":
+	case "run", "budget", "wall", "throughput", "pause", "resume", "stop", "redirect", "add-constraint":
 		return true
 	}
 	return false

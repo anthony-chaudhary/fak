@@ -194,6 +194,8 @@ func (rt *serveRuntime) buildGatewayConfig(
 		ObserveSession:               observeSession,
 		ControlSession:               controlSession,
 		SteerSession:                 steerSession,
+		RedirectSession:              redirectSession,
+		AddConstraintSession:         addConstraintSession,
 		ListSessions:                 listSessions,
 		TrajctlMetrics:               trajctlMetrics,
 		DecideSession:                decideSession,

@@ -55,6 +55,7 @@ import (
 
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/session"
+	"github.com/anthony-chaudhary/fak/internal/sessionctl"
 )
 
 // sessionFlagUnset is the sentinel for an integer flag the operator did not set, so a
@@ -92,6 +93,7 @@ func runSession(stdout, stderr io.Writer, argv []string) int {
 		"ls": 0, "status": 1,
 		"stop": 1, "terminate": 1, "pause": 1, "resume": 1, "throttle": 1,
 		"run": 2, "budget": 1, "pace": 1, "envelope": 2, "budget-envelope": 2, "context": 1, "priority": 2,
+		"redirect": 1, "add-constraint": 1,
 	}
 	want, known := arity[verb]
 	if !known {
@@ -126,7 +128,14 @@ func runSession(stdout, stderr io.Writer, argv []string) int {
 	key := fs.String("key", defaultGatewayBearerToken(), "bearer credential (only if the gateway sets --require-key)")
 	asJSON := fs.Bool("json", false, "emit the raw JSON instead of the human table")
 	ifRev := fs.Uint64("if-rev", 0, "optimistic-concurrency guard: apply only if the session's current rev matches (0 = no guard)")
-	reason := fs.String("reason", "", "reason token recorded on throttle/stop")
+	reason := fs.String("reason", "", "reason token recorded on throttle/stop/add-constraint")
+	goalText := fs.String("goal", "", "redirect: new objective goal text")
+	objectiveID := fs.String("objective-id", "", "redirect: optional objective id")
+	witnessText := fs.String("witness", "", "redirect: optional acceptance witness")
+	constraintKind := fs.String("kind", "", "add-constraint: kind (forbid-tool|add-deny|narrow-lane)")
+	constraintTool := fs.String("tool", "", "add-constraint: tool name to forbid (kind=forbid-tool)")
+	constraintRule := fs.String("rule", "", "add-constraint: deny rule or in-tree region (kind=add-deny)")
+	constraintLane := fs.String("lane", "", "add-constraint: narrowed file-tree lane (kind=narrow-lane)")
 	all := fs.Bool("all", false, "pause/resume: apply to all matching sessions")
 	turns := fs.Int("turns", sessionFlagUnset, "budget: remaining turns (-1 = unbounded)")
 	tokens := fs.Int("tokens", sessionFlagUnset, "budget: remaining output tokens (-1 = unbounded)")
@@ -240,6 +249,19 @@ func runSession(stdout, stderr io.Writer, argv []string) int {
 		return c.renderState(stdout, stderr, *asJSON, func() (gateway.SessionState, error) {
 			return c.control(pos[0], "priority", gateway.SessionControlRequest{Priority: &n, IfRev: *ifRev})
 		})
+	case "redirect":
+		return c.renderRedirect(stdout, stderr, *asJSON, pos[0], gateway.RedirectRequest{
+			ObjectiveID: *objectiveID,
+			Goal:        *goalText,
+			Witness:     *witnessText,
+		})
+	case "add-constraint":
+		req, ok := buildAddConstraintRequest(*constraintKind, *constraintTool, *constraintRule, *constraintLane, *reason)
+		if !ok {
+			fmt.Fprintln(stderr, "fak session add-constraint: set --kind forbid-tool --tool <name>, --kind add-deny --rule <rule>, or --kind narrow-lane --lane <path>")
+			return 2
+		}
+		return c.renderAddConstraint(stdout, stderr, *asJSON, pos[0], req)
 	}
 	return 2 // unreachable: arity gate already rejected unknown verbs
 }
@@ -920,6 +942,75 @@ func defaultSessionAddr() string {
 	return "http://127.0.0.1:8080"
 }
 
+func buildAddConstraintRequest(kind, tool, rule, lane, reason string) (gateway.AddConstraintRequest, bool) {
+	k := strings.TrimSpace(kind)
+	t := strings.TrimSpace(tool)
+	r := strings.TrimSpace(rule)
+	l := strings.TrimSpace(lane)
+	if k == "" {
+		switch {
+		case t != "" && r == "" && l == "":
+			k = string(sessionctl.ConstraintForbidTool)
+		case r != "" && t == "" && l == "":
+			k = string(sessionctl.ConstraintAddDeny)
+		case l != "" && t == "" && r == "":
+			k = string(sessionctl.ConstraintNarrowLane)
+		}
+	}
+	if k == "" {
+		return gateway.AddConstraintRequest{}, false
+	}
+	return gateway.AddConstraintRequest{
+		Kind:   k,
+		Tool:   t,
+		Rule:   r,
+		Lane:   l,
+		Reason: strings.TrimSpace(reason),
+	}, true
+}
+
+func (c *sessionClient) redirect(id string, req gateway.RedirectRequest) (sessionctl.RedirectReceipt, error) {
+	var ack sessionctl.RedirectReceipt
+	err := c.req(http.MethodPost, "/v1/fak/session/"+url.PathEscape(id)+"/redirect", req, &ack)
+	return ack, err
+}
+
+func (c *sessionClient) addConstraint(id string, req gateway.AddConstraintRequest) (sessionctl.ConstraintReceipt, error) {
+	var ack sessionctl.ConstraintReceipt
+	err := c.req(http.MethodPost, "/v1/fak/session/"+url.PathEscape(id)+"/add-constraint", req, &ack)
+	return ack, err
+}
+
+func (c *sessionClient) renderRedirect(stdout, stderr io.Writer, asJSON bool, id string, req gateway.RedirectRequest) int {
+	if strings.TrimSpace(req.Goal) == "" {
+		fmt.Fprintln(stderr, "fak session redirect: --goal is required")
+		return 2
+	}
+	ack, err := c.redirect(id, req)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak session redirect: %v\n", err)
+		return 1
+	}
+	if asJSON {
+		return emitSessionJSON(stdout, stderr, ack)
+	}
+	fmt.Fprintf(stdout, "redirected %s (pending=%d) -> %s\n", ack.TraceID, ack.Pending, ack.Goal)
+	return 0
+}
+
+func (c *sessionClient) renderAddConstraint(stdout, stderr io.Writer, asJSON bool, id string, req gateway.AddConstraintRequest) int {
+	ack, err := c.addConstraint(id, req)
+	if err != nil {
+		fmt.Fprintf(stderr, "fak session add-constraint: %v\n", err)
+		return 1
+	}
+	if asJSON {
+		return emitSessionJSON(stdout, stderr, ack)
+	}
+	fmt.Fprintf(stdout, "constrained %s (%s, pending=%d)\n", ack.TraceID, ack.Kind, ack.Pending)
+	return 0
+}
+
 func sessionUsage(w io.Writer) {
 	fmt.Fprint(w, `fak session — read and control a served session's live DRIVE state
 
@@ -949,6 +1040,10 @@ func sessionUsage(w io.Writer) {
                                                handle: drain its drive-state revisions after the
                                                cursor (lossless across a controller disconnect)
   fak session priority <id> <N>               re-set the scheduling rank (lower yields first)
+  fak session redirect <id> --goal TEXT [--objective-id ID] [--witness W]
+                                               redirect a live session's objective at the next turn boundary
+  fak session add-constraint <id> [--kind forbid-tool|add-deny|narrow-lane] [--tool T] [--rule R] [--lane L] [--reason R]
+                                               monotonically tighten a live session's adjudication floor
   fak session recover [--thread ID] [--limit N] [--apply]
                                                preview crashed Codex sessions; --apply restores each once in a guarded tab
   fak session audit [summary|actions|discover|audit|deep] [--days N] [--json] [--fail-on high]

@@ -21,6 +21,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/agent"
 	"github.com/anthony-chaudhary/fak/internal/gateway"
 	"github.com/anthony-chaudhary/fak/internal/session"
+	"github.com/anthony-chaudhary/fak/internal/sessionctl"
 	"github.com/anthony-chaudhary/fak/internal/sessionreset"
 )
 
@@ -239,6 +240,32 @@ func steerSession(ctx context.Context, traceID, principal, text string) error {
 	v := a2achan.Default.Send(ctx, from, key, a2achan.Shared([]byte(text)), a2achan.CapA2ASend)
 	if v.Kind != abi.VerdictAllow {
 		return fmt.Errorf("a2a floor refused (%s)", abi.ReasonName(v.Reason))
+	}
+	return nil
+}
+
+func redirectSession(_ context.Context, traceID string, req gateway.RedirectRequest) error {
+	_, ref := sessionctl.SubmitRedirect(traceID, sessionctl.Redirect{
+		ObjectiveID: req.ObjectiveID,
+		Goal:        req.Goal,
+		Witness:     req.Witness,
+	})
+	if ref != nil {
+		return ref
+	}
+	return nil
+}
+
+func addConstraintSession(_ context.Context, traceID string, req gateway.AddConstraintRequest) error {
+	_, ref := sessionctl.SubmitConstraint(traceID, sessionctl.Constraint{
+		Kind:   sessionctl.ConstraintKind(strings.TrimSpace(req.Kind)),
+		Tool:   req.Tool,
+		Rule:   req.Rule,
+		Lane:   req.Lane,
+		Reason: req.Reason,
+	})
+	if ref != nil {
+		return ref
 	}
 	return nil
 }

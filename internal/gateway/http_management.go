@@ -14,6 +14,7 @@ import (
 	"github.com/anthony-chaudhary/fak/internal/binstamp"
 	"github.com/anthony-chaudhary/fak/internal/modelroute"
 	"github.com/anthony-chaudhary/fak/internal/session"
+	"github.com/anthony-chaudhary/fak/internal/sessionctl"
 )
 
 type codexServiceTier struct {
@@ -250,6 +251,130 @@ func (s *Server) handleFakSessionSteer(w http.ResponseWriter, r *http.Request, t
 	})
 }
 
+func (s *Server) handleFakSessionRedirect(w http.ResponseWriter, r *http.Request, traceID, verb string, principal Principal) {
+	var req RedirectRequest
+	if !decodeRequestBody(w, r, &req) {
+		return
+	}
+	op := sessionctl.Redirect{
+		ObjectiveID: req.ObjectiveID,
+		Goal:        req.Goal,
+		Witness:     req.Witness,
+	}
+	if ref := op.Validate(); ref != nil {
+		writeErrCode(w, http.StatusBadRequest, string(ref.Reason), ref.Error())
+		return
+	}
+	if s.redirectSession != nil {
+		if err := s.redirectSession(r.Context(), traceID, req); err != nil {
+			var ref *sessionctl.RedirectRefusal
+			if errors.As(err, &ref) {
+				status := http.StatusUnprocessableEntity
+				switch ref.Reason {
+				case sessionctl.RedirectMalformed:
+					status = http.StatusBadRequest
+				case sessionctl.RedirectNoRedirectableState:
+					status = http.StatusConflict
+				}
+				writeErrCode(w, status, string(ref.Reason), ref.Error())
+				return
+			}
+			writeErr(w, http.StatusUnprocessableEntity, "redirect refused: "+err.Error())
+			return
+		}
+		s.journalControlPrincipal(ControlPlaneEvent{TraceID: traceID, Verb: verb, Principal: principal})
+		s.logf("gateway: session %s redirect accepted", traceID)
+		writeJSON(w, http.StatusAccepted, sessionctl.RedirectReceipt{
+			TraceID:     traceID,
+			Redirected:  true,
+			Pending:     sessionctl.RedirectPendingLen(traceID),
+			ObjectiveID: strings.TrimSpace(req.ObjectiveID),
+			Goal:        strings.TrimSpace(req.Goal),
+			Witness:     strings.TrimSpace(req.Witness),
+		})
+		return
+	}
+	receipt, ref := sessionctl.SubmitRedirect(traceID, op)
+	if ref != nil {
+		status := http.StatusUnprocessableEntity
+		switch ref.Reason {
+		case sessionctl.RedirectMalformed:
+			status = http.StatusBadRequest
+		case sessionctl.RedirectNoRedirectableState:
+			status = http.StatusConflict
+		}
+		writeErrCode(w, status, string(ref.Reason), ref.Error())
+		return
+	}
+	s.journalControlPrincipal(ControlPlaneEvent{TraceID: traceID, Verb: verb, Principal: principal})
+	s.logf("gateway: session %s redirect accepted (pending=%d)", traceID, receipt.Pending)
+	writeJSON(w, http.StatusAccepted, receipt)
+}
+
+func (s *Server) handleFakSessionAddConstraint(w http.ResponseWriter, r *http.Request, traceID, verb string, principal Principal) {
+	var req AddConstraintRequest
+	if !decodeRequestBody(w, r, &req) {
+		return
+	}
+	op := sessionctl.Constraint{
+		Kind:   sessionctl.ConstraintKind(strings.TrimSpace(req.Kind)),
+		Tool:   req.Tool,
+		Rule:   req.Rule,
+		Lane:   req.Lane,
+		Reason: req.Reason,
+	}
+	if ref := op.Validate(); ref != nil {
+		writeErrCode(w, http.StatusBadRequest, string(ref.Reason), ref.Error())
+		return
+	}
+	if s.addConstraintSession != nil {
+		if err := s.addConstraintSession(r.Context(), traceID, req); err != nil {
+			var ref *sessionctl.ConstraintRefusal
+			if errors.As(err, &ref) {
+				status := http.StatusUnprocessableEntity
+				switch ref.Reason {
+				case sessionctl.ConstraintMalformed:
+					status = http.StatusBadRequest
+				case sessionctl.ConstraintWidens:
+					status = http.StatusConflict
+				}
+				writeErrCode(w, status, string(ref.Reason), ref.Error())
+				return
+			}
+			writeErr(w, http.StatusUnprocessableEntity, "add-constraint refused: "+err.Error())
+			return
+		}
+		s.journalControlPrincipal(ControlPlaneEvent{TraceID: traceID, Verb: verb, Principal: principal})
+		s.logf("gateway: session %s add-constraint accepted (%s)", traceID, op.Kind)
+		writeJSON(w, http.StatusAccepted, sessionctl.ConstraintReceipt{
+			TraceID:     traceID,
+			Constrained: true,
+			Pending:     sessionctl.ConstraintPendingLen(traceID),
+			Kind:        op.Kind,
+			Tool:        strings.TrimSpace(op.Tool),
+			Rule:        strings.TrimSpace(op.Rule),
+			Lane:        strings.TrimSpace(op.Lane),
+			Reason:      strings.TrimSpace(op.Reason),
+		})
+		return
+	}
+	receipt, ref := sessionctl.SubmitConstraint(traceID, op)
+	if ref != nil {
+		status := http.StatusUnprocessableEntity
+		switch ref.Reason {
+		case sessionctl.ConstraintMalformed:
+			status = http.StatusBadRequest
+		case sessionctl.ConstraintWidens:
+			status = http.StatusConflict
+		}
+		writeErrCode(w, status, string(ref.Reason), ref.Error())
+		return
+	}
+	s.journalControlPrincipal(ControlPlaneEvent{TraceID: traceID, Verb: verb, Principal: principal})
+	s.logf("gateway: session %s add-constraint accepted (%s, pending=%d)", traceID, receipt.Kind, receipt.Pending)
+	writeJSON(w, http.StatusAccepted, receipt)
+}
+
 func (s *Server) handleFakSessionControl(w http.ResponseWriter, r *http.Request, traceID, verb string, principal Principal) {
 	if s.controlSession == nil && s.table == nil {
 		writeErr(w, http.StatusNotFound, "session control is not configured")
@@ -376,6 +501,14 @@ func (s *Server) handleFakSession(w http.ResponseWriter, r *http.Request) {
 		}
 		if verb == "steer" {
 			s.handleFakSessionSteer(w, r, traceID, verb, principal)
+			return
+		}
+		if verb == "redirect" {
+			s.handleFakSessionRedirect(w, r, traceID, verb, principal)
+			return
+		}
+		if verb == "add-constraint" {
+			s.handleFakSessionAddConstraint(w, r, traceID, verb, principal)
 			return
 		}
 		s.handleFakSessionControl(w, r, traceID, verb, principal)

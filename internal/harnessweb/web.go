@@ -1543,8 +1543,18 @@ func RunWithLocalWork(ctx context.Context, stdout, stderr io.Writer, args []stri
 			return 2
 		}
 	}
+	var sessionSource SessionSource
+	if strings.TrimSpace(*fakURL) != "" {
+		gwSessions := NewGatewaySessionSource(
+			*fakURL,
+			WithGatewayBearerToken(os.Getenv("FAK_KEY")),
+			WithGatewayOfflineFallback(*fakURL == defaultFakURL),
+		)
+		go gwSessions.Start(ctx)
+		sessionSource = gwSessions
+	}
 	server := &http.Server{
-		Handler:           handlerWithAllSources(s, live, goalregistry.Store{Path: goalregistry.DefaultPath()}, nil, local, localWorkRoot(*workspace)),
+		Handler:           handlerWithAllSources(s, live, goalregistry.Store{Path: goalregistry.DefaultPath()}, sessionSource, local, localWorkRoot(*workspace)),
 		ReadHeaderTimeout: 5 * time.Second,
 	}
 	fmt.Fprintf(stdout, "fak native harness UI: http://%s\n", listener.Addr())

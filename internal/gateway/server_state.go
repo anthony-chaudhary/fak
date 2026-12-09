@@ -213,6 +213,24 @@ type SteerRequest struct {
 
 type SteerSessionFunc func(ctx context.Context, traceID, principal, text string) error
 
+type RedirectRequest struct {
+	ObjectiveID string `json:"objective_id,omitempty"`
+	Goal        string `json:"goal"`
+	Witness     string `json:"witness,omitempty"`
+}
+
+type RedirectSessionFunc func(ctx context.Context, traceID string, req RedirectRequest) error
+
+type AddConstraintRequest struct {
+	Kind   string `json:"kind"`
+	Tool   string `json:"tool,omitempty"`
+	Rule   string `json:"rule,omitempty"`
+	Lane   string `json:"lane,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type AddConstraintSessionFunc func(ctx context.Context, traceID string, req AddConstraintRequest) error
+
 type SessionVerdict struct {
 	Proceed   bool
 	MaxTokens int
@@ -317,6 +335,8 @@ type Server struct {
 	observeSession            SessionObserveFunc
 	controlSession            SessionControlFunc
 	steerSession              SteerSessionFunc
+	redirectSession           RedirectSessionFunc
+	addConstraintSession      AddConstraintSessionFunc
 	listSessions              SessionListFunc
 	trajctlMetrics            TrajctlMetricsFunc
 	decideSession             SessionDecideFunc

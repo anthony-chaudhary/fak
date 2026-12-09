@@ -176,21 +176,23 @@ type Config struct {
 	VDSO         bool
 	Invalidation string
 	// Version is surfaced in the MCP serverInfo handshake (default "dev").
-	Version           string
-	OutcomeStorePath  string
-	HTTPDrainTimeout  time.Duration
-	ReloadPolicy      PolicyReloadFunc
-	RollbackPolicy    PolicyReloadFunc
-	PolicyRuntime     *policy.Runtime
-	PolicyCanaryTurns int
-	ObservePolicy     PolicyObserveFunc
-	ReloadRoute       *modelroute.Watcher
-	ResetTrace        TraceResetFunc
-	ObserveTrace      TraceObserveFunc
-	ObserveSession    SessionObserveFunc
-	ControlSession    SessionControlFunc
-	SteerSession      SteerSessionFunc
-	ListSessions      SessionListFunc
+	Version              string
+	OutcomeStorePath     string
+	HTTPDrainTimeout     time.Duration
+	ReloadPolicy         PolicyReloadFunc
+	RollbackPolicy       PolicyReloadFunc
+	PolicyRuntime        *policy.Runtime
+	PolicyCanaryTurns    int
+	ObservePolicy        PolicyObserveFunc
+	ReloadRoute          *modelroute.Watcher
+	ResetTrace           TraceResetFunc
+	ObserveTrace         TraceObserveFunc
+	ObserveSession       SessionObserveFunc
+	ControlSession       SessionControlFunc
+	SteerSession         SteerSessionFunc
+	RedirectSession      RedirectSessionFunc
+	AddConstraintSession AddConstraintSessionFunc
+	ListSessions         SessionListFunc
 	// TrajctlMetrics projects bounded objective health onto /metrics. Nil is inert.
 	TrajctlMetrics TrajctlMetricsFunc
 	DecideSession  SessionDecideFunc

@@ -325,6 +325,8 @@ func buildServerBase(cfg Config, vc *validatedServerConfig, startup *startupProf
 		observeSession:               cfg.ObserveSession,
 		controlSession:               cfg.ControlSession,
 		steerSession:                 cfg.SteerSession,
+		redirectSession:              cfg.RedirectSession,
+		addConstraintSession:         cfg.AddConstraintSession,
 		listSessions:                 cfg.ListSessions,
 		trajctlMetrics:               cfg.TrajctlMetrics,
 		serveStatusProvider:          cfg.ServeStatusProvider,

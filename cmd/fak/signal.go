@@ -54,13 +54,13 @@ func runSignal(stdout, stderr io.Writer, argv []string) int {
 
 	// Every verb takes the session id first; steer additionally takes its text from --text
 	// (or stdin). The id comes before any flags so `fak signal sess-1 pause --json` parses.
-	known := map[string]bool{"pause": true, "resume": true, "stop": true, "steer": true}
+	known := map[string]bool{"pause": true, "resume": true, "stop": true, "steer": true, "redirect": true, "add-constraint": true}
 	if !known[verb] {
 		if len(argv) >= 2 && known[argv[1]] {
 			verb = argv[1]
 			args = append([]string{argv[0]}, argv[2:]...)
 		} else {
-			fmt.Fprintf(stderr, "fak signal: unknown verb %q (want pause|resume|stop|steer)\n", verb)
+			fmt.Fprintf(stderr, "fak signal: unknown verb %q (want pause|resume|stop|steer|redirect|add-constraint)\n", verb)
 			signalUsage(stderr)
 			return 2
 		}
@@ -82,6 +82,13 @@ func runSignal(stdout, stderr io.Writer, argv []string) int {
 	reason := fs.String("reason", "", "reason token recorded on stop")
 	text := fs.String("text", "", "steer: the input to deliver to the running session (or read from stdin if empty)")
 	stdin := fs.Bool("stdin", false, "steer: read the input text from stdin")
+	goalText := fs.String("goal", "", "redirect: new objective goal text")
+	objectiveID := fs.String("objective-id", "", "redirect: optional objective id")
+	witnessText := fs.String("witness", "", "redirect: optional acceptance witness")
+	constraintKind := fs.String("kind", "", "add-constraint: kind (forbid-tool|add-deny|narrow-lane)")
+	constraintTool := fs.String("tool", "", "add-constraint: tool name to forbid (kind=forbid-tool)")
+	constraintRule := fs.String("rule", "", "add-constraint: deny rule or in-tree region (kind=add-deny)")
+	constraintLane := fs.String("lane", "", "add-constraint: narrowed file-tree lane (kind=narrow-lane)")
 	regDir := fs.String("reg-dir", "", "registry dir holding guard_sessions.jsonl (default: $FLEET_REG_DIR, else the host Fleet registry, else <repo>/tools/_registry)")
 	if err := fs.Parse(flagArgs); err != nil {
 		return 2
@@ -119,6 +126,19 @@ func runSignal(stdout, stderr io.Writer, argv []string) int {
 			return code
 		}
 		return c.renderSteer(stdout, stderr, *asJSON, targetID, body)
+	case "redirect":
+		return c.renderRedirect(stdout, stderr, *asJSON, targetID, gateway.RedirectRequest{
+			ObjectiveID: *objectiveID,
+			Goal:        *goalText,
+			Witness:     *witnessText,
+		})
+	case "add-constraint":
+		req, ok := buildAddConstraintRequest(*constraintKind, *constraintTool, *constraintRule, *constraintLane, *reason)
+		if !ok {
+			fmt.Fprintln(stderr, "fak signal add-constraint: set --kind forbid-tool --tool <name>, --kind add-deny --rule <rule>, or --kind narrow-lane --lane <path>")
+			return 2
+		}
+		return c.renderAddConstraint(stdout, stderr, *asJSON, targetID, req)
 	}
 	return 2 // unreachable: the known-verb gate already rejected unknown verbs
 }
