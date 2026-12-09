@@ -1,6 +1,8 @@
 package model
 
 import (
+	"encoding/binary"
+	"math"
 	"strings"
 	"sync"
 	"testing"
@@ -515,4 +517,417 @@ func TestDeviceWeightResidencyTracksCumulativeResidentBytes(t *testing.T) {
 	if got := m.ResidentDeviceWeightBytes(be); got != 0 {
 		t.Fatalf("ResidentDeviceWeightBytes after CloseWeights = %d, want 0", got)
 	}
+}
+
+type uploadCapArenaMockSlab struct {
+	*computeArenaMockSlab
+	owner compute.Backend
+}
+
+func (s *uploadCapArenaMockSlab) SliceTensor(offset int64, byteLen int, shape []int, dt compute.Dtype, lo compute.Layout, q *compute.QuantSpec) compute.Tensor {
+	if offset%DefaultWeightArenaAlign != 0 {
+		panic("unaligned slab slice")
+	}
+	raw := append([]byte(nil), s.mem[offset:offset+int64(byteLen)]...)
+	if dt == compute.Q4_K {
+		return compute.NewQ4K(s.owner, shape, raw)
+	}
+	return s.computeArenaMockSlab.SliceTensor(offset, byteLen, shape, dt, lo, q)
+}
+
+type uploadCapArenaMockBackend struct {
+	*computeArenaMockBackend
+	uploadCalls int
+}
+
+func (b *uploadCapArenaMockBackend) Caps() compute.Caps {
+	c := b.computeArenaMockBackend.Caps()
+	c.UploadDtype = true
+	return c
+}
+
+func (b *uploadCapArenaMockBackend) SupportsDeviceWeightDtype(dt compute.Dtype) bool {
+	return dt == compute.F32 || dt == compute.Q4_K || dt == compute.Q6_K
+}
+
+func (b *uploadCapArenaMockBackend) Upload(t compute.Tensor, as compute.Dtype) compute.Tensor {
+	b.uploadCalls++
+	return b.Backend.Upload(t, as)
+}
+
+func (b *uploadCapArenaMockBackend) AllocComputeWeightSlab(bytes int64, site string) (compute.WeightSlab, error) {
+	rawSlab, err := b.computeArenaMockBackend.AllocComputeWeightSlab(bytes, site)
+	if err != nil {
+		return nil, err
+	}
+	return &uploadCapArenaMockSlab{computeArenaMockSlab: rawSlab.(*computeArenaMockSlab), owner: b}, nil
+}
+
+func TestStageBulkWeightsExecutesStageCallbackWithoutUninitializedSlab(t *testing.T) {
+	prevArena := compute.IsCUDAWeightArenaEnabled()
+	prevRing := compute.IsCUDAPinnedRingEnabled()
+	t.Cleanup(func() {
+		compute.SetCUDAWeightArenaEnabled(prevArena)
+		compute.SetCUDAPinnedRingEnabled(prevRing)
+	})
+	compute.SetCUDAWeightArenaEnabled(true)
+	compute.SetCUDAPinnedRingEnabled(true)
+
+	ringCfg := compute.CUDAPinnedRingConfig{Slots: 2, SlotCapBytes: 4096, Streams: 2, MaxTotal: 8 << 20}
+
+	t.Run("stage_only_specs_never_leave_uninitialized_slab", func(t *testing.T) {
+		m := &Model{}
+		be := newComputeArenaMockBackend(ringCfg)
+		stageCalls := 0
+		want0 := []float32{1.25, -2.5, 3.75, 4.5}
+		want1 := []float32{9.0, 8.0, 7.0, 6.0}
+		specs := []BulkWeightSpec{
+			{
+				Key:     "gguf.layer0.w",
+				ByteLen: int64(len(want0) * 4),
+				Shape:   []int{len(want0)},
+				Dtype:   compute.F32,
+				Layout:  compute.RowMajor,
+				Stage: func() compute.Tensor {
+					stageCalls++
+					return compute.NewF32(be, []int{len(want0)}, append([]float32(nil), want0...))
+				},
+			},
+			{
+				Key:     "gguf.layer1.w",
+				ByteLen: int64(len(want1) * 4),
+				Shape:   []int{len(want1)},
+				Dtype:   compute.F32,
+				Layout:  compute.RowMajor,
+				Stage: func() compute.Tensor {
+					stageCalls++
+					return compute.NewF32(be, []int{len(want1)}, append([]float32(nil), want1...))
+				},
+			},
+		}
+		got, err := m.StageBulkWeights(be, specs)
+		if err != nil {
+			t.Fatalf("StageBulkWeights: %v", err)
+		}
+		if be.allocCalls != 0 {
+			t.Fatalf("allocCalls = %d, want 0 for stage-callback-only specs", be.allocCalls)
+		}
+		if stageCalls != 2 {
+			t.Fatalf("stageCalls = %d, want 2", stageCalls)
+		}
+		assertSameF32(t, "stage_only[0]", want0, be.Read(got[0]))
+		assertSameF32(t, "stage_only[1]", want1, be.Read(got[1]))
+		if err := m.CloseWeights(); err != nil {
+			t.Fatalf("CloseWeights: %v", err)
+		}
+		if got := m.ResidentDeviceWeightBytes(be); got != 0 {
+			t.Fatalf("ResidentDeviceWeightBytes after close = %d, want 0", got)
+		}
+	})
+
+	t.Run("mixed_hostdata_and_stage_only_specs", func(t *testing.T) {
+		m := &Model{}
+		be := newComputeArenaMockBackend(ringCfg)
+		hostVals := []float32{0.5, 1.5, 2.5, 3.5}
+		hostBytes := make([]byte, len(hostVals)*4)
+		for i, v := range hostVals {
+			binary.LittleEndian.PutUint32(hostBytes[i*4:(i+1)*4], math.Float32bits(v))
+		}
+		stageVals := []float32{-4.0, -3.0, -2.0, -1.0}
+		stageCalls := 0
+		specs := []BulkWeightSpec{
+			{
+				Key:      "host.weight",
+				ByteLen:  int64(len(hostBytes)),
+				Shape:    []int{len(hostVals)},
+				Dtype:    compute.F32,
+				Layout:   compute.RowMajor,
+				HostData: hostBytes,
+			},
+			{
+				Key:     "stage.weight",
+				ByteLen: int64(len(stageVals) * 4),
+				Shape:   []int{len(stageVals)},
+				Dtype:   compute.F32,
+				Layout:  compute.RowMajor,
+				Stage: func() compute.Tensor {
+					stageCalls++
+					return compute.NewF32(be, []int{len(stageVals)}, append([]float32(nil), stageVals...))
+				},
+			},
+		}
+		got, err := m.StageBulkWeights(be, specs)
+		if err != nil {
+			t.Fatalf("StageBulkWeights mixed: %v", err)
+		}
+		if be.allocCalls != 1 {
+			t.Fatalf("allocCalls = %d, want 1", be.allocCalls)
+		}
+		if stageCalls != 1 {
+			t.Fatalf("stageCalls = %d, want 1", stageCalls)
+		}
+		assertSameF32(t, "mixed[0]", hostVals, be.Read(got[0]))
+		assertSameF32(t, "mixed[1]", stageVals, be.Read(got[1]))
+		if err := m.CloseWeights(); err != nil {
+			t.Fatalf("CloseWeights: %v", err)
+		}
+		if be.freeCalls != 1 {
+			t.Fatalf("freeCalls = %d, want 1", be.freeCalls)
+		}
+	})
+}
+
+func TestStageBulkWeightsModelStagesQ4KAndHonorsRingArenaOptOuts(t *testing.T) {
+	t.Setenv(StageQuantWeightsEnv, "1")
+	prevArena := compute.IsCUDAWeightArenaEnabled()
+	prevRing := compute.IsCUDAPinnedRingEnabled()
+	t.Cleanup(func() {
+		compute.SetCUDAWeightArenaEnabled(prevArena)
+		compute.SetCUDAPinnedRingEnabled(prevRing)
+	})
+
+	const out, in = 4, 256
+	rawQ4K := buildRawQ4K(t, out, in, 777)
+	makeModel := func() *Model {
+		f32Raw := make([]byte, 16)
+		binary.LittleEndian.PutUint32(f32Raw[0:4], math.Float32bits(1.0))
+		return &Model{
+			raw: f32Raw,
+			manifest: map[string]tensorMeta{
+				"model.norm.weight": {Dtype: "f32", Shape: []int{4}, Offset: 0, Nbytes: 16},
+			},
+			q4kw: map[string]*q4kTensor{
+				"model.layers.0.self_attn.q_proj.weight": quantizeQ4KFromRaw(rawQ4K, out, in),
+			},
+		}
+	}
+	wantBytes := int64(16 + len(rawQ4K))
+	ringCfg := compute.CUDAPinnedRingConfig{Slots: 2, SlotCapBytes: 4096, Streams: 2, MaxTotal: 8 << 20}
+
+	compute.SetCUDAWeightArenaEnabled(true)
+	compute.SetCUDAPinnedRingEnabled(true)
+	mArena := makeModel()
+	beArena := &uploadCapArenaMockBackend{computeArenaMockBackend: newComputeArenaMockBackend(ringCfg)}
+	prof := NewStartupProfile()
+	staged, err := mArena.StageModelWeights(beArena, prof)
+	if err != nil {
+		t.Fatalf("StageModelWeights arena+ring: %v", err)
+	}
+	if len(staged) != 2 {
+		t.Fatalf("staged = %d, want 2", len(staged))
+	}
+	if beArena.allocCalls != 1 {
+		t.Fatalf("allocCalls = %d, want 1", beArena.allocCalls)
+	}
+	_, issued, recycled := beArena.ring.Stats()
+	if issued == 0 || issued != recycled {
+		t.Fatalf("ring stats issued=%d recycled=%d, want >0 and equal", issued, recycled)
+	}
+	if got := mArena.ResidentDeviceWeightBytes(beArena); got != wantBytes {
+		t.Fatalf("ResidentDeviceWeightBytes = %d, want %d", got, wantBytes)
+	}
+	_ = mArena.CloseWeights()
+
+	compute.SetCUDAWeightArenaEnabled(true)
+	compute.SetCUDAPinnedRingEnabled(false)
+	mNoRing := makeModel()
+	beNoRing := &uploadCapArenaMockBackend{computeArenaMockBackend: newComputeArenaMockBackend(ringCfg)}
+	if _, err := mNoRing.StageModelWeights(beNoRing, nil); err != nil {
+		t.Fatalf("StageModelWeights arena-no-ring: %v", err)
+	}
+	if beNoRing.allocCalls != 1 {
+		t.Fatalf("allocCalls = %d, want 1", beNoRing.allocCalls)
+	}
+	if _, issuedOff, _ := beNoRing.ring.Stats(); issuedOff != 0 {
+		t.Fatalf("ring issued = %d, want 0 when pinned ring disabled", issuedOff)
+	}
+	_ = mNoRing.CloseWeights()
+
+	compute.SetCUDAWeightArenaEnabled(false)
+	compute.SetCUDAPinnedRingEnabled(false)
+	mNoArena := makeModel()
+	beNoArena := &uploadCapArenaMockBackend{computeArenaMockBackend: newComputeArenaMockBackend(ringCfg)}
+	if _, err := mNoArena.StageModelWeights(beNoArena, nil); err != nil {
+		t.Fatalf("StageModelWeights per-tensor: %v", err)
+	}
+	if beNoArena.allocCalls != 0 {
+		t.Fatalf("allocCalls = %d, want 0 when weight arena disabled", beNoArena.allocCalls)
+	}
+	if beNoArena.uploadCalls == 0 {
+		t.Fatal("expected per-tensor Upload calls when weight arena disabled")
+	}
+	_ = mNoArena.CloseWeights()
+}
+
+func TestStageModelWeightsStagesOnlyF32UnlessQuantOptIn(t *testing.T) {
+	prevArena := compute.IsCUDAWeightArenaEnabled()
+	prevRing := compute.IsCUDAPinnedRingEnabled()
+	t.Cleanup(func() {
+		compute.SetCUDAWeightArenaEnabled(prevArena)
+		compute.SetCUDAPinnedRingEnabled(prevRing)
+	})
+	compute.SetCUDAWeightArenaEnabled(true)
+	compute.SetCUDAPinnedRingEnabled(true)
+
+	const out, in = 4, 256
+	rawQ4K := buildRawQ4K(t, out, in, 778)
+	makeModel := func() *Model {
+		f32Raw := make([]byte, 16)
+		binary.LittleEndian.PutUint32(f32Raw[0:4], math.Float32bits(1.0))
+		return &Model{
+			raw: f32Raw,
+			manifest: map[string]tensorMeta{
+				"model.norm.weight": {Dtype: "f32", Shape: []int{4}, Offset: 0, Nbytes: 16},
+			},
+			q4kw: map[string]*q4kTensor{
+				"model.layers.0.self_attn.q_proj.weight":           quantizeQ4KFromRaw(rawQ4K, out, in),
+				"model.layers.0.mlp.experts.0.up_proj.weight":      quantizeQ4KFromRaw(rawQ4K, out, in),
+				"model.layers.0.mlp.shared_experts.up_proj.weight": quantizeQ4KFromRaw(rawQ4K, out, in),
+				"blk.0.ffn_up_exps.weight":                         quantizeQ4KFromRaw(rawQ4K, out, in),
+			},
+		}
+	}
+	ringCfg := compute.CUDAPinnedRingConfig{Slots: 2, SlotCapBytes: 4096, Streams: 2, MaxTotal: 8 << 20}
+
+	t.Run("default_off_stages_only_f32", func(t *testing.T) {
+		t.Setenv(StageQuantWeightsEnv, "")
+		m := makeModel()
+		be := &uploadCapArenaMockBackend{computeArenaMockBackend: newComputeArenaMockBackend(ringCfg)}
+		staged, err := m.StageModelWeights(be, nil)
+		if err != nil {
+			t.Fatalf("StageModelWeights: %v", err)
+		}
+		if len(staged) != 1 {
+			t.Fatalf("staged = %d, want 1 f32 tensor without %s", len(staged), StageQuantWeightsEnv)
+		}
+		if got := m.ResidentDeviceWeightBytes(be); got != 16 {
+			t.Fatalf("ResidentDeviceWeightBytes = %d, want 16", got)
+		}
+		_ = m.CloseWeights()
+	})
+
+	t.Run("opt_in_skips_expert_weights", func(t *testing.T) {
+		t.Setenv(StageQuantWeightsEnv, "1")
+		m := makeModel()
+		be := &uploadCapArenaMockBackend{computeArenaMockBackend: newComputeArenaMockBackend(ringCfg)}
+		staged, err := m.StageModelWeights(be, nil)
+		if err != nil {
+			t.Fatalf("StageModelWeights: %v", err)
+		}
+		if len(staged) != 2 {
+			t.Fatalf("staged = %d, want f32 norm + dense q_proj only", len(staged))
+		}
+		if got, want := m.ResidentDeviceWeightBytes(be), int64(16+len(rawQ4K)); got != want {
+			t.Fatalf("ResidentDeviceWeightBytes = %d, want %d", got, want)
+		}
+		_ = m.CloseWeights()
+	})
+}
+
+type noTransferBulkSlab struct {
+	owner *noTransferBulkBackend
+	bytes int64
+}
+
+func (s *noTransferBulkSlab) Bytes() int64 { return s.bytes }
+
+func (s *noTransferBulkSlab) SliceTensor(offset int64, spec BulkWeightSpec) compute.Tensor {
+	return compute.NewF32(s.owner, spec.Shape, make([]float32, spec.ByteLen/4))
+}
+
+func (s *noTransferBulkSlab) Free() { s.owner.freeCalls++ }
+
+type noTransferBulkBackend struct {
+	compute.Backend
+	allocCalls int
+	allocBytes int64
+	freeCalls  int
+}
+
+func (b *noTransferBulkBackend) Name() string { return "cuda" }
+
+func (b *noTransferBulkBackend) Caps() compute.Caps {
+	c := b.Backend.Caps()
+	c.DeviceMemory = true
+	return c
+}
+
+func (b *noTransferBulkBackend) AllocWeightSlab(bytes int64, site string) (BulkWeightSlab, error) {
+	b.allocCalls++
+	b.allocBytes += bytes
+	return &noTransferBulkSlab{owner: b, bytes: bytes}, nil
+}
+
+func TestStageBulkWeightsNoTransferSlabDefersStageableHostSpecs(t *testing.T) {
+	prevArena := compute.IsCUDAWeightArenaEnabled()
+	t.Cleanup(func() { compute.SetCUDAWeightArenaEnabled(prevArena) })
+	compute.SetCUDAWeightArenaEnabled(true)
+
+	hostBytes := make([]byte, 16)
+	stageVals := []float32{7, 6, 5, 4}
+	makeSpecs := func(be compute.Backend, stageCalls *int, withSliced bool) []BulkWeightSpec {
+		specs := []BulkWeightSpec{{
+			Key:      "deferred.weight",
+			ByteLen:  16,
+			Shape:    []int{4},
+			Dtype:    compute.F32,
+			Layout:   compute.RowMajor,
+			HostData: hostBytes,
+			Stage: func() compute.Tensor {
+				*stageCalls++
+				return compute.NewF32(be, []int{4}, append([]float32(nil), stageVals...))
+			},
+		}}
+		if withSliced {
+			specs = append(specs, BulkWeightSpec{
+				Key:     "sliced.weight",
+				ByteLen: 16,
+				Shape:   []int{4},
+				Dtype:   compute.F32,
+				Layout:  compute.RowMajor,
+			})
+		}
+		return specs
+	}
+
+	t.Run("all_deferred_releases_slab", func(t *testing.T) {
+		be := &noTransferBulkBackend{Backend: compute.Default()}
+		m := &Model{}
+		stageCalls := 0
+		got, err := m.StageBulkWeights(be, makeSpecs(be, &stageCalls, false))
+		if err != nil {
+			t.Fatalf("StageBulkWeights: %v", err)
+		}
+		if stageCalls != 1 || be.allocCalls != 1 || be.freeCalls != 1 {
+			t.Fatalf("stageCalls=%d allocCalls=%d freeCalls=%d, want 1/1/1", stageCalls, be.allocCalls, be.freeCalls)
+		}
+		assertSameF32(t, "deferred", stageVals, be.Read(got[0]))
+		_ = m.CloseWeights()
+	})
+
+	t.Run("mixed_keeps_slab_sized_for_deferred_entry", func(t *testing.T) {
+		be := &noTransferBulkBackend{Backend: compute.Default()}
+		m := &Model{}
+		stageCalls := 0
+		got, err := m.StageBulkWeights(be, makeSpecs(be, &stageCalls, true))
+		if err != nil {
+			t.Fatalf("StageBulkWeights: %v", err)
+		}
+		if stageCalls != 1 || be.allocCalls != 1 || be.freeCalls != 0 {
+			t.Fatalf("stageCalls=%d allocCalls=%d freeCalls=%d, want 1/1/0", stageCalls, be.allocCalls, be.freeCalls)
+		}
+		if be.allocBytes < 2*DefaultWeightArenaAlign {
+			t.Fatalf("allocBytes = %d, want the slab planned for both entries", be.allocBytes)
+		}
+		assertSameF32(t, "deferred", stageVals, be.Read(got[0]))
+		if got := m.ResidentDeviceWeightBytes(be); got != 32 {
+			t.Fatalf("ResidentDeviceWeightBytes = %d, want 32 (sliced + staged)", got)
+		}
+		if err := m.CloseWeights(); err != nil {
+			t.Fatalf("CloseWeights: %v", err)
+		}
+		if be.freeCalls != 1 {
+			t.Fatalf("freeCalls after close = %d, want 1", be.freeCalls)
+		}
+	})
 }

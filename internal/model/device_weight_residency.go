@@ -3,8 +3,11 @@ package model
 import (
 	"errors"
 	"fmt"
+	"os"
 	"reflect"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -448,8 +451,20 @@ func (r *backendHALWeightResidency) StageBulkWeights(specs []BulkWeightSpec) ([]
 				ring = u
 			}
 		}
-		plans := PlanBulkWeightArena(pendingSpecs, DefaultWeightArenaAlign, DefaultWeightArenaMaxSlabBytes)
+		var slabPendingIdx []int
+		var slabSpecs []BulkWeightSpec
+		var stageOnlyIdx []int
+		for i, sp := range pendingSpecs {
+			if sp.ByteLen > 0 && (sp.FileReader != nil || len(sp.HostData) > 0 || sp.Stage == nil) {
+				slabPendingIdx = append(slabPendingIdx, i)
+				slabSpecs = append(slabSpecs, sp)
+			} else if sp.Stage != nil {
+				stageOnlyIdx = append(stageOnlyIdx, i)
+			}
+		}
+		plans := PlanBulkWeightArena(slabSpecs, DefaultWeightArenaAlign, DefaultWeightArenaMaxSlabBytes)
 		allocated := make([]*weightArenaSlabRef, 0, len(plans))
+		deferredToStage := make([]bool, len(slabSpecs))
 		var inflight []compute.Fence
 		drainFences := func() {
 			for _, f := range inflight {
@@ -476,40 +491,58 @@ func (r *backendHALWeightResidency) StageBulkWeights(specs []BulkWeightSpec) ([]
 			allocated = append(allocated, ref)
 			xfer, hasXfer := slab.(bulkSlabTransferTarget)
 			for _, entry := range plan.Entries {
-				sp := pendingSpecs[entry.SpecIndex]
-				if hasXfer && (sp.FileReader != nil || len(sp.HostData) > 0) {
-					if err := uploadSpecToSlab(xfer, entry.Offset, sp, ring, &inflight); err != nil {
-						releaseAll()
-						return nil, err
+				sp := slabSpecs[entry.SpecIndex]
+				if sp.FileReader != nil || len(sp.HostData) > 0 {
+					if hasXfer {
+						if err := uploadSpecToSlab(xfer, entry.Offset, sp, ring, &inflight); err != nil {
+							releaseAll()
+							return nil, err
+						}
+					} else if sp.Stage != nil {
+						deferredToStage[entry.SpecIndex] = true
+						stageOnlyIdx = append(stageOnlyIdx, slabPendingIdx[entry.SpecIndex])
 					}
 				}
 			}
 		}
 		drainFences()
-		if r.arenaRefs == nil {
-			r.arenaRefs = make(map[string]*weightArenaSlabRef, len(pendingSpecs))
+		if len(allocated) > 0 && r.arenaRefs == nil {
+			r.arenaRefs = make(map[string]*weightArenaSlabRef, len(slabSpecs))
 		}
 		for slabIdx, plan := range plans {
 			ref := allocated[slabIdx]
+			sliced := 0
 			for _, entry := range plan.Entries {
-				origIdx := pendingIdx[entry.SpecIndex]
-				sp := pendingSpecs[entry.SpecIndex]
+				if deferredToStage[entry.SpecIndex] {
+					continue
+				}
+				origIdx := pendingIdx[slabPendingIdx[entry.SpecIndex]]
+				sp := slabSpecs[entry.SpecIndex]
 				t := ref.slab.SliceTensor(entry.Offset, sp)
 				ref.acquire()
 				r.weights[sp.Key] = t
 				r.arenaRefs[sp.Key] = ref
-				r.residentBytes += tensorBytesOf(t)
+				r.residentBytes += bulkWeightBytesOf(t, sp.ByteLen)
 				out[origIdx] = t
+				sliced++
+			}
+			if sliced > 0 {
+				r.slabs = append(r.slabs, ref)
+			} else {
+				ref.release()
 			}
 		}
-		r.slabs = append(r.slabs, allocated...)
-		for i, sp := range pendingSpecs {
-			if sp.ByteLen <= 0 && sp.Stage != nil {
-				t := sp.Stage()
-				r.weights[sp.Key] = t
-				r.residentBytes += tensorBytesOf(t)
-				out[pendingIdx[i]] = t
+		for _, pIdx := range stageOnlyIdx {
+			sp := pendingSpecs[pIdx]
+			origIdx := pendingIdx[pIdx]
+			if existing, ok := r.weights[sp.Key]; ok {
+				out[origIdx] = existing
+				continue
 			}
+			t := sp.Stage()
+			r.weights[sp.Key] = t
+			r.residentBytes += bulkWeightBytesOf(t, sp.ByteLen)
+			out[origIdx] = t
 		}
 		return out, nil
 	}
@@ -517,12 +550,23 @@ func (r *backendHALWeightResidency) StageBulkWeights(specs []BulkWeightSpec) ([]
 		if sp.Stage == nil {
 			return nil, fmt.Errorf("model: weight %q missing stage callback and backend lacks BulkSlabAllocator", sp.Key)
 		}
+		if existing, ok := r.weights[sp.Key]; ok {
+			out[pendingIdx[i]] = existing
+			continue
+		}
 		t := sp.Stage()
 		r.weights[sp.Key] = t
-		r.residentBytes += tensorBytesOf(t)
+		r.residentBytes += bulkWeightBytesOf(t, sp.ByteLen)
 		out[pendingIdx[i]] = t
 	}
 	return out, nil
+}
+
+func bulkWeightBytesOf(t compute.Tensor, specBytes int64) int64 {
+	if specBytes > 0 && t.Numel() > 0 && t.Dtype != compute.F32 && t.Dtype != compute.F16 && t.Dtype != compute.BF16 {
+		return specBytes
+	}
+	return tensorBytesOf(t)
 }
 
 func acquireRingSlotWithBackpressure(ring compute.PinnedRingUploader, n int, inflight *[]compute.Fence) (compute.PinnedSlot, error) {
@@ -626,6 +670,34 @@ func (m *Model) StageBulkWeights(be compute.Backend, specs []BulkWeightSpec) ([]
 	return resident.StageBulkWeights(specs)
 }
 
+const StageQuantWeightsEnv = "FAK_CUDA_STAGE_QUANT_WEIGHTS"
+
+func stageQuantWeightsEnabled(getenv func(string) string) bool {
+	on, err := strconv.ParseBool(strings.TrimSpace(getenv(StageQuantWeightsEnv)))
+	return err == nil && on
+}
+
+func isEagerStageExcludedExpertWeight(name string) bool {
+	return CPUOffloadExpertWeight(name) || strings.Contains(name, "_exps.")
+}
+
+func rawKQuantSpecBits(dt compute.Dtype) uint8 {
+	switch dt {
+	case compute.Q2_K, compute.IQ2_XXS, compute.IQ2_XS, compute.IQ2_S:
+		return 2
+	case compute.Q3_K, compute.IQ3_XXS, compute.IQ3_S:
+		return 3
+	case compute.IQ1_M, compute.IQ1_S:
+		return 1
+	case compute.Q5_K:
+		return 5
+	case compute.Q6_K:
+		return 6
+	default:
+		return 4
+	}
+}
+
 func (m *Model) StageModelWeights(be compute.Backend, prof *StartupProfile) ([]compute.Tensor, error) {
 	if m == nil || be == nil {
 		return nil, fmt.Errorf("model: nil model or backend")
@@ -634,19 +706,16 @@ func (m *Model) StageModelWeights(be compute.Backend, prof *StartupProfile) ([]c
 	if resident == nil {
 		return nil, nil
 	}
-	names := make([]string, 0, len(m.manifest))
+	f32Names := make([]string, 0, len(m.manifest))
 	for name, meta := range m.manifest {
 		if meta.Dtype == "f32" && meta.Nbytes > 0 && meta.Offset >= 0 && meta.Offset+meta.Nbytes <= len(m.raw) {
-			names = append(names, name)
+			f32Names = append(f32Names, name)
 		}
 	}
-	if len(names) == 0 {
-		return nil, nil
-	}
-	sort.Strings(names)
-	specs := make([]BulkWeightSpec, 0, len(names))
+	sort.Strings(f32Names)
+	specs := make([]BulkWeightSpec, 0, len(f32Names)+len(m.q4kw)+len(m.kqw))
 	var totalBytes int64
-	for _, name := range names {
+	for _, name := range f32Names {
 		meta := m.manifest[name]
 		rawSlice := m.raw[meta.Offset : meta.Offset+meta.Nbytes]
 		shape := append([]int(nil), meta.Shape...)
@@ -663,6 +732,106 @@ func (m *Model) StageModelWeights(be compute.Backend, prof *StartupProfile) ([]c
 			},
 		})
 		totalBytes += int64(meta.Nbytes)
+	}
+	if be.Caps().UploadDtype && stageQuantWeightsEnabled(os.Getenv) {
+		if compute.BackendSupportsDeviceWeightDtype(be, compute.Q4_K) {
+			q4Names := make([]string, 0, len(m.q4kw))
+			for name, qt := range m.q4kw {
+				if qt == nil || qt.lazy != nil || len(qt.raw) == 0 || qt.out <= 0 || qt.in <= 0 {
+					continue
+				}
+				if isEagerStageExcludedExpertWeight(name) {
+					continue
+				}
+				q4Names = append(q4Names, name)
+			}
+			sort.Strings(q4Names)
+			for _, name := range q4Names {
+				qt := m.q4kw[name]
+				raw := qt.raw
+				shape := []int{qt.out, qt.in}
+				specs = append(specs, BulkWeightSpec{
+					Key:      "q4k:" + name,
+					ByteLen:  int64(len(raw)),
+					Shape:    shape,
+					Dtype:    compute.Q4_K,
+					Layout:   compute.RowMajor,
+					Quant:    &compute.QuantSpec{Block: 256, Axis: 2, Bits: 4, Symmetric: false},
+					HostData: raw,
+					Stage: func() compute.Tensor {
+						return be.Upload(compute.NewQ4K(compute.Default(), shape, raw), compute.Q4_K)
+					},
+				})
+				totalBytes += int64(len(raw))
+			}
+			if head := m.q4khead; head != nil && head.lazy == nil && len(head.raw) > 0 && head.out > 0 && head.in > 0 {
+				if headName := m.q4kHeadName(); headName != "" && m.q4kw[headName] == nil {
+					raw := head.raw
+					shape := []int{head.out, head.in}
+					specs = append(specs, BulkWeightSpec{
+						Key:      "q4k:" + headName,
+						ByteLen:  int64(len(raw)),
+						Shape:    shape,
+						Dtype:    compute.Q4_K,
+						Layout:   compute.RowMajor,
+						Quant:    &compute.QuantSpec{Block: 256, Axis: 2, Bits: 4, Symmetric: false},
+						HostData: raw,
+						Stage: func() compute.Tensor {
+							return be.Upload(compute.NewQ4K(compute.Default(), shape, raw), compute.Q4_K)
+						},
+					})
+					totalBytes += int64(len(raw))
+				}
+			}
+		}
+		if len(m.kqw) > 0 {
+			kqNames := make([]string, 0, len(m.kqw))
+			for name, qt := range m.kqw {
+				if qt == nil || qt.lazy != nil || len(qt.raw) == 0 || qt.out <= 0 || qt.in <= 0 {
+					continue
+				}
+				if isEagerStageExcludedExpertWeight(name) {
+					continue
+				}
+				desc, ok := LookupQuantDescriptor(qt.kind)
+				if !ok || !desc.SupportsHAL() || !compute.BackendSupportsDeviceWeightDtype(be, desc.Dtype()) {
+					continue
+				}
+				if qt.kind == kindQ6K {
+					if native, ok := be.(compute.Qwen35MTPQ6KBackend); ok && !native.SupportsQ6KMatMul() {
+						continue
+					}
+				}
+				kqNames = append(kqNames, name)
+			}
+			sort.Strings(kqNames)
+			for _, name := range kqNames {
+				qt := m.kqw[name]
+				desc, ok := LookupQuantDescriptor(qt.kind)
+				if !ok {
+					continue
+				}
+				dt := desc.Dtype()
+				raw := qt.raw
+				outDim, inDim := qt.out, qt.in
+				specs = append(specs, BulkWeightSpec{
+					Key:      desc.KeyPrefix() + name,
+					ByteLen:  int64(len(raw)),
+					Shape:    []int{outDim, inDim},
+					Dtype:    dt,
+					Layout:   compute.RowMajor,
+					Quant:    &compute.QuantSpec{Block: 256, Axis: 2, Bits: rawKQuantSpecBits(dt), Symmetric: false},
+					HostData: raw,
+					Stage: func() compute.Tensor {
+						return be.Upload(desc.NewHostTensor(outDim, inDim, raw), dt)
+					},
+				})
+				totalBytes += int64(len(raw))
+			}
+		}
+	}
+	if len(specs) == 0 {
+		return nil, nil
 	}
 	h2dSpan := prof.StartPhase(StartupPhaseH2DDMA)
 	staged, err := resident.StageBulkWeights(specs)
