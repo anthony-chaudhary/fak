@@ -164,7 +164,9 @@ type Candidate struct {
 	// before this field existed (the no-regression guarantee), and Priority changes only the
 	// ORDER among survivors: supersede-collapse, live, cooldown, generation-hold, and collision
 	// pricing are untouched.
-	Priority int `json:"priority,omitempty"`
+	Priority    int   `json:"priority,omitempty"`
+	AgeBoost    int   `json:"age_boost,omitempty"`
+	QueuedSince int64 `json:"queued_since,omitempty"`
 	// ReadOnly declares that this unit writes NOTHING — a provably empty WRITE footprint, which
 	// is the third state the file-tree axis distinguishes from a declared tree (a known blast
 	// radius) and an ABSENT tree (an UNKNOWN blast radius that collides conservatively). A
@@ -428,7 +430,7 @@ func Plan(in Input) Result {
 
 	collisions := priceFanout(ranked)
 	if len(collisions) > 0 {
-		applyCollisionPrice(ranked, collisions, in.PreferOldest)
+		applyCollisionPrice(ranked, collisions, in)
 	}
 
 	// Order: DispKeep first by recency (freshest-first), then the rest by recency, stable and
@@ -438,25 +440,7 @@ func Plan(in Input) Result {
 		if ki != kj {
 			return ki // kept units sort ahead of skipped ones
 		}
-		if ranked[i].Priority != ranked[j].Priority {
-			return ranked[i].Priority > ranked[j].Priority // declared priority leads recency; higher = do-first
-		}
-		// A prior attempt is the durable signal that this issue is already WIP. Once its
-		// cooldown clears, finish it before opening a never-attempted issue in the same
-		// priority tier. This is deliberately a sort, not a hold: collision and dependency
-		// pricing can still choose the largest safe set.
-		if in.FinishFirst {
-			if ai, aj := ranked[i].LastAttemptUnix > 0, ranked[j].LastAttemptUnix > 0; ai != aj {
-				return ai
-			}
-		}
-		if wi, wj := wedgedObjective(ranked[i].Candidate), wedgedObjective(ranked[j].Candidate); wi != wj {
-			return !wi // within a priority tier, fresh work outranks a sustained-STALL (wedged) objective
-		}
-		if in.PreferOldest {
-			return olderFirst(ranked[i], ranked[j]) // drain the longest-waiting backlog first
-		}
-		return moreRecent(ranked[i], ranked[j])
+		return keptBefore(ranked[i], ranked[j], in)
 	})
 
 	out := Result{Order: ranked}
@@ -796,13 +780,60 @@ func priceFanout(ranked []Ranked) []Collision {
 	return collisions
 }
 
+const (
+	defaultAgingIntervalSeconds  = 600
+	defaultAgingBoostPerInterval = 60
+	maxAgingBoost                = 1 << 30
+)
+
+func ageBoostFor(c Candidate, nowUnix int64) int {
+	if c.AgeBoost > 0 {
+		return c.AgeBoost
+	}
+	if c.AgeBoost < 0 || c.QueuedSince <= 0 || nowUnix <= c.QueuedSince {
+		return 0
+	}
+	wait := nowUnix - c.QueuedSince
+	intervals := wait / defaultAgingIntervalSeconds
+	if intervals <= 0 {
+		return 0
+	}
+	maxIntervals := int64(maxAgingBoost / defaultAgingBoostPerInterval)
+	if intervals > maxIntervals {
+		return maxAgingBoost
+	}
+	return int(intervals) * defaultAgingBoostPerInterval
+}
+
+func effectivePriority(c Candidate, nowUnix int64) int {
+	return c.Priority + ageBoostFor(c, nowUnix)
+}
+
+func keptBefore(a, b Ranked, in Input) bool {
+	if pa, pb := effectivePriority(a.Candidate, in.NowUnix), effectivePriority(b.Candidate, in.NowUnix); pa != pb {
+		return pa > pb
+	}
+	if in.FinishFirst {
+		if aa, ab := a.LastAttemptUnix > 0, b.LastAttemptUnix > 0; aa != ab {
+			return aa
+		}
+	}
+	if wa, wb := wedgedObjective(a.Candidate), wedgedObjective(b.Candidate); wa != wb {
+		return !wa
+	}
+	if in.PreferOldest {
+		return olderFirst(a, b)
+	}
+	return moreRecent(a, b)
+}
+
 // applyCollisionPrice serializes the colliding losers: the kept units are sorted into the same
 // fairness order the final dispatch sort uses (freshest-first, or oldest-first under
 // Input.PreferOldest), and maxSafeSet admits from that order — so the safe set agrees with the
 // caller's declared fairness policy instead of always favoring the fresher unit. Without this,
 // PreferOldest ranks the oldest unit first only for maxSafeSet to serialize it behind a fresher
 // collider, starving the backlog item the flag exists to drain.
-func applyCollisionPrice(ranked []Ranked, collisions []Collision, preferOldest bool) {
+func applyCollisionPrice(ranked []Ranked, collisions []Collision, in Input) {
 	collides := make(map[string][]string)
 	for _, c := range collisions {
 		collides[c.A] = append(collides[c.A], c.B)
@@ -815,11 +846,7 @@ func applyCollisionPrice(ranked []Ranked, collisions []Collision, preferOldest b
 			keep = append(keep, r)
 		}
 	}
-	admitFirst := moreRecent
-	if preferOldest {
-		admitFirst = olderFirst
-	}
-	sort.SliceStable(keep, func(i, j int) bool { return admitFirst(keep[i], keep[j]) })
+	sort.SliceStable(keep, func(i, j int) bool { return keptBefore(keep[i], keep[j], in) })
 	safe := maxSafeSet(keep, collisions)
 	for i := range ranked {
 		if ranked[i].Disposition != DispKeep {
