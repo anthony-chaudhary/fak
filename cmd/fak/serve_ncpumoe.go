@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/anthony-chaudhary/fak/internal/agent"
+	fakmodel "github.com/anthony-chaudhary/fak/internal/model"
 )
 
 // serve_ncpumoe.go — the operator-facing door to the GRADED expert spill (#5628, epic #5606).
@@ -56,4 +57,28 @@ func applyServeNCPUMoE(v string) error {
 	// Normalized, so the planner's own parse of the env var sees the same token the operator's
 	// grade parsed to and the placement log line reads back what was actually applied.
 	return os.Setenv(agent.ExpertSpillEnv, strings.ToLower(strings.TrimSpace(v)))
+}
+
+func validateServeNCPUMoEPostLoad(v string, m *fakmodel.Model) error {
+	if strings.TrimSpace(v) == "" {
+		return nil
+	}
+	n, set, err := agent.ParseExpertSpillGrade(v)
+	if err != nil {
+		return fmt.Errorf("fak serve: --%s: %w", serveNCPUMoEFlag, err)
+	}
+	if !set || n <= 0 {
+		return nil
+	}
+	if m == nil {
+		return fmt.Errorf("fak serve: --%s %d: requires a loaded in-kernel model", serveNCPUMoEFlag, n)
+	}
+	_, ok, err := m.ResolveExpertSpillPlacement(0, n)
+	if err != nil {
+		return fmt.Errorf("fak serve: --%s: %w", serveNCPUMoEFlag, err)
+	}
+	if !ok {
+		return fmt.Errorf("fak serve: --%s %d: model has no routed-expert residency to spill", serveNCPUMoEFlag, n)
+	}
+	return nil
 }
